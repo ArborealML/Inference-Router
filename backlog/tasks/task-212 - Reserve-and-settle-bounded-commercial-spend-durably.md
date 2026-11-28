@@ -1,9 +1,9 @@
 ---
 id: TASK-212
 title: "Reserve and settle bounded commercial spend durably"
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
 updated_date: '2026-11-28T11:08:00Z'
 labels: []
@@ -50,5 +50,5 @@ Exercise the existing dispatcher, protected HTTP writer and scoped read models w
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at d045d69 confirmed the transport’s first-write boundary and identified the separate durable exposure receipt, tariff proof and recovery requirements. Reuse the same attempt identifier as scoped concurrency. Recover unexpired rate debits even for completed upstream attempts. Manual reconciliation is sufficient initially.
+Review at d045d69 confirmed the transport’s first-write boundary and identified the separate durable exposure receipt, tariff proof and recovery requirements. Reuse the same attempt identifier as scoped concurrency. Recover unexpired rate debits even for completed upstream attempts. Source e635925 passed 181 checks. Controlled capture proved policy and credential ordering, alternate routing after budget refusal, durable uncertainty, settlement and restoration of rate debits. The candidate supports one enrolled group and fixed billing period. External writer authority and live billing remain open. Independent source review is requested at integration.
 <!-- SECTION:NOTES:END -->
