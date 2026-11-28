@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -44,16 +45,19 @@ public sealed partial class HostClosedRouteStagingTests
         var ct = deadline.Token;
         await using var first = new IngressFixtureBackend("fixed-a");
         await using var second = new IngressFixtureBackend("fixed-b");
+        await using var blocked = new IngressFixtureBackend("different-model");
         await first.StartAsync(ct);
         await second.StartAsync(ct);
+        await blocked.StartAsync(ct);
         var runner = Path.Combine(StockProcessBinaries(), executable);
         var fence = HostReservation.ProvisionEnrolled(StockPath("ingress-writer.reservation"), new("fixture-ingress-writer", 1));
         var unreachable = new UriBuilder("http", "127.0.0.1", IngressPorts(1)[0], "/v1").Uri;
-        var writerConfig = IngressRouterToml([
-            ("first", first.Endpoint, "fixed-a", null), ("second", second.Endpoint, "fixed-b", null), ("unreachable", unreachable, "quiet", null),
+        var writerConfig = "auto_switch = false\n" + IngressRouterToml([
+            ("first", first.Endpoint, "fixed-a", null), ("second", second.Endpoint, "fixed-b", null),
+            ("unreachable", unreachable, "quiet", null), ("blocked", blocked.Endpoint, "await-readiness", null),
         ]);
         PrivateDestinationEnrollment[] destinations = [IngressDestination("first", first.Endpoint), IngressDestination("second", second.Endpoint),
-            IngressDestination("unreachable", unreachable)];
+            IngressDestination("unreachable", unreachable), IngressDestination("blocked", blocked.Endpoint)];
         await WithStockIngressAsync(runner, fence, writerConfig, destinations, [], routeKey: null,
             async (direct, forwarded, caller, other, link, roles) =>
             {
@@ -160,14 +164,14 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(2, first.Posts);
                 Assert.Equal(2, second.Posts);
                 await RequireProtectedIngressDeadlineAsync(direct, caller, ct);
-                await RequireProtectedIngressDeadlineAsync(forwarded, caller, ct);
+                var forwardedDeadline = await RequireForwardedQueueDeadlineAsync(direct, forwarded, caller, blocked, link, roles, ct);
                 await roles.RequirePeerReceiptAndTruncationAsync(runner, caller, ct);
                 await RequireBoundedIngressConnectionsAsync(direct, forwarded, caller, first, second, link, roles, ct);
                 await File.WriteAllLinesAsync(Path.Combine(StockProcessBinaries(), "protected-ingress.proof"),
                     [roles.Writer.Identity(HeadReadV1Tests.EffectiveUid()), roles.Forwarder.Identity(HeadReadV1Tests.EffectiveUid()), "direct=" + original, "forwarded=" + independent,
                         "lost=" + cancelled.Ticket, "ambiguous_peer_connections=1 incumbent_posts=2 independent_posts=2",
                         "chunked_413=both scoped_cancel=both partial_upload_posts=0 pre_protocol_timeouts=both slow_reader_cancelled=true",
-                        "idle_reuse=both invalid_success_receipts_refused=true started_truncation_aborted=true"], ct);
+                        "idle_reuse=both invalid_success_receipts_refused=true started_truncation_aborted=true", forwardedDeadline], ct);
             }, ct);
     }
 
@@ -342,6 +346,82 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
         using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
         Assert.Equal("deadline_exceeded", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    private static async Task<string> RequireForwardedQueueDeadlineAsync(HttpClient direct, HttpClient forwarded, IngressCaller caller,
+        IngressFixtureBackend backend, IngressCutLink link, IngressRoles roles, CancellationToken ct)
+    {
+        const string model = "await-readiness";
+        Assert.InRange(roles.WriterSettings.DeadlineMs, 1, (int)QueuedRequest.DefaultQueueTime.TotalMilliseconds - 1);
+        Assert.True(backend.Probes > 0);
+        var started = Stopwatch.GetTimestamp();
+        var opened = link.Opened;
+        var responseTask = IngressPostAsync(forwarded, model, "no-deadline-option", caller, ct);
+        var original = await ReadNthModelTicketAsync(direct, caller, model, count: 1, ct);
+        await RequirePublishedQueuePlaceAsync(direct, caller, model, responseTask, ct);
+        Assert.False(responseTask.IsCompleted);
+        using var response = await responseTask.WaitAsync(ct);
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        Assert.True(elapsed < QueuedRequest.DefaultQueueTime);
+        Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
+        Assert.Equal(original, Assert.Single(response.Headers.GetValues(ProtectedIngressProtocol.Ticket)));
+        Assert.False(response.Headers.Contains(ProtectedIngressProtocol.Accepted));
+        using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+        Assert.Equal("deadline_exceeded", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Equal("the protected request deadline expired", error.RootElement.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(opened + 1, link.Opened);
+        Assert.Equal(0, backend.Posts);
+
+        await ReadIngressEventsAsync(direct, caller, row => row.Ticket == original && row.Kind == "request.cancelled", ct);
+        using var originalStatus = await IngressSendAsync(direct, HttpMethod.Get, "/admin/tickets/" + original, caller, ct);
+        originalStatus.EnsureSuccessStatusCode();
+        using var snapshot = JsonDocument.Parse(await originalStatus.Content.ReadAsByteArrayAsync(ct));
+        Assert.Equal("Cancelled", snapshot.RootElement.GetProperty("State").GetString());
+        Assert.Equal("cancelled", snapshot.RootElement.GetProperty("ErrorCode").GetString());
+        Assert.Equal(0, await ReadIngressQueueDepthAsync(direct, caller, model, ct));
+
+        // With max_queue_per_model set to one, the same model can queue this new ticket
+        // only once the original has given up its queue place.
+        var next = IngressPostAsync(forwarded, model, "after-protected-deadline", caller, ct);
+        var replacement = await ReadNthModelTicketAsync(direct, caller, model, count: 2, ct);
+        Assert.NotEqual(original, replacement);
+        await RequirePublishedQueuePlaceAsync(direct, caller, model, next, ct);
+        using var cancel = await IngressSendAsync(direct, HttpMethod.Delete, "/admin/tickets/" + replacement, caller, ct);
+        Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
+        using var cancelled = await next.WaitAsync(ct);
+        Assert.Equal((HttpStatusCode)499, cancelled.StatusCode);
+        var events = await ReadIngressEventsAsync(direct, caller, row => row.Ticket == replacement && row.Kind == "request.cancelled", ct);
+        RequireIngressTicket(events, original, "request.cancelled", 0);
+        RequireIngressTicket(events, replacement, "request.cancelled", 0);
+        Assert.Equal([original, replacement], events.Where(row => row.Model == model && row.Kind == "request.enqueued").Select(row => row.Ticket));
+        Assert.Equal(0, await ReadIngressQueueDepthAsync(direct, caller, model, ct));
+        Assert.Equal(opened + 2, link.Opened);
+        Assert.Equal(0, backend.Posts);
+        return FormattableString.Invariant($"forwarded_deadline={original} elapsed_ms={(long)elapsed.TotalMilliseconds} original_posts=0 queue_reclaimed=true");
+    }
+
+    private static async Task RequirePublishedQueuePlaceAsync(HttpClient direct, IngressCaller caller, string model,
+        Task<HttpResponseMessage> pending, CancellationToken ct)
+    {
+        // The scoped status omits a ticket until its enqueue event has finished publishing.
+        while (await ReadIngressQueueDepthAsync(direct, caller, model, ct) != 1)
+        {
+            if (pending.IsCompleted)
+            {
+                using var response = await pending;
+                Assert.Fail($"The forwarded request ended with {(int)response.StatusCode} before its queue place was visible. " +
+                    await response.Content.ReadAsStringAsync(ct));
+            }
+            await Task.Delay(TimeSpan.FromMilliseconds(10), ct);
+        }
+    }
+
+    private static async Task<int> ReadIngressQueueDepthAsync(HttpClient direct, IngressCaller caller, string model, CancellationToken ct)
+    {
+        using var response = await IngressSendAsync(direct, HttpMethod.Get, "/admin/status", caller, ct);
+        response.EnsureSuccessStatusCode();
+        using var status = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+        return status.RootElement.GetProperty("QueueDepths").TryGetProperty(model, out var depth) ? depth.GetInt32() : 0;
     }
 
     private static async Task<(HttpStatusCode Status, string Body)> ObserveChunkedOverflowAsync(HttpClient client,
