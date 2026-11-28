@@ -8,6 +8,8 @@ namespace Arboreal.InferenceRouter.Cli;
 // clients. Every exchange and witness remains bound to that private route and generation.
 internal interface ITuneAdmission
 {
+    // The authority owns a lease even if the caller times out before it receives the result.
+    // An abandoned acquisition cannot reopen admission without acknowledged retirement.
     ValueTask<ITuneResident?> AcquireAsync(EngineDefinition engine, string model, string profile,
         string expectedRecipeSha256, CancellationToken cancellationToken);
 }
@@ -25,7 +27,7 @@ internal interface ITuneResident
 
 internal sealed record TuneWitness(Guid Challenge, string InstanceId, long Generation, bool Exclusive,
     int Active, int Queued, int ContextReserve, bool ExactSettings, TuneTarget Target, TuneHardware Hardware,
-    TuneNativeSample? Sample = null);
+    TuneNativeSample? Sample = null, string? HostId = null);
 
 internal sealed record TuneNativeSample(Guid Request, bool Admitted, bool Settled, int Attempts, int Errors,
     int PromptTokens, int OutputAllowance, int? ReusedTokens, int? ServedOutputTokens, int? DecodeWorkTokens,

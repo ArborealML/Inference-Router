@@ -4,11 +4,11 @@ namespace Arboreal.InferenceRouter.Cli;
 
 internal static class AirTuneRun
 {
-    private const string Usage = "usage: air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER " +
-        "--seed HEX --max-concurrency 1 --host-record FILE --out FILE";
+    private const string Usage = "usage: air tune run [--config FILE] --engine ENGINE --model MODEL --seed HEX " +
+        "--host-record FILE --out FILE (--profile TIER --max-concurrency 1 | --progressive --max-concurrency N [--exhaustive])";
 
     internal static async Task<int> RunAsync(string[] args, ITuneAdmission? admission, TextWriter error,
-        CancellationToken cancellationToken = default)
+        TimeProvider? clock = null, CancellationToken cancellationToken = default)
     {
         RunArguments? options;
         try
@@ -30,8 +30,10 @@ internal static class AirTuneRun
         if (config is null) return Error(error, "error: invalid tuning workload config");
         var manifest = AirTuneWorkloadPlan.Build(config, workload.Engine, workload.Model, workload.Profile, workload.Seed, workload.Cap);
         if (manifest is null) return Error(error, "error: invalid tuning workload target or tier");
-        var host = ReadHost(AirTuneFile.Read(proc, options.HostPath));
-        if (host is null) return Error(error, "error: invalid tuning host record");
+        var hostBytes = AirTuneFile.Read(proc, options.HostPath);
+        var progressiveHost = options.Progressive ? AirTuneProgressive.ReadHost(hostBytes, manifest) : null;
+        var singletonHost = options.Progressive ? null : ReadHost(hostBytes);
+        if (progressiveHost is null && singletonHost is null) return Error(error, "error: invalid tuning host record");
 
         using var directory = AirTuneFile.PinOutputDirectory(options.OutputPath);
         if (directory is null) return Error(error, "error: tuning output directory could not be opened");
@@ -39,12 +41,40 @@ internal static class AirTuneRun
         using var output = AirTuneFile.CreateOutput(directory, name);
         if (output is null) return Error(error, "error: tuning output path must be new and supported");
 
-        var result = await AirTuneSingleModel.MeasureAsync(admission, config.Engines[manifest.Engine], manifest,
-            host.RecipeSha256, cancellationToken).ConfigureAwait(false);
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(result, AirTuneRunJsonContext.Default.TuneRunEvidence);
-        if (bytes.Length >= AirTuneRecord.MaxBytes ||
-            (result.Summary is not null || result.Status == "passed") && TuneRunEvidence.ReadSummary(bytes) is null)
-            return Error(error, "error: invalid tuning run evidence");
+        var engine = config.Engines[manifest.Engine];
+        byte[] bytes;
+        string status;
+        string? reason;
+        if (progressiveHost is not null)
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            void Cancel(object? sender, ConsoleCancelEventArgs args)
+            {
+                args.Cancel = true;
+                try { stop.Cancel(); }
+                catch (ObjectDisposedException) { /* The run finished while this signal was being delivered. */ }
+            }
+            Console.CancelKeyPress += Cancel;
+            try
+            {
+                var result = await AirTuneProgressive.MeasureAsync(admission, engine, manifest,
+                    progressiveHost, options.Exhaustive, clock ?? TimeProvider.System, stop.Token).ConfigureAwait(false);
+                bytes = JsonSerializer.SerializeToUtf8Bytes(result, AirTuneProgressiveJsonContext.Default.TuneProgressiveEvidence);
+                (status, reason) = (result.Status, result.Reason);
+            }
+            finally { Console.CancelKeyPress -= Cancel; }
+            if (bytes.Length >= AirTuneProgressive.MaxArtifactBytes) return Error(error, "error: invalid tuning run evidence");
+        }
+        else
+        {
+            var result = await AirTuneSingleModel.MeasureAsync(admission, engine, manifest,
+                singletonHost!.RecipeSha256, cancellationToken).ConfigureAwait(false);
+            bytes = JsonSerializer.SerializeToUtf8Bytes(result, AirTuneRunJsonContext.Default.TuneRunEvidence);
+            if (bytes.Length >= AirTuneRecord.MaxBytes ||
+                (result.Summary is not null || result.Status == "passed") && TuneRunEvidence.ReadSummary(bytes) is null)
+                return Error(error, "error: invalid tuning run evidence");
+            (status, reason) = (result.Status, result.Reason);
+        }
 
         var publication = AirTuneFile.InstallOutput(proc, directory, output, name, bytes);
         if (publication == AirTuneFile.Publication.NotPublished)
@@ -52,7 +82,7 @@ internal static class AirTuneRun
         if (publication == AirTuneFile.Publication.DurabilityUnconfirmed)
             return Error(error, "error: complete tuning run is visible but directory durability is unconfirmed");
 
-        return result.Status == "passed" ? 0 : Error(error, "error: tuning run " + result.Status + " (" + result.Reason + ")");
+        return status == "passed" ? 0 : Error(error, "error: tuning run " + status + " (" + reason + ")");
     }
 
     private static TuneHostRecord? ReadHost(byte[]? bytes)
@@ -71,13 +101,18 @@ internal static class AirTuneRun
 
     private static RunArguments? ParseArguments(string[] args)
     {
-        if (args.Length is not (14 or 16)) return null;
+        if (args.Length is < 12 or > 16) return null;
         string? host = null, output = null;
+        var progressive = false;
+        var exhaustive = false;
         var remaining = new List<string>();
-        for (var index = 0; index < args.Length; index += 2)
+        for (var index = 0; index < args.Length; index++)
         {
             var name = args[index];
-            var value = args[index + 1];
+            if (name == "--progressive" && !progressive) { progressive = true; continue; }
+            if (name == "--exhaustive" && !exhaustive) { exhaustive = true; continue; }
+            if (++index == args.Length) return null;
+            var value = args[index];
             if (name is "--host-record" or "--out")
             {
                 if (!AirTuneWorkloadPlan.IsDirectPath(value) || value.AsSpan().Contains('\0')) return null;
@@ -92,9 +127,10 @@ internal static class AirTuneRun
             }
         }
 
-        if (host is null || output is null || AirTuneWorkloadPlan.ParseArguments([.. remaining]) is not { Cap: 1, Profile: not null } workload)
+        if (host is null || output is null || AirTuneWorkloadPlan.ParseArguments([.. remaining]) is not { } workload ||
+            (progressive ? workload.Profile is not null : exhaustive || workload.Cap != 1 || workload.Profile is null))
             return null;
-        return new(workload, host, output);
+        return new(workload, host, output, progressive, exhaustive);
     }
 
     private static int Error(TextWriter error, string message, int status = 1)
@@ -103,5 +139,6 @@ internal static class AirTuneRun
         return status;
     }
 
-    private sealed record RunArguments(AirTuneWorkloadPlan.PlanArguments Workload, string HostPath, string OutputPath);
+    private sealed record RunArguments(AirTuneWorkloadPlan.PlanArguments Workload, string HostPath, string OutputPath,
+        bool Progressive, bool Exhaustive);
 }

@@ -26,7 +26,8 @@ public static class Program
 
     public static Task<int> Main(string[] args) => RunAsync(args, null);
 
-    internal static async Task<int> RunAsync(string[] args, ITuneAdmission? tuneAdmission)
+    internal static async Task<int> RunAsync(string[] args, ITuneAdmission? tuneAdmission,
+        TimeProvider? tuneClock = null, CancellationToken tuneCancellation = default)
     {
         bool json = HasFlag(args, "--json");
         while (args is ["--json", ..]) args = args[1..];
@@ -44,7 +45,8 @@ public static class Program
             "switch" => await RunSwitchAsync(args[1..], json).ConfigureAwait(false),
             "config" => await RunConfigCommandAsync(args[1..], json).ConfigureAwait(false),
             "tickets" => await RunTicketAsync(args[1..], json).ConfigureAwait(false),
-            "tune" => await RunTuneAsync(args[1..].Where(a => a != "--json").ToArray(), json, tuneAdmission).ConfigureAwait(false),
+            "tune" => await RunTuneAsync(args[1..].Where(a => a != "--json").ToArray(), json, tuneAdmission,
+                tuneClock, tuneCancellation).ConfigureAwait(false),
             "help" or "-h" or "--help" => await RunHelpAsync().ConfigureAwait(false),
             _ => await RunHelpAsync().ConfigureAwait(false),
         };
@@ -88,11 +90,15 @@ public static class Program
               tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER
                        --seed HEX --max-concurrency 1 --host-record FILE --out FILE
                                                       require an enrolled private tuning resident (Linux x64)
+              tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL
+                       --seed HEX --max-concurrency N --host-record FILE --out FILE
+                                                      search matched workloads under private admission (Linux x64)
             """);
         return Task.FromResult(0);
     }
 
-    private static async Task<int> RunTuneAsync(string[] args, bool json, ITuneAdmission? tuneAdmission)
+    private static async Task<int> RunTuneAsync(string[] args, bool json, ITuneAdmission? tuneAdmission,
+        TimeProvider? tuneClock, CancellationToken tuneCancellation)
     {
         if (args is ["plan", ..])
         {
@@ -101,7 +107,7 @@ public static class Program
         }
 
         if (args is ["run", ..])
-            return await AirTuneRun.RunAsync(args[1..], tuneAdmission, Console.Error).ConfigureAwait(false);
+            return await AirTuneRun.RunAsync(args[1..], tuneAdmission, Console.Error, tuneClock, tuneCancellation).ConfigureAwait(false);
 
         if (!json) return AirTuneCompare.Run(args, Console.Out, Console.Error);
         using var report = new StringWriter(CultureInfo.InvariantCulture);
