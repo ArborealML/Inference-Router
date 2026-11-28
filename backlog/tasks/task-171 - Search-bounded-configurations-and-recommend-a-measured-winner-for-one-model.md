@@ -1,9 +1,9 @@
 ---
 id: TASK-171
 title: Search bounded configurations and recommend a measured winner for one model
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-22T09:21:00Z'
 labels: []
 milestone: m-14
@@ -38,7 +38,7 @@ Use the one runner for progressive context/launch search. Preserve the earlier 2
 <!-- SECTION:PLAN:BEGIN -->
 Extend the existing run command and its injected admission and measurement interfaces. Preserve singleton output and the stock refusal when no device authority is enrolled. For each configured supported binary context tier enumerate distinct effective recipes and occupied concurrency from one through its cap. Hold the verified physical recipe across waves. The next supported tier inherits the preceding passing optimum. Missing tiers retain that cap. Stop on an attempted tier with no passing winner or unresolved release. Record the explicit exhaustive override.
 
-Freeze identical fitted request bytes and output allowance across recipes at the same comparison point. Record occupied concurrency separately from physical lanes. Keep near-window stress and the singleton long-prompt TTFT objective separate from matched-work rankings. Measure aggregate completed output over each wave's first dispatch to last terminal. Record warmup, service floors, cache/load costs, measured identity and settlement. Reject unequal work and incomplete waves. Break ties by lower occupancy.
+Freeze an ordered corpus apart from recipe identity. Revalidate exact bodies, rendering, sampling, cache policy, deadline, output bound and usable window for each candidate. Record occupied concurrency separately from physical lanes. Keep near-window stress and the singleton long-prompt TTFT objective separate from matched-work rankings. Score the median of three complete waves using authoritative output over monotonic first-dispatch to last-terminal time. Measured service overlap establishes occupancy. A valid floor miss at one remains eligible for testing higher occupancies. Record warmup, service floors, cache/load costs, measured identity and settlement. Reject unequal work and incomplete waves. Break ties by lower occupancy then recipe identity.
 
 Use the real CLI with a deterministic measurement adapter. Exercise optimum below maximum stable, skipped tiers, cap override, unequal work, missing instruments and held release. Emit advisory evidence only. TASK-154 owns measured hardware runs and TASK-216 owns explicit adoption.
 <!-- SECTION:PLAN:END -->
@@ -46,5 +46,5 @@ Use the real CLI with a deterministic measurement adapter. Exercise optimum belo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Independent plan review is underway against 8589287. Decisions 74 and 81 govern matched work and cap propagation. The cap is a search heuristic.
+Review at 8589287 found the existing generator keys bytes by profile. Give progressive evidence its own version and freeze common work. On cancellation, drain siblings and prove same-generation settlement and release before advancing. Decisions 74 and 81 govern matched work and cap propagation.
 <!-- SECTION:NOTES:END -->
