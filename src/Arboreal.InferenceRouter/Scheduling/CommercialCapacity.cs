@@ -27,11 +27,12 @@ internal sealed record RecoveredCommercialRestriction(CommercialScope Scope, Tim
 // The controlled issuer supplies one recovery grant. A durable writer fence and recovery of
 // the attempt/rate journal belong to the same production authority as spend reservation.
 internal sealed class CommercialRecovery(Guid writer, IReadOnlyList<RecoveredCommercialAttempt> unknown,
-    IReadOnlyList<RecoveredCommercialRestriction>? restrictions = null)
+    IReadOnlyList<RecoveredCommercialRestriction>? restrictions = null, IReadOnlyList<RecoveredCommercialAttempt>? rateDebits = null)
 {
     private int _claimed;
     internal Guid Writer { get; } = writer;
     internal IReadOnlyList<RecoveredCommercialAttempt> Unknown { get; } = Array.AsReadOnly(unknown.ToArray());
+    internal IReadOnlyList<RecoveredCommercialAttempt> RateDebits { get; } = Array.AsReadOnly(rateDebits?.ToArray() ?? []);
     internal IReadOnlyList<RecoveredCommercialRestriction> Restrictions { get; } = Array.AsReadOnly(restrictions?.ToArray() ?? []);
     internal bool IsClaimed => Volatile.Read(ref _claimed) != 0;
     internal bool TryClaim() => Writer != Guid.Empty && Interlocked.CompareExchange(ref _claimed, 1, 0) == 0;
@@ -76,24 +77,32 @@ internal sealed class CommercialCapacity : IDisposable
         _clock = clock;
         _wake = wake;
         (_scopes, var known) = BuildTopology(providers);
-        if (recovery.Unknown.Count > MaxAttempts || recovery.Restrictions.Count > _scopes.Count) throw InvalidRecovery();
+        if (recovery.Unknown.Count > MaxAttempts || recovery.RateDebits.Count > MaxAttempts || recovery.Restrictions.Count > _scopes.Count)
+            throw InvalidRecovery();
         _writer = recovery.Writer;
         foreach (var entry in recovery.Unknown)
         {
             if (entry.Id == Guid.Empty || !known.Contains(entry.Scope) || _active.ContainsKey(entry.Id)) throw InvalidRecovery();
             var states = States(entry.Scope);
-            foreach (var scope in states)
-            {
-                scope.Occupancy++;
-                scope.Rate?.Debits.Enqueue(_clock.GetTimestamp());
-            }
+            foreach (var scope in states) scope.Occupancy++;
             _active.Add(entry.Id, new(this, entry.Id, entry.Scope, states) { State = CommercialAttemptState.Unknown });
         }
+        // Local monotonic timestamps cannot prove cross-process elapsed time. Replay a
+        // possible submission for one complete configured rate window from this verified open.
+        var debits = recovery.Unknown.ToDictionary(static attempt => attempt.Id, static attempt => attempt.Scope);
+        foreach (var debit in recovery.RateDebits)
+        {
+            if (debit.Id == Guid.Empty || !known.Contains(debit.Scope) ||
+                !debits.TryAdd(debit.Id, debit.Scope) && debits[debit.Id] != debit.Scope) throw InvalidRecovery();
+        }
+        if (debits.Count > MaxAttempts) throw InvalidRecovery();
+        var now = _clock.GetTimestamp();
+        foreach (var identity in debits.Values)
+            foreach (var scope in States(identity)) scope.Rate?.Debits.Enqueue(now);
         foreach (var restriction in recovery.Restrictions)
         {
             if (restriction.Remaining <= TimeSpan.Zero || !_scopes.TryGetValue(restriction.Scope, out var scope) || scope.Cooldown is not null)
                 throw InvalidRecovery();
-            var now = _clock.GetTimestamp();
             scope.Cooldown = new(now, restriction.Remaining);
         }
         if (recovery.IsClaimed || recovery.Writer == Guid.Empty) throw InvalidRecovery();
@@ -317,13 +326,18 @@ internal sealed class CommercialCapacity : IDisposable
         private long _submissionAt;
         internal Guid Id { get; } = id;
         internal Guid Writer => owner._writer;
+        internal CommercialScopeIdentity Identity => identity;
         internal CommercialAttemptState State
         {
             get { lock (owner.Gate) return _state; }
             set { lock (owner.Gate) Transition(value); }
         }
 
-        internal bool TryAuthorize(DirectChatBinding binding, ControlledChatPermit permit, CancellationToken ct)
+        internal bool TryAuthorize(DirectChatBinding binding, ControlledChatPermit permit, CancellationToken ct) =>
+            TryAuthorize(binding, permit, authorize: null, ct);
+
+        internal bool TryAuthorize(DirectChatBinding binding, ControlledChatPermit permit, Func<Func<bool>, bool>? authorize,
+            CancellationToken ct)
         {
             lock (owner.Gate)
             {
@@ -337,7 +351,8 @@ internal sealed class CommercialCapacity : IDisposable
                     scope.Rate?.Expire(owner._clock, now);
                     if (scope.Rate?.ProviderAllowance?.Remaining == 0) return false;
                 }
-                if (!permit.TryConsume(binding)) return false;
+                if (authorize is null ? !permit.TryConsume(binding) : !authorize(() => !ct.IsCancellationRequested && permit.TryConsume(binding)))
+                    return false;
                 _submissionAt = now;
                 foreach (var scope in states)
                     if (scope.Rate is { } rate)
@@ -349,6 +364,26 @@ internal sealed class CommercialCapacity : IDisposable
                     }
                 Transition(CommercialAttemptState.SubmissionPossible);
                 return true;
+            }
+        }
+
+        internal CapacityBlock? ProbeReserved()
+        {
+            lock (owner.Gate)
+            {
+                if (owner._closed || _state != CommercialAttemptState.ReservedUnsent) return new("commercial_admission_closed");
+                var now = owner._clock.GetTimestamp();
+                foreach (var scope in states)
+                {
+                    if (scope.Cooldown is { } delay && owner.ArmWake(delay, now)) return new("commercial_rate_backoff", scope.Kind);
+                    scope.Rate?.Expire(owner._clock, now);
+                    if (scope.Rate?.ProviderAllowance is { Remaining: 0 } allowance)
+                    {
+                        owner.ArmWake(allowance.Until, now);
+                        return new("commercial_observed_rate_limit", scope.Kind);
+                    }
+                }
+                return null;
             }
         }
 

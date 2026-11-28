@@ -24,6 +24,8 @@ public sealed record RouterEvent
     public string? UpstreamOutcome { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? UpstreamEndReason { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CommercialAttemptLiability? CommercialLiability { get; init; }
     /// <summary>Structured detail (numbers: affinity/busy scores, latency ms, token counts…).</summary>
     public double? Value { get; init; }
 }
