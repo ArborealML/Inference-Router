@@ -67,7 +67,7 @@ public static partial class ServerApp
         OwnedPrivateServerComposition? ownedComposition = null, InProcessHostManager? hostManager = null,
         bool startDispatcher = true,
         DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null,
-        ProtectedIngressWriter? protectedIngress = null)
+        ProtectedIngressWriter? protectedIngress = null, TimeProvider? routerClock = null)
     {
         configPath = RouterConfigLoader.ResolveFilePath(configPath);
         var credential = configOverride is null && hostManager is null
@@ -105,7 +105,7 @@ public static partial class ServerApp
                 options.Listen(protectedListen.Address, protectedListen.Port);
             });
         protectedIngress?.Configure(builder);
-        builder.Services.AddSingleton(_ => new RouterCore(config, null, null, TimeProvider.System,
+        builder.Services.AddSingleton(_ => new RouterCore(config, null, null, routerClock ?? TimeProvider.System,
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat,
             protectedFixedPlacement: fixedRemote));

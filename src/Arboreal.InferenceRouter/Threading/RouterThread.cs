@@ -69,7 +69,8 @@ public sealed record RouterRequestOptions
     public string? Model { get; init; }
     /// <summary>Soft deadline: used for metrics + admission; not enforced after execution starts.</summary>
     public TimeSpan? Deadline { get; init; }
-    /// <summary>If not dispatched within this window the request fails with deadline_exceeded.</summary>
+    /// <summary>Queue wait from the original enqueue. Null uses 300 seconds, a positive duration
+    /// applies exactly, and a nonpositive duration expires immediately. The queue deadline ends at dispatch.</summary>
     public TimeSpan? MaxQueueTime { get; init; }
     /// <summary>Client-supplied affinity hint (normalized prefix hash) for sticky routing.</summary>
     public string? CacheAffinityHash { get; init; }
@@ -165,7 +166,7 @@ public sealed class RouterTicket
     /// when the ticket reaches a terminal state, because the registration is rooted in the caller's
     /// token — for a server request that is the connection's abort token, which outlives the request.</summary>
     private CancellationTokenRegistration _callerLink;
-    private Timer? _queueTimer;
+    private ITimer? _queueTimer;
     private readonly object _hooks = new();
     private bool _queueWaitEnded;
     private SemanticStreamObserver? _streamObserver;
@@ -231,7 +232,7 @@ public sealed class RouterTicket
         registration.Unregister();
     }
 
-    internal void InstallQueueTimer(Timer timer)
+    internal void InstallQueueTimer(ITimer timer)
     {
         lock (_hooks)
         {
@@ -248,7 +249,7 @@ public sealed class RouterTicket
 
     internal void EndQueueWait()
     {
-        Timer? timer;
+        ITimer? timer;
         lock (_hooks)
         {
             _queueWaitEnded = true;
@@ -260,7 +261,7 @@ public sealed class RouterTicket
 
     internal void ChangeQueueTimer(TimeSpan due)
     {
-        Timer? timer;
+        ITimer? timer;
         lock (_hooks) timer = _queueTimer;
         try { timer?.Change(due, Timeout.InfiniteTimeSpan); }
         catch (ObjectDisposedException) { }

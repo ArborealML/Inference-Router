@@ -421,7 +421,7 @@ public sealed class QueueDispatchTests
         await using var router = CreateRouter(handler, scheduler, clock);
         await PublishServingWindowAsync(router, handler, "a", 32);
         var ticket = await router.EnqueueAsync("context", Request("a", context: 32, maxQueueTime: TimeSpan.FromHours(1)));
-        scheduler.OnSelect = _ => clock.Timestamp = TimeSpan.FromHours(2).Ticks;
+        router.BeforeQueueTakeForTests = _ => clock.Timestamp = TimeSpan.FromHours(1).Ticks;
 
         Assert.False(router.TryDispatchOnce());
 
@@ -438,7 +438,7 @@ public sealed class QueueDispatchTests
         var scheduler = new RecordingScheduler { Decision = SchedulerDecision.Wait("unavailable") };
         var clock = new ManualClock();
         await using var router = CreateRouter(handler, scheduler, clock);
-        var request = Request("a", context: 32, maxQueueTime: TimeSpan.Zero);
+        var request = Request("a", context: 32, maxQueueTime: TimeSpan.FromTicks(1));
         var ticket = await router.EnqueueAsync("first", request);
 
         clock.UtcNow += TimeSpan.FromDays(1);
