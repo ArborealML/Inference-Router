@@ -45,6 +45,22 @@ internal sealed class OperationHeadServingBrokerAnchor : IServingBrokerAnchor
         return request.IsValidFor(_scope) && Exchange(request).Outcome == OperationHeadProtocol.Applied;
     }
 
+    internal bool IsPristine(string approvalDigest) => Exchange(FirstRequest(OperationHeadProtocol.Read, approvalDigest))
+        .Outcome == BrokerAnchorProtocol.NeverProvisioned;
+
+    internal bool TryInstall(string approvalDigest, SupervisedLaunchJournalHead initial, ServingBrokerHead next)
+    {
+        if (!_canAdvance) return false;
+        var request = FirstRequest(BrokerAnchorProtocol.Install, approvalDigest, new(next.Scope, next.Revision, next.Digest), initial);
+        return request.IsValidFor(_scope) && Exchange(request).Outcome == OperationHeadProtocol.Applied;
+    }
+
+    private BrokerAnchorRequest FirstRequest(string operation, string approvalDigest,
+        BrokerAnchorHead? next = null, SupervisedLaunchJournalHead? initial = null) =>
+        new(BrokerAnchorProtocol.FirstResidentVersion, BrokerAnchorProtocol.Purpose, operation, _scope,
+            Convert.ToHexString(RandomNumberGenerator.GetBytes(OperationHeadProtocol.NonceBytes)),
+            new(_scope, -1, approvalDigest), next, initial);
+
     private BrokerAnchorRequest Request(string operation, BrokerAnchorHead? predecessor = null, BrokerAnchorHead? next = null) =>
         new(BrokerAnchorProtocol.Version, BrokerAnchorProtocol.Purpose, operation, _scope,
             Convert.ToHexString(RandomNumberGenerator.GetBytes(OperationHeadProtocol.NonceBytes)), predecessor, next);

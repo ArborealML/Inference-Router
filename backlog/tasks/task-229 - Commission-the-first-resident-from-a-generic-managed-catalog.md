@@ -1,11 +1,11 @@
 ---
 id: TASK-229
 title: Commission the first resident from a generic managed catalog
-status: In Progress
+status: Testing
 assignee:
-  - '@gpt-6.2-sol-lifecycle'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-28T21:12:00Z'
-updated_date: '2026-11-28T21:30:00Z'
+updated_date: '2026-11-28T22:08:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -33,3 +33,9 @@ The complete peer catalog passes generic frozen-create enrollment. The same two 
 <!-- SECTION:PLAN:BEGIN -->
 Implement the reviewed first-launch stage through commissioned manager startup. Select one exact catalog key and install one initial operation in the independent head, held reservation and new format-2 journal. Preserve formats 0 and 1. Verify physical device identity, independently protected vacancy and closed ingress before effects. Promote the same head after applied revision five. Capture the actual process and listener before creating the closed broker and allowing normal attach. Exercise crash cuts, stale approvals, foreign occupancy and competing writers through the shipped executables. The peer cutover requires a recoverable incumbent and confirmed release of its device handles.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The [candidate](https://github.com/ArborealML/Inference-Router/pull/130) at 7555f29 passed 249 focused cases. All four production Linux binaries published without warnings. The shipped native projector on the peer reproduced both measured Docker requests byte-for-byte and selected one Vulkan 8k resident. The privileged stock process cases and independent commit review are underway. Installed occupancy and backend retirement require separate physical qualification.
+<!-- SECTION:NOTES:END -->

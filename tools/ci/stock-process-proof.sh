@@ -29,7 +29,7 @@ sudo -n unshare --net -- bash -euc '
   for uid in 1 2 3 4 65534; do getent passwd "$uid" >/dev/null; done
   export AIR_REQUIRE_STOCK_PROCESS_PROOF=1 AIR_STOCK_PROCESS_BINARIES="$2" DOTNET_HOST_PATH="$1"
   exec "$1" test tests/Arboreal.InferenceRouter.Tests -c Release --no-build \
-    --filter "FullyQualifiedName~StockProcessRoutesTheOriginalQueuedSuccessor|FullyQualifiedName~StockProcessRoutesThroughTwoIndependentManagerLeaves|FullyQualifiedName~StockProcessPreservesUnconfirmedManagerUseAcrossRestart|FullyQualifiedName~StockProcessForwards|FullyQualifiedName~StockProcessRecoversProtectedWriter|FullyQualifiedName~StockProcessCombinesManagedAndMeteredWriter|FullyQualifiedName~StockProcessTunesOneEnrolledResident" \
+    --filter "FullyQualifiedName~StockProcessRoutesTheOriginalQueuedSuccessor|FullyQualifiedName~StockProcessRoutesThroughTwoIndependentManagerLeaves|FullyQualifiedName~StockProcessPreservesUnconfirmedManagerUseAcrossRestart|FullyQualifiedName~StockProcessForwards|FullyQualifiedName~StockProcessRecoversProtectedWriter|FullyQualifiedName~StockProcessCombinesManagedAndMeteredWriter|FullyQualifiedName~StockProcessTunesOneEnrolledResident|FullyQualifiedName~StockProcessColdStartsCatalogFirstResident" \
     --logger "trx;LogFileName=stock-process.trx" --results-directory "$2"
 ' bash "$dotnet_path" "$scratch"
 
@@ -47,7 +47,9 @@ ingress = [result for result in results if "StockProcessForwards" in result.attr
 writer_recovery = [result for result in results if "StockProcessRecoversProtectedWriter" in result.attrib["testName"]]
 commercial = [result for result in results if "StockProcessCombinesManagedAndMeteredWriter" in result.attrib["testName"]]
 tuning = [result for result in results if "StockProcessTunesOneEnrolledResident" in result.attrib["testName"]]
-assert len(combined) == 2 and len(separate) == 1 and len(crash) == 1 and len(ingress) == 2 and len(writer_recovery) == 2 and len(commercial) == 1 and len(tuning) == 1 and len(results) == 10, "expected four commissioned, two ingress, two writer recovery one combined commercial and one tuning case"
+first_resident = [result for result in results if "StockProcessColdStartsCatalogFirstResident" in result.attrib["testName"]]
+counts = tuple(map(len, (combined, separate, crash, ingress, writer_recovery, commercial, tuning, first_resident, results)))
+assert counts == (2, 1, 1, 2, 2, 1, 1, 4, 14), counts
 for result in results:
     assert result.attrib["outcome"] == "Passed", result.attrib
     for output in result.findall(".//{*}StdOut"):

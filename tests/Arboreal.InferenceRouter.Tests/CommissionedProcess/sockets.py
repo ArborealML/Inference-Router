@@ -8,6 +8,7 @@ import socket
 import struct
 import sys
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,6 +35,70 @@ def activate(uid, group, paths, command):
     os.environ["LISTEN_PID"] = str(os.getpid())
     os.setgroups([])
     os.setgid(int(group))
+    os.setuid(int(uid))
+    os.execv(command[0], command)
+
+
+def fixture_cgroup(directory):
+    # Owned by the disposable test process. The scope never touches an existing group.
+    import ctypes
+    import re
+    if not re.fullmatch(r"/sys/fs/cgroup/air-first-resident-test-[0-9a-f]{32}", directory):
+        raise ValueError("bad disposable cgroup")
+    root = Path(directory)
+    root.mkdir()
+    (root / "cgroup.procs").write_text(str(os.getpid()))
+    libc = ctypes.CDLL(None, use_errno=True)
+    group = os.open(root, os.O_DIRECTORY | os.O_CLOEXEC)
+
+    def bpf(operation, arguments):
+        value = libc.syscall(321, operation, ctypes.byref(arguments), ctypes.sizeof(arguments))
+        if value < 0:
+            error = ctypes.get_errno()
+            raise OSError(error, f"fixture BPF operation {operation}: {os.strerror(error)}")
+        return value
+
+    def attach(program_type, attach_type, result):
+        instructions = ctypes.create_string_buffer(struct.pack("=BBhiBBhi", 0xb7, 0, 0, result, 0x95, 0, 0, 0))
+        license_name = ctypes.create_string_buffer(b"GPL")
+        load = ctypes.create_string_buffer(120)
+        struct.pack_into("=IIQQ", load, 0, program_type, 2, ctypes.addressof(instructions), ctypes.addressof(license_name))
+        struct.pack_into("=I", load, 68, attach_type)
+        fd = bpf(5, load)
+        try:
+            request = ctypes.create_string_buffer(struct.pack("=IIIIIII", group, fd, attach_type, 2, 0, 0, 0))
+            bpf(8, request)
+        finally:
+            os.close(fd)
+
+        identities = (ctypes.c_uint32 * 16)()
+        query = ctypes.create_string_buffer(40)
+        struct.pack_into("=IIIIQI", query, 0, group, attach_type, 1, 0, ctypes.addressof(identities), 16)
+        bpf(16, query)
+        count = struct.unpack_from("=I", query, 24)[0]
+        return list(identities)[:count]
+
+    def identity(path):
+        status = os.stat(path)
+        return {"Device": status.st_dev, "Inode": status.st_ino}
+
+    try:
+        policy = {"BootId": Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                  "Enforcer": process_identity(os.getpid()), "NetworkNamespace": identity("/proc/self/ns/net"),
+                  "Cgroup": directory, "CgroupIdentity": identity(root),
+                  "DevicePrograms": attach(15, 6, 0), "IngressPrograms": attach(8, 0, 1),
+                  "EgressPrograms": attach(8, 1, 1)}
+        print(json.dumps(policy), flush=True)
+        while True:
+            time.sleep(30)
+    finally:
+        os.close(group)
+
+
+def move_before_exec(directory, uid, gid, command):
+    (Path(directory) / "cgroup.procs").write_text(str(os.getpid()))
+    os.setgroups([])
+    os.setgid(int(gid))
     os.setuid(int(uid))
     os.execv(command[0], command)
 
@@ -66,13 +131,16 @@ def render(application, context):
             "PromptTokens": tokens, "OutputAllowance": request["max_tokens"], "Context": context, "ContextReserve": 8}
 
 
-def backend(port, model, context, slots, terminal, release, receipts, stop, tuning_path=None):
+def backend(port, model, context, slots, terminal, release, receipts, stop, tuning_path=None, split=None):
     port, context, slots = map(int, (port, context, slots))
     # This CPU child stands in for one completed worker leg. It never receives weights.
     dispatch, compute = socket.socketpair()
     worker = os.fork()
     if worker == 0:
         dispatch.close()
+        if split == "separate-worker":
+            os.dup2(compute.fileno(), 99, inheritable=True)
+            os.execv(sys.executable, [sys.executable, "-I", __file__, "fixture-worker"])
         while command := compute.recv(1):
             if command == b"H":
                 compute.sendall(b"A")
@@ -365,6 +433,14 @@ if sys.argv[1] == "activate":
     activate(sys.argv[2], sys.argv[3], sys.argv[4:cut], sys.argv[cut + 1:])
 elif sys.argv[1] == "backend":
     backend(*sys.argv[2:])
+elif sys.argv[1] == "fixture-cgroup":
+    fixture_cgroup(sys.argv[2])
+elif sys.argv[1] == "fixture-cgroup-exec":
+    move_before_exec(sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5:])
+elif sys.argv[1] == "fixture-worker":
+    with socket.socket(fileno=99) as worker_socket:
+        while worker_socket.recv(1):
+            worker_socket.sendall(b"R")
 elif sys.argv[1] == "render-count":
     for body in sys.stdin.buffer:
         print(json.dumps(render(body.rstrip(b"\n"), int(sys.argv[2]))), flush=True)

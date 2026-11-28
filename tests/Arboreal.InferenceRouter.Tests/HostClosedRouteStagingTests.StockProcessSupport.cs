@@ -501,13 +501,13 @@ public sealed partial class HostClosedRouteStagingTests
         internal ServingBackendProfile Profile { get; } = profile;
 
         internal static async Task<StockBackend> StartAsync(CheckedEnrolledTarget target, ServingBackendProfile profile, string terminal,
-            string release, string receipts, CancellationToken ct, string? tuning = null)
+            string release, string receipts, CancellationToken ct, string? tuning = null, string? cgroup = null)
         {
             var stop = receipts + ".stop";
-            var process = StockChild.StartRole(BackendUid, "python3", ["-I", StockChild.SocketScript, "backend",
-                target.Endpoint.Port.ToString(CultureInfo.InvariantCulture), profile.CanonicalModel, profile.Context.ToString(CultureInfo.InvariantCulture),
-                profile.Slots.ToString(CultureInfo.InvariantCulture), terminal, release, receipts, stop,
-                .. tuning is null ? [] : new[] { tuning }]);
+            var args = Arguments(target, profile, terminal, release, receipts, stop, tuning, separatesWorker: cgroup is not null);
+            var process = cgroup is null ? StockChild.StartRole(BackendUid, "python3", args) :
+                StockChild.Start("python3", ["-I", StockChild.SocketScript, "fixture-cgroup-exec", cgroup,
+                    BackendUid.ToString(CultureInfo.InvariantCulture), SharedGroup.ToString(CultureInfo.InvariantCulture), "/usr/bin/python3", .. args]);
             try
             {
                 var witness = Assert.IsType<StockBackendIdentity>(
@@ -520,6 +520,13 @@ public sealed partial class HostClosedRouteStagingTests
                 throw;
             }
         }
+
+        internal static string[] Arguments(CheckedEnrolledTarget target, ServingBackendProfile profile, string terminal,
+            string release, string receipts, string stop, string? tuning, bool separatesWorker) =>
+            ["-I", StockChild.SocketScript, "backend", target.Endpoint.Port.ToString(CultureInfo.InvariantCulture), profile.CanonicalModel,
+                profile.Context.ToString(CultureInfo.InvariantCulture), profile.Slots.ToString(CultureInfo.InvariantCulture),
+                terminal, release, receipts, stop, .. separatesWorker ? [tuning ?? "", "separate-worker"] :
+                    tuning is null ? [] : new[] { tuning }];
 
         internal void RequireKernelWitness(uint expectedUid)
         {
