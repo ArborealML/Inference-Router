@@ -73,6 +73,16 @@ public sealed class RemoteHostAdmissionTests
                 Assert.Equal(1, independent.Sends);
                 Assert.Equal(0, denied.Sends);
 
+                var changed = resident with
+                {
+                    Credential = VerifiedDispatchCredential.Capture(definitions[held.Engine], resolvedKey: null, epoch: 2),
+                };
+                Assert.True(host.Admission.PublishRemoteVerified(changed, static () => true, false, null));
+                Assert.Equal(TuningRefusalStage.WriterResidentChanged, router.TuningReservationRefusal(acquisition, authorization));
+                Assert.Null(router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+                Assert.False(router.TryDispatchRound());
+                Assert.Same(report, router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+
                 router.EndTuningFence(acquisition, released: false);
                 Assert.Null(router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
                 Assert.False(router.TryDispatchRound());

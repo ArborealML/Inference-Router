@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using Arboreal.InferenceRouter.Cli;
 using Arboreal.InferenceRouter.Server;
 using Arboreal.InferenceRouter.Lifecycle;
@@ -88,7 +89,7 @@ public sealed partial class ServingBrokerDirectSocketTests
     }
 
     [Fact]
-    public void BrokerTuningClaimBindsOriginalOfferSocketAndRetirementBeforeNativeRead()
+    public async Task BrokerTuningClaimBindsOriginalOfferSocketAndRetirementBeforeNativeRead()
     {
         using var fixture = new BrokerDiskFixture(slots: 1);
         var ledger = OpenManagerLedger(fixture, out var authority);
@@ -111,14 +112,31 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.NotNull(ledger.ClaimTuningOriginal(acquire, id, offer.BodyDigest, 512, now));
         Assert.Null(ledger.ClaimTuningOriginal(acquire, id, offer.BodyDigest, 512, now));
         var binding = new TuningSampleBinding(acquire.Id, id);
+        var wrongOriginal = binding with { Request = Guid.NewGuid() };
         offer = offer with { Tuning = binding };
+        Assert.Equal(TuningBrokerOutcome.Held, ledger.ReadTuning(acquire).Outcome);
+        Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(offer with { Tuning = wrongOriginal }, now).Outcome);
+        Assert.Equal(ManagerReplyKind.Unknown, ledger.ReconcileManager(offer).Outcome);
         Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(offer with { BodyDigest = new string('A', 64) }, now).Outcome);
         Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
         Assert.Equal(ManagerReplyKind.Known, ledger.OfferManager(offer, now).Outcome);
         Assert.True(ledger.TryBeginManagerEffect(offer, now));
         var writer = Assert.IsType<ServingBrokerSnapshot>(fixture.Store.Read()).Record.ApplicationWriter;
-        var invocation = new VerifiedInstanceInvocation(fixture.Binding.Route, offer.Operation, offer.Recipe.Endpoint,
+        var invocation = new VerifiedInstanceInvocation(fixture.Binding.Route, offer.Operation,
+            EngineRuntime.Combine(offer.Recipe.Endpoint, "chat/completions"),
             VerifiedInstanceInvocation.IssueSequence(), writer, binding);
+        var before = Assert.IsType<ServingBrokerSnapshot>(fixture.Store.Read());
+        using var invalidHandle = new SafeFileHandle(-1, ownsHandle: false);
+        var backend = new ServingBackendEndpoint(new("127.0.0.1", 1), invalidHandle, new(0, 0), new(0, 0), new(0, 0),
+            new(offer.Recipe.Model, offer.Recipe.Tier, 32_768, 1), new UnusedSocketEvidence());
+        var issuer = new ServingBrokerIssuer(ledger, fixture.Binding, backend, offer.Recipe.Endpoint, new Lock(),
+            static _ => true, static _ => true, TimeSpan.FromSeconds(1));
+        // Any attempt to enter the physical connector would fail the UnusedSocketEvidence fixture.
+        var checkout = await issuer.CheckoutVerifiedAsync(invocation with { Tuning = wrongOriginal }, CancellationToken.None);
+        Assert.Equal(VerifiedCheckoutDisposition.Unknown, checkout.Disposition);
+        Assert.Null(checkout.Grant);
+        Assert.Equal(before.Digest, fixture.Store.Read()?.Digest);
+        Assert.Null(ledger.ReadTuningOriginal(acquire, wrongOriginal.Request));
         var sample = StartUse(ledger, fixture.Binding, invocation);
         Assert.True(ledger.IsCurrentManagerDispatch(offer, now));
         var observation = idle with { Challenge = Guid.NewGuid(), Original = id };

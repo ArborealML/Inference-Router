@@ -8,7 +8,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 ## 0. Revision log
 
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
-- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget. Include the current local Tune fence in scoped queue advice. Let the read-only serving broker observer confirm one newer anchored revision when publication overlaps a read (§§10, 11.3, 12.1).
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget. Include the current local Tune fence in scoped queue advice. Let the read-only serving broker observer confirm one newly observed anchored head when publication overlaps a read (§§10, 11.3, 12.1).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -5196,8 +5196,9 @@ requires matching body bytes in both serving and recovery mode. Changed commitme
 An accepted activation and an accepted dispatch have independent outcomes.
 
 A read-only serving broker observer that sees the authenticated head advance during a read
-can follow one newer revision in the same scope. It must validate its committed bytes and
-confirm the head again. If this read encounters missing, conflicting, or further advanced
+can follow one newly observed head in the same scope, even when it reflects several anchored
+commits. It must validate its committed bytes and confirm the head again.
+If this read encounters missing, conflicting, or further advanced
 evidence, it reports the state as unknown. This observation neither resubmits an inference
 offer nor opens an application connection.
 

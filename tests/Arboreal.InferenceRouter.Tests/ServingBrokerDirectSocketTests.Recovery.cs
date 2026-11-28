@@ -8,8 +8,10 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class ServingBrokerDirectSocketTests
 {
-    [Fact]
-    public void ReadOnlyBrokerObserverTracksAConfirmedAdvanceDuringItsRead()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ReadOnlyBrokerObserverTracksAConfirmedAdvanceDuringItsRead(bool acrossSeveralCommits)
     {
         using var fixture = new BrokerDiskFixture();
         var ledger = fixture.Ledger();
@@ -18,12 +20,16 @@ public sealed partial class ServingBrokerDirectSocketTests
             fixture.Binding.Route.EnrollmentGeneration, Guid.NewGuid());
         var head = new InterleavedReadAnchor(read =>
         {
-            if (read == 2) Assert.True(ledger.BindManager(authority));
+            if (read == 2)
+            {
+                Assert.True(ledger.BindManager(authority));
+                if (acrossSeveralCommits) Assert.NotNull(ledger.BeginInitialProof(fixture.Binding, observedOpen: false));
+            }
             return fixture.Head.Read(fixture.Binding.Scope);
         });
         var observer = ServingBrokerFileStore.OpenSnapshotReader(fixture.Binding.Scope, head);
         var after = Assert.IsType<ServingBrokerSnapshot>(observer());
-        Assert.Equal(prior.Record.Revision + 1, after.Record.Revision);
+        Assert.Equal(prior.Record.Revision + (acrossSeveralCommits ? 2 : 1), after.Record.Revision);
         Assert.Equal(prior.Record.Binding, after.Record.Binding);
         Assert.Equal(authority, after.Record.ManagerOperations?.Authority);
         Assert.Equal(3, head.Reads);
@@ -32,7 +38,11 @@ public sealed partial class ServingBrokerDirectSocketTests
     [Theory]
     [InlineData("unavailable", 2)]
     [InlineData("same_revision_conflict", 2)]
+    [InlineData("lower_revision", 2)]
     [InlineData("wrong_scope", 2)]
+    [InlineData("missing_slot", 2)]
+    [InlineData("bad_slot", 2)]
+    [InlineData("final_conflict", 3)]
     [InlineData("second_advance", 3)]
     public void ReadOnlyBrokerObserverRequiresABoundedSameScopeConfirmedHead(string interleaving, int reads)
     {
@@ -40,20 +50,27 @@ public sealed partial class ServingBrokerDirectSocketTests
         var ledger = fixture.Ledger();
         var authority = new ManagerAuthorityBinding(Guid.NewGuid(), fixture.Binding.Route.HostGroup,
             fixture.Binding.Route.EnrollmentGeneration, Guid.NewGuid());
+        var original = Assert.IsType<ServingBrokerHead>(fixture.Head.Read(fixture.Binding.Scope));
+        if (interleaving == "lower_revision") Assert.True(ledger.BindManager(authority));
+        string[]? disk = null;
         var head = new InterleavedReadAnchor(read =>
         {
-            if (interleaving == "second_advance")
-            {
-                if (read == 2) Assert.True(ledger.BindManager(authority));
-                if (read == 3) Assert.NotNull(ledger.BeginInitialProof(fixture.Binding, observedOpen: false));
-            }
+            if (read == 2 && interleaving is "second_advance" or "final_conflict" or "missing_slot" or "bad_slot")
+                Assert.True(ledger.BindManager(authority));
+            if (read == 3 && interleaving == "second_advance")
+                Assert.NotNull(ledger.BeginInitialProof(fixture.Binding, observedOpen: false));
 
             var current = Assert.IsType<ServingBrokerHead>(fixture.Head.Read(fixture.Binding.Scope));
+            if (read == 2 && interleaving == "missing_slot") File.Delete(fixture.Records + ".1");
+            if (read == 2 && interleaving == "bad_slot") File.WriteAllBytes(fixture.Records + ".1", [0, 0, 0, 90, 1]);
+            disk = ReadDisk();
+            if (read == 3 && interleaving == "final_conflict") return current with { Digest = new string('B', 64) };
             if (read != 2) return current;
             return interleaving switch
             {
                 "unavailable" => null,
                 "same_revision_conflict" => current with { Digest = new string('A', 64) },
+                "lower_revision" => original,
                 "wrong_scope" => current with { Revision = current.Revision + 1, Scope = current.Scope with { Identity = Guid.NewGuid() } },
                 _ => current,
             };
@@ -61,6 +78,45 @@ public sealed partial class ServingBrokerDirectSocketTests
         var observer = ServingBrokerFileStore.OpenSnapshotReader(fixture.Binding.Scope, head);
         Assert.Null(observer());
         Assert.Equal(reads, head.Reads);
+        Assert.Equal(disk, ReadDisk());
+
+        string[] ReadDisk() => Directory.GetFiles(fixture.Binding.Scope.AuthorityDirectory, Path.GetFileName(fixture.Records) + "*")
+            .Order(StringComparer.Ordinal).Select(path => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    }
+
+    [Fact]
+    public void RotatedCommissionCannotConsumeTheRetainedBrokerObserver()
+    {
+        using var previous = new BrokerDiskFixture(slots: 1);
+        using var current = new BrokerDiskFixture(slots: 1, enrollmentGeneration: 2);
+        var previousLedger = OpenManagerLedger(previous, out var previousAuthority);
+        var currentLedger = OpenManagerLedger(current, out var currentAuthority);
+        var previousScope = previous.Binding.Scope;
+        var currentScope = current.Binding.Scope;
+        var previousObserver = ServingBrokerFileStore.OpenSnapshotReader(previousScope, previous.Head);
+        var currentObserver = ServingBrokerFileStore.OpenSnapshotReader(currentScope, current.Head);
+        Assert.NotEqual(previousScope.Identity, currentScope.Identity);
+        Assert.NotEqual(previous.Binding.Route.EnrollmentGeneration, current.Binding.Route.EnrollmentGeneration);
+        Assert.NotEqual(previousAuthority, currentAuthority);
+        Assert.Equal(previousAuthority, previousObserver()?.Record.ManagerOperations?.Authority);
+        Assert.Equal(currentAuthority, currentObserver()?.Record.ManagerOperations?.Authority);
+        Assert.Equal(1, previousLedger.ReadManagerInventory(previousAuthority, previous.Binding.Route)?.Slots);
+        Assert.Equal(1, currentLedger.ReadManagerInventory(currentAuthority, current.Binding.Route)?.Slots);
+
+        var crossedScope = new ServingBrokerLedger(currentScope, current.Epoch, new ReadOnlyObserverStore(previousObserver));
+        Assert.Null(crossedScope.ReadManagerInventory(currentAuthority, current.Binding.Route));
+        var crossedEpoch = new ServingBrokerLedger(currentScope, previous.Epoch, new ReadOnlyObserverStore(currentObserver));
+        Assert.Null(crossedEpoch.ReadManagerInventory(currentAuthority, current.Binding.Route));
+        Assert.Null(currentLedger.ReadManagerInventory(previousAuthority, previous.Binding.Route));
+        Assert.Equal(0, currentLedger.ReadManagerInventory(currentAuthority, previous.Binding.Route)?.Slots);
+        Assert.Null(ServingBrokerFileStore.OpenSnapshotReader(currentScope, previous.Head)());
+        Assert.Equal(previousScope, previousObserver()?.Record.Scope);
+    }
+
+    private sealed class ReadOnlyObserverStore(Func<ServingBrokerSnapshot?> read) : IServingBrokerStore
+    {
+        public ServingBrokerSnapshot? Read() => read();
+        public bool TryAdvance(ServingBrokerSnapshot predecessor, ServingBrokerRecord next) => throw new InvalidOperationException();
     }
 
     private sealed class InterleavedReadAnchor(Func<int, ServingBrokerHead?> read) : IServingBrokerAnchor
@@ -255,9 +311,9 @@ public sealed partial class ServingBrokerDirectSocketTests
     {
         private readonly DirectoryInfo _scratch = Directory.CreateTempSubdirectory("air-broker-disk-");
 
-        internal BrokerDiskFixture(int slots = 2)
+        internal BrokerDiskFixture(int slots = 2, long enrollmentGeneration = 1)
         {
-            var original = FixtureBinding(Path.Combine(_scratch.FullName, "reservation"));
+            var original = FixtureBinding(Path.Combine(_scratch.FullName, "reservation"), enrollmentGeneration);
             // Keep two application slots so one use can remain unresolved throughout the test.
             Binding = original with { TotalSlots = slots };
             var directory = Directory.CreateDirectory(Binding.Scope.AuthorityDirectory);

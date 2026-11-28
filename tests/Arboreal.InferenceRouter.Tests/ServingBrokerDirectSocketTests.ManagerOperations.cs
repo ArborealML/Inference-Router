@@ -58,18 +58,25 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(ManagerReplyKind.Accepted, reopened.OfferManager(excess, now).Outcome);
     }
 
-    [Fact]
-    public void ManagerConclusiveNoUseCanBeAnchoredBeforeTheDelegatedWriterReportsDeparture()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ManagerConclusiveNoUseCanBeAnchoredBeforeTheDelegatedWriterReportsDeparture(bool cancel)
     {
+        ManagerDelivery? delivery = cancel ? null : ManagerDelivery.Departed;
         using var fixture = new BrokerDiskFixture(slots: 1);
         var ledger = OpenManagerLedger(fixture, out var authority);
         var now = DateTimeOffset.UtcNow;
         var commercial = Guid.NewGuid();
         var delegation = new ManagerDelegationAuthority(commercial, new string('A', 64));
         Assert.True(ledger.BindManager(authority, new string('B', 64), delegation));
-        var writer = new ManagerWriterIncarnation(1, ManagerWriterIncarnation.IngressFor(authority.Writer, 1),
+        var previous = new ManagerWriterIncarnation(1, ManagerWriterIncarnation.IngressFor(authority.Writer, 1),
             commercial, Guid.NewGuid(), new string('C', 64));
-        Assert.True(ledger.InstallManagerGrant(new(authority, writer, new string('D', 64), now.AddSeconds(-1), now.AddMinutes(1)), now));
+        var writer = previous with { RecoveryEpoch = 2, Ingress = ManagerWriterIncarnation.IngressFor(authority.Writer, 2),
+            CommercialEpoch = Guid.NewGuid() };
+        var firstGrant = new ManagerWriterGrant(authority, previous, new string('D', 64), now.AddSeconds(-1), now.AddMinutes(1));
+        Assert.True(ledger.InstallManagerGrant(firstGrant, now));
+        Assert.True(ledger.InstallManagerGrant(firstGrant with { Incarnation = writer }, now));
         var authorization = new ManagerOfferAuthorization(writer, Guid.NewGuid(), "owner", Guid.NewGuid().ToString("N"),
             1, new string('E', 64));
         var original = ManagerUse(fixture.Binding, authority, 1, now) with { Authorization = authorization, RetainProofUntilAdopted = true };
@@ -83,11 +90,17 @@ public sealed partial class ServingBrokerDirectSocketTests
         var reopened = fixture.Ledger();
         Assert.Equal(ManagerRetirement.NoUse, reopened.ReconcileManager(original).Disposition?.Retirement);
         Assert.Equal(ManagerDelivery.Pending, reopened.ReconcileManager(original).Disposition?.Delivery);
+        Assert.Equal(ManagerReplyKind.Fenced, reopened.SignalManager(new(original, delivery, CurrentWriter: previous), now).Outcome);
         Assert.Equal(ManagerReplyKind.Refused, reopened.OfferManager(next, now).Outcome);
-        var departure = reopened.SignalManager(new(original, ManagerDelivery.Departed, CurrentWriter: writer), now);
+        var departure = reopened.SignalManager(new(original, delivery, CurrentWriter: writer), now);
         Assert.Equal(ManagerReplyKind.Known, departure.Outcome);
         Assert.True(departure.Disposition?.IsSettled);
         Assert.Equal(ManagerRetirement.NoUse, departure.Disposition?.Retirement);
+        Assert.True(departure.Disposition?.CancelRequested);
+        var later = now.AddSeconds(1);
+        Assert.Equal(departure, reopened.SignalManager(new(original, delivery, CurrentWriter: writer), later));
+        Assert.Equal(departure, reopened.SignalManager(new(original, ManagerDelivery.Departed, CurrentWriter: writer), later));
+        Assert.Equal(ManagerReplyKind.Refused, reopened.SignalManager(new(original, ManagerDelivery.Delivered, CurrentWriter: writer), later).Outcome);
         Assert.Equal(ManagerReplyKind.Known, reopened.OfferManager(original, now).Outcome);
         Assert.Equal(ManagerReplyKind.Accepted, reopened.OfferManager(next, now).Outcome);
     }
