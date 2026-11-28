@@ -24,7 +24,7 @@ ordinal: 122000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Both peer models have completed physical fit checks. The coordinator is preparing the manager enrollment for those measured recipes. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
+Use the existing Ternary Bonsai resident for the first private peer. Favor smaller models on the weaker host. Additional models and performance tuning follow basic clustered service. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -34,14 +34,14 @@ Both peer models have completed physical fit checks. The coordinator is preparin
 - [ ] #3 Hold a primary or peer stream, switch/drain or refusal and prove other eligible private/remote inference reaches its capture endpoint before release; repeat reverse direction.
 - [ ] #4 Partition, stale readiness and restart retain unresolved physical claims. No replay, cross-domain stall or unsafe actuation.
 - [ ] #5 Pin installed binaries/configuration and actual host evidence; fixtures alone do not qualify a two-host deployment.
-- [ ] #6 Keep primary DeepSeek resident and streaming while the peer serves both qualified Qwen models in turn through either ingress; verify simultaneous progress, configured fallback and no silent primary eviction.
+- [ ] #6 Keep the primary model resident and streaming while a known working smaller peer model serves through either ingress. Verify independent progress, configured fallback and preservation of the primary resident.
 - [ ] #7 Record actual host/model fit, manager access boundary, protected ingress, external singleton writer and authorized cutover/rollback; failed prerequisites leave deployment unqualified.
 <!-- AC:END -->
 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Pin both managers, router, authorized scope and applied recipes. Record initial inventories and the primary worker identity. Keep DeepSeek streaming. Submit the two peer Qwen models in succession through opposite ingresses. Correlate original ticket, manager operation, physical worker, first delta and terminal. Observe primary deltas before and after the peer switch, then reverse the held domain.
+Pin both managers, router, authorized scope and applied recipes. Record initial inventories and the primary worker identity. Start with the existing Bonsai resident. Submit ordinary requests through opposite ingresses while the primary is serving. Use a qualified peer recipe for the subsequent activation and recovery checks. Correlate original ticket, manager operation, physical worker, first delta and terminal. Observe primary deltas before and after the peer switch, then reverse the held domain.
 
 Within the authorized maintenance window, exercise partition, failed activation, unknown occupancy and restart with an outstanding use. Count actual backend requests and compare physical uses, fallback and terminal records. Recheck both managers and restore recorded placement before releasing the hosts. Keep host results separate from controlled-process qualification.
 
@@ -53,7 +53,7 @@ During re-enrollment, supply the previously valid retained partition observation
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The peer served text on both measured 8,192-token singleton recipes. The Vulkan 27B recipe uses a text-only Q8 export. Flash Next IQ3_S reached readiness on rotational storage but timed out before its first token. The same n-gram shard on SSD produced an answer and normal terminal. Both original requests reached their respective backends with observed GPU residency. Record offer, readiness, first output and retirement against the original ingress deadline.
+The primary's normal AIR endpoint served a streamed visible reply from Ternary Bonsai on the peer. The original ticket completed on the named peer engine. The existing worker retained its process lifetime, reported an 8,192-token context and one slot, and held 7.14 GiB in Radeon memory. This first route uses a private loopback tunnel and an externally running resident. Manager adoption, a second protected ingress, simultaneous primary progress and failure recovery still need live evidence.
 
-The shipped native projector reproduced both frozen Docker requests byte-for-byte from the peer TOML and selected the exact Vulkan tier for initial launch. TASK-229 owns commissioned startup. TASK-231 owns native retirement on HIP and Vulkan. Before exclusive activation, drain the incumbent and preserve rollback. Simultaneous routing, fallback and rollback remain open.
+Prior fit measurements for two larger alternatives remain available for later expansion. Their tuning and physical adapter work can proceed separately from the Bonsai deployment.
 <!-- SECTION:NOTES:END -->
