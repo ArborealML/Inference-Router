@@ -334,6 +334,8 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
                 journal.Adopt(offer, recorded, acknowledged: true)) wake();
             else if (acknowledged is { Outcome: ManagerReplyKind.AdoptionCompacted, Disposition: { } compacted } &&
                 journal.ConfirmCompactedAdoption(offer, compacted)) wake();
+            else if (proof.Seal is null && acknowledged is { Outcome: ManagerReplyKind.Known, Disposition.Seal: not null })
+                _ = Adopt(offer, acknowledged);
         }
     }
 

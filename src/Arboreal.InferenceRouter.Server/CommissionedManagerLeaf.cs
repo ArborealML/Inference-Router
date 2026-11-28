@@ -8,7 +8,7 @@ namespace Arboreal.InferenceRouter.Server;
 // replay fence, even if the transport or this leaf stops before the reply.
 internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority, ServingBrokerLedger ledger,
     InProcessHostManager manager, IReadOnlyDictionary<string, EngineRuntime> engines, CommissionedNativeProgram native,
-    CancellationToken shutdown) : IManagerOperationService, IAsyncDisposable
+    ManagerProofAuthentication? proofSigner, CancellationToken shutdown) : IManagerOperationService, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<Guid, Operation> _active = new();
 
@@ -51,12 +51,12 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         var offer = operation.Offer;
         try
         {
-            if (!ledger.TryBeginManagerEffect(offer, DateTimeOffset.UtcNow))
+            if (!AllowsEffect(offer) || !ledger.TryBeginManagerEffect(offer, DateTimeOffset.UtcNow))
             {
                 ledger.FinishManagerBeforeIssue(offer, DateTimeOffset.UtcNow);
                 return;
             }
-            if (manager.TryAccept(offer.Recipe.Engine, offer.Recipe.Model, offer.Recipe.Tier,
+            if (!AllowsEffect(offer) || manager.TryAccept(offer.Recipe.Engine, offer.Recipe.Model, offer.Recipe.Tier,
                     ticket: null, operation.Token, offer.Recipe) is not { } transition)
             {
                 ledger.FinishManagerBeforeIssue(offer, DateTimeOffset.UtcNow);
@@ -98,6 +98,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         }
         catch (VerifiedDispatchBindingException) { return new(ManagerReplyKind.Refused); }
 
+        if (!AllowsEffect(offer)) return new(ManagerReplyKind.Refused);
         var accepted = ledger.OfferManager(offer, DateTimeOffset.UtcNow);
         if (accepted.Outcome != ManagerReplyKind.Accepted || NewOperation(offer) is not { } operation) return accepted;
         await operation.Start(() => RunDispatchAsync(operation, envelope, resident.Issuer, copyResponse, endResponse,
@@ -114,8 +115,8 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         try
         {
             transport.Token.ThrowIfCancellationRequested();
-            if (!ledger.TryBeginManagerEffect(operation.Offer, DateTimeOffset.UtcNow)) return;
-            var guarded = new OperationIssuer(issuer, operation, ledger);
+            if (!AllowsEffect(operation.Offer) || !ledger.TryBeginManagerEffect(operation.Offer, DateTimeOffset.UtcNow)) return;
+            var guarded = new OperationIssuer(issuer, operation, ledger, proofSigner);
             exchange = new VerifiedInstanceTransport(envelope.Invocation, guarded).SendVerified(envelope, transport.Token);
             var response = await exchange.Primary.ConfigureAwait(false);
             await copyResponse(response, transport.Token).ConfigureAwait(false);
@@ -146,7 +147,10 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
     }
 
     private bool Admits(ManagerOffer offer) => !shutdown.IsCancellationRequested && offer.IsValid() &&
-        offer.Authority == authority && native.Approves(offer.Recipe);
+        offer.Authority == authority && native.Approves(offer.Recipe) && AllowsEffect(offer);
+
+    private bool AllowsEffect(ManagerOffer offer) =>
+        !offer.RetainProofUntilAdopted || proofSigner?.AllowsNewEffect(DateTimeOffset.UtcNow) == true;
 
     private Operation? NewOperation(ManagerOffer offer)
     {
@@ -225,7 +229,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
     }
 
     private sealed class OperationIssuer(IVerifiedDispatchIssuer issuer, Operation operation,
-        ServingBrokerLedger ledger) : IVerifiedDispatchIssuer
+        ServingBrokerLedger ledger, ManagerProofAuthentication? proofSigner) : IVerifiedDispatchIssuer
     {
         private bool IsCurrent() => ledger.IsCurrentManagerDispatch(operation.Offer, DateTimeOffset.UtcNow);
 
@@ -239,6 +243,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
             IsCurrent() && await issuer.CheckBeforeFirstWriteAsync(grant, ct).ConfigureAwait(false);
 
         public IAsyncDisposable? TryAuthorizeFirstWrite(VerifiedInstanceGrant grant) =>
-            operation.TryAuthorize(() => issuer.TryAuthorizeFirstWrite(grant));
+            operation.TryAuthorize(() => !operation.Offer.RetainProofUntilAdopted || proofSigner?.AllowsNewEffect(DateTimeOffset.UtcNow) == true
+                ? issuer.TryAuthorizeFirstWrite(grant) : null);
     }
 }

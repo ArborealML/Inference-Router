@@ -24,20 +24,27 @@ public sealed partial class HostClosedRouteStagingTests
         using var routerKey = new StockPeerKey("recovery-router");
         using var firstKey = new StockPeerKey("recovery-manager-a");
         using var secondKey = new StockPeerKey("recovery-manager-b");
+        using var firstProof = new StockPeerKey("recovery-adoption-a");
+        using var secondProof = new StockPeerKey("recovery-adoption-b");
         using var secondary = new HostClosedRouteStagingTests();
         var managerPorts = IngressPorts(2);
-        var firstRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, managerPorts[0], routerKey.Pin, firstKey);
-        var secondRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, managerPorts[1], routerKey.Pin, secondKey);
+        var firstRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, managerPorts[0], routerKey.Pin, firstKey, firstProof);
+        var secondRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, managerPorts[1], routerKey.Pin, secondKey, secondProof);
         await WithStockHostAsync(artifacts, alternate: false, firstRole, first =>
             secondary.WithStockHostAsync(artifacts, alternate: true, secondRole, second =>
                 WithStockWriterHeadAsync(writerFence, (recovery, journal, head) =>
-                    ExerciseAsync(first, second, recovery, journal, head), ct), ct), ct);
+                    ExerciseAsync(first, second, recovery, journal, head), ct), ct, initialModel: QwenPairModel), ct);
 
         async Task ExerciseAsync(StockInstalledHost first, StockInstalledHost second, ProtectedWriterRecovery recovery,
             Func<WriterJournalSnapshot?> journal, StockChild head)
         {
             var firstPeer = Peer(first, firstKey, first.A);
             var secondPeer = Peer(second, secondKey, second.A);
+            Assert.Equal(DeepSeekPairModel, first.A.Key.Model);
+            Assert.Equal(QwenPairModel, second.A.Key.Model);
+            Assert.NotEqual(firstPeer.Authority.Domain, secondPeer.Authority.Domain);
+            Assert.DoesNotContain(secondPeer.Recipes, recipe => recipe.Model == first.A.Key.Model);
+            Assert.DoesNotContain(firstPeer.Recipes, recipe => recipe.Model == second.A.Key.Model);
             await using var firstManager = StockChild.Activate(0, [first.TerminalSocket], executable, "serve", "--commissioned", first.Authority);
             await using var secondManager = StockChild.Activate(0, [second.TerminalSocket], executable, "serve", "--commissioned", second.Authority);
             using var firstControl = new AuthenticatedRemoteHostClient(firstPeer.Endpoint, firstPeer.ManagerLeafSha256,
@@ -66,7 +73,7 @@ public sealed partial class HostClosedRouteStagingTests
                 const string sharedThread = "held-recovery-thread";
                 using var held = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, heldBody,
                     firstProfile.Profile, sharedThread);
-                Assert.Equal(HttpStatusCode.OK, held.StatusCode);
+                await RequireRecoveryOkAsync(held, "original held request", ct);
                 var heldId = Assert.Single(held.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 var issued = await ReadStockBrokerAsync(first, record => HasIssuedUse(record, heldId),
                     "the original writer's exact held application", ct, firstManager, roles.Writer, head);
@@ -82,7 +89,7 @@ public sealed partial class HostClosedRouteStagingTests
                 var queuedBody = StockBody(first.A, "never-replayed", stream: true);
                 using var queued = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, queuedBody,
                     firstProfile.Profile, sharedThread);
-                Assert.Equal(HttpStatusCode.OK, queued.StatusCode);
+                await RequireRecoveryOkAsync(queued, "original queued request", ct);
                 var queuedId = Assert.Single(queued.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 var queuedStatus = await TicketAsync(direct, caller, queuedId);
                 Assert.Equal("Queued", queuedStatus.State);
@@ -93,7 +100,7 @@ public sealed partial class HostClosedRouteStagingTests
 
                 var completedBody = StockBody(second.A, "terminal-before-writer-loss", stream: true);
                 using var completed = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, completedBody, secondProfile.Profile);
-                Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+                await RequireRecoveryOkAsync(completed, "independent original before writer loss", ct);
                 var completedId = Assert.Single(completed.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 await ValidateStockStreamAsync(completed, second.A.Key.Model, new(), ct);
                 var before = await ReadIngressEventsAsync(direct, caller, completedId, ct);
@@ -143,12 +150,12 @@ public sealed partial class HostClosedRouteStagingTests
 
                 using var replacementA = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct,
                     StockBody(first.A, "new-after-recovery", stream: true), firstProfile.Profile);
-                Assert.Equal(HttpStatusCode.OK, replacementA.StatusCode);
+                await RequireRecoveryOkAsync(replacementA, "fresh request on unresolved manager", ct);
                 var freshA = Assert.Single(replacementA.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 Assert.Equal("Queued", (await TicketAsync(direct, caller, freshA)).State);
                 using var independent = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct,
                     StockBody(second.A, "independent-before-release"), secondProfile.Profile);
-                Assert.Equal(HttpStatusCode.OK, independent.StatusCode);
+                await RequireRecoveryOkAsync(independent, "independent request before old use release", ct);
                 await ValidateStockBufferedAsync(independent, second.A.Key.Model, ct);
                 var independentId = Assert.Single(independent.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 Assert.False(File.Exists(first.Release));
@@ -185,7 +192,7 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(retired, await TicketAsync(renewedHttp, caller, heldId));
                 using var sentinel = await IngressSendAsync(renewedHttp, HttpMethod.Post, "/v1/chat/completions", caller, ct,
                     StockBody(second.A, "renewed-ingress"), secondProfile.Profile);
-                Assert.Equal(HttpStatusCode.OK, sentinel.StatusCode);
+                await RequireRecoveryOkAsync(sentinel, "renewed forwarded ingress", ct);
                 await ValidateStockBufferedAsync(sentinel, second.A.Key.Model, ct);
                 var sentinelId = Assert.Single(sentinel.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 var after = await ReadIngressEventsAsync(renewedHttp, caller, sentinelId, ct);
@@ -212,6 +219,24 @@ public sealed partial class HostClosedRouteStagingTests
                     AirServerJson.AirServerContext.Default.TicketSnapshot));
             }
         }
+    }
+
+    private static async Task RequireRecoveryOkAsync(HttpResponseMessage response, string phase, CancellationToken ct)
+    {
+        if (response.StatusCode == HttpStatusCode.OK) return;
+        var code = "unknown";
+        try
+        {
+            using var body = await response.Content.ReadAsStreamAsync(ct);
+            var bytes = new byte[1024];
+            var length = await body.ReadAtLeastAsync(bytes, bytes.Length, throwOnEndOfStream: false, ct);
+            using var json = JsonDocument.Parse(bytes.AsMemory(0, length));
+            if (json.RootElement.TryGetProperty("error", out var error) &&
+                error.TryGetProperty("code", out var property) && property.ValueKind == JsonValueKind.String &&
+                property.GetString() is { } value && OwnedPrivatePolicy.IsIdentifier(value)) code = value;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or IOException) { }
+        throw new Xunit.Sdk.XunitException(FormattableString.Invariant($"{phase}: HTTP {(int)response.StatusCode} code={code}"));
     }
 
     private async Task WithStockWriterHeadAsync(HostReservationScope writer,

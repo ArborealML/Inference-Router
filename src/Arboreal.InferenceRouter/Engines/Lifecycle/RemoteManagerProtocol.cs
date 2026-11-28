@@ -50,7 +50,7 @@ internal sealed record ManagerDisposition(ManagerOffer Offer, ManagerEffect Effe
     internal bool IsSettled => SettledAt is not null;
 }
 
-internal sealed record ManagerProofSeal(Guid IssuerEpoch, string Signature);
+internal sealed record ManagerProofSeal(Guid IssuerEpoch, string SignerSha256, string Signature);
 
 internal sealed record ManagerOfferReply(ManagerReplyKind Outcome, ManagerDisposition? Disposition = null);
 internal sealed record ManagerSignal(ManagerOffer Offer, ManagerDelivery? Delivery,
@@ -60,10 +60,12 @@ internal sealed record ManagerRouteInventory(ManagerAuthorityBinding Authority, 
     long CredentialEpoch, bool AcceptingOperations = true);
 
 internal sealed record ManagerOperationWindow(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
-    ImmutableArray<ManagerDisposition> Records)
+    ImmutableArray<ManagerDisposition> Records,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null)
 {
     internal bool IsValidFor(HostReservationScope scope) => Authority is { } authority && authority.Covers(scope) &&
-        SequenceFloor >= 0 && HighestSequence >= SequenceFloor && !Records.IsDefault && Records.Length <= RemoteManagerProtocol.RecordLimit;
+        SequenceFloor >= 0 && HighestSequence >= SequenceFloor && !Records.IsDefault && Records.Length <= RemoteManagerProtocol.RecordLimit &&
+        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256));
 }
 
 internal static class RemoteManagerProtocol
