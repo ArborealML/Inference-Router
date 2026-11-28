@@ -164,6 +164,7 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
             request.Headers.Add("X-Air-Tune-Lease", tuning.Lease.ToString("N"));
             request.Headers.Add("X-Air-Tune-Challenge", tuning.Challenge.ToString("N"));
             request.Headers.Add("X-Air-Tune-Use", Accepted.Request.UseId.ToString("N"));
+            if (tuning.DrainProbe) request.Headers.Add("X-Air-Tune-Drain", "1");
             if (tuning.OriginalUse is { } originalUse && tuning.Original is { } original)
             {
                 request.Headers.Add("X-Air-Tune-Original-Use", originalUse.ToString("N"));

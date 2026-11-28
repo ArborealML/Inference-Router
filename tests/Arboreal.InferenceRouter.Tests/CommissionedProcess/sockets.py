@@ -73,6 +73,7 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
     native_lock = threading.Lock()
     tune_active = set()
     tune_samples = {}
+    bad_release_leases = set()
 
     def native_leg():
         with worker_lock:
@@ -204,6 +205,8 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
             challenge = str(uuid.UUID(self.headers["X-Air-Tune-Challenge"]))
             if self.path.endswith("/count"):
                 receipt = render(body)
+                if tuning_mode() == "count-reserve-drift":
+                    receipt["ContextReserve"] = 0
 
                 def counted(native_id):
                     log_tuning("count", native_id, {"sha256": receipt["BodySha256"]})
@@ -214,8 +217,13 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                 return
 
             def observed(native_id):
+                probe_challenge = challenge
                 with native_lock:
                     active = len(tune_active)
+                    if self.headers.get("X-Air-Tune-Drain") == "1" and tuning_mode() == "malformed-release" and lease not in bad_release_leases:
+                        bad_release_leases.add(lease)
+                        probe_challenge = str(uuid.uuid4())
+                        log_tuning("malformed-release", native_id, {"sha256": exclusion})
                     measured = tune_samples.get(str(uuid.UUID(self.headers["X-Air-Tune-Original-Use"]))) if self.headers.get(
                         "X-Air-Tune-Original-Use") else None
                 sample = None
@@ -229,7 +237,7 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                               "ServedOutputTokens": count["OutputAllowance"], "DecodeWorkTokens": count["OutputAllowance"],
                               "PrefillMicroseconds": 10000, "DecodeMicroseconds": 20000, "ContextReserve": count["ContextReserve"]}
                 return {"Lease": lease, "Use": native_id,
-                        "Idle": {"Challenge": challenge, "CapabilitySha256": capability, "ExclusionSha256": exclusion,
+                        "Idle": {"Challenge": probe_challenge, "CapabilitySha256": capability, "ExclusionSha256": exclusion,
                                  "Active": active, "Queued": 0, "Context": context, "Slots": slots, "RouteIncarnation": int(incarnation)},
                         "ContextReserve": 8, "ExactSettings": True, "Target": fixture_target(profile, recipe, capability),
                         "Hardware": fixture_hardware(), "Measurement": sample}

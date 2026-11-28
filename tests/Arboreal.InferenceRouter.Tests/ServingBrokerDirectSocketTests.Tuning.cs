@@ -309,6 +309,34 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Null(reopened.BeginInitialProof(fixture.Binding, observedOpen: true));
     }
 
+    [Fact]
+    public void CombinedTuningDoesNotReuseCommercialOverflowOrAddLegacyWireFields()
+    {
+        Assert.Equal(128, (int)OwnedInferencePermission.CommercialOverflow);
+        Assert.Equal(256, (int)OwnedInferencePermission.Tune);
+        var group = Guid.NewGuid().ToString("N");
+        var scope = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference | OwnedInferencePermission.CommercialInference |
+            OwnedInferencePermission.CommercialOverflow, existingGroup: group);
+        var target = new ManagerTuningEnrollment("managed", "model", "tier", new string('A', 64), new string('B', 64));
+        Assert.False(new ProtectedWriterTuningGrant("owner", group, target).Allows(scope));
+        using var fixture = new BrokerDiskFixture(slots: 1);
+        _ = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var offer = ManagerUse(fixture.Binding, authority, 1, now);
+        using var legacy = JsonDocument.Parse(JsonSerializer.SerializeToUtf8Bytes(offer, RemoteManagerJson.Default.ManagerOffer));
+        Assert.False(legacy.RootElement.TryGetProperty("Tuning", out _));
+        Assert.False(legacy.RootElement.TryGetProperty("Authorization", out _));
+        var acquire = Tune(offer, now);
+        Assert.True(new WriterTuningReservation(acquire, 1).IsValid(authority.Writer, 1, Guid.Empty));
+        var commercial = Guid.NewGuid();
+        var origin = new ManagerWriterIncarnation(1, ManagerWriterIncarnation.IngressFor(authority.Writer, 1), commercial,
+            Guid.NewGuid(), new string('C', 64));
+        var reservation = new WriterTuningReservation(acquire with { OriginWriter = origin }, 1);
+        Assert.True(reservation.IsValid(authority.Writer, 2, commercial));
+        Assert.False(reservation.IsValid(authority.Writer, 2, Guid.NewGuid()));
+        Assert.False((reservation with { Epoch = 2 }).IsValid(authority.Writer, 2, commercial));
+    }
+
     private static TuningAcquire Tune(ManagerOffer offer, DateTimeOffset now) =>
         new(Guid.CreateVersion7(now), new string('A', 64), offer.Authority, offer.Recipe, offer.Route!.Value,
             offer.CredentialEpoch, new string('B', 64));

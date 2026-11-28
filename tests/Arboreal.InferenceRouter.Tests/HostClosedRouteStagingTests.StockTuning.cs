@@ -9,11 +9,11 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class HostClosedRouteStagingTests
 {
-    [StockProcessTheory(Timeout = 185_000)]
+    [StockProcessTheory(Timeout = 225_000)]
     [InlineData("air")]
     public async Task StockProcessTunesOneEnrolledResident(string executable)
     {
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(165));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(205));
         var ct = deadline.Token;
         var artifacts = StockProcessBinaries();
         var runner = Path.Combine(artifacts, executable);
@@ -98,6 +98,14 @@ public sealed partial class HostClosedRouteStagingTests
                     "ordinary physical retirement", ct, firstManager, roles.Writer);
                 File.Delete(host.Release);
 
+                await File.WriteAllTextAsync(host.Release + ".tuning-mode", "count-reserve-drift", ct);
+                using (var invalid = await RunToEndAsync("reserve-drift", proofPath, expectedExit: 1))
+                {
+                    Assert.Equal("measurement_evidence_unavailable", invalid.RootElement.GetProperty("reason").GetString());
+                    Assert.True(invalid.RootElement.GetProperty("lease_released").GetBoolean());
+                    Assert.Single(File.ReadAllLines(host.ReceiptsA));
+                }
+                await File.WriteAllTextAsync(host.Release + ".tuning-mode", "malformed-release", ct);
                 using var passed = await RunToEndAsync("singleton", proofPath, expectedExit: 0);
                 var root = passed.RootElement;
                 Assert.Equal("passed", root.GetProperty("status").GetString());
@@ -113,11 +121,12 @@ public sealed partial class HostClosedRouteStagingTests
                 var ends = ReadTuningLog("sample-end");
                 Assert.Equal(4, ends.Length);
                 var counts = ReadTuningLog("count");
-                Assert.InRange(counts.Length, 4, TuningBrokerProtocol.CountLimit);
+                Assert.InRange(counts.Length, 5, TuningBrokerProtocol.CountLimit + 1);
+                Assert.Single(ReadTuningLog("malformed-release"));
                 Assert.All(ends, native => Assert.Contains(counts, count => count.Digest == native.Digest));
                 var delivered = File.ReadAllLines(host.ReceiptsA);
                 Assert.Equal(5, delivered.Length);
-                var prepared = await ReadStockBrokerAsync(host, static record => record.Tuning is { Current: null, Released.Length: 1 },
+                var prepared = await ReadStockBrokerAsync(host, static record => record.Tuning is { Current: null, Released.Length: 2 },
                     "known release of the passing lease", ct, firstManager, roles.Writer);
                 Assert.All(prepared.Record.ManagerOperations!.Records.Where(static entry => entry.Offer.Tuning is not null), entry =>
                     Assert.Equal(ManagerRetirement.Retired, entry.Retirement));
@@ -154,10 +163,52 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(5, ReadTuningLog("sample-begin").Length);
                 Assert.Empty(host.Daemon.Effects);
                 Assert.Empty(independent.Daemon.Effects);
+                var writerIdentity = roles.Writer.Identity(0);
+                var managerIdentity = firstManager.Identity(0);
+                await RestartWithOutstandingAsync();
                 await File.WriteAllLinesAsync(Path.Combine(artifacts, "protected-stock-tuning.proof"),
-                    [roles.Writer.Identity(0), firstManager.Identity(0), secondManager.Identity(0),
+                    [writerIdentity, managerIdentity, secondManager.Identity(0),
                         "warmup=1 measured=3 native_attempts=4 upstream_originals=4 interrupted_originals=1",
-                        "busy_zero_counts=true independent_progress=true physically_released=true ordinary_after_release=true"], ct);
+                        "busy_zero_counts=true independent_progress=true physically_released=true ordinary_after_release=true",
+                        "reserve_drift_zero_generation=true malformed_release_retried=true unresolved_restart_fenced=true"], ct);
+
+                async Task RestartWithOutstandingAsync()
+                {
+                    File.Delete(host.Release);
+                    await using var outstanding = StartRun(Path.Combine(inputRoot, "abandoned.json"), proofPath);
+                    await WaitAsync(() => ReadTuningLog("sample-begin").Length == 6, "native original at the restart cut",
+                        ct, firstManager, roles.Writer, outstanding);
+                    var cut = await ReadStockBrokerAsync(host, static record => record.Uses.Any(use => use is
+                        { Kind: ServingBrokerUseKind.Application, Accepted: not null, Invocation.Tuning: not null }),
+                        "physically issued tuning socket", ct, firstManager, roles.Writer);
+                    var heldUse = Assert.Single(cut.Record.Uses, use => use is { Kind: ServingBrokerUseKind.Application, Invocation.Tuning: not null });
+                    var lease = Assert.IsType<TuningLease>(cut.Record.Tuning?.Current).Acquire;
+                    await roles.Writer.StopAsync();
+                    await firstManager.StopAsync();
+                    File.Delete(host.TerminalSocket);
+                    await using var replacementManager = StockChild.Activate(0, [host.TerminalSocket], runner, "serve", "--commissioned", host.Authority);
+                    await WaitForManagerAsync(firstControl, replacementManager, host, accepts: false, ct);
+                    var read = Assert.IsType<ManagerTuningReply>(await firstControl.TuneAsync(new(ManagerTuningAction.Read, lease,
+                        Guid.Empty, heldUse.Invocation!.Value.Tuning!.Request), default, ct));
+                    Assert.Equal(TuningOriginalPhase.Accepted, read.Original?.Phase);
+                    var next = recovery with { Epoch = recovery.Epoch + 1,
+                        IngressIdentity = ProtectedWriterRecovery.IdentityFor(writerFence.Identity, recovery.Epoch + 1) };
+                    var root = IngressDirectory("tuning-restored");
+                    await WriterAssetsAsync(root, roles.WriterSettings with { Recovery = next }, routerConfig, roles.WriterKey, managerRouterKey, ct);
+                    await using var replacementWriter = StockChild.Start(runner, "serve", "--ingress-writer", root);
+                    using var client = IngressClient(roles.WriterKey.Pin, roles.WriterSettings.Direct.Port);
+                    await WaitForRouterAsync(client, replacementWriter, ct);
+                    await WaitAsync(() => writerJournal()?.Tuning is { Draining: true, Released: false },
+                        "restored writer's outstanding tuning fence", ct, replacementWriter, replacementManager);
+                    using var unrelated = await IngressSendAsync(client, HttpMethod.Post, "/v1/chat/completions", caller, ct,
+                        StockBody(independent.A, "independent-after-tune-crash"), secondProfile.Profile);
+                    Assert.Equal(HttpStatusCode.OK, unrelated.StatusCode);
+                    Assert.Equal(8, File.ReadAllLines(host.ReceiptsA).Length);
+                    var retained = await ReadStockBrokerAsync(host, record => record.Uses.Contains(heldUse),
+                        "unchanged physical use after manager replacement", ct, replacementManager, replacementWriter);
+                    Assert.Equal(lease, retained.Record.Tuning?.Current?.Acquire);
+                    await File.WriteAllBytesAsync(host.Release, [], ct);
+                }
 
                 async Task<JsonDocument> RunToEndAsync(string name, string? admission, int expectedExit)
                 {
