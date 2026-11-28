@@ -21,11 +21,9 @@ public static partial class ServerApp
         path = null;
         foreach (var arg in args)
         {
-            if (arg is not ("--commissioned" or "--manager-router" or "--commercial-authority") &&
-                !arg.StartsWith("--commissioned=", StringComparison.Ordinal) &&
-                !arg.StartsWith("--manager-router=", StringComparison.Ordinal) &&
+            if (ReadRole(arg) is null && arg != "--commercial-authority" &&
                 !arg.StartsWith("--commercial-authority=", StringComparison.Ordinal)) continue;
-            Console.Error.WriteLine("error: selected serving mode requires protected startup");
+            Console.Error.WriteLine("error: protected serving roles require protected startup");
             return false;
         }
         for (var i = 0; i < args.Length; i++)
@@ -68,7 +66,8 @@ public static partial class ServerApp
         Func<string?>? readTargetResetOptInForTests = null, TimeProvider? adminSwitchClockForTests = null,
         OwnedPrivateServerComposition? ownedComposition = null, InProcessHostManager? hostManager = null,
         bool startDispatcher = true,
-        DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null, TimeProvider? routerClock = null)
+        DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null,
+        ProtectedIngressWriter? protectedIngress = null, TimeProvider? routerClock = null)
     {
         configPath = RouterConfigLoader.ResolveFilePath(configPath);
         var credential = configOverride is null && hostManager is null
@@ -90,29 +89,37 @@ public static partial class ServerApp
         }
         var config = configOverride ?? loaded?.Config ?? RouterConfigLoader.LoadFile(configPath);
         if (httpHandlerFactoryForTests is not null) config.HttpHandlerFactory = httpHandlerFactoryForTests;
-        if (config.OwnedPrivatePolicy != (ownedComposition is not null))
+        if (config.OwnedPrivatePolicy != (ownedComposition is not null) || protectedIngress is not null && ownedComposition is null)
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
-        ownedComposition?.Policy.ValidateTopology(config, lifecycleFactory is not null || targetResetInstance is not null || hostManager is not null);
+        var fixedRemote = protectedIngress is not null && hostManager?.IsRemoteOnly == true;
+        ownedComposition?.Policy.ValidateTopology(config, lifecycleFactory is not null || targetResetInstance is not null ||
+            hostManager is not null && !fixedRemote, fixedRemote ? hostManager : null);
 
         var builder = WebApplication.CreateSlimBuilder(args);
+        if (protectedListen is not null && protectedIngress is not null)
+            throw new RouterConfigException("Protected listeners require one serving authority.");
         if (protectedListen is not null)
             builder.WebHost.ConfigureKestrel(options =>
             {
                 options.Configure(new ConfigurationBuilder().Build());
                 options.Listen(protectedListen.Address, protectedListen.Port);
             });
+        protectedIngress?.Configure(builder);
         builder.Services.AddSingleton(_ => new RouterCore(config, null, null, routerClock ?? TimeProvider.System,
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
-            hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat));
+            hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat,
+            protectedFixedPlacement: fixedRemote));
         builder.Services.AddSingleton(streamClock);
         builder.Services.AddSingleton(new AdminSwitchOperations(adminSwitchClockForTests ?? TimeProvider.System));
 
         var app = builder.Build();
+        if (protectedIngress is not null)
+            app.Use((ctx, next) => AcceptProtectedIngressAsync(ctx, next, protectedIngress, streamClock));
         if (ownedComposition is not null)
             app.Use((ctx, next) => AuthorizeOwnedRequestAsync(ctx, next, ownedComposition));
         // Explicit --urls / ASPNETCORE_URLS win over the config's listen address; setting
         // app.Urls at all replaces the host's address list, so only do it when needed.
-        if (protectedListen is null && string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+        if (protectedListen is null && protectedIngress is null && string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
             app.Urls.Add(config.Listen);
 
         // Request-delegate lambdas: under PublishAot the RDG source generator rewrites every
@@ -198,6 +205,9 @@ public static partial class ServerApp
             return;
         }
 
+        var protectedRequest = ctx.Items.TryGetValue(ProtectedInferenceRequest, out var proof);
+        var peerAdmission = proof as OwnedHttpAdmission;
+        if (protectedRequest) UseCountedIngressBody(ctx);
         var read = await ReadBodyAsync(ctx, router, ct).ConfigureAwait(false);
         if (read is null) return;              // the refusal is already on the wire
         var payload = read;
@@ -257,7 +267,7 @@ public static partial class ServerApp
                     OwnedInferencePermission.Inference, mayCreate: true, ct).ConfigureAwait(false);
                 ctx.Response.Headers[PolicyGroupHeader] = group.Group;
                 ticket = await router.EnqueueOwnedHttpAsync(threadId, request, new OwnedTicketPolicy(group, owned.Scope,
-                    requiredCapability!.Value), ct).ConfigureAwait(false);
+                    requiredCapability!.Value), ct, peerAdmission).ConfigureAwait(false);
             }
         }
         catch (RouterRequestException ex)
@@ -269,6 +279,8 @@ public static partial class ServerApp
         // The ticket id is how a client (or an agent harness) reaches /admin/tickets/{id} to watch
         // or cancel this request; without it the id only exists in the event stream.
         ctx.Response.Headers["X-Inference-Ticket"] = ticket.Id;
+        if (ticket.AcceptedByQueue && peerAdmission is not null)
+            ctx.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket.Id;
 
         // A caller that goes away must stop costing an engine slot and an output buffer. Before this,
         // disconnecting from a stream left the router serving the rest of the response into a closed
@@ -280,7 +292,9 @@ public static partial class ServerApp
             core.CancelTicket(admitted);
         }, (router, ticket));
 
-        if (stream)
+        // A protected refusal before queue insertion has an ordinary HTTP error even
+        // when SSE was requested. Its ticket index entry cannot acknowledge admission.
+        if (stream && (!protectedRequest || ticket.AcceptedByQueue))
         {
             await StreamTicketAsync(ctx, ticket, streamClock, router).ConfigureAwait(false);
         }
@@ -532,7 +546,8 @@ public static partial class ServerApp
         var buffer = new byte[64 * 1024];
         long total = 0;
         int read;
-        while ((read = await ctx.Request.Body.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        while ((read = await ctx.Request.Body.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, limit - total + 1)), ct)
+                   .ConfigureAwait(false)) > 0)
         {
             total += read;
             if (total > limit)

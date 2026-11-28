@@ -93,10 +93,11 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
     internal OwnedPrivateAttempt FreezeAttempt(RouterTicket ticket, EngineRuntime engine, Func<HttpRequestMessage> project,
         byte[] body) => new(ticket, engine, project, body, _fingerprintKey);
 
-    internal void ValidateTopology(RouterConfig config, bool unqualifiedComposition)
+    internal void ValidateTopology(RouterConfig config, bool unqualifiedComposition, InProcessHostManager? fixedRemote = null)
     {
         if (!config.OwnedPrivatePolicy || unqualifiedComposition || config.HttpHandlerFactory is not null || config.Threads.Count != 0 ||
-            config.Engines.Count == 0 || config.Engines.Count > 32)
+            config.Engines.Count == 0 || config.Engines.Count > 32 || fixedRemote is not null &&
+            (!fixedRemote.IsRemoteOnly || store.UsesGroupJournals))
             throw new RouterConfigException("Owned private policy requires enrolled private built-in transports and no legacy threads.");
 
         foreach (var (name, engine) in config.Engines)
@@ -106,6 +107,7 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
                 engine.Kind != EngineKind.OpenAiCompatible || engine.ResolveLifecycleOwner() != EngineLifecycleOwner.External ||
                 engine.LifecycleGroup is not null ||
                 !IsPrivateLiteral(endpoint) || endpoint != enrollment.Endpoint ||
+                fixedRemote is not null && (!fixedRemote.OwnsRemote(name) || enrollment.Capabilities != PrivateDestinationCapability.Chat) ||
                 engine.ModelsEndpoint != enrollment.ModelsPath || EngineRuntime.ServingProbePath(engine) != enrollment.ServingProbePath ||
                 !IsProbePath(engine.ModelsEndpoint) || !IsProbePath(enrollment.ServingProbePath) ||
                 engine.Catalog.Count > 128 || engine.Catalog.Values.Any(static model => model.Name.Length > 128 ||

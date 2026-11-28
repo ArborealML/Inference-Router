@@ -36,15 +36,17 @@ Pi remains an AIR client. Associate ordinary and auxiliary calls with the extern
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Use the writer’s existing caller verifier for inference, scoped catalog, status, ticket events and cancellation. Treat X-Inference-Policy-Group as a lookup key. Start with preprovisioned groups. Discovery requires an existing verified group, so handle missing or stale enrollment before registering a provider. A new root requires separate external authority. Read sensitivity and revision from scoped status.
+Bind the external credential and existing group before launcher discovery or provider registration. Use scoped catalog and status. Return coherent effective restrictions, policy revision, eligible capabilities and numeric limits. Key caches by caller scope and eligibility. A missing group, altered origin/API or restored unapproved provider blocks dispatch. Separate conversation ceiling, caller floor and actual demand.
 
-Bind the group to the verified session or branch independently of Pi’s routing thread. A summary keeps its own routing ID. A fork, restored session or inherited callback must obtain its authorized association before any transcript leaves Pi. Preserve the selected model across tool continuations and retries. Revalidate capability, policy and context before transport, including direct registry calls and manual or automatic summaries. Keep authorization material out of request bodies and session history.
+Verify both Pi provider entry points against pinned SDK behavior. Refuse conflicting provider overlays. Enforce the final boundary at the transport because an extension hook error can be swallowed. Preserve ordinary tool and reasoning semantics through an explicitly qualified private payload dialect. Advertise supported capabilities and refuse unsupported required behavior. Limit optional telemetry to the advertised surface.
 
-Escalate using the existing operation ID and expected-revision API. Hold dependent inference through durable acknowledgment. On lost acknowledgment, resolve the original operation and read current policy before release. Lowering stays unavailable to inference credentials. Refresh eligible models and numeric context after a policy change. Exercise the pinned Pi RPC fixture with two independent groups, concurrent branches, fake private/commercial capture and zero unauthorized writes. TASK-188 verifies the generated install artifact and TASK-186 qualifies near-window turns before deployment.
+Associate each branch with verified authority. Reauthorize continuations, retries, children, summaries, forks and restores before sending. Keep the captured model and each summary’s distinct thread ID. Serialize escalation across the group. A lost acknowledgment retries the same operation and original expected revision. Require its matched outcome and current effective state. Preserve possible exposures across the first-write race. Lowering requires separate external authority.
+
+Exercise real Pi RPC against private and commercial capture servers, including redirection, direct registry calls and configuration overlays. After a policy change, recheck eligibility and fit before private compaction. A missing safe automatic hook requires refusal or manual compaction. Qualify generated package bytes and an isolated loaded process before deployment.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The scoped client plan went to independent review on November 28. A packaged Pi RPC fixture is available for continuation, retry and summary tests without touching a live session. TASK-188 records the deployed profile-header difference.
+Review at eaa31f6 found group discovery needs existing authority, the private text dialect rejects Pi tools, and hook exceptions alone cannot prevent fallback. TASK-188 records the generated and deployed bundle comparison. TASK-186 covers near-window isolation. Direct API qualification remains independent of Pi rollout.
 <!-- SECTION:NOTES:END -->

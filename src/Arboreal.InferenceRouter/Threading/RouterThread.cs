@@ -97,6 +97,7 @@ public sealed class RouterTicket
     public string Id { get; }
     public string ThreadId { get; }
     internal string? ScopedThreadKey { get; init; }
+    internal bool AcceptedByQueue { get; set; }
     internal OwnedTicketPolicy? OwnedPolicy { get; init; }
     internal OwnedPrivateAttempt? PrivateAttempt;
     internal OwnedPrivatePreparation? PrivatePreparation;

@@ -36,11 +36,15 @@ Use the one runner for progressive context/launch search. Preserve the earlier 2
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Enumerate finite exact recipes and occupancy through TASK-170. Measure end-to-end completed-output throughput under fixed work/service floors; use smaller occupancy on indistinguishable ties. Use matched workloads for runtime decisions. c=1 in P=8 is not P=1. Test all eight binary values and skipped/no-winner/override propagation. TASK-154 owns actual measurements; TASK-216 owns adoption mechanics.
+Extend the existing run command and its injected admission and measurement interfaces. Preserve singleton output and the stock refusal when no device authority is enrolled. For each configured supported binary context tier enumerate distinct effective recipes and occupied concurrency from one through its cap. Hold the verified physical recipe across waves. The next supported tier inherits the preceding passing optimum. Missing tiers retain that cap. Stop on an attempted tier with no passing winner or unresolved release. Record the explicit exhaustive override.
+
+Freeze identical fitted request bytes and output allowance across recipes at the same comparison point. Record occupied concurrency separately from physical lanes. Keep near-window stress and the singleton long-prompt TTFT objective separate from matched-work rankings. Measure aggregate completed output over each wave's first dispatch to last terminal. Record warmup, service floors, cache/load costs, measured identity and settlement. Reject unequal work and incomplete waves. Break ties by lower occupancy.
+
+Use the real CLI with a deterministic measurement adapter. Exercise optimum below maximum stable, skipped tiers, cap override, unequal work, missing instruments and held release. Emit advisory evidence only. TASK-154 owns measured hardware runs and TASK-216 owns explicit adoption.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Preserve decisions 74/81. Progressive cap is a search heuristic, not a theorem.
+Independent plan review is underway against 8589287. Decisions 74 and 81 govern matched work and cap propagation. The cap is a search heuristic.
 <!-- SECTION:NOTES:END -->

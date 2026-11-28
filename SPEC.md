@@ -8,6 +8,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 ## 0. Revision log
 
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
+- v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, counted uploads, finite connection and request phases, exact acceptance receipts and no replay after connection loss (§§6.1, 12.1.1).
 - v0.12.183 — compose protected commercial HTTPS serving through the ordinary owned inference endpoint and durable spend guard. Require external writer, caller, endpoint, credential and tariff enrollment, with rate ingress recovery before dispatch (§§5.7, 6–7, 10, 14).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
@@ -3619,6 +3620,11 @@ accepted ticket, the feed records `request.failed` with a reason sentence and th
 code `deadline_exceeded`.
 These feed events describe ticket outcomes. Committed SSE follows the stream rules in §6.
 
+The protected forwarder returns `ingress_unavailable` (503) when no relay or upstream connection
+is available. A lost writer response before acknowledgment can return `ingress_acceptance_unknown`
+(502) for an inference POST. In that case the writer may own the ticket. The forwarder sends no
+replacement POST (§12.1.1).
+
 A `switch_failed` message names the target and, when the caller's own attempt **ended**, ends with that attempt's
 reason **category**: one of `no_select_command`, `launch_failed`, `health_timeout`, `refresh_omits`,
 `refresh_unanswered`, `window_too_small`, `switch_error`, `no_lifecycle_owner` — **bare, parameter-free, in
@@ -4898,6 +4904,62 @@ the window and retains unresolved records even below that floor. After a restart
 serve exact readbacks from its anchored window with no advertised serving route or new acceptance.
 Installed multi-host deployment and physical recovery of an unresolved operation require their
 separate evidence.
+
+#### 12.1.1 Protected fixed-placement ingress
+
+Both `serve --ingress-writer <directory>` and `serve --ingress-forwarder <directory>` select
+their roles before router construction. The writer runs the ordinary router with one ticket index,
+queue and scheduler. It has a direct HTTPS listener and a separate pinned mutual TLS listener for
+forwarded calls. The ingress-only process has one HTTPS listener and no router, probe or engine
+authority. All listener addresses are provisioned in protected bootstrap files. Configuration copies
+hold the same installed writer or forwarder reservation for their role. Across hosts the supervisor
+supplies the same exclusive reservations and rotates pins and reservation identities together.
+
+Version 1 writer bootstrap names `WriterFence`, `Direct`, `Forwarded`, `ForwarderIdentity`,
+`ForwarderLeafSha256`, `DeadlineMs`, `ClockSkewMs`, `PolicySnapshot`, `PolicyHeadDirectory`,
+`Callers`, `Destinations` and `Managers`. It reads `router.toml`, `writer-certificate.pem` and
+`writer-key.pem`. The separately protected snapshot authority supplies `head.json` outside the
+policy snapshot directory. The writer confirms the exact preprovisioned, immutable groups at
+startup. Nonempty `Managers` uses the same bindings as the standalone router and the separate
+`router-certificate.pem` and `router-key.pem`. A nonempty manager list requires one manager placement
+for every configured engine. Each managed private destination has explicit private chat enrollment
+and exact verified manager recipes. An empty manager list selects owned, forward-only loopback
+destinations. Local lifecycle and mutable policy
+groups require their own qualified compositions. The writer sends managed traffic through the
+authenticated manager and its existing first-write and physical-retirement checks.
+
+The forwarder bootstrap names `ForwarderFence`, `Ingress`, `WriterIdentity`, `Writer`,
+`WriterLeafSha256`, `DeadlineMs`, `MaxRelays` and `MaxRequestBodyBytes`. `Writer` is an HTTPS
+origin with a literal IP. The forwarder reads `forwarder-certificate.pem` and `forwarder-key.pem`.
+Both client paths carry a provisioned opaque bearer proof and request a policy group. The writer
+looks up SHA-256 of the 43 ASCII proof characters in protected caller enrollment and checks the
+verified owner, group, permissions and destination restrictions through the owned-policy handlers.
+Caller HTTP fields supply neither owner privileges nor manager authority. The forwarder copies
+only whitelisted request fields. Inference, discovery, group reads and scoped ticket reads, events
+and cancellation share the writer's existing route handlers and limits.
+
+Each protected listener limits TLS handshake, request headers and idle HTTP keep-alive separately
+to the smaller of `DeadlineMs` and five seconds. Once headers are complete, each ingress sets a
+finite monotonic lifetime before reading request bodies. Both paths count body bytes, including chunked uploads,
+and return the lowercase `request_body_too_large` error on overflow. The forwarder bounds its
+request and response copies and admits a body only once to its peer connection. The forwarder sends
+its original expiry and both role identities on the authenticated writer connection. The writer
+checks those identities and clamps its own timer using the configured maximum clock skew and local
+deadline. Expiry or relay failure closes that exchange. A forwarder opens a fresh direct HTTP/1.1
+connection per admitted relay and permits one connection handoff. HTTP redirects, proxy and ambient
+authentication are disabled. Relay copies use a fixed buffer and await downstream writes. The
+writer's private acknowledgment indicates exact queue insertion. Every admitted forwarded inference
+response, including an error or SSE response, requires exactly one private acknowledgment matching
+its single valid ticket header before the forwarder commits response headers or body. The writer
+explicitly attests to a pre-admission refusal only when the request never entered the queue. The
+forwarder requires this private refusal marker before relaying a pre-admission error. Conflicting
+or missing admission dispositions are uncertain. Pre-admission refusals keep their HTTP error
+status and lowercase envelope even for a request that asked for SSE.
+`X-Inference-Ticket` still identifies any indexed ticket, including a refusal. Lost or malformed
+acknowledgment after possible delivery leaves the caller with an unknown result. If the response has
+started and the upstream stream truncates, the forwarder aborts the connection. Normal scoped status
+and cancellation remain available when the caller received a ticket. Writer restart recovery and
+actual multi-host deployment retain their separate qualification requirements.
 
 ### 12.2 Cross-host prefix prioritization
 Scheduler gains a peer-level trie: prefer the peer whose trie already holds

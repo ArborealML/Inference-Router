@@ -8,6 +8,8 @@ internal sealed partial class InProcessHostManager
     private readonly Dictionary<string, RemoteHostEnrollment> _remoteEngines = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<ExactTicketAdmission.DomainIdentity, bool> _remoteOnline = new();
 
+    internal bool IsRemoteOnly => _members.Count == 0 && _remoteEngines.Count != 0;
+
     internal bool OwnsRemote(string engine) => _remoteEngines.ContainsKey(engine);
 
     internal bool CanReachRemote(string engine) => _remoteEngines.GetValueOrDefault(engine) is { } remote &&

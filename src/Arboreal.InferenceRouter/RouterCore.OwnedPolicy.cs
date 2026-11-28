@@ -2,6 +2,11 @@ using System.Text.Json;
 
 namespace Arboreal.InferenceRouter;
 
+internal sealed class OwnedHttpAdmission
+{
+    internal volatile bool QueueInserted;
+}
+
 public sealed partial class RouterCore
 {
     private const int OwnedDefaultStreamBufferLimitBytes = 256 * 1024;
@@ -24,12 +29,12 @@ public sealed partial class RouterCore
     }
 
     internal ValueTask<RouterTicket> EnqueueOwnedHttpAsync(string? threadId, InferenceRequest request,
-        OwnedTicketPolicy policy, CancellationToken cancellationToken)
+        OwnedTicketPolicy policy, CancellationToken cancellationToken, OwnedHttpAdmission? admission = null)
     {
         if (!policy.Scope.Permits(OwnedInferencePermission.Inference) || policy.Scope.Owner != policy.Group.Owner ||
             (policy.Scope.ExistingGroup is { } group ? group != policy.Group.Group : policy.Scope.NewRootIntent != policy.Group.RootIntent))
             throw ScopeRequired();
-        return EnqueueAsync(threadId, request, httpRequest: true, cancellationToken, policy);
+        return EnqueueAsync(threadId, request, httpRequest: true, cancellationToken, policy, admission);
     }
 
     internal static RouterRequestException ScopeRequired() => new("verified_scope_required", "a verified owned inference scope is required");
@@ -43,6 +48,12 @@ public sealed partial class RouterCore
 
     private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine) => _ownedPolicy is null ||
         ticket.OwnedPolicy is { } policy && AllowsOwnedRoute(policy, engine);
+
+    private void RequireOwnedDispatchRoute(QueuedRequest request, EngineRuntime engine)
+    {
+        if (!AllowsOwnedRoute(request.Ticket, engine))
+            throw new RouterRequestException("policy_route_denied", "the owned private route is no longer eligible");
+    }
 
     private string ResolveOwnedModel(string requested, ConfigurationGeneration generation, OwnedTicketPolicy policy)
     {

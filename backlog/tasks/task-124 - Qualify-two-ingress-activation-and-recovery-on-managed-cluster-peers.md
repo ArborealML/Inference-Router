@@ -35,5 +35,7 @@ Qualify the first useful fixed-placement pair of managed hosts, with one authori
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
+An offline planner pass against the saved primary catalog reproduced all 13 configured tiers for the three target models. Select exact numeric context and slots during commissioning. One tier labeled 256k declares 256000 tokens, while others declare 262144. Manifests establish configured intent only. Peer residency and fit still need measurements on that host.
+
 TASK-219 incident diagnosis is independent; verify actual release pins here without requiring reproduction of an unrelated old deployment. Live commissioning is an operator prerequisite, not provisioning implementation. Private-only cluster release does not require full agent policy or commercial integration; positively trusted egress and external protected ingress are required.
 <!-- SECTION:NOTES:END -->
