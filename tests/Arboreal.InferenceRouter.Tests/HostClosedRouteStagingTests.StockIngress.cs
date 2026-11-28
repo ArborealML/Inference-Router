@@ -94,6 +94,15 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(HttpStatusCode.TooManyRequests, overflow.StatusCode);
                 Assert.True(overflow.Headers.Contains(ProtectedIngressProtocol.Ticket));
                 Assert.False(overflow.Headers.Contains(ProtectedIngressProtocol.Accepted));
+                foreach (var ingress in new[] { direct, forwarded })
+                {
+                    using var refusedStream = await IngressSendAsync(ingress, HttpMethod.Post, "/v1/chat/completions", caller, ct,
+                        """{"model":"fixed-a","stream":true,"messages":[{"role":"user","content":"stream-overflow"}]}"""u8.ToArray());
+                    Assert.Equal(HttpStatusCode.TooManyRequests, refusedStream.StatusCode);
+                    Assert.Equal("application/json", refusedStream.Content.Headers.ContentType?.MediaType);
+                    Assert.True(refusedStream.Headers.Contains(ProtectedIngressProtocol.Ticket));
+                    Assert.False(refusedStream.Headers.Contains(ProtectedIngressProtocol.Accepted));
+                }
                 using var wrongCancel = await IngressSendAsync(forwarded, HttpMethod.Delete, "/admin/tickets/" + queued, other, ct);
                 Assert.Equal(HttpStatusCode.NotFound, wrongCancel.StatusCode);
                 using var cancel = await IngressSendAsync(forwarded, HttpMethod.Delete, "/admin/tickets/" + queued, caller, ct);
@@ -152,11 +161,13 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(2, second.Posts);
                 await RequireProtectedIngressDeadlineAsync(direct, caller, ct);
                 await RequireProtectedIngressDeadlineAsync(forwarded, caller, ct);
+                await roles.RequirePeerReceiptAndTruncationAsync(runner, caller, ct);
                 await RequireBoundedIngressConnectionsAsync(direct, forwarded, caller, first, second, link, roles, ct);
                 await File.WriteAllLinesAsync(Path.Combine(StockProcessBinaries(), "protected-ingress.proof"),
                     [roles.Writer.Identity(HeadReadV1Tests.EffectiveUid()), roles.Forwarder.Identity(HeadReadV1Tests.EffectiveUid()), "direct=" + original, "forwarded=" + independent,
                         "lost=" + cancelled.Ticket, "ambiguous_peer_connections=1 incumbent_posts=2 independent_posts=2",
-                        "chunked_413=both scoped_cancel=both partial_upload_posts=0 pre_protocol_timeouts=both slow_reader_cancelled=true"], ct);
+                        "chunked_413=both scoped_cancel=both partial_upload_posts=0 pre_protocol_timeouts=both slow_reader_cancelled=true",
+                        "idle_reuse=both invalid_success_receipts_refused=true started_truncation_aborted=true"], ct);
             }, ct);
     }
 
@@ -188,25 +199,39 @@ public sealed partial class HostClosedRouteStagingTests
                     using var denied = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", other, ct, body, serving.Profile);
                     Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
                     Assert.Empty(File.ReadAllLines(host.ReceiptsA));
-                    using var received = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, body, serving.Profile);
-                    Assert.Equal(HttpStatusCode.OK, received.StatusCode);
-                    await ValidateStockBufferedAsync(received, host.A.Key.Model, ct);
-                    var ticket = Assert.Single(received.Headers.GetValues(ProtectedIngressProtocol.Ticket));
-                    var snapshot = await ReadStockBrokerAsync(host, record => FindDispatch(record, ticket) is
-                        { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Pending } && HasIssuedUse(record, ticket),
-                        "the exact forwarded manager application", ct, manager, roles.Writer);
-                    var record = snapshot.Record;
-                    var offer = Assert.IsType<ManagerDisposition>(FindDispatch(record, ticket)).Offer;
-                    var use = RequireIssuedApplication(record, ticket, host.A.Target, body, host.Initial.Identity);
-                    ValidateReceipt(host.ReceiptsA, body, host.Initial, use);
-                    await File.WriteAllBytesAsync(host.Release, [], ct);
-                    await WaitAsync(() => host.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(state => state.Offer == offer) is
-                        { Retirement: ManagerRetirement.Retired, IsSettled: true }, "retirement of the forwarded use", ct, manager, roles.Writer);
-                    RequireIngressTicket(await ReadIngressEventsAsync(direct, caller, ticket, ct), ticket, "request.completed", 1);
+                    var first = await DeliverAndRetireAsync(forwarded, body, expectedPosts: 1);
+                    File.Delete(host.Release);
+                    var second = await DeliverAndRetireAsync(direct, StockBody(host.A, "held-original-managed-direct"), expectedPosts: 2);
+                    Assert.NotEqual(first.Id, second.Id);
+                    Assert.NotEqual(first.Receipt, second.Receipt);
+                    var events = await ReadIngressEventsAsync(direct, caller, second.Id, ct);
+                    RequireIngressTicket(events, first.Id, "request.completed", 1);
+                    RequireIngressTicket(events, second.Id, "request.completed", 1);
                     Assert.Empty(host.Daemon.Effects);
                     await File.WriteAllLinesAsync(Path.Combine(artifacts, "protected-manager-ingress.proof"),
-                        [roles.Writer.Identity(0), roles.Forwarder.Identity(0), manager.Identity(0), "ticket=" + ticket,
-                            Assert.Single(File.ReadAllLines(host.ReceiptsA))], ct);
+                        [roles.Writer.Identity(0), roles.Forwarder.Identity(0), manager.Identity(0), "forwarded=" + first.Id,
+                            first.Receipt, "direct=" + second.Id, second.Receipt], ct);
+
+                    async Task<(string Id, string Receipt)> DeliverAndRetireAsync(HttpClient ingress, byte[] payload, int expectedPosts)
+                    {
+                        using var received = await IngressSendAsync(ingress, HttpMethod.Post, "/v1/chat/completions", caller, ct, payload, serving.Profile);
+                        Assert.Equal(HttpStatusCode.OK, received.StatusCode);
+                        await ValidateStockBufferedAsync(received, host.A.Key.Model, ct);
+                        var ticket = Assert.Single(received.Headers.GetValues(ProtectedIngressProtocol.Ticket));
+                        var snapshot = await ReadStockBrokerAsync(host, record => FindDispatch(record, ticket) is
+                            { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Pending } && HasIssuedUse(record, ticket),
+                            "the exact protected ingress application", ct, manager, roles.Writer);
+                        var offer = Assert.IsType<ManagerDisposition>(FindDispatch(snapshot.Record, ticket)).Offer;
+                        var use = RequireIssuedApplication(snapshot.Record, ticket, host.A.Target, payload, host.Initial.Identity);
+                        var receipts = File.ReadAllLines(host.ReceiptsA);
+                        Assert.Equal(expectedPosts, receipts.Length);
+                        ValidateReceiptLine(receipts[^1], payload, host.Initial, use);
+                        await File.WriteAllBytesAsync(host.Release, [], ct);
+                        await ReadStockBrokerAsync(host, record => FindDispatch(record, ticket) is
+                            { Retirement: ManagerRetirement.Retired, IsSettled: true } retired && retired.Offer == offer,
+                            "retirement of the protected ingress use", ct, manager, roles.Writer);
+                        return (ticket, receipts[^1]);
+                    }
                 }, ct);
         }, ct);
     }

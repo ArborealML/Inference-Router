@@ -277,7 +277,8 @@ public static partial class ServerApp
         // The ticket id is how a client (or an agent harness) reaches /admin/tickets/{id} to watch
         // or cancel this request; without it the id only exists in the event stream.
         ctx.Response.Headers["X-Inference-Ticket"] = ticket.Id;
-        if (ticket.AcceptedByQueue && ctx.Items.TryGetValue(ProtectedInferenceRequest, out var forwarded) && forwarded is true)
+        var protectedRequest = ctx.Items.TryGetValue(ProtectedInferenceRequest, out var forwarded);
+        if (ticket.AcceptedByQueue && forwarded is true)
             ctx.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket.Id;
 
         // A caller that goes away must stop costing an engine slot and an output buffer. Before this,
@@ -290,7 +291,9 @@ public static partial class ServerApp
             core.CancelTicket(admitted);
         }, (router, ticket));
 
-        if (stream)
+        // A protected refusal before queue insertion has an ordinary HTTP error even
+        // when SSE was requested. Its ticket index entry cannot acknowledge admission.
+        if (stream && (!protectedRequest || ticket.AcceptedByQueue))
         {
             await StreamTicketAsync(ctx, ticket, streamClock, router).ConfigureAwait(false);
         }

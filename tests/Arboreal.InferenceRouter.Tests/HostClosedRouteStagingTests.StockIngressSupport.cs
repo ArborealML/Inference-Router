@@ -96,6 +96,96 @@ public sealed partial class HostClosedRouteStagingTests
         ProtectedIngressWriterBootstrap WriterSettings, ProtectedIngressForwarderBootstrap ForwarderSettings,
         string Router, StockPeerKey WriterKey, StockPeerKey ForwarderKey, StockPeerKey? ManagerRouterKey)
     {
+        public async Task RequirePeerReceiptAndTruncationAsync(string executable, IngressCaller caller, CancellationToken ct)
+        {
+            using var responder = new StockPeerKey("ingress-acceptance-control");
+            var ports = IngressPorts(2);
+            var listener = new ProtectedIngressListener("127.0.0.1", ports[0]);
+            var builder = WebApplication.CreateSlimBuilder([]);
+            builder.WebHost.ConfigureKestrel(server => ProtectedIngressStartup.Listen(server, listener, responder.Certificate,
+                TimeSpan.FromSeconds(5), ForwarderKey.Pin));
+            await using var peer = builder.Build();
+            var posts = 0;
+            var truncate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            const string ticket = "t00000001-0001";
+            peer.Run(async context =>
+            {
+                if (HttpMethods.IsGet(context.Request.Method))
+                {
+                    await context.Response.WriteAsync("{\"data\":[]}", context.RequestAborted);
+                    return;
+                }
+                using var document = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+                var mode = document.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
+                Interlocked.Increment(ref posts);
+                context.Response.Headers[ProtectedIngressProtocol.Ticket] = ticket;
+                switch (mode)
+                {
+                    case "missing": break;
+                    case "missing-sse": context.Response.ContentType = "text/event-stream"; break;
+                    case "duplicate-accepted": context.Response.Headers.Append(ProtectedIngressProtocol.Accepted, new Microsoft.Extensions.Primitives.StringValues([ticket, ticket])); break;
+                    case "duplicate-ticket":
+                        context.Response.Headers.Append(ProtectedIngressProtocol.Ticket, ticket);
+                        context.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket;
+                        break;
+                    case "mismatched": context.Response.Headers[ProtectedIngressProtocol.Accepted] = "t00000002-0002"; break;
+                    case "invalid":
+                        context.Response.Headers[ProtectedIngressProtocol.Ticket] = "invalid";
+                        context.Response.Headers[ProtectedIngressProtocol.Accepted] = "invalid";
+                        break;
+                    case "refused": context.Response.StatusCode = 429; break;
+                    case "truncated":
+                        context.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket;
+                        context.Response.ContentType = "text/event-stream";
+                        await context.Response.WriteAsync("data: initial\n\n", context.RequestAborted);
+                        await context.Response.Body.FlushAsync(context.RequestAborted);
+                        await truncate.Task.WaitAsync(context.RequestAborted);
+                        context.Abort();
+                        return;
+                }
+                await context.Response.WriteAsync("{}", context.RequestAborted);
+            });
+            await peer.StartAsync(ct);
+
+            var root = Fixture.IngressDirectory("receipt-forwarder");
+            var fence = HostReservation.ProvisionEnrolled(Fixture.StockPath("receipt-forwarder.reservation"), new("fixture-receipt-forwarder", 1));
+            await ForwarderAssetsAsync(root, ForwarderSettings with { ForwarderFence = fence,
+                Ingress = ForwarderSettings.Ingress with { Port = ports[1] }, Writer = new UriBuilder("https", "127.0.0.1", ports[0]).Uri,
+                WriterLeafSha256 = responder.Pin }, ForwarderKey, ct);
+            await using var forwarder = StockChild.Start(executable, "serve", "--ingress-forwarder", root);
+            using var client = IngressClient(ForwarderKey.Pin, ports[1]);
+            await WaitForRouterAsync(client, forwarder, ct);
+
+            var missingOrInvalid = new[] { "missing", "missing-sse", "duplicate-accepted", "duplicate-ticket", "mismatched", "invalid" };
+            foreach (var mode in missingOrInvalid)
+            {
+                using var response = await IngressPostAsync(client, "fixed-a", mode, caller, ct);
+                Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
+                Assert.False(response.Headers.Contains(ProtectedIngressProtocol.Ticket));
+                Assert.False(response.Headers.Contains(ProtectedIngressProtocol.Accepted));
+                using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+                Assert.Equal("ingress_acceptance_unknown", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+            }
+            using var refusal = await IngressPostAsync(client, "fixed-a", "refused", caller, ct);
+            Assert.Equal(HttpStatusCode.TooManyRequests, refusal.StatusCode);
+            Assert.Equal(ticket, Assert.Single(refusal.Headers.GetValues(ProtectedIngressProtocol.Ticket)));
+            using var list = await IngressSendAsync(client, HttpMethod.Get, "/v1/models", caller, ct);
+            Assert.Equal(HttpStatusCode.OK, list.StatusCode);
+            Assert.False(list.Headers.Contains(ProtectedIngressProtocol.Ticket));
+
+            using var received = await IngressPostAsync(client, "fixed-a", "truncated", caller, ct);
+            Assert.Equal(HttpStatusCode.OK, received.StatusCode);
+            Assert.Equal(ticket, Assert.Single(received.Headers.GetValues(ProtectedIngressProtocol.Ticket)));
+            Assert.False(received.Headers.Contains(ProtectedIngressProtocol.Accepted));
+            Assert.Equal("text/event-stream", received.Content.Headers.ContentType?.MediaType);
+            using var reader = new StreamReader(await received.Content.ReadAsStreamAsync(ct));
+            Assert.Equal("data: initial", await reader.ReadLineAsync(ct));
+            Assert.Empty(await reader.ReadLineAsync(ct) ?? throw new EndOfStreamException());
+            truncate.TrySetResult();
+            await Assert.ThrowsAnyAsync<IOException>(async () => await reader.ReadLineAsync(ct));
+            Assert.Equal(missingOrInvalid.Length + 2, Volatile.Read(ref posts));
+        }
+
         public async Task RequireDuplicateAndStaleRefusalsAsync(string executable, IngressCaller caller, CancellationToken ct)
         {
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -277,6 +367,24 @@ public sealed partial class HostClosedRouteStagingTests
         }
 
         Assert.Equal(beforePartial + 2, link.Opened);
+        using (var idle = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            idle.CancelAfter(TimeSpan.FromSeconds(8));
+            await using var sameDirect = await RawIngressClient.OpenAsync(directAddress, directPin, idle.Token);
+            await using var sameForwarded = await RawIngressClient.OpenAsync(forwardedAddress, forwardedPin, idle.Token);
+            await Task.WhenAll(sameDirect.RequireKeepAliveHealthAsync(idle.Token), sameForwarded.RequireKeepAliveHealthAsync(idle.Token));
+            await Task.WhenAll(sameDirect.RequireKeepAliveHealthAsync(idle.Token), sameForwarded.RequireKeepAliveHealthAsync(idle.Token));
+            var alsoIdle = Enumerable.Range(0, roles.ForwarderSettings.MaxRelays * 2 - 1).Select(_ => OpenAndWaitAsync());
+            await Task.WhenAll(alsoIdle.Append(sameDirect.RequireClosedAsync(idle.Token)).Append(sameForwarded.RequireClosedAsync(idle.Token)));
+
+            async Task OpenAndWaitAsync()
+            {
+                await using var raw = await RawIngressClient.OpenAsync(forwardedAddress, forwardedPin, idle.Token);
+                await raw.RequireKeepAliveHealthAsync(idle.Token);
+                await raw.RequireClosedAsync(idle.Token);
+            }
+        }
+        await RequireProgressAsync(direct);
         await RequireProgressAsync(forwarded);
         await using var stoppedReader = await RawIngressClient.OpenAsync(forwardedAddress, forwardedPin, smallReceiveWindow: true, ct);
         const string streaming = """{"model":"fixed-a","stream":true,"messages":[{"role":"user","content":"slow-reader"}]}""";
@@ -290,7 +398,7 @@ public sealed partial class HostClosedRouteStagingTests
             await first.SlowResponseCancelled.Task.WaitAsync(responseCutoff.Token);
         }
         Assert.Equal(firstPosts + 1, first.Posts);
-        Assert.Equal(secondPosts + 4, second.Posts);
+        Assert.Equal(secondPosts + 5, second.Posts);
 
         async Task RequireUnderdeclaredAsync(Uri address, string pin)
         {
@@ -372,6 +480,32 @@ public sealed partial class HostClosedRouteStagingTests
         {
             try { _ = await ReadReplyAsync(ct); }
             catch (Exception error) when (!ct.IsCancellationRequested && error is IOException or AuthenticationException) { }
+        }
+
+        internal async Task RequireKeepAliveHealthAsync(CancellationToken ct)
+        {
+            await WriteAsync("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n", ct);
+            using var reader = new StreamReader(tls, leaveOpen: true);
+            Assert.StartsWith("HTTP/1.1 200", await reader.ReadLineAsync(ct), StringComparison.Ordinal);
+            var chunked = false;
+            var length = false;
+            while (await reader.ReadLineAsync(ct) is { Length: > 0 } header)
+            {
+                Assert.False(header.Equals("Connection: close", StringComparison.OrdinalIgnoreCase));
+                chunked |= header.Equals("Transfer-Encoding: chunked", StringComparison.OrdinalIgnoreCase);
+                length |= header.Equals("Content-Length: 2", StringComparison.OrdinalIgnoreCase);
+            }
+            Assert.True(length || chunked);
+            var response = new char[2];
+            if (chunked) Assert.Equal("2", await reader.ReadLineAsync(ct));
+            Assert.Equal(2, await reader.ReadBlockAsync(response, ct));
+            Assert.Equal("ok", new string(response));
+            if (chunked)
+            {
+                Assert.Equal(string.Empty, await reader.ReadLineAsync(ct));
+                Assert.Equal("0", await reader.ReadLineAsync(ct));
+                Assert.Equal(string.Empty, await reader.ReadLineAsync(ct));
+            }
         }
 
         public async ValueTask DisposeAsync()

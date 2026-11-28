@@ -51,7 +51,7 @@ internal static class ProtectedIngressProtocol
         return DateTimeOffset.FromUnixTimeMilliseconds(deadline) - now - skew;
     }
 
-    private static bool IsTicket(ReadOnlySpan<char> value)
+    internal static bool IsTicket(ReadOnlySpan<char> value)
     {
         if (value.Length is < 14 or > 27 || value[0] != 't' || value[^5] != '-') return false;
         for (var index = 1; index < value.Length; index++)
