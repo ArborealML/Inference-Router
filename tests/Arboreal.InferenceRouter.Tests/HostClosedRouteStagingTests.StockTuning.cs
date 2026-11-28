@@ -105,7 +105,9 @@ public sealed partial class HostClosedRouteStagingTests
                 using (var invalid = await RunToEndAsync("reserve-drift", proofPath, expectedExit: 1))
                 {
                     var evidence = invalid.RootElement;
-                    Assert.Equal("measurement_evidence_unavailable", evidence.GetProperty("reason").GetString());
+                    var rejected = evidence.GetProperty("reason").GetString();
+                    Assert.True(rejected == "measurement_evidence_unavailable",
+                        $"Expected the reserve-drift rejection, received {rejected}. {NativePhaseCounts()}");
                     Assert.Equal("inconclusive", evidence.GetProperty("status").GetString());
                     Assert.Equal(JsonValueKind.Object, evidence.GetProperty("resident").ValueKind);
                     Assert.True(evidence.GetProperty("lease_released").GetBoolean());

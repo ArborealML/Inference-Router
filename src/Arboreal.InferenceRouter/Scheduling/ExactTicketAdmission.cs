@@ -163,6 +163,20 @@ internal sealed class ExactTicketAdmission(
         }
     }
 
+    internal TuningRefusalStage? TuningReservationRefusal(TuningAcquire acquire)
+    {
+        lock (Gate)
+        {
+            if (_stopped || !_domains.TryGetValue(new(acquire.Authority.Domain, acquire.Authority.Generation), out var domain) ||
+                domain.Transitioning || domain.Tuning is not { Draining: false } fence || fence.Acquire != acquire)
+                return TuningRefusalStage.WriterLease;
+            if (domain.ActiveResident is { } resident && (resident.Route != acquire.Route || resident.Target != acquire.Target ||
+                resident.TotalSlots != 1 || resident.Credential.Epoch != acquire.CredentialEpoch))
+                return TuningRefusalStage.WriterResidentChanged;
+            return null;
+        }
+    }
+
     internal void EndTuningFence(TuningAcquire acquire, bool released)
     {
         lock (Gate)

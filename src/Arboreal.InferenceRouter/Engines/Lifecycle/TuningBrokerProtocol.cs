@@ -11,7 +11,7 @@ internal enum TuningLeasePhase { Pending = 1, Held, Draining }
 internal enum TuningExchangeKind { Observe = 1, Count }
 internal enum TuningBrokerOutcome { Refused = 1, Unknown, Conflict, Pending, Held, Draining, Released }
 internal enum TuningRefusalStage { WriterLease = 1, WriterResidentUnavailable, WriterResidentChanged, WriterCountShape,
-    ManagerEnrollment, ManagerWriter, ManagerEffectAuthority }
+    ManagerEnrollment, ManagerWriter, ManagerEffectAuthority, WriterPolicy }
 internal enum TuningOriginalPhase { Claimed = 1, Accepted, NoUse, Retired }
 
 internal sealed record TuningAcquire(Guid Id, string OwnerSha256, ManagerAuthorityBinding Authority,

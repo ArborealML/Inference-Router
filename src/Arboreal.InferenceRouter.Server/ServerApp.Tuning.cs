@@ -84,10 +84,8 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
                 new(TuningBrokerOutcome.Unknown);
         if (reservation.Draining || reservation.Epoch != journal.Read().Epoch || acquire.Expires <= DateTimeOffset.UtcNow)
             return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterLease);
-        if (router.ReadTuningResident(target, policy) is not { } resident)
-            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterResidentUnavailable);
-        if (resident.Route != acquire.Route || resident.Credential.Epoch != acquire.CredentialEpoch)
-            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterResidentChanged);
+        if (router.TuningReservationRefusal(acquire, policy) is { } refusal)
+            return new(TuningBrokerOutcome.Refused, RefusalStage: refusal);
 
         switch (request.Action)
         {

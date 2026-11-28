@@ -14,6 +14,18 @@ public sealed partial class RouterCore
         return resident;
     }
 
+    internal TuningRefusalStage? TuningReservationRefusal(TuningAcquire acquire, OwnedTicketPolicy policy)
+    {
+        if (CurrentGeneration.Engines.GetValueOrDefault(acquire.Target.Engine) is not { } engine ||
+            !policy.Scope.Permits(OwnedInferencePermission.Tune) || !AllowsOwnedRoute(policy, engine) ||
+            _hostManager?.RemoteAuthority(engine.Name) != acquire.Authority)
+            return TuningRefusalStage.WriterPolicy;
+
+        // Inventory can withdraw its cached route on a missed read. The local lease still
+        // excludes ordinary work and the manager must reprove the exact generation before effect.
+        return _admission is { } admission ? admission.TuningReservationRefusal(acquire) : TuningRefusalStage.WriterLease;
+    }
+
     internal bool TryFenceTuning(TuningAcquire acquire, OwnedTicketPolicy policy)
     {
         if (_admission is not { } admission) return false;

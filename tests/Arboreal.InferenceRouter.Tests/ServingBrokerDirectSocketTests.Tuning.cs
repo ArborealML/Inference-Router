@@ -135,6 +135,131 @@ public sealed partial class ServingBrokerDirectSocketTests
     }
 
     [Fact(Timeout = 15_000)]
+    public async Task WriterTuningUsesTheHeldLeaseWhenAnInventoryReadWithdrawsTheResident()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        using var disk = new WriterJournalDisk();
+        using var broker = new BrokerDiskFixture(slots: 1);
+        using var managerKey = ManagerCertificate("tune-manager");
+        using var writerKey = ManagerCertificate("tune-writer");
+        using var adoptionKey = ManagerCertificate("tune-adoption");
+        var journal = disk.Open(1);
+        var ledger = broker.Ledger();
+        Assert.NotNull(ledger.BeginInitialProof(broker.Binding, observedOpen: false));
+        OpenProbed(ledger, broker.Binding);
+        var route = broker.Binding.Route;
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, disk.Writer);
+        var now = DateTimeOffset.UtcNow;
+        var target = ManagerUse(broker.Binding, authority, 1, now).Recipe;
+        var signerPin = ManagerProofAuthentication.KeyDigest(adoptionKey);
+        var signer = ManagerProofAuthentication.Open(adoptionKey, broker.Epoch, signerPin);
+        Assert.True(ledger.BindManager(authority, signerPin));
+        var enrollment = new ManagerTuningEnrollment(target.Engine, target.Model, target.Tier, target.PlanDigest, new string('B', 64));
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256),
+            signerPin, Tuning: enrollment);
+        var forwarded = 0;
+        var nativeCounts = 0;
+        await using var app = ManagerTransportServer.Build(settings, managerKey, new AdoptionManager(ledger, tune: Count), signer);
+        await app.StartAsync(ct);
+        using var client = new AuthenticatedRemoteHostClient(ManagerAddress(app.Services), managerKey.GetCertHashString(HashAlgorithmName.SHA256),
+            authority, writerKey, signerPin);
+        var host = new InProcessHostManager([], remotes: [new(authority, [target], client)]);
+        var engine = new EngineDefinition
+        {
+            Name = target.Engine, Endpoint = target.Endpoint, ModelsEndpoint = "/v1/models",
+            LifecycleOwner = EngineLifecycleOwner.External,
+            Catalog = new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal)
+            {
+                [target.Model] = new()
+                {
+                    Name = target.Model, Profile = target.Tier,
+                    ServingProfiles = [new() { Name = target.Tier, MaxContext = 32_768, MaxSlots = 1 }],
+                },
+            },
+        };
+        using var store = await OwnedPolicyStore.OpenAsync(Path.Combine(disk.Scope.AuthorityDirectory, "tune-policy"),
+            new OwnedPrivatePolicyTests.Authority(), initialize: true, ct);
+        var policy = new OwnedPrivatePolicy(store, [new(target.Engine, target.Endpoint, "/v1/models", "/props", PrivateDestinationCapability.Chat)]);
+        var root = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, newRootIntent: "root");
+        var group = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(root, null, mayCreate: true, ct));
+        var scope = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference | OwnedInferencePermission.Tune, existingGroup: group.Group);
+        var authorized = new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat);
+        var config = new RouterConfig { OwnedPrivatePolicy = true, AutoSwitch = false,
+            Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal) { [engine.Name] = engine } };
+        await using var router = new RouterCore(config, null, null, TimeProvider.System, hostManager: host,
+            ownedPolicy: policy, protectedFixedPlacement: true, openWriterJournal: () => journal);
+        var credential = VerifiedDispatchCredential.Capture(engine, resolvedKey: null, epoch: 1);
+        var resident = new VerifiedDispatchResident(target, route, 32_768, 32_768, 1, target.Endpoint, credential, client);
+        using var writer = new ProtectedWriterTuning(new(group.Owner, group.Group, enrollment), authority, target, client);
+        var unavailable = await writer.ActAsync(router, journal, authorized, new(WriterTuningAction.Acquire,
+            Guid.CreateVersion7(now), target.Engine, target.Model, target.Tier, target.PlanDigest, Guid.NewGuid()), [], ct);
+        Assert.Equal(TuningBrokerOutcome.Refused, unavailable.Outcome);
+        Assert.Null(journal.Read().Tuning);
+        Assert.Equal(0, Volatile.Read(ref forwarded));
+        Assert.True(host.Admission.PublishRemoteVerified(resident, () => true, duringTransition: false, null));
+        var acquire = new TuningAcquire(Guid.CreateVersion7(now), new string('A', 64), authority, target, route, 1, enrollment.CapabilitySha256);
+        Assert.True(router.TryFenceTuning(acquire, authorized));
+        Assert.True(journal.RegisterTuning(acquire));
+        Assert.Equal(TuningBrokerOutcome.Pending, ledger.AcquireTuning(acquire, now).Outcome);
+        var idle = new TuningExchange(acquire.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0);
+        var joined = JoinTune(ledger, broker.Binding, acquire, idle, now);
+        Assert.True(ledger.CompleteTuningExchange(joined, Terminal(joined.Accepted!), Idle(acquire, idle), null, now));
+        Assert.NotNull((await SubmitCountAsync(935)).Count);
+
+        Assert.True(host.Admission.CloseVerified(resident));
+        Assert.Null(router.ReadTuningResident(target, authorized));
+        var whileInventoryMissing = await SubmitCountAsync(931);
+        Assert.True(whileInventoryMissing.Outcome == TuningBrokerOutcome.Held && whileInventoryMissing.Count is not null,
+            $"The exact count was not forwarded after inventory withdrawal ({whileInventoryMissing.Outcome}, {whileInventoryMissing.RefusalStage}).");
+        Assert.Equal(2, Volatile.Read(ref forwarded));
+        Assert.Equal(2, Volatile.Read(ref nativeCounts));
+        Assert.False(host.Admission.AllowsTuning(target.Engine, sample: null));
+
+        var different = resident with { Credential = VerifiedDispatchCredential.Capture(engine, resolvedKey: null, epoch: 2) };
+        Assert.True(host.Admission.PublishRemoteVerified(different, () => true, duringTransition: false, null));
+        var changed = await SubmitCountAsync(930);
+        Assert.Equal(TuningRefusalStage.WriterResidentChanged, changed.RefusalStage);
+        Assert.True(host.Admission.CloseVerified(different));
+        var stalePolicy = authorized with { Group = group with { Revision = group.Revision + 1 } };
+        Assert.Equal(TuningRefusalStage.WriterPolicy, (await SubmitCountAsync(930, stalePolicy)).RefusalStage);
+        Assert.Equal(2, Volatile.Read(ref forwarded));
+
+        Assert.Equal(TuningBrokerOutcome.Draining, ledger.DrainTuning(acquire).Outcome);
+        Assert.Null((await SubmitCountAsync(930)).Count);
+        Assert.Equal(3, Volatile.Read(ref forwarded));
+        Assert.Equal(2, Volatile.Read(ref nativeCounts));
+        router.EndTuningFence(acquire, released: false);
+        Assert.Equal(TuningBrokerOutcome.Refused, (await SubmitCountAsync(929)).Outcome);
+        Assert.Equal(3, Volatile.Read(ref forwarded));
+
+        Task<ManagerTuningReply> SubmitCountAsync(int records, OwnedTicketPolicy? callerPolicy = null)
+        {
+            var prompt = new AirTuneTextGenerator(new string('0', 64), target.Tier, 1, 0, 1).Candidate(records, 0);
+            var body = AirTunePromptFit.ChatBody(target.Model, prompt, 512);
+            return writer.ActAsync(router, journal, callerPolicy ?? authorized, new(WriterTuningAction.Count, acquire.Id,
+                target.Engine, target.Model, target.Tier, target.PlanDigest, Guid.NewGuid(), BodyLength: body.Length), body, ct);
+        }
+
+        ManagerTuningReply Count(ManagerTuningRequest request, ReadOnlyMemory<byte> body)
+        {
+            Interlocked.Increment(ref forwarded);
+            Assert.Equal(ManagerTuningAction.Count, request.Action);
+            Assert.Equal(512, TuningBrokerProtocol.ReadTextAllowance(body, target.Model));
+            Assert.Equal(TuningBrokerProtocol.Digest(body.Span), request.BodySha256);
+            var exchange = new TuningExchange(request.Acquire.Id, request.Challenge, TuningExchangeKind.Count, null,
+                request.BodySha256, request.BodyLength);
+            if (ledger.ReadTuning(request.Acquire).Outcome != TuningBrokerOutcome.Held)
+                return new(TuningBrokerOutcome.Draining);
+            var joined = JoinTune(ledger, broker.Binding, request.Acquire, exchange, DateTimeOffset.UtcNow);
+            Interlocked.Increment(ref nativeCounts);
+            var receipt = new TuningCountReceipt(request.BodySha256!, new string('C', 64), 32_128, 512, 32_768, 8);
+            Assert.True(ledger.CompleteTuningExchange(joined, Terminal(joined.Accepted!), null, receipt, DateTimeOffset.UtcNow));
+            return new(TuningBrokerOutcome.Held, Count: receipt);
+        }
+    }
+
+    [Fact(Timeout = 15_000)]
     public async Task BrokerTuningAcceptsTheStockNativeFixtureCountShapesThroughTheFirstOriginalClaim()
     {
         if (!OperatingSystem.IsLinux()) return;
@@ -160,12 +285,14 @@ public sealed partial class ServingBrokerDirectSocketTests
         var initial = JoinTune(ledger, fixture.Binding, acquire, idle, now);
         Assert.True(ledger.CompleteTuningExchange(initial, Terminal(initial.Accepted!), Idle(acquire, idle), null, now));
         var probes = new List<(int Bytes, int Tokens)>();
+        var prefixDigests = new HashSet<string>(StringComparer.Ordinal);
         try
         {
             var prompt = await AirTunePromptFit.FitAsync(new(new string('0', 64), "32k", 1, 0, 1),
                 model, 512, 32_097, 32_128, CountAsync, ct, cap);
             var fitted = Assert.IsType<FittedTunePrompt>(prompt);
             Assert.Equal<(int, int)>([(65_126, 32_036), (97_999, 48_241), (81_527, 40_121), (73_291, 36_061)], probes.Take(4));
+            Assert.Equal((65_336, 32_140), probes[8]);
             Assert.Equal(32_128, fitted.Tokens);
             Assert.NotNull(ledger.ClaimTuningOriginal(acquire, Guid.NewGuid(), TuningBrokerProtocol.Digest(fitted.Body), 512, now));
         }
@@ -187,6 +314,7 @@ public sealed partial class ServingBrokerDirectSocketTests
                 TuningTransportJson.Default.TuningCountReceipt));
             var exact = new TuningExchange(acquire.Id, Guid.NewGuid(), TuningExchangeKind.Count, null,
                 TuningBrokerProtocol.Digest(body), body.Length);
+            if (probes.Count < 9) Assert.True(prefixDigests.Add(exact.BodySha256!));
             var use = JoinTune(ledger, fixture.Binding, acquire, exact, now);
             Assert.True(ledger.CompleteTuningExchange(use, Terminal(use.Accepted!), null, receipt, now));
             probes.Add((body.Length, receipt.PromptTokens));

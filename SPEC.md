@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -4952,7 +4952,13 @@ its existing authenticated channel. Only an already resident, certified one-lane
 acquire. The writer fences the domain before it journals the original acquisition and asks
 the manager. At the broker, pending acquisition and ordinary offer acceptance share the
 anchored record. An active physical use, unfinished preparation or conflicting queued work
-refuses acquisition. Ordinary work can proceed in independent domains.
+refuses acquisition. Ordinary work can proceed in independent domains. After acquisition,
+the writer checks its exact held fence, durable lease and current private route policy before
+forwarding a count, observation or claim to the enrolled manager. A missed writer inventory poll
+can withdraw the ordinary route without ending the lease. A known cached resident change
+still refuses the request. The manager independently verifies the exact current lease and
+generation before effects. The normal inference queue requires a verified exact resident
+for generation.
 
 The authenticated manager joins each count and observation to an issued use of the enrolled
 handler and worker. The backend has fixed `/_air/tuning/v1/count` and `/_air/tuning/v1/observe`
