@@ -12,6 +12,7 @@ public sealed record MonitorGauges
     public required ImmutableArray<MonitorEngine> Engines { get; init; }
     public required ImmutableDictionary<string, int> QueueDepths { get; init; }
     public CommercialCapacityStatus? CommercialCapacity { get; init; }
+    public CommercialLiabilityStatus? CommercialLiability { get; init; }
 }
 
 public sealed record MonitorEngine

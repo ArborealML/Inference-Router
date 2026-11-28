@@ -1,9 +1,7 @@
 using System.Collections.Frozen;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using Microsoft.Win32.SafeHandles;
 
 namespace Arboreal.InferenceRouter;
 
@@ -212,34 +210,10 @@ public sealed partial class OwnedPolicyStore : IDisposable
 
     private static string RootProposedPath(string path) => path + ".root-proposed";
 
-    private static async Task WriteSnapshotAsync(string path, byte[] bytes, bool overwrite, CancellationToken cancellationToken)
-    {
-        var scratch = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
-        {
-            await using (var file = new FileStream(scratch, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                await file.WriteAsync(bytes, cancellationToken).ConfigureAwait(false);
-                file.Flush(flushToDisk: true);
-            }
-            File.Move(scratch, path, overwrite);
-            SyncParent(path);
-        }
-        finally { File.Delete(scratch); }
-    }
+    private static Task WriteSnapshotAsync(string path, byte[] bytes, bool overwrite, CancellationToken cancellationToken) =>
+        AnchoredSnapshotFile.WriteAsync(path, bytes, overwrite, cancellationToken);
 
-    private static void Promote(string proposed, string confirmed)
-    {
-        File.Move(proposed, confirmed, overwrite: true);
-        SyncParent(confirmed);
-    }
-
-    private static void SyncParent(string path)
-    {
-        using var directory = OpenDirectory(Path.GetDirectoryName(path)!);
-        if (directory.IsInvalid || SyncDirectory(directory) != 0)
-            throw new IOException("The owned policy directory could not be synchronized.");
-    }
+    private static void Promote(string proposed, string confirmed) => AnchoredSnapshotFile.Promote(proposed, confirmed);
 
     private static async Task<byte[]> ReadAsync(string path, CancellationToken cancellationToken)
     {
@@ -273,14 +247,6 @@ public sealed partial class OwnedPolicyStore : IDisposable
             names.All(name => name is not null && OwnedPrivatePolicy.IsIdentifier(name)) &&
             names.Distinct(StringComparer.Ordinal).Count() == names.Length;
     }
-
-    private static SafeFileHandle OpenDirectory(string path) => new((nint)Open(path, 0x90000), ownsHandle: true);
-
-    [LibraryImport("libc", EntryPoint = "open", StringMarshalling = StringMarshalling.Utf8)]
-    private static partial int Open(string path, int flags);
-
-    [LibraryImport("libc", EntryPoint = "fsync")]
-    private static partial int SyncDirectory(SafeFileHandle directory);
 
     internal sealed record Snapshot([property: JsonRequired] int SchemaVersion, [property: JsonRequired] Guid Store,
         [property: JsonRequired] long Revision, [property: JsonRequired] OwnedPolicyGroup[] Groups,

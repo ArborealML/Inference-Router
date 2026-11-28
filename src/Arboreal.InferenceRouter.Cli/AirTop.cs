@@ -98,6 +98,8 @@ internal sealed class AirTop(RouterMonitor monitor)
             followed = new("followed", "Ticket", $"{Text(id)}  {Text(phase)}",
                 $"Following {Text(id)}\nState {Text(phase)}\nModel {Text(item?.Model)}   Engine {Text(item?.Engine)}" +
                 $"\nThread {Text(item?.ThreadId)}\nError {Text(item?.ErrorCode)} {Text(item?.Error, 1600)}" +
+                (item?.CommercialLiability is { } liability ? FormattableString.Invariant(
+                    $"\nCommercial liability {liability.Disposition}  maximum {liability.MaximumMicroUsd} microdollars") : "") +
                 (item?.CommercialAttemptState is { } attempt ? $"\nCommercial attempt {Text(attempt)}" : "") +
                 (item?.QueueDispatch is { } observation ? FormatDispatch(observation) :
                     item?.QueueWaitReason is { } reason ? $"\nQueue wait {Text(reason)}  Scope {Text(item.QueueWaitScope)}" : ""));
@@ -138,12 +140,18 @@ internal sealed class AirTop(RouterMonitor monitor)
         var rows = new List<TopRow>();
         if (gauges is not null)
         {
+            if (gauges.CommercialLiability is { } liability)
+            {
+                var summary = FormattableString.Invariant($"Commercial liability  {liability.UnresolvedMicroUsd} unresolved  {liability.SettledMicroUsd} settled");
+                rows.Add(new("commercial-liability", "Commercial", summary, summary + FormattableString.Invariant(
+                    $"\nMicrodollars  limit {liability.LimitMicroUsd}  provisional {liability.ProvisionalMicroUsd}\nUncertain accounts {liability.UncertainAccounts}  current writer {liability.WriterCurrent}")));
+            }
             if (gauges.CommercialCapacity is { } commercial)
             {
                 var summary = FormattableString.Invariant($"Commercial attempts  {commercial.ReservedAttempts} reserved  {commercial.PossibleAttempts} possible  {commercial.UnknownAttempts} unknown");
                 var limits = FormattableString.Invariant($"Provider limits {commercial.ProviderAttemptLimit}  Account {commercial.AccountAttemptLimit}  Model {commercial.ModelAttemptLimit}  Key {commercial.KeyAttemptLimit}");
                 rows.Add(new("commercial", "Commercial", summary, summary + "\n" + limits +
-                    FormattableString.Invariant($"\nCooling scopes {commercial.CoolingScopes}  Observed rate scopes {commercial.ObservedRateScopes}  Next check ms {Count(commercial.NextRecheckMilliseconds ?? 0)}")));
+                    FormattableString.Invariant($"\nCooling scopes {commercial.CoolingScopes}  Observed rate scopes {commercial.ObservedRateScopes}  Uncertain rate scopes {commercial.UncertainRateScopes}  Next check ms {Count(commercial.NextRecheckMilliseconds ?? 0)}")));
             }
             foreach (var engine in gauges.Engines.OrderByDescending(e => e.Inflight > 0 || !e.Healthy || e.SwitchingToward is not null)
                          .ThenBy(e => e.Engine, StringComparer.Ordinal))

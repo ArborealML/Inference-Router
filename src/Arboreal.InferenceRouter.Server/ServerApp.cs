@@ -556,9 +556,9 @@ public static partial class ServerApp
 
     private static int MapStatus(string code) => code switch
     {
-        "invalid_profile" or "invalid_priority" or "commercial_request_unsupported" or "commercial_provider_bad_request" => 400,
+        "invalid_profile" or "invalid_priority" or "commercial_request_unsupported" or "commercial_provider_bad_request" or "commercial_charge_unbounded" => 400,
         "policy_revision_conflict" or "policy_transition_pending" => 409,
-        "commercial_provider_billing" => 402,
+        "commercial_provider_billing" or "commercial_budget_exhausted" => 402,
         "commercial_provider_model_unavailable" => 404,
         "policy_journal_full" or "policy_journal_quarantined" or "commercial_rate_limited" => 429,
         "verified_scope_required" or "policy_group_unavailable" or "policy_route_denied" or
@@ -567,7 +567,7 @@ public static partial class ServerApp
         "queue_overflow" => 429,
         "deadline_exceeded" => 408,
         "cancelled" => 499,
-        "switch_failed" or "model_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" => 503,
+        "switch_failed" or "model_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,
         "engine_error" or "engine_unreachable" => 502,

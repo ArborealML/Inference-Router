@@ -100,7 +100,7 @@ public sealed partial class RouterCore
             if (previous.Number != expected) return (ConfigReloadStatus.Stale, previous.Number);
         }
         var file = previous.File;
-        if (file is null || _admission is not null) return (ConfigReloadStatus.RestartRequired, previous.Number);
+        if (file is null || _admission is not null || _commercialSpend is not null) return (ConfigReloadStatus.RestartRequired, previous.Number);
         if (candidate.Config.OwnedPrivatePolicy != (_ownedPolicy is not null))
             return (ConfigReloadStatus.RestartRequired, previous.Number);
         try { _ownedPolicy?.ValidateTopology(candidate.Config, unqualifiedComposition: false); }

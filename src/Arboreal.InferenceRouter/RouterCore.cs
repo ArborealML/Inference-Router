@@ -22,6 +22,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly OwnedPrivatePolicy? _ownedPolicy;
     private readonly ControlledDirectChat? _directChat;
     private readonly CommercialCapacity? _commercialCapacity;
+    private readonly CommercialSpendStore? _commercialSpend;
     // An exact caller may share a proven resident. Keep a conflicting ordinary switch
     // from entering between that caller's queue removal and its first transport use.
     private readonly Dictionary<EngineRuntime, (int Named, int Switching)> _profileUsers = [];
@@ -77,7 +78,10 @@ public sealed partial class RouterCore : IInferenceRouter
             admission is not null || hostManager is not null || nativeResetStartupInstance is not null);
         _ownedPolicy = ownedPolicy;
         _directChat = directChat;
+        _commercialSpend = directChat?.Spend;
         var enabledProviders = config.CommercialProviders.Values.Where(static provider => provider.Enabled).ToArray();
+        if (_commercialSpend is not null && (directChat!.Recovery is not null || !_commercialSpend.Covers(config.CommercialProviders)))
+            throw new RouterConfigException("commercial spend enrollment must cover the exact provider declarations");
         if (enabledProviders.Length != 0 && (directChat is null || ownedPolicy is not null || hostManager is not null ||
             admission is not null || !AllowsControlledCommercialTopology(config, directChat, lifecycleFactory) ||
             enabledProviders.Any(static provider => !DirectChatProvider.IsControlledLoopback(provider.ChatUri))))
@@ -92,7 +96,7 @@ public sealed partial class RouterCore : IInferenceRouter
         _hostManager = hostManager;
         _nativeResetStartupInstance = nativeResetStartupInstance;
         _clock = clock;
-        var recovery = enabledProviders.Length == 0 ? null : directChat!.Recovery ??
+        var recovery = enabledProviders.Length == 0 ? null : _commercialSpend?.PrepareRecovery() ?? directChat!.Recovery ??
             throw new RouterConfigException("commercial admission requires qualified one-use recovery evidence");
         if (recovery is not null)
             _commercialCapacity = new(config.CommercialProviders.Values, recovery, directChat!.CapacityClockForTests ?? clock,
@@ -142,7 +146,11 @@ public sealed partial class RouterCore : IInferenceRouter
                 static entry => new ExactTicketAdmission.DomainIdentity(entry.Key, Generation: 0), StringComparer.OrdinalIgnoreCase),
                 _clock, SignalDispatch, ReportAdmissionCleanupFailure, RejectVerifiedBinding);
             hostManager?.Attach(_generation.Engines);
-            if (recovery is not null) CommercialCapacity.ClaimRecovery(recovery);
+            if (recovery is not null)
+            {
+                if (_commercialSpend is { } spend) spend.Attach(recovery, SignalDispatch);
+                else CommercialCapacity.ClaimRecovery(recovery);
+            }
         }
         catch when (recovery is not null)
         {
@@ -229,6 +237,7 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 FeedSubscriberFaults = _events.SubscriberFaults,
                 CommercialCapacity = _commercialCapacity?.Status(),
+                CommercialLiability = _commercialSpend?.Status(),
             };
         }
     }
@@ -290,6 +299,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 CommercialMayHaveSent = t.CommercialMayHaveSent ? true : null,
                 CommercialEvidence = t.CommercialEvidence,
                 CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
+                CommercialLiability = _commercialSpend?.ReadLiability(t.CommercialLiability),
             };
         }
     }
@@ -444,7 +454,7 @@ public sealed partial class RouterCore : IInferenceRouter
     }
     private enum TakeResult { Taken, QueueChanged, RouteChanged, Ineligible, Terminal, Preparing, PreparationExhausted }
     private readonly record struct AdmissionTake(TakeResult Result, ExactTicketAdmission.Invocation? Invocation = null,
-        string? TerminalCode = null);
+        string? TerminalCode = null, Action? StartPreparation = null, Blocker? FinalBlocker = null);
     private readonly record struct PreparationOffer(Selection Selection, EngineRuntime Engine, ExactTicketAdmission.Claim Claim);
     private readonly record struct ManagedOffer(Selection Selection, EngineRuntime Engine, VerifiedDispatchTarget Recipe);
 
@@ -490,6 +500,14 @@ public sealed partial class RouterCore : IInferenceRouter
                     continue;
                 }
                 var evaluation = new DispatchEvaluation(request, generation, _dispatchWake.Revision);
+                if (request.Ticket.CommercialPreparation is { } metered &&
+                    !ReferenceEquals(generation.Engines.GetValueOrDefault(metered.Engine.Name), metered.Engine))
+                {
+                    if (ClaimQueuedEnd(request.Ticket, "commercial_spend_authority_unavailable") == QueueEndClaim.Removed)
+                        SettleQueueEnd(request.Ticket, "commercial_spend_authority_unavailable", null);
+                    continue;
+                }
+                if (request.Ticket.CommercialPreparation is not null) WithdrawRevokedCommercialPreparation(request);
                 if (Volatile.Read(ref request.Ticket.PrivatePreparation) is { } privatePreparation)
                 {
                     if (!ReferenceEquals(generation.Engines.GetValueOrDefault(privatePreparation.Engine.Name), privatePreparation.Engine))
@@ -563,6 +581,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var refuseCold = _admission is not null && _hostManager is null || routes is null || routes.TrueForAll(route => route.Target.SwitchRequired &&
             !HasLifecycleRoute(request, generation.Engines[route.Engine.Name]));
         var routeCount = routes?.Count ?? 1;
+        var spendRefusals = 0;
         for (var routeIndex = 0; routeIndex < routeCount; routeIndex++)
         {
             var decision = routes is null ? custom! : routes[routeIndex].Decision;
@@ -590,6 +609,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (probe.Blocker is { } unavailable)
             {
                 blocker ??= unavailable;
+                if (IsCommercialSpendRefusal(unavailable.Reason)) spendRefusals++;
                 evaluation.Record(engine.Name, "blocked", unavailable);
                 if (probe.Drain) drain ??= (selection, engine, probe);
                 continue;
@@ -631,6 +651,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (take.Result == TakeResult.Preparing)
             {
                 routePreparing = true;
+                take.StartPreparation?.Invoke();
                 var preparing = new Blocker("route_preparing", _hostManager?.Scope(engine.Name) ?? engine.Name);
                 blocker ??= preparing;
                 evaluation.Record(engine.Name, "blocked", preparing);
@@ -642,13 +663,21 @@ public sealed partial class RouterCore : IInferenceRouter
                 continue;
             }
             routeChanged |= take.Result == TakeResult.RouteChanged;
-            var wait = new Blocker(take.Result == TakeResult.RouteChanged ? "route_changed" : "route_admission_wait", engine.Name);
+            var wait = take.FinalBlocker ?? new Blocker(take.Result == TakeResult.RouteChanged ? "route_changed" : "route_admission_wait", engine.Name);
+            if (IsCommercialSpendRefusal(wait.Reason)) spendRefusals++;
             blocker ??= wait;
             evaluation.Record(engine.Name, take.Result == TakeResult.RouteChanged ? "not_evaluated"
                 : selection.Decision.SwitchRequired ? "activation_required" : "observed_ready", wait);
         }
         evaluation.RecordUnevaluated(infos.Where(info => info.CanServeModel && (routes is null
             ? info.Name != custom?.Engine : !routes.Exists(route => ReferenceEquals(route.Engine, info)))).Select(static info => info.Name));
+
+        if (routeCount > 0 && spendRefusals == routeCount && blocker is { } denial &&
+            ClaimQueuedEnd(request.Ticket, denial.Reason) == QueueEndClaim.Removed)
+        {
+            SettleQueueEnd(request.Ticket, denial.Reason, null);
+            return DispatchResult.Parked;
+        }
 
         if (ownedPreparationExhausted && !routePreparing && !routeChanged &&
             ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
@@ -860,7 +889,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (expected is { } original && !engine.IsDispatchObservationCurrent(original))
                     return new(TakeResult.RouteChanged);
                 var probe = ProbeRoute(candidate, engine, selection.Decision, observation, generation);
-                if (probe.Blocker is not null) return new(TakeResult.Ineligible);
+                if (probe.Blocker is { } unavailable) return new(TakeResult.Ineligible, FinalBlocker: unavailable);
 
                 var takenAt = _clock.GetTimestamp();
                 if (resourceAware && (!engine.IsDispatchObservationCurrent(observation) || !PredecessorRoutesAreCurrent(predecessorRoutes)))
@@ -884,9 +913,18 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 if (engine.DirectChat is { } provider)
                 {
-                    var attempt = _commercialCapacity!.TryReserve(provider, provider.Models[candidate.Ticket.Model], candidate.Ticket);
-                    if (attempt is null) return new(TakeResult.Ineligible);
-                    candidate.CommercialAttempt = attempt;
+                    if (_commercialSpend is not null)
+                    {
+                        if (candidate.Ticket.CommercialPreparation is not { Prepared: not null } prepared)
+                            return StartCommercialPreparation(candidate, engine, provider);
+                        candidate.CommercialAttempt = prepared.Reservation.Attempt;
+                    }
+                    else
+                    {
+                        var attempt = _commercialCapacity!.TryReserve(provider, provider.Models[candidate.Ticket.Model], candidate.Ticket);
+                        if (attempt is null) return new(TakeResult.Ineligible);
+                        candidate.CommercialAttempt = attempt;
+                    }
                 }
                 RemoveDispatchCandidate(queue, index, candidate);
 
@@ -1183,6 +1221,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _events.Append(new RouterEvent
             {
                 Kind = "request.selected",
+                CommercialLiability = ticket.CommercialLiability,
                 Reason = routingReason,
                 ThreadId = ticket.ThreadId, OwnerGroup = ticket.OwnedPolicy?.Key,
                 TicketId = ticket.Id,
@@ -1215,6 +1254,7 @@ public sealed partial class RouterCore : IInferenceRouter
                                          ExactTicketAdmission.Invocation? invocation)
     {
         candidate.CommercialAttempt?.Finish(upstreamRetired: false);
+        if (candidate.CommercialAttempt is not null) RetireCommercialPreparation(candidate.Ticket);
         var named = candidate.Request.Options?.Profile is not null;
         if (named) engine.ReleaseNamedUse();
         if (invocation is null || named || candidate.ReservedSwitch)
@@ -1306,6 +1346,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var group = LocalGroup(engine.Name);
         var named = candidate.Request.Options?.Profile;
         var serving = observation.Capability.Serving;
+        if (candidate.Ticket.CommercialPreparation is { } metered && !ReferenceEquals(metered.Engine, engine))
+            return new(profile, group, new("commercial_spend_preparing"));
         if (engine.DirectChat is { } provider && ProbeCommercial(candidate, provider) is { } commercial)
             return new(profile, group, commercial);
         if (named is not null && (profile is null || engine.GetProfile(candidate.Ticket.Model, named) != profile ||
@@ -2101,6 +2143,7 @@ public sealed partial class RouterCore : IInferenceRouter
         _events.Append(new RouterEvent
         {
             Kind = "request.completed",
+            CommercialLiability = ticket.CommercialLiability,
             ThreadId = ticket.ThreadId, OwnerGroup = ticket.OwnedPolicy?.Key,
             TicketId = ticket.Id,
             Engine = ticket.Engine,
@@ -2319,11 +2362,13 @@ public sealed partial class RouterCore : IInferenceRouter
             BeforeShutdownCancellationForTests?.Invoke();
             _admission?.Stop();
             _commercialCapacity?.Dispose();
+            _commercialSpend?.Stop();
             _shutdown.Cancel();
             foreach (var queued in pending)
             {
                 Fail(queued.Ticket, "cancelled", "router shutting down");
                 RetireOwnedPreparation(queued.Ticket, queued: true);
+                RetireCommercialPreparation(queued.Ticket);
                 ReleaseExecutionCancellation(queued.Ticket);
             }
             if (housekeeping is not null) await housekeeping.ConfigureAwait(false);
@@ -2381,6 +2426,8 @@ public sealed record RouterStats(
     public long FeedSubscriberFaults { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CommercialCapacityStatus? CommercialCapacity { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CommercialLiabilityStatus? CommercialLiability { get; init; }
 }
 
 /// <summary>Immutable projection of one ticket for the admin API (AOT-safe DTO).</summary>
@@ -2419,6 +2466,8 @@ public sealed record TicketSnapshot
     public DirectChatEvidence? CommercialEvidence { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? CommercialAttemptState { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CommercialAttemptLiability? CommercialLiability { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? AttemptPolicyRevision { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

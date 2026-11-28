@@ -186,6 +186,16 @@ public sealed partial class OwnedPolicyStore
         finally { journal.Writer.Release(); }
     }
 
+    // Commercial fixtures only: the caller already holds a durable, independently
+    // scoped reservation. The callback is a local one-use decision with no I/O.
+    internal bool TryConsumeCommercialAuthorization(OwnedPolicyGroup group, Func<bool> consume)
+    {
+        if (group.Sensitive || !_journals.TryGetValue(group.Key, out var journal)) return false;
+        lock (_grantGate)
+        lock (journal.Gate)
+            return Available && IsCurrentInJournal(group) && consume();
+    }
+
     internal void ClaimIntent(OwnedPrivateAttempt attempt, CancellationToken cancellationToken)
     {
         if (!_journals.TryGetValue(attempt.Key, out var journal)) throw GroupUnavailable();

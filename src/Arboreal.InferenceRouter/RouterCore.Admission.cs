@@ -287,7 +287,8 @@ public sealed partial class RouterCore
 
                 if (commercialOnlyUnsupported)
                 {
-                    var unsupported = DirectChatProtocol.Unsupported();
+                    var unsupported = _commercialSpend is null ? DirectChatProtocol.Unsupported() : new RouterRequestException(
+                        "commercial_charge_unbounded", "the request has no enrolled finite commercial charge");
                     IndexRejected(queued, unsupported.Code, unsupported.Message);
                 }
                 else if (hopeless)
@@ -542,11 +543,16 @@ public sealed partial class RouterCore
             "switch_failed" => "The enrolled host could not activate the selected recipe.",
             "policy_group_unavailable" => "the policy could not authorize the queued request",
             "policy_route_denied" => "the owned private route changed during preparation",
+            "commercial_budget_exhausted" => "the configured commercial budget cannot reserve this charge",
+            "commercial_spend_authority_unavailable" or "commercial_transport_unavailable" => "the commercial request lacks current send authority",
+            "commercial_spend_reconciliation_required" => "the commercial account requires external reconciliation",
+            "commercial_charge_unbounded" => "the request has no enrolled finite commercial charge",
             "policy_journal_quarantined" => "the owned attempt journal is quarantined pending external reconciliation",
             _ => $"queue wait exceeded {window}",
         };
         Fail(ticket, code, reason);
         RetireOwnedPreparation(ticket, queued: true);
+        RetireCommercialPreparation(ticket);
         ReleaseExecutionCancellation(ticket);
     }
 
