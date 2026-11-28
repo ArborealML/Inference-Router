@@ -34,6 +34,7 @@ public sealed partial class HostClosedRouteStagingTests
         var terminalSocket = StockPath("first-terminal.sock");
         var receiptsSocket = StockPath("first-receipts.sock");
         var daemonSocket = StockPath("first-docker.sock");
+        var daemonReaderSocket = StockPath("first-docker-get.sock");
         var inputDirectory = await PrepareRoleAsync("first-local", 0, null, ct);
         await WritePrivateAsync(inputDirectory, "first-local.json", JsonSerializer.SerializeToUtf8Bytes(
             new Observer.CatalogFirstLocalSettings(1, ReservationPath, new("first-partition", 1), FirstCatalogCheckpoint),
@@ -97,7 +98,7 @@ public sealed partial class HostClosedRouteStagingTests
         var releaseCut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var permit = false;
         await using var daemon = new StockFirstDaemon(fixture, terminalSocket, release, receipts, broker);
-        await daemon.StartAsync(daemonSocket, ct);
+        await daemon.StartAsync(daemonSocket, daemonReaderSocket, ct);
         await using var held = new StockSocketPeer(StockPath("first-held.sock"), (accepted, cert, token) =>
             SuccessorPhysicalWitnessEndpoint.ServeHeldPartitionAsync(accepted, IngressUid, cert, scope, ReadHeldAsync, token,
                 servingUid: 0, readInitial: ReadFirstHeldAsync));
@@ -120,19 +121,34 @@ public sealed partial class HostClosedRouteStagingTests
 
         using var ingressKey = new StockPeerKey("first-ingress");
         using var observationKey = new StockPeerKey("first-observation");
+        using var retirementKey = new StockPeerKey("first-retirement");
+        var observationSocket = StockPath("first-observe.sock");
+        var retirementSocket = StockPath("first-retire.sock");
         var ingressRole = await PrepareRoleAsync("first-ingress-role", IngressUid, ingressKey, ct);
+        var observationRole = await PrepareRoleAsync("first-observe-role", ObserverUid, observationKey, ct);
+        var retirementRole = await PrepareRoleAsync("first-retire-role", RegistrarUid, retirementKey, ct);
         var auditRoot = await PrepareRoleAsync("first-audit", IngressUid, null, ct);
         await WritePrivateAsync(auditRoot, "daemon-ingress.audit", [], IngressUid, ct);
         await WritePrivateAsync(ingressRole, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
             new Observer.IngressBootstrap(scope, 0, writerSocket, daemonSocket, fixture.Checkpoint,
                 headPeer, 9000, auditRoot, ObserverUid, receiptsSocket, held.SuccessorPeer, FirstResident: true),
             Observer.ObserverBootstrapJson.Default.IngressBootstrap), IngressUid, ct);
+        await WritePrivateAsync(observationRole, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
+            new Observer.ObserverBootstrap(scope, 0, fixture.Checkpoint, daemonReaderSocket, fixture.Target.ApiVersion,
+                new(receiptsSocket, ingressKey.Pin), new(retirementSocket, retirementKey.Pin)),
+            Observer.ObserverBootstrapJson.Default.ObserverBootstrap), ObserverUid, ct);
+        await WritePrivateAsync(retirementRole, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
+            new Observer.RetirementBootstrap(scope, ObserverUid, headPeer), Observer.ObserverBootstrapJson.Default.RetirementBootstrap),
+            RegistrarUid, ct);
         await using var ingress = StockChild.Activate(IngressUid, [writerSocket, receiptsSocket],
             observerBinary, "ingress", ingressRole);
-        await WaitAsync(() => File.Exists(writerSocket) && File.Exists(receiptsSocket), "first-resident ingress", ct, ingress);
+        await using var retirement = StockChild.Activate(RegistrarUid, [retirementSocket], observerBinary, "retirement", retirementRole);
+        await using var observation = StockChild.Activate(ObserverUid, [observationSocket], observerBinary, "observe", observationRole);
+        await WaitAsync(() => File.Exists(writerSocket) && File.Exists(receiptsSocket) && File.Exists(observationSocket) &&
+            File.Exists(retirementSocket), "first-resident authority sockets", ct, ingress, observation, retirement);
 
         var startup = new CommissionedServerBootstrap(new(catalog.Scope, catalogSource.CatalogPeer, catalogHead.CatalogPeer),
-            fixture.Claim, fixture.Checkpoint, new(StockPath("first-observe.sock"), observationKey.Pin), headPeer, headPeer,
+            fixture.Claim, fixture.Checkpoint, new(observationSocket, observationKey.Pin), headPeer, headPeer,
             held.SuccessorPeer, issuer, 15_000, terminalSocket, BackendUid, 10_000,
             FirstResident: new(1, fixture.Target.Key, new(receiptsSocket, ingressKey.Pin)));
         var root = await PrepareRoleAsync("first-router", 0, null, ct);
@@ -169,6 +185,19 @@ public sealed partial class HostClosedRouteStagingTests
             {
                 var created = await SuccessorPhysicalWitnessClient.ReadInitialEffectsAsync(scope, startup.FirstResident!.DaemonReceipts, original, ct);
                 Assert.Equal(HttpStatusCode.Created, created?.Create.Frame?.Status);
+            }
+            if (cutRevision == 2)
+            {
+                var competingTerminal = StockPath("first-competing-terminal.sock");
+                var competingRoot = await PrepareRoleAsync("first-competing-router", 0, null, ct);
+                await WritePrivateAsync(competingRoot, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
+                    startup with { TerminalSocket = competingTerminal }, CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap), 0, ct);
+                await WritePrivateAsync(competingRoot, "router.toml", Encoding.UTF8.GetBytes(fixture.Toml), 0, ct);
+                await using var competing = StockChild.Activate(0, [competingTerminal], binary,
+                    "serve", "--commissioned", competingRoot, "--urls", route);
+                Assert.Equal(1, await competing.WaitForExitAsync(ct));
+                Assert.Equal(cutHead, operation.Read(reservation));
+                Assert.Equal(0, daemon.Attempts);
             }
             await cut.StopAsync();
         }
@@ -239,6 +268,7 @@ public sealed partial class HostClosedRouteStagingTests
         private HostCheckpointLaunchEffect? _created;
         private StockBackend? _backend;
         private WebApplication? _writer;
+        private WebApplication? _reader;
         internal int Attempts => Volatile.Read(ref _attempts);
         internal string? CreatedDigest { get; private set; }
 
@@ -248,17 +278,26 @@ public sealed partial class HostClosedRouteStagingTests
             ValidateReceipt(receipts, body, Assert.IsType<StockBackend>(_backend), use);
         }
 
-        internal async Task StartAsync(string path, CancellationToken ct)
+        internal async Task StartAsync(string writer, string reader, CancellationToken ct)
+        {
+#pragma warning disable IDISP003 // The stock fixture starts this endpoint once and owns its disposal.
+            _writer = Build(writer, HandleAsync);
+            _reader = Build(reader, ReadAsync);
+#pragma warning restore IDISP003
+            await _writer.StartAsync(ct);
+            await _reader.StartAsync(ct);
+            StockSetMode(writer, StockSocketMode);
+            StockSetMode(reader, StockSocketMode);
+        }
+
+        private static WebApplication Build(string path, RequestDelegate handle)
         {
             var builder = WebApplication.CreateSlimBuilder([]);
             builder.Logging.ClearProviders();
             builder.WebHost.ConfigureKestrel(server => server.ListenUnixSocket(path));
-#pragma warning disable IDISP003 // The stock fixture starts this endpoint once and owns its disposal.
-            _writer = builder.Build();
-#pragma warning restore IDISP003
-            _writer.Run(HandleAsync);
-            await _writer.StartAsync(ct);
-            StockSetMode(path, StockSocketMode);
+            var application = builder.Build();
+            application.Run(handle);
+            return application;
         }
 
         private async Task HandleAsync(HttpContext ctx)
@@ -306,6 +345,44 @@ public sealed partial class HostClosedRouteStagingTests
             ctx.Response.StatusCode = 204;
         }
 
+        private async Task ReadAsync(HttpContext context)
+        {
+            var route = context.Request.Path.Value!.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (!HttpMethods.IsGet(context.Request.Method) || route.Length < 3 || route[0] != fixture.Target.ApiVersion)
+            {
+                context.Response.StatusCode = 405;
+                return;
+            }
+
+            HostCheckpointLaunchEffect? resident;
+            StockBackend? backend;
+            lock (_state) (resident, backend) = (_created, _backend);
+            var create = Assert.IsType<JsonObject>(JsonNode.Parse(Convert.FromBase64String(fixture.Target.Intent.CreateBytes)));
+            var state = backend is null ? "created" : "running";
+            if (route is [_, "containers", "json"])
+            {
+                var entries = new JsonArray();
+                if (resident is not null) entries.Add((JsonNode)new JsonObject { ["Id"] = resident.InstanceId,
+                    ["State"] = state, ["Labels"] = create["Labels"]!.DeepClone() });
+                await Reply(entries);
+            }
+            else if (route is [_, "containers", var instance, "json"] && resident?.InstanceId == instance)
+            {
+                await Reply(new JsonObject { ["Id"] = instance, ["Image"] = fixture.Target.Image.Id,
+                    ["Config"] = create, ["HostConfig"] = create["HostConfig"]!.DeepClone(),
+                    ["State"] = new JsonObject { ["Status"] = state, ["Running"] = backend is not null,
+                        ["Paused"] = false, ["Restarting"] = false, ["Dead"] = false,
+                        ["Pid"] = backend?.Identity.Handler.ProcessId ?? 0 } });
+            }
+            else context.Response.StatusCode = 404;
+
+            Task Reply(JsonNode json)
+            {
+                context.Response.ContentType = "application/json";
+                return context.Response.WriteAsync(json.ToJsonString(), context.RequestAborted);
+            }
+        }
+
         internal CatalogInitialHostEvidence ReadFirstHeld(bool pristine)
         {
             var applied = HostEffectCheckpoint.ReadInstalledCommitment(fixture.Checkpoint);
@@ -337,6 +414,7 @@ public sealed partial class HostClosedRouteStagingTests
 
         public async ValueTask DisposeAsync()
         {
+            if (_reader is not null) await _reader.DisposeAsync();
             if (_writer is not null) await _writer.DisposeAsync();
             if (_backend is not null) await _backend.DisposeAsync();
         }
