@@ -277,6 +277,7 @@ internal sealed partial class ConfigTomlDocumentContext : TomlSerializerContext;
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
 [JsonSerializable(typeof(ConfigDto))]
 [JsonSerializable(typeof(DirectChatProviderDto))]
+[JsonSerializable(typeof(DirectChatLimitsDto))]
 [JsonSerializable(typeof(DirectChatModelDto))]
 [JsonSerializable(typeof(DirectChatResponseDto))]
 [JsonSerializable(typeof(DirectChatScalarDto))]

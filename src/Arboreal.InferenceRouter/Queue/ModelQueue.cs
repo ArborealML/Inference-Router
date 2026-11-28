@@ -4,6 +4,8 @@ namespace Arboreal.InferenceRouter;
 public sealed class QueuedRequest
 {
     private PrioritizedRequest _priorityNode = null!;
+    internal IReadOnlyDictionary<DirectChatProvider, decimal?>? CommercialService { get; init; }
+    internal CommercialCapacity.Attempt? CommercialAttempt { get; set; }
     internal bool ReservedSwitch { get; set; }
     internal LocalLifecycleGroup.Lease? LocalLease { get; set; }
     public required RouterTicket Ticket { get; init; }

@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -11,11 +12,14 @@ internal sealed class ControlledDirectChat(
     Func<string, CancellationToken, ValueTask<ControlledChatCredential?>> credential,
     Func<DirectChatBinding, CancellationToken, ValueTask<ControlledChatPermit?>> issue)
 {
+    internal CommercialRecovery? Recovery { get; init; }
+    internal TimeProvider? CapacityClockForTests { get; init; }
+    internal ControlledCommercialRouting? Routing { get; init; }
     internal Func<ControlledChatPermit, CancellationToken, Task>? BeforeConnectForTests { get; set; }
     internal Action<DirectChatBinding>? BeforeFirstWriteForTests { get; set; }
 
     internal async Task<VerifiedInstanceExchange> SendAsync(DirectChatProvider provider, DirectChatModel model,
-        RouterTicket ticket, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
+        RouterTicket ticket, CommercialCapacity.Attempt attempt, ReadOnlyMemory<byte> body, CancellationToken cancellationToken)
     {
         try
         {
@@ -23,7 +27,7 @@ internal sealed class ControlledDirectChat(
             var secret = await credential(provider.CredentialReference, cancellationToken).ConfigureAwait(false);
             if (secret is not { Epoch: > 0, Token.Length: > 0 and <= 512 } ||
                 secret.Token.Any(static ch => ch is <= ' ' or >= '\x7f')) throw Unavailable();
-            var binding = new DirectChatBinding(Guid.NewGuid(), ticket.Id, provider, model, secret.Epoch,
+            var binding = new DirectChatBinding(attempt.Id, attempt.Writer, ticket.Id, provider, model, secret.Epoch,
                 Convert.ToHexStringLower(SHA256.HashData(body.Span)));
             var permit = await issue(binding, cancellationToken).ConfigureAwait(false);
             if (permit is null || !permit.IsPrepared(binding)) throw Unavailable();
@@ -32,7 +36,7 @@ internal sealed class ControlledDirectChat(
             var route = new VerifiedInstanceRoute(provider.Account, secret.Epoch, provider.Name, model.Equivalence,
                 "loopback", model.ServedId, 0, 0);
             var invocation = new VerifiedInstanceInvocation(route, binding.Invocation, provider.ChatUri);
-            var issuer = new LoopbackIssuer(invocation, binding, permit, ticket, BeforeFirstWriteForTests);
+            var issuer = new LoopbackIssuer(invocation, binding, permit, ticket, attempt, BeforeFirstWriteForTests, cancellationToken);
             return await new VerifiedInstanceTransport(invocation, issuer)
                 .SendAsync(invocation, body, "Bearer " + secret.Token, cancellationToken).ConfigureAwait(false);
         }
@@ -48,7 +52,8 @@ internal sealed class ControlledDirectChat(
         new("commercial_transport_unavailable", "the commercial transport has no authorized send");
 
     private sealed class LoopbackIssuer(VerifiedInstanceInvocation expected, DirectChatBinding binding,
-        ControlledChatPermit permit, RouterTicket ticket, Action<DirectChatBinding>? beforeWrite) : IVerifiedInstanceStreamIssuer
+        ControlledChatPermit permit, RouterTicket ticket, CommercialCapacity.Attempt attempt, Action<DirectChatBinding>? beforeWrite,
+        CancellationToken ct) : IVerifiedInstanceStreamIssuer
     {
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
             Justification = "A successful grant owns the NetworkStream and its socket. The catch disposes a failed connection.")]
@@ -81,7 +86,7 @@ internal sealed class ControlledDirectChat(
         {
             if (grant.Invocation != expected) return null;
             beforeWrite?.Invoke(binding);
-            if (!permit.TryConsume(binding)) return null;
+            if (!attempt.TryAuthorize(binding, permit, ct)) return null;
             ticket.CommercialMayHaveSent = true;
             return Use.Instance;
         }
@@ -96,7 +101,7 @@ internal sealed class ControlledDirectChat(
 
 internal sealed record ControlledChatCredential(long Epoch, string Token);
 
-internal sealed record DirectChatBinding(Guid Invocation, string Ticket, DirectChatProvider Provider, DirectChatModel Model,
+internal sealed record DirectChatBinding(Guid Invocation, Guid Writer, string Ticket, DirectChatProvider Provider, DirectChatModel Model,
     long CredentialEpoch, string BodySha256);
 
 internal sealed class ControlledChatPermit(DirectChatBinding approved)
@@ -106,4 +111,17 @@ internal sealed class ControlledChatPermit(DirectChatBinding approved)
     internal bool IsPrepared(DirectChatBinding binding) => approved == binding && Volatile.Read(ref _state) == 0;
     internal void Revoke() => Interlocked.CompareExchange(ref _state, 2, 0);
     internal bool TryConsume(DirectChatBinding binding) => approved == binding && Interlocked.CompareExchange(ref _state, 1, 0) == 0;
+}
+
+internal enum CommercialFallback { PrivateOnly, WaitForPrivate, PaidNow }
+
+// In-process fixture authority. There is no caller-selectable or file-enabled mixed/paid mode.
+internal sealed class ControlledCommercialRouting(CommercialFallback fallback, TimeSpan privateWait,
+    int privatePreference = 0, IReadOnlyDictionary<string, string>? privateEquivalences = null)
+{
+    internal CommercialFallback Fallback { get; } = fallback;
+    internal TimeSpan PrivateWait { get; } = privateWait;
+    internal int PrivatePreference { get; } = privatePreference;
+    internal IReadOnlyDictionary<string, string> PrivateEquivalences { get; } = privateEquivalences?.ToFrozenDictionary(StringComparer.Ordinal) ??
+        FrozenDictionary<string, string>.Empty;
 }

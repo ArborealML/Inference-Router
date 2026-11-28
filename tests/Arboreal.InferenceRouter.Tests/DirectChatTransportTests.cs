@@ -110,7 +110,8 @@ public sealed partial class DirectChatTransportTests
             name: "another", model: "second", root: false);
         var sent = new ConcurrentQueue<DirectChatBinding>();
         var authorization = new ControlledDirectChat((_, _) => ValueTask.FromResult<ControlledChatCredential?>(new(2, "fixture-only")),
-            (binding, _) => { sent.Enqueue(binding); return ValueTask.FromResult<ControlledChatPermit?>(new(binding)); });
+            (binding, _) => { sent.Enqueue(binding); return ValueTask.FromResult<ControlledChatPermit?>(new(binding)); })
+        { Recovery = CommercialRecovery.EmptyFixture() };
         await using var app = await RouterAsync(RouterConfigLoader.Load(text), authorization, ct);
         using var handler = DirectHandler();
         using var client = ClientAt(app, handler);
@@ -199,7 +200,8 @@ public sealed partial class DirectChatTransportTests
                 issued = new(mode == "altered" ? binding with { CredentialEpoch = 2 } : binding);
                 if (mode == "spent") Assert.True(issued.TryConsume(binding));
                 return ValueTask.FromResult<ControlledChatPermit?>(issued);
-            });
+            })
+        { Recovery = CommercialRecovery.EmptyFixture() };
         if (mode == "revoked") permit.BeforeFirstWriteForTests = _ => issued!.Revoke();
         await using var app = await RouterAsync(RouterConfigLoader.Load(Declaration(new(upstream.Urls.Single()))), permit, ct);
         using var handler = DirectHandler();
@@ -229,6 +231,7 @@ public sealed partial class DirectChatTransportTests
         var actor = new ControlledDirectChat((_, _) => ValueTask.FromResult<ControlledChatCredential?>(new(1, "fixture-only")),
             (binding, _) => ValueTask.FromResult<ControlledChatPermit?>(issued = new(binding)))
         {
+            Recovery = CommercialRecovery.EmptyFixture(),
             BeforeFirstWriteForTests = _ => issued!.Revoke(),
         };
         var origin = new UriBuilder("http", "127.0.0.1", endpoint.Port).Uri;
@@ -367,7 +370,8 @@ public sealed partial class DirectChatTransportTests
     }
 
     private static ControlledDirectChat PermitAll() => new((_, _) => ValueTask.FromResult<ControlledChatCredential?>(new(1, "fixture-only")),
-        (binding, _) => ValueTask.FromResult<ControlledChatPermit?>(new(binding)));
+        (binding, _) => ValueTask.FromResult<ControlledChatPermit?>(new(binding)))
+    { Recovery = CommercialRecovery.EmptyFixture() };
 
     private static async Task<WebApplication> RouterAsync(RouterConfig config, ControlledDirectChat permit, CancellationToken ct)
     {
