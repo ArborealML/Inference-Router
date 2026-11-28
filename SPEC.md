@@ -4830,8 +4830,16 @@ separate evidence.
 The replay floor fences absent sequences. Retirement requires positive evidence for the exact
 offer. An offer with `RetainProofUntilAdopted` keeps its settled disposition through pressure and
 expiry until the writer acknowledges durable adoption. The acknowledgment carries the exact
-settled disposition in `AdoptedProof`. The manager seals the protected settlement and its issuer
-epoch using its pinned TLS identity. It can evict the disposition only after adoption commits.
+settled disposition in `AdoptedProof`. A protected manager enrollment pins `AdoptionSignerSha256`,
+the SHA-256 digest of the signing key's DER SubjectPublicKeyInfo. The manager reads
+`adoption-certificate.pem` and `adoption-key.pem` through the protected bootstrap and anchors the key
+for the issuer. Before accepting protected effects, it requires a currently valid enrollment and a
+working bounded signing key. The signing key remains stable across manager TLS certificate and
+key rotation. Its own certificate can renew with the same key. Historical proof lookup and
+verification remain available when the key's enrollment expires. An installation keeps the issuer's
+signer until its protected obligations retire before replacing the proof identity. Managers
+without a signer can serve unprotected mode. The manager seals the protected settlement and its
+issuer epoch and can evict the disposition only after adoption commits.
 If the acknowledgment was lost and the adopted proof was evicted, an authenticated replay of the
 same sealed settlement at or below the floor returns `AdoptionCompacted`. The writer can finish
 the acknowledgment only against the same exact proof already committed in its journal. This

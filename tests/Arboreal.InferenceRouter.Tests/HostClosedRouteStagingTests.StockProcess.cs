@@ -143,7 +143,7 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     private async Task WithStockHostAsync(string artifacts, bool alternate, StockManagerRole? manager,
-        Func<StockInstalledHost, Task> run, CancellationToken ct)
+        Func<StockInstalledHost, Task> run, CancellationToken ct, string initialModel = DeepSeekPairModel)
     {
         var terminalSocket = StockPath("terminal.sock");
         var ingressSocket = StockPath("ingress.sock");
@@ -151,7 +151,7 @@ public sealed partial class HostClosedRouteStagingTests
         // broker slots, including the inactive slot written after this genesis.
         await SetStockOwnerAsync(_directory.FullName, 0, ct);
         StockSetMode(_directory.FullName, ScratchMode | UnixFileMode.SetGroup);
-        var seed = await SeedStockProcessAsync(ingressSocket, ct, alternate);
+        var seed = await SeedStockProcessAsync(ingressSocket, ct, alternate, initialModel);
         var a = Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan == seed.Initial.Plan);
         var b = Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan != seed.Initial.Plan);
         var issuer = Guid.NewGuid();
@@ -264,7 +264,8 @@ public sealed partial class HostClosedRouteStagingTests
             seed.Claim, seed.CheckpointPath, new(observationSocket, observerKey.Pin), headPeer, headPeer, held.SuccessorPeer,
             issuer, 15000, terminalSocket, BackendUid, 10000,
             manager is null ? null : new(new(manager.Identity, seed.Scope.Commission.Head.Partition,
-                seed.Scope.Commission.Head.Generation, manager.Writer), "127.0.0.1", manager.Port, manager.RouterLeaf));
+                seed.Scope.Commission.Head.Generation, manager.Writer), "127.0.0.1", manager.Port, manager.RouterLeaf,
+                manager.AdoptionKey is { } key ? ManagerProofAuthentication.KeyDigest(key.Certificate) : null));
         await WritePrivateAsync(routerAuthority, "bootstrap.json",
             JsonSerializer.SerializeToUtf8Bytes(startup, CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap), 0, ct);
         await WritePrivateAsync(routerAuthority, "router.toml", Encoding.UTF8.GetBytes(seed.Toml), 0, ct);
@@ -273,6 +274,12 @@ public sealed partial class HostClosedRouteStagingTests
             await WritePrivateAsync(routerAuthority, "manager-certificate.pem",
                 Encoding.UTF8.GetBytes(manager.Key.Certificate.ExportCertificatePem()), 0, ct);
             await WritePrivateAsync(routerAuthority, "manager-key.pem", Encoding.UTF8.GetBytes(manager.Key.PrivateKey), 0, ct);
+            if (manager.AdoptionKey is { } signer)
+            {
+                await WritePrivateAsync(routerAuthority, "adoption-certificate.pem",
+                    Encoding.UTF8.GetBytes(signer.Certificate.ExportCertificatePem()), 0, ct);
+                await WritePrivateAsync(routerAuthority, "adoption-key.pem", Encoding.UTF8.GetBytes(signer.PrivateKey), 0, ct);
+            }
         }
         await run(new(seed, a, b, terminalSocket, routerAuthority, release, releaseSuccessor, receiptsA, receiptsB,
             initial, readBroker, operation, journal, daemon, head, ingress, observer, retirement, headKey.Pin, startup.Manager));
@@ -306,7 +313,8 @@ public sealed partial class HostClosedRouteStagingTests
         EnrolledSuccessorFileJournal Journal, StockDaemon Daemon, StockChild Head, StockChild Ingress, StockChild Observer,
         StockChild Retirement, string HeadPin, ManagerServingSettings? Manager);
 
-    private sealed record StockManagerRole(Guid Identity, Guid Writer, int Port, string RouterLeaf, StockPeerKey Key);
+    private sealed record StockManagerRole(Guid Identity, Guid Writer, int Port, string RouterLeaf, StockPeerKey Key,
+        StockPeerKey? AdoptionKey = null);
 
     private string StockPath(string name) => Path.Combine(_directory.FullName, name);
 }

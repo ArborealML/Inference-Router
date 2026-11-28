@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
@@ -11,26 +12,30 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class ServingBrokerDirectSocketTests
 {
-    [Fact]
-    public async Task WriterJournalCompletesLostAdoptionAfterManagerCompactionAndReopen()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriterJournalCompletesLostAdoptionAfterManagerTlsKeyRotation(bool reopenWriter)
     {
         using var storage = new WriterJournalDisk();
         using var broker = new BrokerDiskFixture();
         using var managerKey = ManagerCertificate("compaction-manager");
+        using var renewedManagerKey = ManagerCertificate("compaction-manager-rotated");
+        using var adoptionKey = ManagerCertificate("compaction-adoption");
         using var writerKey = ManagerCertificate("compaction-writer");
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = deadline.Token;
         var ledger = broker.Ledger();
         var route = broker.Binding.Route;
         var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, storage.Writer);
-        Assert.True(ledger.BindManager(authority));
+        var signerPin = ManagerProofAuthentication.KeyDigest(adoptionKey);
+        var signer = ManagerProofAuthentication.Open(adoptionKey, broker.Epoch, signerPin);
+        Assert.True(ledger.BindManager(authority, signerPin));
         var managerPin = managerKey.GetCertHashString(HashAlgorithmName.SHA256);
-        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256));
-        await using var app = ManagerTransportServer.Build(settings, managerKey, new AdoptionManager(ledger), broker.Epoch);
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256), signerPin);
+        await using var app = ManagerTransportServer.Build(settings, managerKey, new AdoptionManager(ledger), signer);
         await app.StartAsync(ct);
-        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
-        var endpoint = new Uri(Assert.Single(Assert.IsAssignableFrom<IServerAddressesFeature>(addresses).Addresses));
-        using var client = new AuthenticatedRemoteHostClient(endpoint, managerPin, authority, writerKey);
+        using var client = new AuthenticatedRemoteHostClient(ManagerAddress(app.Services), managerPin, authority, writerKey);
 
         var live = storage.Open(1);
         var first = Accept(live, 1);
@@ -42,7 +47,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(ManagerReplyKind.Known, proved.Outcome);
         var proof = Assert.IsType<ManagerDisposition>(proved.Disposition);
         Assert.NotNull(proof.Seal);
-        Assert.False(ManagerProofAuthentication.Verifies(proof, Guid.NewGuid(), managerKey));
+        Assert.False(ManagerProofAuthentication.Open(adoptionKey, Guid.NewGuid(), signerPin).Verifies(proof));
         Assert.False(live.ConfirmCompactedAdoption(offer, proof with { ProofAdopted = true }));
         Assert.True(live.Adopt(offer, proof));
         Assert.True(live.Finish(first.Id, TicketState.Failed, "cancelled", now));
@@ -63,32 +68,46 @@ public sealed partial class ServingBrokerDirectSocketTests
         var later = now + RemoteManagerProtocol.Retention + TimeSpan.FromSeconds(1);
         for (var sequence = 3; sequence <= RemoteManagerProtocol.RecordLimit + 3; sequence++)
             Assert.Equal(ManagerReplyKind.Known, ledger.SignalManager(new(ManagerUse(broker.Binding, authority, sequence, later), null), later).Outcome);
-        Assert.Equal(ManagerReplyKind.Fenced, (await client.ReconcileAsync(offer, ct))?.Outcome);
-        Assert.Equal(ManagerReplyKind.Fenced, (await client.SignalAsync(new(offer, null, proof with { Seal = null }), ct))?.Outcome);
+        await app.StopAsync(ct);
+        var reopenedLedger = broker.Ledger();
+        var renewedManagerPin = renewedManagerKey.GetCertHashString(HashAlgorithmName.SHA256);
+        Assert.NotEqual(managerPin, renewedManagerPin);
+        Assert.True(reopenedLedger.BindManager(authority, signerPin));
+        Assert.False(reopenedLedger.BindManager(authority));
+        Assert.False(reopenedLedger.BindManager(authority, ManagerProofAuthentication.KeyDigest(renewedManagerKey)));
+        Assert.True(reopenedLedger.MatchesManagerSigner(authority, signerPin));
+        await using var rotated = ManagerTransportServer.Build(settings, renewedManagerKey, new AdoptionManager(reopenedLedger), signer);
+        await rotated.StartAsync(ct);
+        var rotatedEndpoint = ManagerAddress(rotated.Services);
+        using var oldTls = new AuthenticatedRemoteHostClient(rotatedEndpoint, managerPin, authority, writerKey);
+        Assert.Null(await oldTls.ReconcileAsync(offer, ct));
+        using var current = new AuthenticatedRemoteHostClient(rotatedEndpoint, renewedManagerPin, authority, writerKey);
+        Assert.Equal(ManagerReplyKind.Fenced, (await current.ReconcileAsync(offer, ct))?.Outcome);
+        Assert.Equal(ManagerReplyKind.Fenced, (await current.SignalAsync(new(offer, null, proof with { Seal = null }), ct))?.Outcome);
         var hole = ManagerUse(broker.Binding, authority, 2, now) with { RetainProofUntilAdopted = true };
         var forged = proof with { Offer = hole };
-        Assert.Equal(ManagerReplyKind.Refused, (await client.SignalAsync(new(hole, null, forged), ct))?.Outcome);
+        Assert.Equal(ManagerReplyKind.Refused, (await current.SignalAsync(new(hole, null, forged), ct))?.Outcome);
         var aboveFloor = ManagerUse(broker.Binding, authority, RemoteManagerProtocol.RecordLimit + 4, now) with { RetainProofUntilAdopted = true };
-        Assert.Equal(ManagerReplyKind.Unknown, (await client.SignalAsync(new(aboveFloor, null,
+        Assert.Equal(ManagerReplyKind.Unknown, (await current.SignalAsync(new(aboveFloor, null,
             proof with { Offer = aboveFloor, Seal = null }), ct))?.Outcome);
-        var compacted = Assert.IsType<ManagerOfferReply>(await client.SignalAsync(new(offer, null, proof), ct));
+        var compacted = Assert.IsType<ManagerOfferReply>(await current.SignalAsync(new(offer, null, proof), ct));
         Assert.Equal(new(ManagerReplyKind.AdoptionCompacted, proof with { ProofAdopted = true }), compacted);
         Assert.Equal(compacted, new RecoveringManager(authority, broker.Ledger()).Signal(new(offer, null, proof), authenticatedProof: true));
 
-        var replacement = storage.Open(2);
-        var next = WriterJournalDisk.Ticket(replacement.TicketFloor + 1);
+        var replacement = reopenWriter ? storage.Open(2) : live;
+        var next = WriterJournalDisk.Ticket(replacement.TicketFloor + WriterRequestJournal.RecordLimit + 1);
         Assert.False(replacement.Accept(next));
         Assert.False(replacement.ConfirmCompactedAdoption(offer, proof with
         {
             ProofAdopted = true, Seal = proof.Seal with { Signature = "different" },
         }));
-        client.AttachWriterJournal(replacement);
+        current.AttachWriterJournal(replacement);
         var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var reconcile = client.ReconcileWriterAsync(() => changed.TrySetResult());
+        var reconcile = current.ReconcileWriterAsync(() => changed.TrySetResult());
         try { await changed.Task.WaitAsync(ct); }
         finally
         {
-            client.Stop();
+            current.Stop();
             await reconcile;
         }
         Assert.True(replacement.Read().Tickets[0].Dispatch is { Acknowledged: true });
@@ -96,16 +115,102 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.DoesNotContain(replacement.Read().Tickets, candidate => candidate.Id == first.Id);
     }
 
+    private static Uri ManagerAddress(IServiceProvider services)
+    {
+        var addresses = services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+        return new(Assert.Single(Assert.IsAssignableFrom<IServerAddressesFeature>(addresses).Addresses));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManagerOperationRejectsProtectedEffectsWithoutAValidSignerAndPreservesLegacy(bool expiredSigner)
+    {
+        using var broker = new BrokerDiskFixture();
+        using var managerKey = ManagerCertificate("unsupported-manager-effect");
+        using var writerKey = ManagerCertificate("unsupported-writer-effect");
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var request = new CertificateRequest("CN=expired-adoption", ec, HashAlgorithmName.SHA256);
+        var now = DateTimeOffset.UtcNow;
+        using var expired = request.CreateSelfSigned(now.AddHours(-2), now.AddHours(-1));
+        var signer = expiredSigner ? ManagerProofAuthentication.Open(expired, broker.Epoch, ManagerProofAuthentication.KeyDigest(expired)) : null;
+        var route = broker.Binding.Route;
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, Guid.NewGuid());
+        var service = new AdoptionManager(broker.Ledger());
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256),
+            signer?.KeySha256);
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        await using var app = ManagerTransportServer.Build(settings, managerKey, service, signer);
+        await app.StartAsync(time.Token);
+        var endpoint = ManagerAddress(app.Services);
+        var pin = managerKey.GetCertHashString(HashAlgorithmName.SHA256);
+        using var client = new AuthenticatedRemoteHostClient(endpoint, pin, authority, writerKey);
+        var body = "fixture-body"u8.ToArray();
+        var dispatch = ManagerUse(broker.Binding, authority, 1, now) with
+        {
+            BodyLength = body.Length, BodyDigest = Convert.ToHexString(SHA256.HashData(body)), RetainProofUntilAdopted = true,
+        };
+        var activation = dispatch with { Route = null, Kind = ManagerOfferKind.Activate };
+        Assert.Equal(ManagerReplyKind.Refused, (await client.OfferActivationAsync(activation, time.Token))?.Outcome);
+        Assert.Equal(ManagerReplyKind.Refused, (await ManagerDispatchWireFixture.OfferAsync(endpoint, pin, writerKey, dispatch, body, time.Token)).Outcome);
+        Assert.Equal(0, service.Effects);
+        Assert.Equal(ManagerReplyKind.Refused, (await client.OfferActivationAsync(activation with { RetainProofUntilAdopted = false }, time.Token))?.Outcome);
+        Assert.Equal(ManagerReplyKind.Refused, (await ManagerDispatchWireFixture.OfferAsync(endpoint, pin, writerKey,
+            dispatch with { RetainProofUntilAdopted = false }, body, time.Token)).Outcome);
+        Assert.Equal(2, service.Effects);
+    }
+
+    [Fact]
+    public void ManagerOperationAdoptionSignerProvesRsaPssAndRejectsUnsuitableKeys()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var epoch = Guid.NewGuid();
+        using var rsa = RSA.Create(2048);
+        var request = new CertificateRequest("CN=adoption-rsa", rsa, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var rsaCertificate = request.CreateSelfSigned(now.AddHours(-1), now.AddHours(1));
+        var rsaPin = ManagerProofAuthentication.KeyDigest(rsaCertificate);
+        var signer = ManagerProofAuthentication.Open(rsaCertificate, epoch, rsaPin);
+        Assert.True(signer.AllowsNewEffect(now));
+        Assert.False(signer.AllowsNewEffect(now.AddHours(2)));
+        using var broker = new BrokerDiskFixture();
+        var route = broker.Binding.Route;
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, Guid.NewGuid());
+        var offer = ManagerUse(broker.Binding, authority, 1, now) with { RetainProofUntilAdopted = true };
+        var proof = signer.Seal(new(offer, ManagerEffect.NoEffect, ManagerDelivery.Departed, ManagerRetirement.NoUse, true, null, now));
+        Assert.True(signer.Verifies(proof));
+        var seal = Assert.IsType<ManagerProofSeal>(proof.Seal);
+        Assert.Equal(256, Convert.FromBase64String(seal.Signature).Length);
+        Assert.False(signer.Verifies(proof with { Seal = seal with { Signature = new string('A', 1369) } }));
+        using var small = RSA.Create(1024);
+        var weakRequest = new CertificateRequest("CN=adoption-undersize", small, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        using var weak = weakRequest.CreateSelfSigned(now.AddHours(-1), now.AddHours(1));
+        Assert.Throws<InvalidOperationException>(() => ManagerProofAuthentication.Open(weak, epoch, ManagerProofAuthentication.KeyDigest(weak)));
+        using var publicOnly = X509CertificateLoader.LoadCertificate(rsaCertificate.RawData);
+        Assert.Throws<InvalidOperationException>(() => ManagerProofAuthentication.Open(publicOnly, epoch, rsaPin));
+        Assert.Throws<InvalidOperationException>(() => ManagerProofAuthentication.Open(rsaCertificate, epoch, new string('A', 64)));
+    }
+
     private sealed class AdoptionManager(ServingBrokerLedger ledger) : IManagerOperationService
     {
+        private int _effects;
+        internal int Effects => Volatile.Read(ref _effects);
+
         public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult<ManagerRouteInventory?>(null);
         public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
         public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false) =>
             ledger.SignalManager(signal, DateTimeOffset.UtcNow, authenticatedProof);
-        public ManagerOfferReply AcceptActivation(ManagerOffer offer) => new(ManagerReplyKind.Refused);
+        public ManagerOfferReply AcceptActivation(ManagerOffer offer)
+        {
+            Interlocked.Increment(ref _effects);
+            return new(ManagerReplyKind.Refused);
+        }
         public Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
             Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
-            CancellationToken transportToken) => Task.FromResult(new ManagerOfferReply(ManagerReplyKind.Refused));
+            CancellationToken transportToken)
+        {
+            Interlocked.Increment(ref _effects);
+            return Task.FromResult(new ManagerOfferReply(ManagerReplyKind.Refused));
+        }
     }
 
     [Fact]

@@ -4,14 +4,23 @@ internal sealed partial class ServingBrokerLedger
 {
     // The protected bootstrap supplies the writer/domain binding while holding the
     // original reservation. A reopened writer may adopt only the exact binding.
-    internal bool BindManager(ManagerAuthorityBinding authority)
+    internal bool BindManager(ManagerAuthorityBinding authority, string? signerSha256 = null)
     {
         using var mutation = _mutate.EnterScope();
         if (!authority.Covers(scope) || ReadCurrent() is not { } current ||
-            current.Record.IssuerEpoch != issuerEpoch) return false;
-        if (current.Record.ManagerOperations is { } existing) return existing.Authority == authority;
-        return Write(current, current.Record with { ManagerOperations = new(authority, 0, 0, []) });
+            current.Record.IssuerEpoch != issuerEpoch ||
+            signerSha256 is not null && !OperationHeadProtocol.IsCanonicalDigest(signerSha256)) return false;
+        if (current.Record.ManagerOperations is not { } existing)
+            return Write(current, current.Record with { ManagerOperations = new(authority, 0, 0, [], signerSha256) });
+        if (existing.Authority != authority) return false;
+        if (existing.AdoptionSignerSha256 == signerSha256) return true;
+        if (existing.AdoptionSignerSha256 is not null || existing.Records.Any(row => row.Offer.RetainProofUntilAdopted)) return false;
+        return Save(current, existing with { AdoptionSignerSha256 = signerSha256 });
     }
+
+    internal bool MatchesManagerSigner(ManagerAuthorityBinding authority, string? signerSha256) =>
+        ReadCurrent()?.Record is { ManagerOperations: { } window } record && record.IssuerEpoch == issuerEpoch &&
+        window.Authority == authority && window.AdoptionSignerSha256 == signerSha256;
 
     internal ManagerOfferReply OfferManager(ManagerOffer offer, DateTimeOffset now) =>
         ResolveOffer(offer, now, action: OfferAction.Accept);
@@ -46,13 +55,15 @@ internal sealed partial class ServingBrokerLedger
             if (offer.Sequence > window.SequenceFloor) return new(ManagerReplyKind.Unknown);
             // Only an authentic positive proof for this issuer could have been retained.
             // A protected proof can leave the window only after exact adoption commits.
-            return authenticatedProof && proof.Seal?.IssuerEpoch == issuerEpoch
+            return authenticatedProof && proof.Seal is { } seal && seal.IssuerEpoch == issuerEpoch &&
+                seal.SignerSha256 == window.AdoptionSignerSha256
                 ? new(ManagerReplyKind.AdoptionCompacted, proof with { ProofAdopted = true })
                 : new(ManagerReplyKind.Fenced);
         }
         var retained = window.Records[index];
         if ((retained with { ProofAdopted = proof.ProofAdopted }) != (proof with { Seal = null })) return new(ManagerReplyKind.Conflict);
-        if (!mayPersist) return new(ManagerReplyKind.Known, retained);
+        if (!mayPersist || window.AdoptionSignerSha256 is not null && !authenticatedProof)
+            return new(ManagerReplyKind.Known, retained);
         var adopted = retained with { ProofAdopted = true };
         return retained.ProofAdopted || Save(current, window with { Records = window.Records.SetItem(index, adopted) })
             ? new(ManagerReplyKind.Known, adopted) : new(ManagerReplyKind.Unknown);
