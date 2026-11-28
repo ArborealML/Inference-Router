@@ -1,0 +1,245 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+namespace Arboreal.InferenceRouter.Server;
+
+internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap settings, X509Certificate2 identity, int maximumBody)
+{
+    internal int PeerPort => settings.Forwarded.Port;
+    internal int DirectPort => settings.Direct.Port;
+    internal TimeSpan Deadline { get; } = TimeSpan.FromMilliseconds(settings.DeadlineMs);
+
+    internal bool AuthenticatesPeer(HttpContext context) => context.Connection.ClientCertificate is { } client &&
+        client.GetCertHashString(HashAlgorithmName.SHA256) == settings.ForwarderLeafSha256;
+
+    internal void Configure(WebApplicationBuilder builder) => builder.WebHost.ConfigureKestrel(server =>
+    {
+        server.Limits.MaxRequestBodySize = maximumBody;
+        server.Limits.MaxConcurrentConnections = 256;
+        ProtectedIngressStartup.Listen(server, settings.Direct, identity);
+        ProtectedIngressStartup.Listen(server, settings.Forwarded, identity, settings.ForwarderLeafSha256);
+    });
+
+    internal TimeSpan? CheckForwarded(HttpRequest request, DateTimeOffset now) =>
+        request.Headers.TryGetValue(ProtectedIngressProtocol.Forward, out var values) && values is [string stamp]
+            ? ProtectedIngressProtocol.Remaining(stamp, settings.WriterFence.Identity, settings.ForwarderIdentity, now,
+                TimeSpan.FromMilliseconds(settings.ClockSkewMs)) : null;
+}
+
+public static partial class ServerApp
+{
+    private static readonly object ForwardedInferenceRequest = new();
+
+    private static async Task AcceptProtectedIngressAsync(HttpContext ctx, RequestDelegate next,
+        ProtectedIngressWriter ingress, TimeProvider clock)
+    {
+        var peer = ctx.Connection.LocalPort == ingress.PeerPort;
+        var direct = ctx.Connection.LocalPort == ingress.DirectPort;
+        if (!ctx.Request.IsHttps || !peer && !direct || peer && !ingress.AuthenticatesPeer(ctx) ||
+            direct && ctx.Request.Headers.ContainsKey(ProtectedIngressProtocol.Forward))
+        {
+            await IngressRefused(ctx).ConfigureAwait(false);
+            return;
+        }
+        if (direct && HttpMethods.IsGet(ctx.Request.Method) && ctx.Request.Path == "/healthz")
+        {
+            await next(ctx).ConfigureAwait(false);
+            return;
+        }
+        if (!ProtectedIngressProtocol.Allows(ctx.Request))
+        {
+            await WriteErrorAsync(ctx, 404, "not_found", "this path is unavailable on the protected ingress").ConfigureAwait(false);
+            return;
+        }
+
+        var remaining = peer ? ingress.CheckForwarded(ctx.Request, clock.GetUtcNow()) : ingress.Deadline;
+        if (remaining is null)
+        {
+            await IngressRefused(ctx).ConfigureAwait(false);
+            return;
+        }
+        if (remaining <= TimeSpan.Zero)
+        {
+            await IngressDeadline(ctx).ConfigureAwait(false);
+            return;
+        }
+
+        using var timer = new CancellationTokenSource(Minimum(remaining.Value, ingress.Deadline), clock);
+        var connection = ctx.RequestAborted;
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection, timer.Token);
+        ctx.RequestAborted = lifetime.Token;
+        if (peer && ProtectedIngressProtocol.IsInference(ctx.Request)) ctx.Items[ForwardedInferenceRequest] = true;
+        try { await next(ctx).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (timer.IsCancellationRequested && !connection.IsCancellationRequested)
+        {
+            ctx.RequestAborted = connection;
+            if (ctx.Response.HasStarted) ctx.Abort();
+            else await IngressDeadline(ctx).ConfigureAwait(false);
+        }
+        finally { ctx.RequestAborted = connection; }
+    }
+
+    private static TimeSpan Minimum(TimeSpan left, TimeSpan right) => left < right ? left : right;
+
+    private static Task IngressDeadline(HttpContext ctx) => WriteErrorAsync(ctx, 408, "deadline_exceeded", "the protected request deadline expired");
+
+    private static Task IngressRefused(HttpContext ctx) => WriteErrorAsync(ctx, 403, "verified_scope_required", "the protected ingress identity could not be verified");
+
+    internal static WebApplication BuildIngressForwarder(ProtectedIngressForwarderBootstrap settings, X509Certificate2 identity)
+    {
+        var builder = WebApplication.CreateSlimBuilder([]);
+        builder.WebHost.ConfigureKestrel(server =>
+        {
+            server.Limits.MaxRequestBodySize = settings.MaxRequestBodyBytes;
+            server.Limits.MaxConcurrentConnections = settings.MaxRelays * 2;
+            ProtectedIngressStartup.Listen(server, settings.Ingress, identity);
+        });
+        var app = builder.Build();
+        var activeRelays = 0;
+        var deadline = TimeSpan.FromMilliseconds(settings.DeadlineMs);
+        app.Run(async ctx =>
+        {
+            if (!ctx.Request.IsHttps || ctx.Connection.LocalPort != settings.Ingress.Port)
+            {
+                await IngressRefused(ctx).ConfigureAwait(false);
+                return;
+            }
+            if (HttpMethods.IsGet(ctx.Request.Method) && ctx.Request.Path == "/healthz")
+            {
+                await ctx.Response.WriteAsync("ok", ctx.RequestAborted).ConfigureAwait(false);
+                return;
+            }
+            if (!ProtectedIngressProtocol.Allows(ctx.Request))
+            {
+                await WriteErrorAsync(ctx, 404, "not_found", "this path is unavailable on the protected ingress").ConfigureAwait(false);
+                return;
+            }
+            if (ProtectedCallerVerifier.ReadProof(ctx.Request) is not { } proof)
+            {
+                await IngressRefused(ctx).ConfigureAwait(false);
+                return;
+            }
+            if (ctx.Request.ContentLength > settings.MaxRequestBodyBytes)
+            {
+                await WriteErrorAsync(ctx, 413, "request_body_too_large", "the protected request body exceeds its limit").ConfigureAwait(false);
+                return;
+            }
+            if (Interlocked.Increment(ref activeRelays) > settings.MaxRelays)
+            {
+                Interlocked.Decrement(ref activeRelays);
+                await WriteErrorAsync(ctx, 503, "ingress_unavailable", "the protected ingress has no free relay").ConfigureAwait(false);
+                return;
+            }
+            try { await ForwardIngressAsync(ctx, settings, identity, proof, deadline).ConfigureAwait(false); }
+            finally { Interlocked.Decrement(ref activeRelays); }
+        });
+        return app;
+    }
+
+    private static async Task ForwardIngressAsync(HttpContext ctx, ProtectedIngressForwarderBootstrap settings,
+        X509Certificate2 identity, string proof, TimeSpan deadline)
+    {
+        var end = TimeProvider.System.GetUtcNow() + deadline;
+        using var timer = new CancellationTokenSource(deadline, TimeProvider.System);
+        using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, timer.Token);
+        var request = ctx.Request;
+        var inference = ProtectedIngressProtocol.IsInference(request);
+        var connection = new IngressConnection(new(IPAddress.Parse(settings.Writer.IdnHost), settings.Writer.Port));
+        using var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            UseCookies = false,
+            ConnectTimeout = Minimum(TimeSpan.FromSeconds(5), deadline),
+            AutomaticDecompression = DecompressionMethods.None,
+            ConnectCallback = connection.ConnectOnceAsync,
+            SslOptions = new()
+            {
+                ClientCertificates = [identity],
+                RemoteCertificateValidationCallback = (_, peer, _, _) => peer is not null &&
+                    peer.GetCertHashString(HashAlgorithmName.SHA256) == settings.WriterLeafSha256 && connection.MarkAuthenticated(),
+            },
+        };
+        using var client = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+        using var outbound = new HttpRequestMessage(new HttpMethod(request.Method),
+            new Uri(settings.Writer, request.Path.ToUriComponent() + request.QueryString.ToUriComponent()))
+        {
+            Version = HttpVersion.Version11,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+        };
+        outbound.Headers.ConnectionClose = true;
+        outbound.Headers.TryAddWithoutValidation("Authorization", proof);
+        outbound.Headers.TryAddWithoutValidation(ProtectedIngressProtocol.Forward,
+            ProtectedIngressProtocol.Stamp(settings.WriterIdentity, settings.ForwarderFence.Identity, end));
+        foreach (var name in ProtectedIngressProtocol.RequestHeaders)
+            if (request.Headers.TryGetValue(name, out var value)) outbound.Headers.TryAddWithoutValidation(name, value.AsEnumerable());
+        if (inference)
+        {
+            outbound.Content = new StreamContent(request.Body, bufferSize: 16 * 1024);
+            outbound.Content.Headers.ContentLength = request.ContentLength;
+            if (request.ContentType is { } contentType) outbound.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+        }
+
+        using var abort = lifetime.Token.UnsafeRegister(static value => ((HttpClient)value!).CancelPendingRequests(), client);
+        try
+        {
+            using var response = await client.SendAsync(outbound, HttpCompletionOption.ResponseHeadersRead, lifetime.Token).ConfigureAwait(false);
+            ctx.Response.StatusCode = (int)response.StatusCode;
+            ctx.Response.ContentType = response.Content.Headers.ContentType?.ToString();
+            if (response.Headers.TryGetValues(ProtectedIngressProtocol.Accepted, out var accepted) &&
+                (accepted.ToArray() is not [var receipt] || !response.Headers.TryGetValues(ProtectedIngressProtocol.Ticket, out var ticket) ||
+                ticket.ToArray() is not [var returned] || returned != receipt))
+                throw new IOException("The writer returned a mismatched acceptance receipt.");
+            foreach (var name in ProtectedIngressProtocol.ResponseHeaders)
+                if (response.Headers.TryGetValues(name, out var value)) ctx.Response.Headers[name] = value.ToArray();
+            await ctx.Response.StartAsync(lifetime.Token).ConfigureAwait(false);
+            await using var upstream = await response.Content.ReadAsStreamAsync(lifetime.Token).ConfigureAwait(false);
+            await upstream.CopyToAsync(ctx.Response.Body, 16 * 1024, lifetime.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
+        {
+            if (ctx.RequestAborted.IsCancellationRequested) return;
+            if (ctx.Response.HasStarted) ctx.Abort();
+            else if (inference && connection.MayHaveSubmitted)
+                await WriteErrorAsync(ctx, 502, "ingress_acceptance_unknown", "the writer may have accepted this request").ConfigureAwait(false);
+            else if (timer.IsCancellationRequested) await IngressDeadline(ctx).ConfigureAwait(false);
+            else await WriteErrorAsync(ctx, 503, "ingress_unavailable", "the protected writer is unavailable").ConfigureAwait(false);
+        }
+    }
+
+    private sealed class IngressConnection(IPEndPoint endpoint)
+    {
+        private int _opened;
+        private int _authenticated;
+        internal bool MayHaveSubmitted => Volatile.Read(ref _authenticated) != 0;
+
+        internal bool MarkAuthenticated()
+        {
+            Volatile.Write(ref _authenticated, 1);
+            return true;
+        }
+
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope",
+            Justification = "The returned NetworkStream owns the socket. Failed transfer disposes it here.")]
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("IDisposableAnalyzers.Correctness", "IDISP001:Dispose created",
+            Justification = "The returned NetworkStream owns the socket. Failed transfer disposes it here.")]
+        internal async ValueTask<Stream> ConnectOnceAsync(SocketsHttpConnectionContext _, CancellationToken ct)
+        {
+            if (Interlocked.Exchange(ref _opened, 1) != 0)
+                throw new HttpRequestException("The protected request already used its connection attempt.");
+            var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(endpoint, ct).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+    }
+}

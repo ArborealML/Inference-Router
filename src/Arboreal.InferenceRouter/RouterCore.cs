@@ -70,12 +70,14 @@ public sealed partial class RouterCore : IInferenceRouter
                         Func<EngineDefinition, IEngineLifecycleProvider>? lifecycleFactory = null,
                         ExactTicketAdmission? admission = null, ReloadConfiguration? reload = null, string? nativeResetStartupInstance = null,
                         InProcessHostManager? hostManager = null, OwnedPrivatePolicy? ownedPolicy = null,
-                        ControlledDirectChat? directChat = null)
+                        ControlledDirectChat? directChat = null, bool protectedFixedPlacement = false)
     {
         if (config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
+        var fixedRemote = protectedFixedPlacement && hostManager?.IsRemoteOnly == true;
         ownedPolicy?.ValidateTopology(config, scheduler is not null || lifecycleFactory is not null ||
-            admission is not null || hostManager is not null || nativeResetStartupInstance is not null);
+            admission is not null || hostManager is not null && !fixedRemote || nativeResetStartupInstance is not null,
+            fixedRemote ? hostManager : null);
         _ownedPolicy = ownedPolicy;
         _directChat = directChat;
         _commercialSpend = directChat?.Spend;
@@ -803,7 +805,8 @@ public sealed partial class RouterCore : IInferenceRouter
         lock (_gate)
         {
             if (!IsCurrentQueue(queue, candidate, generation) || !IsCurrentPriorityComparison(offer.Selection) ||
-                !IsPendingAndThreadAdmissible(candidate) || candidate.Ticket.ExecCts is not { } execution) return false;
+                !IsPendingAndThreadAdmissible(candidate) || !AllowsOwnedRoute(candidate.Ticket, offer.Engine.Name) ||
+                candidate.Ticket.ExecCts is not { } execution) return false;
             if (_scheduler is PrefixAwareScheduler && PrefixAwareScheduler.DescribeTarget(candidate,
                 ReadRouteFit(candidate, offer.Engine, offer.Engine.ReadDispatchObservation()), generation.Settings) !=
                 new PrefixAwareScheduler.Target(SwitchRequired: true, offer.Recipe.Tier)) return false;
@@ -1829,8 +1832,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private async Task<HttpResponseMessage> SendAsync(
         EngineRuntime engine, byte[] body, string suffix, QueuedRequest candidate, SwitchServingProof? proof, CancellationToken ct)
     {
-        if (!AllowsOwnedRoute(candidate.Ticket, engine.Name))
-            throw new RouterRequestException("policy_route_denied", "the owned private route is no longer eligible");
+        RequireOwnedDispatchRoute(candidate, engine);
         if (UsesOwnedJournal(candidate.Ticket))
         {
             if (Volatile.Read(ref candidate.Ticket.PrivatePreparation) is not { Ready: true, Attempt: { } attempt } prepared ||
