@@ -143,7 +143,9 @@ internal sealed class AirTuneWriterAdmission : ITuneAdmission, IDisposable
         {
             var reply = await writer.ExchangeAsync(lease with { Action = WriterTuningAction.Count, Challenge = Guid.NewGuid(),
                 BodyLength = body.Length }, body, cancellationToken).ConfigureAwait(false);
-            return reply is { Outcome: TuningBrokerOutcome.Held, Count: { } count } && count.IsValid() &&
+            if (reply.Outcome != TuningBrokerOutcome.Held)
+                throw new TuneCountDispositionException(reply.Outcome);
+            return reply.Count is { } count && count.IsValid() &&
                 count.BodySha256 == TuningBrokerProtocol.Digest(body) ? count.PromptTokens : 0;
         }
 
@@ -158,4 +160,9 @@ internal sealed class AirTuneWriterAdmission : ITuneAdmission, IDisposable
             return reply.Outcome == TuningBrokerOutcome.Released;
         }
     }
+}
+
+internal sealed class TuneCountDispositionException(TuningBrokerOutcome outcome) : IOException
+{
+    internal TuningBrokerOutcome Outcome { get; } = outcome;
 }

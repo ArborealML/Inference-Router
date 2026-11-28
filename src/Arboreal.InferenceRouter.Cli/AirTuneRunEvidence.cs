@@ -44,9 +44,12 @@ internal sealed record TuneSampleEvidence(Guid Request, WorkloadRequest Coordina
     string SemanticOutcome, string SemanticEndReason, string UsageAvailability, long? TtftTicks, long? TerminalTicks,
     long? PromptTokens, long? CompletionTokens, TuneNativeSample? Native, TuneSettlementEvidence Settlement);
 
+internal sealed record TuneCountFailure(int Attempted, int Confirmed, int BodyBytes, long ElapsedMs, string Reason,
+    int? HttpStatus = null);
+
 internal sealed record TuneRunEvidence(string RunId, string Engine, string Model, string Profile, string Seed,
     string Status, string? Reason, TuneWitness? Resident, bool? LeaseReleased, TuneRequestEvidence[] Workload,
-    TuneSampleEvidence[] Samples, AirTuneRecord? Summary)
+    TuneSampleEvidence[] Samples, AirTuneRecord? Summary, TuneCountFailure? CountFailure = null)
 {
     public int SchemaVersion { get; } = 1;
     public string Kind { get; } = "air_tune_singleton_run";

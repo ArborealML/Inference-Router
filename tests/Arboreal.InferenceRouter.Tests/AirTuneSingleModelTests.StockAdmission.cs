@@ -37,6 +37,7 @@ public sealed partial class AirTuneSingleModelTests
         const int writerBodyLimit = 131_072;
         var firstOversizeBody = 0;
         int? advertisedBodyLimit = null;
+        var refuseFourthCount = false;
         var calls = 0;
         var interrupt = false;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -67,6 +68,24 @@ public sealed partial class AirTuneSingleModelTests
         }
         lease = Guid.Empty;
         advertisedBodyLimit = writerBodyLimit;
+        refuseFourthCount = true;
+        using (var refused = await ExecuteAsync("fourth-count-refused", enrollment, expected: 1))
+        {
+            var failure = refused.RootElement.GetProperty("count_failure");
+            Assert.Equal("measurement_evidence_unavailable", refused.RootElement.GetProperty("reason").GetString());
+            Assert.True(refused.RootElement.GetProperty("lease_released").GetBoolean());
+            Assert.Equal("writer_http_error", failure.GetProperty("reason").GetString());
+            Assert.Equal(503, failure.GetProperty("http_status").GetInt32());
+            Assert.Equal(4, failure.GetProperty("attempted").GetInt32());
+            Assert.Equal(3, failure.GetProperty("confirmed").GetInt32());
+            Assert.InRange(failure.GetProperty("body_bytes").GetInt32(), 1, writerBodyLimit);
+            Assert.Equal(3, counts.Count);
+            Assert.Empty(originals);
+        }
+        refuseFourthCount = false;
+        lease = Guid.Empty;
+        counts.Clear();
+        capture.Counted.Clear();
 
         using var passed = await ExecuteAsync("enrolled", enrollment, expected: 0);
         Assert.Equal("passed", passed.RootElement.GetProperty("status").GetString());
@@ -182,6 +201,11 @@ public sealed partial class AirTuneSingleModelTests
                 case WriterTuningAction.Count:
                     Assert.Equal(lease, request.Lease);
                     Assert.Equal(512, TuningBrokerProtocol.ReadTextAllowance(body, request.Model));
+                    if (refuseFourthCount && counts.Count == 3)
+                    {
+                        ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                        return;
+                    }
                     var digest = TuningBrokerProtocol.Digest(body);
                     var prior = counts.GetValueOrDefault(digest);
                     if (prior.Receipt is null)

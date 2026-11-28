@@ -291,8 +291,19 @@ public sealed partial class HostClosedRouteStagingTests
                     var output = Path.Combine(inputRoot, name + ".json");
                     await using var process = StartRun(output, admission);
                     var exit = await process.WaitForExitAsync(ct);
-                    Assert.True(exit == expectedExit, FormattableString.Invariant(
-                        $"The tuning process exited {exit}, expected {expectedExit}. {await process.ReadErrorsAsync()} {NativePhaseCounts()}"));
+                    if (exit != expectedExit)
+                    {
+                        var failure = "No run artifact was written.";
+                        if (File.Exists(output))
+                        {
+                            using var artifact = JsonDocument.Parse(await File.ReadAllBytesAsync(output, ct));
+                            failure = artifact.RootElement.TryGetProperty("count_failure", out var count)
+                                ? "Count failure " + count.GetRawText()
+                                : FormattableString.Invariant($"Fitted bodies {artifact.RootElement.GetProperty("workload").GetArrayLength()}.");
+                        }
+                        Assert.Fail(FormattableString.Invariant(
+                            $"The tuning process exited {exit}, expected {expectedExit}. {await process.ReadErrorsAsync()} {NativePhaseCounts()} {failure}"));
+                    }
                     return JsonDocument.Parse(await File.ReadAllBytesAsync(output, ct));
                 }
 
@@ -308,8 +319,10 @@ public sealed partial class HostClosedRouteStagingTests
                     var counted = ReadTuningLog("count").Length;
                     var started = ReadTuningLog("sample-begin").Length;
                     var drained = ReadTuningLog("drain-observe").Length;
+                    var flushed = ReadTuningLog("count-response-flushed").Length;
+                    var terminal = ReadTuningLog("count-terminal-sent").Length;
                     return FormattableString.Invariant(
-                        $"Native observations {observed}, count bodies received {received}, count receipts {counted}, generation starts {started}, drain observations {drained}.");
+                        $"Native observations {observed}, count bodies received {received}, count receipts {counted}, HTTP flushes {flushed}, native terminals sent {terminal}, generation starts {started}, drain observations {drained}.");
                 }
 
                 (string Id, string Digest)[] ReadTuningLog(string action)

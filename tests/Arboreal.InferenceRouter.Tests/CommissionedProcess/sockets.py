@@ -57,6 +57,15 @@ def exact(peer, count):
     return data
 
 
+def render(application, context):
+    request = json.loads(application)
+    prepared = ("fixture native template: " + request["messages"][0]["content"] + "\nassistant:").encode("utf-8")
+    tokens = len(prepared) // 2
+    return {"BodySha256": hashlib.sha256(application).hexdigest().upper(),
+            "RenderedTokensSha256": hashlib.sha256(prepared).hexdigest().upper(),
+            "PromptTokens": tokens, "OutputAllowance": request["max_tokens"], "Context": context, "ContextReserve": 8}
+
+
 def backend(port, model, context, slots, terminal, release, receipts, stop, tuning_path=None):
     port, context, slots = map(int, (port, context, slots))
     # This CPU child stands in for one completed worker leg. It never receives weights.
@@ -80,14 +89,6 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
             dispatch.sendall(b"W")
             if exact(dispatch, 1) != b"R":
                 raise OSError("fixture worker did not complete the leg")
-
-    def render(application):
-        request = json.loads(application)
-        prepared = ("fixture native template: " + request["messages"][0]["content"] + "\nassistant:").encode("utf-8")
-        tokens = len(prepared) // 2
-        return {"BodySha256": hashlib.sha256(application).hexdigest().upper(),
-                "RenderedTokensSha256": hashlib.sha256(prepared).hexdigest().upper(),
-                "PromptTokens": tokens, "OutputAllowance": request["max_tokens"], "Context": context, "ContextReserve": 8}
 
     def log_tuning(action, use, detail):
         with open(receipts + ".tuning", "a", encoding="utf-8") as target:
@@ -154,7 +155,7 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                 if held_count:
                     log_tuning("count-held", native_id, {"sha256": ""})
                 if tune_sample:
-                    measured = render(application)
+                    measured = render(application, context)
                     with native_lock:
                         tune_active.add(native_id)
                     log_tuning("sample-begin", native_id, {"sha256": measured["BodySha256"]})
@@ -189,6 +190,8 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                     self.end_headers()
                     self.wfile.write(result)
                     self.wfile.flush()
+                    if kind == 6:
+                        log_tuning("count-response-flushed", native_id, {"sha256": ""})
                 except (BrokenPipeError, ConnectionResetError):
                     if not held_response:
                         raise
@@ -200,6 +203,8 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                     legs = 1
                 identity = (worker, worker_identity["StartTicks"], legs) if legs else (0, 0, 0)
                 peer.sendall(use + struct.pack(">IQI", *identity))
+                if kind == 6:
+                    log_tuning("count-terminal-sent", native_id, {"sha256": ""})
             self.close_connection = True
 
         def tune(self, body):
@@ -209,12 +214,13 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
             if self.path.endswith("/count"):
                 requested_use = str(uuid.UUID(self.headers["X-Air-Tune-Use"]))
                 log_tuning("count-received", requested_use, {"sha256": hashlib.sha256(body).hexdigest().upper()})
-                receipt = render(body)
+                receipt = render(body, context)
                 if tuning_mode() == "count-reserve-drift":
                     receipt["ContextReserve"] = 0
 
                 def counted(native_id):
-                    log_tuning("count", native_id, {"sha256": receipt["BodySha256"]})
+                    log_tuning("count", native_id, {"sha256": receipt["BodySha256"], "body_bytes": len(body),
+                                                    "prompt_tokens": receipt["PromptTokens"], "reserve": receipt["ContextReserve"]})
                     if receipt["ContextReserve"] == 0:
                         log_tuning("count-reserve-drift", native_id, {"sha256": receipt["BodySha256"]})
                     return {"Lease": lease, "Challenge": challenge, "Use": native_id, "CapabilitySha256": capability,
@@ -315,6 +321,9 @@ if sys.argv[1] == "activate":
     activate(sys.argv[2], sys.argv[3], sys.argv[4:cut], sys.argv[cut + 1:])
 elif sys.argv[1] == "backend":
     backend(*sys.argv[2:])
+elif sys.argv[1] == "render-count":
+    for body in sys.stdin.buffer:
+        print(json.dumps(render(body.rstrip(b"\n"), int(sys.argv[2]))), flush=True)
 elif sys.argv[1] == "stale":
     stale_listener(*sys.argv[2:])
 else:

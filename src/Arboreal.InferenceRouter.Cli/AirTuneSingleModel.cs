@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Cli;
 
@@ -21,6 +22,9 @@ internal static class AirTuneSingleModel
         var workload = new List<TuneRequestEvidence>();
         var samples = new List<TuneSampleEvidence>();
         TuneWitness? resident = null;
+        TuneCountFailure? countFailure = null;
+        var countAttempts = 0;
+        var confirmedCounts = 0;
 
         bool? released = null;
 
@@ -116,7 +120,55 @@ internal static class AirTuneSingleModel
         TuneRunEvidence Finish(string status, string? reason)
         {
             return new(runId, manifest.Engine, manifest.Model, tier.Profile, manifest.Seed, status, reason, resident, released,
-                [.. workload], [.. samples], resident is null ? null : BuildSummary(runId, resident, manifest, workload, samples, status));
+                [.. workload], [.. samples], resident is null ? null : BuildSummary(runId, resident, manifest, workload, samples, status),
+                countFailure);
+        }
+
+        async Task<int> CountAsync(ITuneResident lease, byte[] body, CancellationToken cancellationToken)
+        {
+            using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            time.CancelAfter(WitnessTime);
+            var started = Clock.GetTimestamp();
+            countAttempts++;
+            try
+            {
+                var count = await lease.CountAsync(body, time.Token).ConfigureAwait(false);
+                time.Token.ThrowIfCancellationRequested();
+                if (count > 0) confirmedCounts++;
+                else Record("evidence_missing");
+                return count;
+            }
+            catch (Exception error) when (IsRecoverableAdapterFailure(error))
+            {
+                switch (error)
+                {
+                    case OperationCanceledException:
+                        Record(cancellationToken.IsCancellationRequested ? "cancelled" : time.IsCancellationRequested ? "timed_out" : "exchange_cancelled");
+                        break;
+                    case HttpRequestException { StatusCode: { } status }:
+                        Record("writer_http_error", (int)status);
+                        break;
+                    case TuneCountDispositionException { Outcome: TuningBrokerOutcome.Refused or TuningBrokerOutcome.Conflict }:
+                        Record("writer_refused");
+                        break;
+                    case TuneCountDispositionException:
+                        Record("writer_outcome_unavailable");
+                        break;
+                    case JsonException or InvalidDataException:
+                        Record("invalid_evidence");
+                        break;
+                    default:
+                        Record("exchange_unavailable");
+                        break;
+                }
+                throw;
+            }
+
+            void Record(string reason, int? status = null)
+            {
+                countFailure = new(countAttempts, confirmedCounts, body.Length,
+                    (long)Clock.GetElapsedTime(started).TotalMilliseconds, reason, status);
+            }
         }
     }
 
@@ -182,15 +234,6 @@ internal static class AirTuneSingleModel
         AggregateException aggregate => aggregate.InnerExceptions.All(IsRecoverableAdapterFailure),
         _ => error.InnerException is not { } inner || IsRecoverableAdapterFailure(inner),
     };
-
-    private static async Task<int> CountAsync(ITuneResident lease, byte[] body, CancellationToken cancellationToken)
-    {
-        using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        time.CancelAfter(WitnessTime);
-        var count = await lease.CountAsync(body, time.Token).ConfigureAwait(false);
-        time.Token.ThrowIfCancellationRequested();
-        return count;
-    }
 
     private static async Task<TuneWitness?> ObserveAsync(ITuneResident lease, Guid? sample, CancellationToken cancellationToken)
     {

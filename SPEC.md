@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -4922,7 +4922,9 @@ Run output uses a new Linux x64 file path in a directory that supports anonymous
 files and atomic publication. The CLI publishes complete records without replacing any
 existing path. A run record includes the canonical selection, seed, redacted resident
 evidence where available, each frozen count and corpus/body digest, and the sample or
-refusal outcomes. When admission supplied a verified resident, the same file carries
+refusal outcomes. When a count exchange fails, the run may also report its attempted
+and confirmed count totals, body size in bytes, monotonic elapsed milliseconds and the
+sanitized failure category. A writer HTTP refusal additionally records its numeric status. When admission supplied a verified resident, the same file carries
 the validated comparison summary. `air tune compare` can read it under §11.1's
 observational rules. The runner validates the complete artifact before linking it.
 A publication collision preserves the existing output path. If the directory sync

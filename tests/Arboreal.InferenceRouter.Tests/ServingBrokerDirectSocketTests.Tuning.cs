@@ -1,8 +1,11 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
+using Arboreal.InferenceRouter.Cli;
 using Arboreal.InferenceRouter.Server;
 using Arboreal.InferenceRouter.Lifecycle;
 
@@ -129,6 +132,66 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(sample.Id, observe.Tuning?.OriginalUse);
         Assert.True(ledger.CompleteTuningExchange(observe, Terminal(observe.Accepted!), Idle(acquire, observation), null, now));
         Assert.Equal(TuningOriginalPhase.Retired, fixture.Ledger().ReadTuningOriginal(acquire, id)?.Phase);
+    }
+
+    [Fact(Timeout = 15_000)]
+    public async Task BrokerTuningAcceptsTheStockNativeFixtureCountShapesThroughTheFirstOriginalClaim()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        const string model = "deepseek-v4.1-flash-1017-iq2-xxs";
+        const int cap = 131_072;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var script = Path.Combine(AppContext.BaseDirectory, "CommissionedProcess", "sockets.py");
+        using var renderer = Assert.IsType<Process>(Process.Start(new ProcessStartInfo("python3")
+        {
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            ArgumentList = { "-I", script, "render-count", "32768" },
+        }));
+        using var fixture = new BrokerDiskFixture(slots: 1);
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var offer = ManagerUse(fixture.Binding, authority, 1, now);
+        var acquire = Tune(offer with { Recipe = offer.Recipe with { Model = model, Tier = "32k" } }, now);
+        Assert.Equal(TuningBrokerOutcome.Pending, ledger.AcquireTuning(acquire, now).Outcome);
+        var idle = new TuningExchange(acquire.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0);
+        var initial = JoinTune(ledger, fixture.Binding, acquire, idle, now);
+        Assert.True(ledger.CompleteTuningExchange(initial, Terminal(initial.Accepted!), Idle(acquire, idle), null, now));
+        var probes = new List<(int Bytes, int Tokens)>();
+        try
+        {
+            var prompt = await AirTunePromptFit.FitAsync(new(new string('0', 64), "32k", 1, 0, 1),
+                model, 512, 32_097, 32_128, CountAsync, ct, cap);
+            var fitted = Assert.IsType<FittedTunePrompt>(prompt);
+            Assert.Equal<(int, int)>([(65_126, 32_036), (97_999, 48_241), (81_527, 40_121), (73_291, 36_061)], probes.Take(4));
+            Assert.Equal(32_128, fitted.Tokens);
+            Assert.NotNull(ledger.ClaimTuningOriginal(acquire, Guid.NewGuid(), TuningBrokerProtocol.Digest(fitted.Body), 512, now));
+        }
+        finally
+        {
+            renderer.StandardInput.Close();
+            await renderer.WaitForExitAsync(ct);
+        }
+        Assert.Equal(0, renderer.ExitCode);
+
+        async Task<int> CountAsync(byte[] body, CancellationToken token)
+        {
+            Assert.InRange(body.Length, 1, cap);
+            Assert.Equal(512, TuningBrokerProtocol.ReadTextAllowance(body, model));
+            await renderer.StandardInput.WriteLineAsync(Encoding.UTF8.GetString(body).AsMemory(), token);
+            await renderer.StandardInput.FlushAsync(token);
+            var json = Assert.IsType<string>(await renderer.StandardOutput.ReadLineAsync(token));
+            var receipt = Assert.IsType<TuningCountReceipt>(JsonSerializer.Deserialize(Encoding.UTF8.GetBytes(json),
+                TuningTransportJson.Default.TuningCountReceipt));
+            var exact = new TuningExchange(acquire.Id, Guid.NewGuid(), TuningExchangeKind.Count, null,
+                TuningBrokerProtocol.Digest(body), body.Length);
+            var use = JoinTune(ledger, fixture.Binding, acquire, exact, now);
+            Assert.True(ledger.CompleteTuningExchange(use, Terminal(use.Accepted!), null, receipt, now));
+            probes.Add((body.Length, receipt.PromptTokens));
+            return receipt.PromptTokens;
+        }
     }
 
     [Fact]
