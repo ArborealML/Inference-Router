@@ -1,7 +1,7 @@
 ---
 id: TASK-211
 title: "Enforce scoped commercial concurrency and rate backoff"
-status: Ready for Review
+status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
@@ -23,13 +23,13 @@ Keep provider/account outstanding attempts and scoped rate observations separate
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Atomic admission enforces configured provider and applicable shared account/model/key limits across simultaneous routes, including uncertain upstream attempts.
-- [ ] #2 Rate and reset semantics use configured scope, window and observation phase; malformed/stale snapshots cannot manufacture headroom.
-- [ ] #3 429 and Retry-After cool only the affected scope and wake at the due time; 402, auth, model and service errors stay distinct.
+- [x] #1 Atomic admission enforces configured provider and applicable shared account/model/key limits across simultaneous routes, including uncertain upstream attempts.
+- [x] #2 Rate and reset semantics use configured scope, window and observation phase; malformed/stale snapshots cannot manufacture headroom.
+- [x] #3 429 and Retry-After cool only the affected scope and wake at the due time; 402, auth, model and service errors stay distinct.
 - [ ] #4 Cancel/disconnect frees socket resources but not unproved upstream occupancy; timeout, restart and reconciliation are conservative.
-- [ ] #5 Hold a rate-blocked account and prove other eligible commercial and private work dispatches. SPEC §§5–7, 10, 14 and race fixtures cover shared caps.
-- [ ] #6 Among simultaneously ready equivalent routes, rank allowed private/metered choices by configured preference, expected permitted cost and service constraints; busy preferred routes never hide another admissible choice.
-- [ ] #7 Changing only priority changes competing pending order, not route eligibility, cost ranking, spend permission or provider capacity. Test deterministic ties and wait-versus-spend policy.
+- [x] #5 Hold a rate-blocked account and prove other eligible commercial and private work dispatches. SPEC §§5–7, 10, 14 and race fixtures cover shared caps.
+- [x] #6 Among simultaneously ready equivalent routes, rank allowed private/metered choices by configured preference, expected permitted cost and service constraints; busy preferred routes never hide another admissible choice.
+- [x] #7 Changing only priority changes competing pending order, not route eligibility, cost ranking, spend permission or provider capacity. Test deterministic ties and wait-versus-spend policy.
 - [ ] #8 Existing status/events and CLI/monitor read models report scoped caps, blockers, reset/freshness and backoff without leaking other principals' metadata.
 <!-- AC:END -->
 
@@ -48,5 +48,5 @@ TASK-212 owns the shared durable attempt journal. Exercise closed startup, recov
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at d045d69 separated socket cleanup from upstream retirement. Source 9e8ee3f passed 242 focused tests and a Native AOT run with two aliases sharing account capacity. Pre-dequeue refusal allows alternatives. A later connector refusal settles the ticket. Integrated checks passed 155. Review at 8bff3fb confirmed scoped admission and identified incorrect cooldown for a valid zero or elapsed retry date. At 3955bbf a valid zero or elapsed delay permits immediate progress, invalid startup configuration leaves its grant unclaimed, and a completed 503 body retains unknown occupancy. All 108 focused checks passed. Review at ed53f4a found in-band errors could ignore a longer standard header, legacy dates fell back, and a later engine factory could consume an unused startup grant. At 4f9e0db both streaming and buffered refusals honor the longest retry evidence, and successful construction consumes the grant. All 114 focused checks passed. TASK-212 owns durable rate and spend recovery.
+[Scoped admission and backoff](https://github.com/ArborealML/Inference-Router/pull/106) merged at eaa31f6. Review and tests fixed immediate retry, precedence across standard and mapped evidence, and grant consumption on failed startup. HTTP 429 uses headers at receipt. In-band buffered and SSE rates combine available header and body delays. An ambiguous 503 keeps occupancy. The final integration passed 98 direct tests. [Hosted qualification](https://github.com/ArborealML/Inference-Router/actions/runs/46160662644) passed 2,605 tests, both isolated executable cases and Native AOT. Durable recovery and operator evidence across restart remain open with TASK-212.
 <!-- SECTION:NOTES:END -->
