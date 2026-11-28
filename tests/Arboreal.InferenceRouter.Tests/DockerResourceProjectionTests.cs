@@ -138,12 +138,13 @@ public sealed partial class DockerResourceProjectionTests
     }
 
     [Theory]
-    [InlineData("", true, "docker_resources_not_qualified")]
-    [InlineData(EntrypointField + LaunchOptionCatalog, false, "docker_launch_options_not_qualified")]
-    [InlineData(HostIpcField + LaunchOptionCatalog, false, "docker_launch_options_not_qualified")]
-    [InlineData(HostIpcField + LaunchOptionCatalog, true, "docker_launch_options_not_qualified")]
-    [InlineData(HostIpcField + TargetCatalog, true, "docker_target_not_qualified")]
-    public async Task UnqualifiedPlanRefusesDirectAndCoordinatedMutation(string fields, bool resources, string reason)
+    [InlineData("", HipResources, "docker_resources_not_qualified")]
+    [InlineData("", RenderOnlyResources, "docker_resources_not_qualified")]
+    [InlineData(EntrypointField + LaunchOptionCatalog, null, "docker_launch_options_not_qualified")]
+    [InlineData(HostIpcField + LaunchOptionCatalog, null, "docker_launch_options_not_qualified")]
+    [InlineData(HostIpcField + LaunchOptionCatalog, HipResources, "docker_launch_options_not_qualified")]
+    [InlineData(HostIpcField + TargetCatalog, HipResources, "docker_target_not_qualified")]
+    public async Task UnqualifiedPlanRefusesDirectAndCoordinatedMutation(string fields, string? resources, string reason)
     {
         using var daemon = new FakeDockerDaemonHandler
         {
@@ -151,7 +152,7 @@ public sealed partial class DockerResourceProjectionTests
                 """[{"Id":"incumbent","Labels":{"arboreal.router":"fixture-router","arboreal.engine":"fixture","arboreal.model":"old"}}]"""),
         };
         using var provider = new DockerLifecycleProvider(
-            LoadToml(resources ? HipResources : null, "host_port = 18066\n" + fields + "\n[engine.fixture.catalog.model]"),
+            LoadToml(resources, "host_port = 18066\n" + fields + "\n[engine.fixture.catalog.model]"),
             "fixture", daemon);
         using var coordinator = new EngineLifecycleCoordinator(provider, ownsProvider: false);
         var target = Target();
@@ -175,8 +176,10 @@ public sealed partial class DockerResourceProjectionTests
         Assert.StartsWith("GET /v1.44/containers/json?", Assert.Single(daemon.Requests), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task AResourceFreeInjectedProviderCannotActivateAResourceBearingEngine()
+    [Theory]
+    [InlineData(HipResources)]
+    [InlineData(RenderOnlyResources)]
+    public async Task AResourceFreeInjectedProviderCannotActivateAResourceBearingEngine(string resources)
     {
         using var daemon = new FakeDockerDaemonHandler();
         using var provider = new DockerLifecycleProvider(LoadToml(resources: null), "fixture", daemon);
@@ -186,7 +189,7 @@ public sealed partial class DockerResourceProjectionTests
             Endpoint = new Uri("http://127.0.0.1:18066"),
             LifecycleOwner = EngineLifecycleOwner.Router,
             Lifecycle = EngineLifecycleKind.Docker,
-            Docker = LoadToml(HipResources),
+            Docker = LoadToml(resources),
         };
 
         var failure = await Assert.ThrowsAsync<RouterConfigException>(async () =>
@@ -205,7 +208,6 @@ public sealed partial class DockerResourceProjectionTests
     [InlineData("""gpu = { all = true, device_ids = ["0"] }""", "gpu")]
     [InlineData("""gpu = { device_ids = ["01"] }""", "device_ids")]
     [InlineData("""gpu = { device_ids = ["0", "0"] }""", "device_ids")]
-    [InlineData("""device_paths = ["/dev/dri/renderD129"]""", "device_paths")]
     [InlineData("""device_paths = ["/dev/kfd", "/dev/kfd"]""", "device_paths")]
     [InlineData("""device_paths = ["/dev/kfd", "/dev/dri/renderD129", "/dev/mem"]""", "device_paths")]
     [InlineData("gpu = { all = true }\ndevice_paths = [\"/dev/kfd\", \"/dev/dri/renderD129\"]", "gpu")]
@@ -234,6 +236,7 @@ public sealed partial class DockerResourceProjectionTests
     [Theory]
     [InlineData("nano_cpus = 1\nnano_cpus = 2")]
     [InlineData("gpu = { all = true, all = true }")]
+    [InlineData(RenderOnlyResources + "\ndevice_paths = [\"/dev/dri/renderD128\"]")]
     public void TomlRejectsDuplicateResourceKeys(string resources) =>
         Assert.Throws<RouterConfigException>(() => LoadToml(resources));
 
@@ -244,6 +247,8 @@ public sealed partial class DockerResourceProjectionTests
     [InlineData("""{"gpu":{"all":true,"all":false}}""", "all")]
     [InlineData("""{"gpu":{"all":true,"typo":true}}""", "typo")]
     [InlineData("""{"device_paths":[null]}""", "device_paths")]
+    [InlineData("""{"device_paths":null}""", "device_paths")]
+    [InlineData("""{"device_paths":["/dev/dri/renderD129"],"device_paths":["/dev/dri/renderD128"]}""", "device_paths")]
     [InlineData("""{"bind_mounts":[null]}""", "bind_mounts")]
     [InlineData("""{"ulimits":[{"name":"core","soft":null,"hard":0}]}""", "soft")]
     public void JsonRejectsNullDuplicateAndUnknownResourceFields(string value, string field)

@@ -150,6 +150,7 @@ public sealed partial class DockerTargetProjectionTests
     [InlineData("""gpu = { device_ids = ["01"] }""", "engine.strata.docker.resources.gpu.device_ids[0]")]
     [InlineData("gpu = { all = false, All = true }", "engine.strata.docker.resources.gpu.all")]
     [InlineData("""device_paths = ["/dev/kfd", "/dev/dri/renderD128"]""", "engine.strata.catalog.qwen.serving[0].docker.gpu")]
+    [InlineData("""device_paths = ["/dev/dri/renderD128"]""", "engine.strata.catalog.qwen.serving[0].docker.gpu")]
     public void HyperQwenSingleGpuStillValidatesSupersededCommonResources(string common, string path)
     {
         var error = Assert.Throws<RouterConfigException>(() => LoadToml("""
@@ -158,6 +159,15 @@ public sealed partial class DockerTargetProjectionTests
             [engine.strata.catalog.other]
             """, "[engine.strata.docker.resources]\n" + common));
         Assert.StartsWith(path + " ", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void JsonTierGpuConflictsWithCommonRenderNodes()
+    {
+        var error = Assert.Throws<RouterConfigException>(() => LoadJson("""
+            "qwen":{"serving":[{"name":"tier","max_context":100,"docker":{"gpu":{"device_ids":["1"]}}}]}
+            """, ""","resources":{"device_paths":["/dev/dri/renderD128"]} """));
+        Assert.StartsWith("engine.strata.catalog.qwen.serving[0].docker.gpu ", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
