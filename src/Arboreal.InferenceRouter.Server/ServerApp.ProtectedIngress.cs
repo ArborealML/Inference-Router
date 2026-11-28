@@ -60,6 +60,21 @@ public static partial class ServerApp
             return;
         }
 
+        if (ProtectedIngressProtocol.IsInference(ctx.Request))
+        {
+            var admission = peer ? new OwnedHttpAdmission() : null;
+            ctx.Items[ProtectedInferenceRequest] = admission;
+            if (admission is not null)
+            {
+                ctx.Response.OnStarting(() =>
+                {
+                    if (!admission.QueueInserted && ctx.Response.StatusCode is >= 400 and <= 599)
+                        ctx.Response.Headers[ProtectedIngressProtocol.Refused] = ProtectedIngressProtocol.RefusalVersion;
+                    return Task.CompletedTask;
+                });
+            }
+        }
+
         var remaining = peer ? ingress.CheckForwarded(ctx.Request, clock.GetUtcNow()) : ingress.Deadline;
         if (remaining is null)
         {
@@ -76,8 +91,6 @@ public static partial class ServerApp
         var connection = ctx.RequestAborted;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection, timer.Token);
         ctx.RequestAborted = lifetime.Token;
-        if (ProtectedIngressProtocol.IsInference(ctx.Request))
-            ctx.Items[ProtectedInferenceRequest] = peer;
         try { await next(ctx).ConfigureAwait(false); }
         catch (OperationCanceledException) when (timer.IsCancellationRequested && !connection.IsCancellationRequested)
         {
@@ -213,7 +226,7 @@ public static partial class ServerApp
         try
         {
             using var response = await client.SendAsync(outbound, HttpCompletionOption.ResponseHeadersRead, lifetime.Token).ConfigureAwait(false);
-            if (inference && !HasInferenceReceipt(response)) throw new IOException("The writer returned an invalid acceptance receipt.");
+            if (inference && !HasInferenceDisposition(response)) throw new IOException("The writer returned no matching admission disposition.");
             ctx.Response.StatusCode = (int)response.StatusCode;
             ctx.Response.ContentType = response.Content.Headers.ContentType?.ToString();
             foreach (var name in ProtectedIngressProtocol.ResponseHeaders)
@@ -234,13 +247,16 @@ public static partial class ServerApp
         }
     }
 
-    private static bool HasInferenceReceipt(HttpResponseMessage response)
+    private static bool HasInferenceDisposition(HttpResponseMessage response)
     {
-        if (!response.Headers.TryGetValues(ProtectedIngressProtocol.Accepted, out var accepted))
-            return !response.IsSuccessStatusCode;
-        return accepted.ToArray() is [var receipt] && ProtectedIngressProtocol.IsTicket(receipt) &&
-            response.Headers.TryGetValues(ProtectedIngressProtocol.Ticket, out var ticket) &&
-            ticket.ToArray() is [var returned] && returned == receipt;
+        var hasAccepted = response.Headers.TryGetValues(ProtectedIngressProtocol.Accepted, out var accepted);
+        var hasTicket = response.Headers.TryGetValues(ProtectedIngressProtocol.Ticket, out var ticket);
+        if (response.Headers.TryGetValues(ProtectedIngressProtocol.Refused, out var refused))
+            return !hasAccepted && (int)response.StatusCode is >= 400 and <= 599 &&
+                refused.ToArray() is [ProtectedIngressProtocol.RefusalVersion] &&
+                (!hasTicket || ticket!.ToArray() is [var indexed] && ProtectedIngressProtocol.IsTicket(indexed));
+        return hasAccepted && accepted!.ToArray() is [var receipt] && ProtectedIngressProtocol.IsTicket(receipt) &&
+            hasTicket && ticket!.ToArray() is [var returned] && returned == receipt;
     }
 
     private sealed class IngressUpload(Stream source, long? declaredLength, int limit, CancellationToken requestDeadline) : HttpContent

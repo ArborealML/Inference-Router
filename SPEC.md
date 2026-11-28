@@ -4869,10 +4869,13 @@ checks those identities and clamps its own timer using the configured maximum cl
 deadline. Expiry or relay failure closes that exchange. A forwarder opens a fresh direct HTTP/1.1
 connection per admitted relay and permits one connection handoff. HTTP redirects, proxy and ambient
 authentication are disabled. Relay copies use a fixed buffer and await downstream writes. The
-writer's private acknowledgment indicates exact queue insertion. A successful forwarded inference
-response, including SSE, requires exactly one private acknowledgment matching its single valid
-ticket header before the forwarder commits response headers or body. Pre-admission refusals keep
-their HTTP error status and lowercase envelope even for a request that asked for SSE.
+writer's private acknowledgment indicates exact queue insertion. Every admitted forwarded inference
+response, including an error or SSE response, requires exactly one private acknowledgment matching
+its single valid ticket header before the forwarder commits response headers or body. The writer
+explicitly attests to a pre-admission refusal only when the request never entered the queue. The
+forwarder requires this private refusal marker before relaying a pre-admission error. Conflicting
+or missing admission dispositions are uncertain. Pre-admission refusals keep their HTTP error
+status and lowercase envelope even for a request that asked for SSE.
 `X-Inference-Ticket` still identifies any indexed ticket, including a refusal. Lost or malformed
 acknowledgment after possible delivery leaves the caller with an unknown result. If the response has
 started and the upstream stream truncates, the forwarder aborts the connection. Normal scoped status

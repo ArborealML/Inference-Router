@@ -189,7 +189,7 @@ public sealed partial class RouterCore
         EnqueueAsync(threadId, request, httpRequest: true, ct);
 
     private ValueTask<RouterTicket> EnqueueAsync(string? threadId, InferenceRequest request, bool httpRequest, CancellationToken ct,
-        OwnedTicketPolicy? policy = null)
+        OwnedTicketPolicy? policy = null, OwnedHttpAdmission? admission = null)
     {
         if (OwnedPolicyEnabled != (policy is not null)) throw ScopeRequired();
         var httpStream = httpRequest && request.Stream;
@@ -309,6 +309,7 @@ public sealed partial class RouterCore
                         ticket.PendingEnqueuePublication = true;
                         if (queue.TryInsert(queued))
                         {
+                            if (admission is not null) admission.QueueInserted = true;
                             ticket.AcceptedByQueue = true;
                             ticket.ExecCts = new CancellationTokenSource();
                             lock (_ticketGate) _tickets.Add(ticket.Id, ticket);
