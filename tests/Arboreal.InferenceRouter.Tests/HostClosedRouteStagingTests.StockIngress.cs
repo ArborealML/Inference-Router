@@ -266,8 +266,10 @@ public sealed partial class HostClosedRouteStagingTests
         IngressCaller caller, other;
         using (var store = await OwnedPolicyStore.OpenAsync(state, authority, initialize: true, cancellationToken: ct))
         {
-            caller = await PrepareCallerAsync(store, "first-owner", allow: null, ct, tuning: tune is not null);
-            other = await PrepareCallerAsync(store, "other-owner", allow: [], ct);
+            caller = await PrepareCallerAsync(store, "first-owner", allow: null, rootIntent: "fixture-group", ct, tuning: tune is not null);
+            other = recovery is null
+                ? await PrepareCallerAsync(store, "other-owner", allow: [], rootIntent: "fixture-group", ct)
+                : await PrepareCallerAsync(store, caller.Enrollment.Owner, allow: null, rootIntent: "fixture-second-group", ct);
             new OwnedPrivatePolicy(store, destinations).ValidateTopology(RouterConfigLoader.Load(routerConfig), unqualifiedComposition: false);
         }
         await WriteIngressAssetAsync(authorityRoot, "head.json", JsonSerializer.SerializeToUtf8Bytes(authority.Head!,
@@ -311,11 +313,12 @@ public sealed partial class HostClosedRouteStagingTests
         await exercise(direct, forwarded, caller, other, link, roles);
     }
 
-    private static async Task<IngressCaller> PrepareCallerAsync(OwnedPolicyStore store, string owner, string[]? allow, CancellationToken ct, bool tuning = false)
+    private static async Task<IngressCaller> PrepareCallerAsync(OwnedPolicyStore store, string owner, string[]? allow,
+        string rootIntent, CancellationToken ct, bool tuning = false)
     {
         var permissions = OwnedInferencePermission.Inference | OwnedInferencePermission.Read | OwnedInferencePermission.Cancel;
         if (tuning) permissions |= OwnedInferencePermission.Tune;
-        var group = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(new(owner, permissions, newRootIntent: "fixture-group", allow: allow),
+        var group = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(new(owner, permissions, newRootIntent: rootIntent, allow: allow),
             null, mayCreate: true, ct));
         var proof = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
         var enrollment = new ProtectedCallerEnrollment(Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))), owner,
@@ -472,10 +475,15 @@ public sealed partial class HostClosedRouteStagingTests
         return records[^1].Ticket;
     }
 
+    private static Task<IngressEvent[]> ReadIngressEventsAsync(HttpClient client, IngressCaller caller,
+        Func<IngressEvent, bool> reachesCutoff, CancellationToken ct) =>
+        ReadIngressEventsAsync(client, caller, reachesCutoff, since: 0, ct);
+
     private static async Task<IngressEvent[]> ReadIngressEventsAsync(HttpClient client, IngressCaller caller,
-        Func<IngressEvent, bool> reachesCutoff, CancellationToken ct)
+        Func<IngressEvent, bool> reachesCutoff, long since, CancellationToken ct)
     {
-        using var response = await IngressSendAsync(client, HttpMethod.Get, "/admin/events?since=0", caller, ct);
+        using var response = await IngressSendAsync(client, HttpMethod.Get,
+            FormattableString.Invariant($"/admin/events?since={since}"), caller, ct);
         response.EnsureSuccessStatusCode();
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
         var result = new List<IngressEvent>();

@@ -1,11 +1,11 @@
 ---
 id: TASK-203
 title: Dispatch independently admissible work across providers
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T18:37:00Z'
+updated_date: '2026-11-28T19:50:00Z'
 labels: []
 milestone: m-17
 dependencies: []
@@ -35,19 +35,19 @@ Eligible requests must progress while an independent provider is occupied. Prese
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Retain the existing admission and fairness checks. Complete the operator readout using the same per-request model, profile, context and policy decisions as normal routing. Capture results from the current pass. A global cap can block execution even when a specific route otherwise fits. Label skipped candidates as unevaluated. A diagnostic probe must never reserve spend, claim a drain or contact a provider.
+Capture the admitted model, profile, context, access and actual scheduler outcomes. Exclude permanently incompatible and inaccessible routes, including from truncation totals. A final take refusal supersedes a ready probe. Report plugin waits at scheduler scope. Never repeat a plugin, commercial probe, reservation, drain, timer or I/O for diagnostics.
 
-Publish one bounded snapshot on the ticket and event. Bind its validity to the queue entry, policy, configuration, candidate set, relevant route and shared-resource revisions. Inspect the current global wake check: unrelated engine changes can suppress a valid report, but new eligible alternatives, including omitted ones, must invalidate stale claims. Preserve exact dispatch wake handling and queue ordering. Suppress unchanged reports.
+Keep current advice only while its queue entry, fairness competitors, configuration, policy, candidate membership, relevant capacities and deadlines still match. Include omitted candidates, dynamic membership, profile switching, private preparation, subscription ingress and shared commercial limits. Preserve the existing dispatch wake protocol. Recheck compact evidence on read. Historical events stay historical; equal refreshes extend validity without duplicate events. Bound output to eight rows.
 
-Through the ordinary chat API exercise equal model names with incompatible contexts or strict profiles, a shared cap and a genuinely eligible alternative. Change an unrelated engine during publication, then change a relevant candidate. Verify ticket, events, CLI and monitor agree on the blocker, alternatives, truncation and expiry, with zero new effects.
+Qualify ordinary requests with incompatible profiles, a shared cap and an independent alternative; change unrelated and relevant state before and after publication. Cover plugins, dynamic candidates, ninth-route truncation, expiry and cancellation. Compare ticket, event, CLI and monitor while counting side effects.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Finite dispatch rounds](https://github.com/ArborealML/Inference-Router/pull/88) and [two-domain preparation](https://github.com/ArborealML/Inference-Router/pull/94) landed. IndependentDomainSendsWhileOtherDomainIsAtItsPreparationLimit covers both directions with shared and distinct models. SharedThreadCapBlocksAnIndependentDomainUntilExecutionReleasesIt qualifies intentional shared credit. [Provenance map](../milestones/wave1-publication-map.json) records the reviewed publication.
+The [independent dispatch implementation](https://github.com/ArborealML/Inference-Router/pull/101) qualified HTTP delivery across held local and remote capacity. [Finite rounds](https://github.com/ArborealML/Inference-Router/pull/88) and [scoped preparation](https://github.com/ArborealML/Inference-Router/pull/94) preserve fairness and exclusive claims. Header429WakesOnlyItsAccountAtTheMonotonicDueTime and SharedLimitBlocksOnlyItsScopeAcrossAliases cover scoped commercial admission.
 
-[Provider progress](https://github.com/ArborealML/Inference-Router/pull/101) qualified real HTTP delivery on warm and cold local routes while the remote slot stayed held. DrainProbeIsPureAndTheOnlyAcceptedInterestRetiresBeforeReassignmentOrExpiry checks three pure probes, one accepted intent, and its removal before the same original reaches the alternative or expires. Header429WakesOnlyItsAccountAtTheMonotonicDueTime in the [commercial capacity tests](https://github.com/ArborealML/Inference-Router/blob/cb88217/tests/Arboreal.InferenceRouter.Tests/DirectChatTransportTests.CommercialCapacity.cs) measures both private and separate-account success before releasing the blocked alias. SharedLimitBlocksOnlyItsScopeAcrossAliases checks provider, account, model and key limits. [Integrated CI](https://github.com/ArborealML/Inference-Router/actions/runs/46175299257) exercised these cases.
+Plan review at 507746d found the global revision check and all-route validity suppress advice on unrelated wakes, while profile switching and completed private preparation can go untracked. Existing snapshots can outlive their evidence. The revised plan addresses those cases and preserves actual final refusals and plugin outcomes.
 
-Operator diagnostics remain open. Existing ticket and event observations report model-scoped candidates. Qualify full profile eligibility and publication under unrelated engine changes before claiming those alternatives are available.
+Implementation has started on the scoped readout in a separate checkout from the physical and commercial qualification runs.
 <!-- SECTION:NOTES:END -->

@@ -45,10 +45,19 @@ public sealed class DomainPreparationTests
         admission.Publish(new(first, "fill", null), 1, open: true);
         var head = await router.EnqueueAsync("head", Request("shared", "a holds the first preparation"), ct);
         var fill = await router.EnqueueAsync("fill", Request("fill", "a holds the second preparation"), ct);
+        var headWait = new TaskCompletionSource<RouterEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+        void ReadWait(RouterEvent row)
+        {
+            if (row.TicketId == head.Id && row.QueueDispatch?.Reason == "route_preparing") headWait.TrySetResult(row);
+        }
+        router.Events.Subscribe(ReadWait);
         router.Start();
         try
         {
             await entered.Task.WaitAsync(ct);
+            var earlier = await headWait.Task.WaitAsync(ct);
+            Assert.Equal(first, earlier.QueueDispatch?.Scope);
+            Assert.Equal("blocked", earlier.QueueDispatch?.Alternatives.Single(row => row.Engine == first).State);
             Assert.True(router.TryCancel(fill.Id));
             await Assert.ThrowsAsync<RouterRequestException>(() => fill.CompletionTask.WaitAsync(ct));
             admission.Publish(new(second, follower, null), 1, open: true);
@@ -61,8 +70,13 @@ public sealed class DomainPreparationTests
             Assert.False(head.CompletionTask.IsCompleted);
             Assert.Equal(2, admission.PreparationCount);
         }
-        finally { held.Release(); }
+        finally
+        {
+            router.Events.Unsubscribe(ReadWait);
+            held.Release();
+        }
         await head.CompletionTask.WaitAsync(ct);
+        Assert.Null(router.TryGetTicket(head.Id)?.QueueDispatch);
         Assert.Equal(first, head.Engine);
         Assert.Equal(1, destinationA.Calls);
         Assert.Equal(1, destinationB.Calls);

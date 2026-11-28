@@ -39,6 +39,7 @@ internal sealed class ExactTicketAdmission(
         internal List<EngineAdmissionState> Engines { get; } = [];
         internal int Limit => Math.Max(2, Engines.Count);
         internal int Preparations;
+        internal long PreparationRevision;
         internal bool Transitioning;
         internal long TransitionRevision;
         internal long RouteGeneration;
@@ -52,6 +53,8 @@ internal sealed class ExactTicketAdmission(
     {
         internal DomainState Domain { get; } = domain;
         internal int PhysicalUses;
+        internal long RouteRevision;
+        internal long PhysicalUseRevision;
         internal int LogicalOverlap;
         internal Claim? OpeningOwner;
         internal bool OwnerPreparationPending;
@@ -343,6 +346,57 @@ internal sealed class ExactTicketAdmission(
         lock (Gate) return _preparations.ContainsKey(ticket) || HasActivationOwner(ticket);
     }
 
+    internal bool HasMatchingPreparation(Claim claim) =>
+        _preparations.TryGetValue(claim.Ticket, out var entry) && entry.Claim == claim && !entry.Retiring;
+
+    // Caller holds Gate. A ready or retiring preparation contributes to freshness, but neither
+    // is evidence that the original is still waiting for preparation to complete.
+    internal bool IsPreparing(string engine, RouterTicket ticket) =>
+        _preparations.TryGetValue(ticket, out var entry) && entry.Claim.Target.Engine == engine &&
+            !entry.Ready && !entry.Retiring ||
+        _engines.TryGetValue(engine, out var state) && state.Domain.Transitioning &&
+            ReferenceEquals(state.Domain.ActivationOwner, ticket);
+
+    internal void AppendDispatchEvidence(DispatchDigest digest, string engine, RouterTicket ticket)
+    {
+        lock (Gate)
+        {
+            if (!_engines.TryGetValue(engine, out var state)) return;
+            var domain = state.Domain;
+            digest.Add(_stopped);
+            digest.Add(domain.TransitionRevision);
+            digest.Add(domain.RouteGeneration);
+            digest.Add(domain.Preparations);
+            digest.Add(domain.PreparationRevision);
+            digest.Add(state.RouteRevision);
+            digest.Add(domain.ActivationOwner is not null);
+            digest.Add(ReferenceEquals(domain.ActivationOwner, ticket));
+            foreach (var sibling in domain.Engines)
+            {
+                digest.Add(sibling.PhysicalUses);
+                digest.Add(sibling.PhysicalUseRevision);
+                digest.Add(sibling.LogicalOverlap);
+                digest.Add(sibling.OwnerPreparationPending);
+                if (sibling.OpeningOwner is not { } owner)
+                {
+                    digest.Add(false);
+                    continue;
+                }
+                digest.Add(true);
+                digest.Add(owner.Request.EnqueuedSeq);
+                digest.Add(owner.Request.Thread.AdviceRevision);
+                digest.Add(CanPrepare(owner));
+            }
+            if (_preparations.TryGetValue(ticket, out var pending))
+            {
+                digest.Add(pending.Claim.Generation);
+                digest.Add(ReferenceEquals(domain, pending.Domain));
+                digest.Add(pending.Ready);
+                digest.Add(pending.Retiring);
+            }
+        }
+    }
+
     internal DomainSnapshot Snapshot(DomainIdentity identity)
     {
         lock (Gate)
@@ -370,6 +424,7 @@ internal sealed class ExactTicketAdmission(
                 route.Engine.ClearOpeningOwner();
             route.Generation = generation;
             route.Open = open;
+            route.Engine.RouteRevision++;
             route.Window = window;
             foreach (var entry in _preparations.Values)
                 if (entry.Claim.Target == target && entry.Claim.Generation != generation &&
@@ -439,6 +494,7 @@ internal sealed class ExactTicketAdmission(
             route.Generation = resident.Route.RouteIncarnation;
             route.Resident = resident;
             route.Open = true;
+            route.Engine.RouteRevision++;
             domain.RouteGeneration = resident.Route.RouteIncarnation;
             foreach (var entry in _preparations.Values)
                 if (entry.Claim.Resident is { } old &&
@@ -459,6 +515,7 @@ internal sealed class ExactTicketAdmission(
                 !ReferenceEquals(route.Resident, resident) || !route.Open || expectedTransitionRevision is { } expected &&
                 route.Engine.Domain.TransitionRevision != expected) return false;
             route.Open = false;
+            route.Engine.RouteRevision++;
             var domain = route.Engine.Domain;
             if (ReferenceEquals(domain.ActiveResident, resident))
             {
@@ -674,6 +731,7 @@ internal sealed class ExactTicketAdmission(
         var start = new Preparation(claim, domain);
         _preparations.Add(claim.Ticket, start);
         domain.Preparations++;
+        domain.PreparationRevision++;
         return start;
     }
 
@@ -681,6 +739,7 @@ internal sealed class ExactTicketAdmission(
     {
         _preparations.Remove(entry.Claim.Ticket);
         entry.Domain.Preparations--;
+        entry.Domain.PreparationRevision++;
     }
 
     private async Task PrepareAsync(Preparation entry)
@@ -705,6 +764,7 @@ internal sealed class ExactTicketAdmission(
                 entry.VerifiedSender = published ? sender : null;
                 entry.Ready = published;
                 entry.Retiring = !published;
+                entry.Domain.PreparationRevision++;
             }
             if (published)
             {
@@ -824,6 +884,7 @@ internal sealed class ExactTicketAdmission(
     {
         if (entry.Retiring) return false;
         entry.Retiring = true;
+        entry.Domain.PreparationRevision++;
         return true;
     }
 
@@ -843,6 +904,7 @@ internal sealed class ExactTicketAdmission(
         if (ReferenceEquals(state.Domain.ActivationOwner, claim.Ticket)) state.Domain.ActivationOwner = null;
         if (state.OpeningOwner == claim) state.ClearOpeningOwner();
         state.PhysicalUses++;
+        state.PhysicalUseRevision++;
         if (claim.Ticket.WriterDurable && prepared.VerifiedSender?.IsRemote == true)
             claim.Ticket.WriterManagedUseHeld = true;
         if (!detachedOwner) state.LogicalOverlap++;
@@ -895,6 +957,7 @@ internal sealed class ExactTicketAdmission(
                 var state = admission._engines[claim.Target.Engine];
                 RemoveOverlap(state);
                 state.PhysicalUses--;
+                state.PhysicalUseRevision++;
                 if (uses is not null && --uses.Count == 0 && uses.Sealed) uses.Zero.TrySetResult();
                 if (claim.Request.Request.Options?.Profile is not null) runtime.ReleaseNamedUse();
                 admission._releases++;

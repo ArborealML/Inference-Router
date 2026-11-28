@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T18:32:00Z'
+updated_date: '2026-11-28T19:15:40Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -50,5 +50,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) passed 164 integrated checks and the Native AOT HTTPS witness, including revocation before HTTP. TASK-214 owns recovery and TLS qualification. Check writer incarnation at the worker’s final write authorization. Journal the commercial attempt before arming spend, reconcile it after restart and persist the terminal before releasing the final sentinel. Sensitivity escalation must revoke cached grants.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) and the [protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) landed. The latter passed 164 integrated checks and native HTTPS revocation before HTTP. The [combined writer](https://github.com/ArborealML/Inference-Router/pull/122) at 0f1a855 passed 222 focused checks with subscription accounting. Hosted process qualification still needs both ingresses, worker and paid first-write fences, external terminal ordering and independent physical retirement. TASK-214 retains live account and deployment qualification.
 <!-- SECTION:NOTES:END -->

@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Arboreal.InferenceRouter.Cli;
 using Arboreal.InferenceRouter.Lifecycle;
+using Arboreal.InferenceRouter.Monitoring;
 using Arboreal.InferenceRouter.Server;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -361,21 +363,24 @@ public sealed class IndependentProgressTests
         finally { thread.DecrementInflight(); }
     }
 
-    [Fact(Timeout = 20_000)]
-    public async Task ScopedHttpFeedAndTicketShowOnlyTheEligibleAlternativeAtAFullThread()
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScopedHttpFeedAndTicketShowOnlyTheEligibleAlternativeAtAFullThread(bool named)
     {
-        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(20));
         var ct = bound.Token;
         var entered = NewBarrier();
         using var eligible = new FakeEngineHandler
         {
-            LoadedModels = ["a"], TotalSlots = 2, HoldCompletions = true,
+            LoadedModels = ["a"], NCtx = 4096, TotalSlots = 2, HoldCompletions = true,
             AfterHeldCompletionEnteredForTests = () => entered.TrySetResult(),
         };
-        using var irrelevant = new FakeEngineHandler { LoadedModels = ["b"] };
-        var engines = Enumerable.Range(0, 11).Select(i => Definition(FormattableString.Invariant($"unrelated-{i}"), ["b"], managed: false))
+        using var irrelevant = new FakeEngineHandler { LoadedModels = ["a"], NCtx = 512, TotalSlots = 2 };
+        var engines = Enumerable.Range(0, 11)
+            .Select(i => Profiled(FormattableString.Invariant($"too-small-{i}"), i % 2 == 0 ? "wide" : "narrow", 512))
             .ToDictionary(static engine => engine.Name, StringComparer.Ordinal);
-        engines.Add("eligible", Definition("eligible", ["a"], managed: false));
+        engines.Add("eligible", Profiled("eligible", "wide", 4096));
         var config = new RouterConfig
         {
             Engines = engines,
@@ -386,17 +391,17 @@ public sealed class IndependentProgressTests
         await app.StartAsync(ct);
         using var client = new HttpClient { BaseAddress = new Uri(Assert.Single(app.Urls)) };
         var router = app.Services.GetRequiredService<RouterCore>();
-        Assert.True(await router.Engines["eligible"].ProbeHealthOnceAsync(ct));
-        var (_, first) = await WireHarness.StartStreamAsync(client, "shared-cap", StreamBody("active prompt marker"), ct);
+        await ProbeAllAsync(router, ct);
+        var (_, first) = await StartProfileStreamAsync("active prompt marker");
         using var held = first;
         try
         {
             await entered.Task.WaitAsync(ct);
             var claim = router.Engines["eligible"].AdmissionClaims;
             Assert.Equal(1, claim);
-            var (ticketId, second) = await WireHarness.StartStreamAsync(client, "shared-cap", StreamBody("second private marker"), ct);
+            var (ticketId, second) = await StartProfileStreamAsync("second private marker");
             using var queued = second;
-            var (otherId, third) = await WireHarness.StartStreamAsync(client, "shared-cap", StreamBody("third private marker"), ct);
+            var (otherId, third) = await StartProfileStreamAsync("third private marker");
             using var another = third;
 
             var frames = await WireHarness.ReadSseFramesAsync(client, $"/admin/events?ticket={ticketId}", idleMs: 400);
@@ -435,16 +440,135 @@ public sealed class IndependentProgressTests
             Assert.All(router.Engines.Values.Where(engine => engine.Name != "eligible"), engine => Assert.Equal(0, engine.AdmissionClaims));
             Assert.Equal(0, irrelevant.CompletionCalls);
 
+            if (named)
+            {
+                var machine = await CliCompletionProcessTests.RunCliAsync("--json",
+                    ["tickets", "--server", app.Urls.Single(), ticketId], null, ct);
+                Assert.Equal(0, machine.ExitCode);
+                using var cliTicket = JsonDocument.Parse(machine.Stdout);
+                Assert.Equal(packet, cliTicket.RootElement.GetProperty("QueueDispatch").GetRawText());
+                var human = await CliCompletionProcessTests.RunCliAsync("tickets", ["--server", app.Urls.Single(), ticketId], null, ct);
+                Assert.Equal(0, human.ExitCode);
+                var cliText = Encoding.UTF8.GetString(human.Stdout);
+                Assert.Contains("thread_concurrency_limit", cliText, StringComparison.Ordinal);
+                Assert.Contains("Engine=eligible", cliText, StringComparison.Ordinal);
+                Assert.DoesNotContain("too-small", cliText, StringComparison.Ordinal);
+            }
+
+            using var monitor = new RouterMonitor(client);
+            monitor.Follow(ticketId);
+            await monitor.RefreshAsync(ct);
+            var top = new AirTop(monitor);
+            var visible = Assert.IsType<QueueDispatchObservation>(monitor.Snapshot().Ticket?.QueueDispatch);
+            Assert.Equal(report.GetProperty("ObservationId").GetInt64(), visible.ObservationId);
+            Assert.Contains("eligible  not_evaluated", Assert.Single(top.Read().Rows, row => row.Kind == "Ticket").Detail,
+                StringComparison.Ordinal);
+
             eligible.ReleaseGate();
             await Task.WhenAll(held.Content.ReadAsStringAsync(ct), queued.Content.ReadAsStringAsync(ct),
                 another.Content.ReadAsStringAsync(ct));
             Assert.Equal(3, router.Engines["eligible"].AdmissionClaims);
             Assert.Equal(3, eligible.CompletionCalls);
+            Assert.Collection(eligible.ExecutionOrder,
+                prompt => Assert.Equal("active prompt marker", prompt),
+                prompt => Assert.Equal("second private marker", prompt),
+                prompt => Assert.Equal("third private marker", prompt));
+            await monitor.RefreshAsync(ct);
+            Assert.Null(monitor.Snapshot().Ticket?.QueueDispatch);
+            Assert.DoesNotContain("Queue advisory", Assert.Single(top.Read().Rows, row => row.Kind == "Ticket").Detail,
+                StringComparison.Ordinal);
         }
         finally { eligible.ReleaseGate(); }
 
-        static string StreamBody(string prompt) =>
-            $$"""{"model":"a","stream":true,"messages":[{"role":"user","content":"{{prompt}}"}]}""";
+        async Task<(string, HttpResponseMessage)> StartProfileStreamAsync(string prompt)
+        {
+            using var message = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions");
+            message.Headers.Add("X-Inference-Thread", "shared-cap");
+            message.Headers.Add("X-Inference-Required-Context", "2048");
+            if (named) message.Headers.Add("X-Inference-Profile", "wide");
+            message.Content = new StringContent(
+                $$"""{"model":"a","stream":true,"messages":[{"role":"user","content":"{{prompt}}"}]}""", Encoding.UTF8, "application/json");
+            var response = await client.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, ct);
+            response.EnsureSuccessStatusCode();
+            return (Assert.Single(response.Headers.GetValues("X-Inference-Ticket")), response);
+        }
+
+        static EngineDefinition Profiled(string name, string profile, long context) =>
+            Definition(name, ["a"], managed: false, [new() { Name = profile, MaxContext = context, MaxSlots = 2 }]);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LoadedShortWindowAppearsInAdviceOnlyWithARealProfileTransition(bool fullThread, bool fittingTier)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = bound.Token;
+        var entered = NewBarrier();
+        using var engine = new FakeEngineHandler
+        {
+            LoadedModels = ["shared"], NCtx = 1024, TotalSlots = 2, HoldCompletions = true,
+            AfterHeldCompletionEnteredForTests = () => entered.TrySetResult(),
+        };
+        var provider = new LocalProvider(onLaunch: target => engine.NCtx = target.Profile?.MaxContext ?? 1024);
+        var local = Definition("local", ["shared"], managed: true, fittingTier ?
+            [new() { Name = "small", MaxContext = 1024, MaxSlots = 2 }, new() { Name = "wide", MaxContext = 4096, MaxSlots = 2 }] : []);
+        var config = new RouterConfig
+        {
+            AutoSwitch = true,
+            Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal) { ["local"] = local },
+            HttpHandlerFactory = _ => engine,
+        };
+        await using var router = new RouterCore(config, scheduler: null, events: null, TimeProvider.System,
+            lifecycleFactory: _ => provider);
+        await ProbeAllAsync(router, ct);
+        var holder = await router.EnqueueAsync("same-thread", Request("shared", "holds the 1024 window"), ct);
+        Assert.True(router.TryDispatchOnce());
+        RouterTicket original;
+        try
+        {
+            await entered.Task.WaitAsync(ct);
+            Assert.Equal(1024, router.Engines["local"].ActiveContextWindow);
+            Assert.True(router.Engines["local"].CanSwitchTo("shared"));
+            Assert.True(router.LocalGroup("local")!.IsResident("local", "shared"));
+            original = await router.EnqueueAsync(fullThread ? "same-thread" : "independent",
+                Request("shared", "requires 2048 tokens", 2048), ct);
+            Assert.False(router.TryDispatchRound());
+            var report = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(original.Id)?.QueueDispatch);
+            Assert.Equal(fullThread ? "thread_concurrency_limit" : fittingTier ? "lifecycle_group_draining" : "no_available_engine",
+                report.Reason);
+            Assert.False(report.AlternativesTruncated);
+            Assert.Same(report, Assert.Single(router.Events.Replay(0),
+                row => row.TicketId == original.Id && row.Kind == "request.waiting").QueueDispatch);
+            if (fittingTier)
+            {
+                var route = Assert.Single(report.Alternatives);
+                Assert.Equal("local", route.Engine);
+                Assert.Equal(fullThread ? "not_evaluated" : "blocked", route.State);
+                Assert.Equal(fullThread ? null : "private-gpu", report.AcceptedDrainScope);
+            }
+            else
+            {
+                Assert.Empty(report.Alternatives);
+                Assert.Null(report.AcceptedDrainScope);
+                Assert.True(router.TryCancel(original.Id));
+            }
+            Assert.Equal(1, provider.Launches);
+            Assert.Equal(1, engine.CompletionCalls);
+        }
+        finally { engine.ReleaseGate(); }
+        await holder.CompletionTask.WaitAsync(ct);
+        if (fittingTier)
+        {
+            router.Start();
+            await original.CompletionTask.WaitAsync(ct);
+            Assert.Equal(4096, router.Engines["local"].ActiveContextWindow);
+            Assert.Equal(2, provider.Launches);
+            Assert.Equal(2, engine.CompletionCalls);
+            Assert.Null(router.TryGetTicket(original.Id)?.QueueDispatch);
+        }
     }
 
     [Fact(Timeout = 20_000)]
@@ -487,11 +611,15 @@ public sealed class IndependentProgressTests
         var report = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(follower.Id)?.QueueDispatch);
         Assert.Equal("route_admission_wait", report.Reason);
         var alternative = Assert.Single(report.Alternatives);
-        Assert.Equal("observed_ready", alternative.State);
+        Assert.Equal("blocked", alternative.State);
         Assert.Equal("route_admission_wait", alternative.Reason);
         Assert.Equal("local", alternative.Scope);
         Assert.DoesNotContain(router.Events.Replay(0), row => row.TicketId == follower.Id && row.Kind == "request.selected");
 
+        earlierThread.IncrementInflight();
+        Assert.Null(router.TryGetTicket(follower.Id)?.QueueDispatch);
+        Assert.Single(router.Events.Replay(0), row => row.TicketId == follower.Id && row.Kind == "request.waiting");
+        earlierThread.DecrementInflight();
         router.BeforeAdmissionCommitForTests = null;
         Assert.True(router.TryDispatchOnce());
         await earlier.CompletionTask.WaitAsync(ct);
@@ -534,6 +662,119 @@ public sealed class IndependentProgressTests
             Assert.Single(router.Events.Replay(0), row => row.TicketId == ticket.Id && row.Kind == "request.selected");
         }
         finally { held.EndRequest(0); }
+    }
+
+    [Fact]
+    public async Task WaitWitnessTracksOmittedDynamicMembershipButIgnoresUnrelatedWakes()
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = bound.Token;
+        using var configured = new FakeEngineHandler { LoadedModels = ["shared"] };
+        using var ninth = new FakeEngineHandler { LoadedModels = ["other"] };
+        using var tenth = new FakeEngineHandler { LoadedModels = ["other"] };
+        using var unrelated = new FakeEngineHandler { LoadedModels = ["other"] };
+        var engines = Enumerable.Range(0, 8).Select(i => Definition(FormattableString.Invariant($"route-{i}"), ["shared"], managed: false))
+            .ToDictionary(static engine => engine.Name, StringComparer.Ordinal);
+        foreach (var name in new[] { "ninth", "tenth", "unrelated" })
+            engines.Add(name, Definition(name, ["other"], managed: false));
+        await using var router = new RouterCore(new RouterConfig
+        {
+            Engines = engines,
+            HttpHandlerFactory = engine => engine.Name switch { "ninth" => ninth, "tenth" => tenth, "unrelated" => unrelated, _ => configured },
+        });
+        await ProbeAllAsync(router, ct);
+        var thread = router.RegisterThread("caller", ThreadPriority.Normal());
+        thread.IncrementInflight();
+        try
+        {
+            var ticket = await router.EnqueueAsync(thread.ThreadId, Request("shared", "original"), ct);
+            router.BeforeDispatchWaitPublicationForTests = observed =>
+            {
+                Assert.Same(ticket, observed);
+                unrelated.LoadedModels = ["another-unrelated-model"];
+                Assert.True(router.Engines["unrelated"].ProbeHealthOnceAsync(ct).GetAwaiter().GetResult());
+            };
+            Assert.False(router.TryDispatchRound());
+            var initial = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(ticket.Id)?.QueueDispatch);
+            Assert.False(initial.AlternativesTruncated);
+            Assert.Equal(8, initial.Alternatives.Count);
+            router.BeforeDispatchWaitPublicationForTests = null;
+            unrelated.LoadedModels = ["other"];
+            Assert.True(await router.Engines["unrelated"].ProbeHealthOnceAsync(ct));
+            Assert.Same(initial, router.TryGetTicket(ticket.Id)?.QueueDispatch);
+
+            ninth.LoadedModels = ["shared", "other"];
+            Assert.True(await router.Engines["ninth"].ProbeHealthOnceAsync(ct));
+            var stale = Assert.IsType<TicketSnapshot>(router.TryGetTicket(ticket.Id));
+            Assert.Null(stale.QueueDispatch);
+            Assert.Null(stale.QueueWaitReason);
+            Assert.Null(stale.QueueWaitScope);
+            Assert.False(router.TryDispatchRound());
+            var truncated = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(ticket.Id)?.QueueDispatch);
+            Assert.True(truncated.AlternativesTruncated);
+            Assert.Equal(initial.Alternatives.ToArray(), truncated.Alternatives.ToArray());
+            Assert.NotEqual(initial.ObservationId, truncated.ObservationId);
+
+            tenth.LoadedModels = ["shared", "other"];
+            Assert.True(await router.Engines["tenth"].ProbeHealthOnceAsync(ct));
+            Assert.Null(router.TryGetTicket(ticket.Id)?.QueueDispatch);
+            Assert.False(router.TryDispatchRound());
+            Assert.Same(truncated, router.TryGetTicket(ticket.Id)?.QueueDispatch);
+            Assert.Equal(2, router.Events.Replay(0).Count(row => row.TicketId == ticket.Id && row.Kind == "request.waiting"));
+
+            Assert.True(router.TryCancel(ticket.Id));
+            Assert.Null(router.TryGetTicket(ticket.Id)?.QueueDispatch);
+            Assert.All(router.Engines.Values, engine => Assert.Equal(0, engine.AdmissionClaims));
+        }
+        finally { thread.DecrementInflight(); }
+    }
+
+    [Fact]
+    public async Task PluginWaitHasSchedulerScopeAndReadoutNeverRevisitsThePlugin()
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var engine = new FakeEngineHandler { LoadedModels = ["shared"] };
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var plugin = new WaitingScheduler();
+        var config = new RouterConfig
+        {
+            Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal) { ["eligible"] = Definition("eligible", ["shared"], false) },
+            HttpHandlerFactory = _ => engine,
+        };
+        await using var router = new RouterCore(config, plugin, events: null, clock);
+        await ProbeAllAsync(router, bound.Token);
+        var ticket = await router.EnqueueAsync("caller", new InferenceRequest
+        {
+            Model = "shared",
+            Body = Request("shared", "original").Body,
+            Options = new RouterRequestOptions { MaxQueueTime = TimeSpan.FromMilliseconds(20) },
+        }, bound.Token);
+        Assert.False(router.TryDispatchRound());
+        var packet = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(ticket.Id)?.QueueDispatch);
+        Assert.Equal("scheduler_wait", packet.Reason);
+        Assert.Equal("scheduler", packet.Scope);
+        Assert.Equal("not_evaluated", Assert.Single(packet.Alternatives).State);
+        Assert.Same(packet, router.TryGetTicket(ticket.Id)?.QueueDispatch);
+        Assert.Same(packet, Assert.Single(router.Events.Replay(0), row => row.TicketId == ticket.Id && row.Kind == "request.waiting").QueueDispatch);
+        Assert.Equal(1, plugin.Visits);
+        clock.AdvanceTo(20, fireTimers: false);
+        Assert.Null(router.TryGetTicket(ticket.Id)?.QueueDispatch);
+        Assert.Equal(1, plugin.Visits);
+        Assert.Equal(0, engine.CompletionCalls);
+        Assert.False(router.TryDispatchRound());
+        var ended = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(bound.Token));
+        Assert.Equal("deadline_exceeded", ended.Code);
+        Assert.Equal(1, plugin.Visits);
+    }
+
+    private sealed class WaitingScheduler : IRequestScheduler
+    {
+        internal int Visits { get; private set; }
+        public SchedulerDecision SelectNext(QueuedRequest request, SchedulerView view, RouterConfig config)
+        {
+            Visits++;
+            return SchedulerDecision.Wait("fixture internals");
+        }
     }
 
     [Fact(Timeout = 20_000)]
@@ -735,7 +976,7 @@ public sealed class IndependentProgressTests
             lifecycleFactory: provider is null ? null : _ => provider);
     }
 
-    private static EngineDefinition Definition(string name, string[] catalog, bool managed) => new()
+    private static EngineDefinition Definition(string name, string[] catalog, bool managed, IReadOnlyList<ServingProfile>? profiles = null) => new()
     {
         Name = name,
         Endpoint = managed ? new Uri("http://127.0.0.1:12000/v1") : new Uri($"http://{name}.invalid/v1"),
@@ -745,7 +986,11 @@ public sealed class IndependentProgressTests
         LifecycleGroup = managed ? "private-gpu" : null,
         Docker = managed ? new DockerLifecycleConfig { Image = "fixture", RouterId = "fixture" } : null,
         Health = new HealthProbeDefinition { Path = "/props", IntervalMs = 3_600_000 },
-        Catalog = catalog.ToDictionary(model => model, model => new EngineModelDefinition { Name = model }, StringComparer.Ordinal),
+        Catalog = catalog.ToDictionary(model => model, model => new EngineModelDefinition
+        {
+            Name = model,
+            ServingProfiles = profiles ?? [],
+        }, StringComparer.Ordinal),
     };
 
     private static InferenceRequest Request(string model, string text, long? context = null) => new()
