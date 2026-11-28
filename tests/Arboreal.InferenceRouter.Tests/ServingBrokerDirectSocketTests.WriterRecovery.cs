@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
@@ -243,6 +244,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         var attempt = new WriterCommercialUse(domain, Guid.NewGuid(), Guid.NewGuid(), paid.Id, "account", "provider",
             new string('a', 64), 1, 10, new string('b', 64));
         Assert.True(journal.Select(privateTicket.Id, "private-engine", now));
+        Assert.False(Assert.Single(journal.Read().Tickets, row => row.Id == privateTicket.Id).SelectedCommercial);
         Assert.True(journal.PrepareCommercialUse(attempt));
         Assert.False(journal.Select(paid.Id, "provider", now));
         Assert.False(journal.Select(paid.Id, "private-engine", now, commercial: true));
@@ -258,6 +260,126 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal("commercial", Read(paid).DestinationTrust);
 
         TicketSnapshot Read(RouterTicket ticket) => Assert.IsType<TicketSnapshot>(router.TryGetTicket(ticket.Id, ticket.OwnedPolicy!.Key));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriterJournalReadsLiteralLegacyTrustUsingOnlyTheConfirmedRecord(bool mixed)
+    {
+        using var storage = new WriterJournalDisk();
+        var domain = Guid.NewGuid();
+        const string ownerGroup = "bef833caf4914a1fa0fb506fd3f3a2dd";
+        var commercial = $$""","Commercial":{"Domain":"{{domain:D}}","Session":"12345678-0000-0000-0000-000000000001","Attempt":"12345678-0000-0000-0000-000000000002","Ticket":"t00000001-0000","Account":"account","Provider":"provider","ProjectionSha256":"{{new string('a', 64)}}","CredentialEpoch":1,"MaximumMicroUsd":10,"BindingStamp":"{{new string('b', 64)}}"}""";
+        var direct = $$"""{"Engine":"legacy-private","Endpoint":"http://127.0.0.1:1234/v1/completions","BodyLength":2,"BodyDigest":"{{new string('C', 64)}}","Ended":true}""";
+        var rows = mixed ? Row(1, "provider", "null", commercial) + ',' + Row(2, "provider", "null") + ',' + Row(3, "legacy-private", direct)
+            : Row(1, "legacy-private", "null");
+        var predecessor = storage.Head.Read(storage.Scope)!.Digest;
+        var domainField = mixed ? $",\"CommercialDomain\":\"{domain:D}\"" : "";
+        var payload = Encoding.UTF8.GetBytes($$"""{"Writer":"{{storage.Writer:D}}","Revision":1,"Predecessor":"{{predecessor}}","Epoch":1,"Ingress":"12345678-0000-0000-0000-000000000003","TicketCeiling":1000,"EventHead":{{(mixed ? 6 : 2)}},"Managers":[],"Tickets":[{{rows}}]{{domainField}}}""");
+        var installed = storage.InstallLegacy(payload);
+        var original = Assert.IsType<WriterJournalSnapshot>(JsonSerializer.Deserialize(payload, WriterJournalJson.Default.WriterJournalSnapshot));
+        Assert.Equal(payload, JsonSerializer.SerializeToUtf8Bytes(original, WriterJournalJson.Default.WriterJournalSnapshot));
+        Assert.Equal(installed.Digest, Convert.ToHexString(SHA256.HashData(payload)));
+        Assert.True(original.IsValid(storage.Writer, installed.Revision));
+        if (mixed) Assert.False((original.Tickets[0] with { SelectedCommercial = false }).IsValid(original));
+        var reopened = storage.Open(2, commercialDomain: domain, commercialRecovery: use =>
+        {
+            Assert.Equal("t00000001-0000", use.Ticket);
+            return WriterCommercialDisposition.NoUse;
+        });
+        Assert.Equal(installed.Digest, reopened.Read().Predecessor);
+        await using var router = new RouterCore(new RouterConfig(), scheduler: null, events: null, TimeProvider.System, openWriterJournal: () => reopened);
+        Check(1, mixed ? "commercial" : "private");
+        if (mixed)
+        {
+            Check(2, null);
+            Check(3, "private");
+        }
+
+        void Check(int number, string? trust)
+        {
+            var id = FormattableString.Invariant($"t0000000{number}-0000");
+            Assert.Equal(trust, Assert.IsType<TicketSnapshot>(router.TryGetTicket(id, new("owner", ownerGroup))).DestinationTrust);
+        }
+
+        static string Row(int number, string engine, string direct, string suffix = "") => FormattableString.Invariant(
+            $$"""{"Id":"t0000000{{number}}-0000","Group":{"Owner":"owner","Group":"{{ownerGroup}}"},"Thread":"thread","Model":"model","Created":"2026-01-01T00:00:00+00:00","Deadline":"2026-01-01T00:00:02+00:00","AcceptedEvent":{{(2 * number - 1)}},"SelectedEvent":{{(2 * number)}},"SelectedAt":"2026-01-01T00:00:01+00:00","Engine":"{{engine}}","Terminal":null,"Activation":null,"Dispatch":null,"Direct":{{direct}}{{suffix}}}""");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriterJournalHidesUnconfirmedSelectionFromTheScopedTicket(bool refuse)
+    {
+        using var storage = new WriterJournalDisk();
+        using var cutoff = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = cutoff.Token;
+        var capture = new OwnedPrivatePolicyTests.Capture();
+        await using var upstream = capture.Build();
+        await upstream.StartAsync(ct);
+        var endpoint = new Uri(upstream.Urls.Single() + "/v1");
+        using var policy = await OwnedPolicyStore.OpenAsync(Path.Combine(storage.Scope.AuthorityDirectory, "fixture-policy"),
+            new OwnedPrivatePolicyTests.Authority(), initialize: true, ct);
+        const string model = "fixture-model";
+        var config = new RouterConfig
+        {
+            OwnedPrivatePolicy = true, AutoSwitch = false, DefaultModel = model,
+            Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal)
+            {
+                ["private"] = new() { Name = "private", Endpoint = endpoint, ModelsEndpoint = "/models",
+                    Catalog = new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal) { [model] = new() { Name = model } } },
+            },
+        };
+        var owned = new OwnedPrivatePolicy(policy, [new("private", endpoint, "/models", "/props", PrivateDestinationCapability.Chat)]);
+        var rootScope = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, newRootIntent: "root");
+        var group = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(rootScope, null, true, ct));
+        var scope = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, existingGroup: group.Group);
+        var journal = storage.Open(1);
+        var selectionRevision = journal.Read().Revision + 2;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        storage.Head.BeforeAdvance = next =>
+        {
+            if (next.Revision != selectionRevision) return;
+            entered.SetResult();
+            allow.Task.Wait(ct);
+            storage.Head.RefuseNext = refuse;
+        };
+        await using var router = new RouterCore(config, scheduler: null, events: null, TimeProvider.System,
+            ownedPolicy: owned, openWriterJournal: () => journal);
+        router.Start();
+        var ticket = await router.EnqueueOwnedHttpAsync(null, new() { Model = model,
+            Body = """{"model":"fixture-model","messages":[{"role":"user","content":"fixture"}]}"""u8.ToArray(), Options = new() },
+            new(group, scope, PrivateDestinationCapability.Chat), ct, new(false) { Deadline = DateTimeOffset.UtcNow.AddSeconds(10) });
+        try
+        {
+            await entered.Task.WaitAsync(ct);
+            Assert.Null(router.TryGetTicket(ticket.Id, new("other", group.Group)));
+            var before = Read();
+            Assert.Equal("Queued", before.State);
+            Assert.Null(before.DestinationTrust);
+            Assert.Null(before.Engine);
+            Assert.Empty(capture.Inferences);
+            Assert.DoesNotContain(journal.Events.Replay(0), evt => evt.Kind == "request.selected");
+        }
+        finally { allow.TrySetResult(); }
+        if (refuse)
+        {
+            var failure = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+            Assert.Equal(RouterCore.WriterAuthorityUnavailable, failure.Code);
+            Assert.Null(Read().DestinationTrust);
+            Assert.Null(Read().Engine);
+            Assert.Empty(capture.Inferences);
+            Assert.DoesNotContain(journal.Events.Replay(0), evt => evt.Kind == "request.selected");
+            return;
+        }
+        await ticket.CompletionTask.WaitAsync(ct);
+        Assert.Equal("private", Read().DestinationTrust);
+        Assert.Equal("private", Read().Engine);
+        Assert.Single(capture.Inferences);
+
+        TicketSnapshot Read() => Assert.IsType<TicketSnapshot>(router.TryGetTicket(ticket.Id, group.Key));
     }
 
     [Theory]
@@ -691,6 +813,19 @@ public sealed partial class ServingBrokerDirectSocketTests
             Guid commercialDomain = default, Func<WriterCommercialUse, WriterCommercialDisposition>? commercialRecovery = null) =>
             WriterRequestJournal.Open(Scope, Writer, Head, epoch, Guid.NewGuid(), TimeProvider.System, maxSubscribers: 16, verify,
                 commercialDomain, commercialRecovery);
+
+        internal ServingBrokerHead InstallLegacy(byte[] bytes)
+        {
+            var prior = Head.Read(Scope)!;
+            var next = new ServingBrokerHead(Scope, 1, Convert.ToHexString(SHA256.HashData(bytes)));
+            using var frame = File.Create(Path.Combine(Scope.AuthorityDirectory, WriterRequestJournal.RecordsName + ".1"));
+            Span<byte> header = stackalloc byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32BigEndian(header, bytes.Length);
+            frame.Write(header);
+            frame.Write(bytes);
+            Assert.True(Head.TryAdvance(prior, next));
+            return next;
+        }
 
         internal static RouterTicket Ticket(long sequence) => new(FormattableString.Invariant($"t{sequence:x8}-0000"), "thread", "model",
             DateTimeOffset.UtcNow)

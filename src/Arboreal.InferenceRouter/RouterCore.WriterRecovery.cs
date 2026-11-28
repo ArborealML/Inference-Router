@@ -8,7 +8,8 @@ public sealed partial class RouterCore
 
     private TicketSnapshot? ReadWriterTicket(string id, PolicyGroupKey? scope)
     {
-        if (scope is null || _writerJournal?.Read().Tickets.FirstOrDefault(row => row.Id == id && row.Group == scope) is not { } ticket)
+        if (scope is null || _writerJournal?.Read() is not { } recorded ||
+            recorded.Tickets.FirstOrDefault(row => row.Id == id && row.Group == scope) is not { } ticket)
             return null;
         var terminal = ticket.Terminal;
         var state = terminal?.State ?? (ticket.SelectedEvent is null ? TicketState.Queued : TicketState.Executing);
@@ -23,13 +24,14 @@ public sealed partial class RouterCore
                 _ => null,
             },
             PrivateAttemptMayHaveSent = ticket.Dispatch is not null || ticket.Direct is not null,
-            DestinationTrust = SelectedDestinationTrust(ticket.Engine, ticket.SelectedCommercial),
+            DestinationTrust = SelectedDestinationTrust(ticket.Engine,
+                ticket.BoundDestinationIsCommercial(privateOnly: recorded.CommercialDomain == Guid.Empty)),
             WriterPhysicalState = ReadWriterPhysicalState(ticket),
         };
     }
 
-    private static string? SelectedDestinationTrust(string? engine, bool commercial) =>
-        engine is null ? null : commercial ? "commercial" : "private";
+    private static string? SelectedDestinationTrust(string? engine, bool? commercial) =>
+        engine is null || commercial is null ? null : commercial.Value ? "commercial" : "private";
 
     private bool WriterCancellationPending(string id, PolicyGroupKey? scope) => scope is not null &&
         _writerJournal?.Read().Tickets.Any(row => row.Id == id && row.Group == scope &&
