@@ -21,7 +21,7 @@ internal static class ShellCompletion
         "config" => ["-c", "--config"],
         "serve" => ["-c", "--config", "-l", "--listen"],
         "tune plan" => ["--config", "--engine", "--model", "--profile", "--seed", "--max-concurrency"],
-        "tune run" => ["--config", "--engine", "--model", "--profile", "--seed", "--max-concurrency", "--host-record", "--out"],
+        "tune run" => ["--config", "--engine", "--model", "--profile", "--seed", "--max-concurrency", "--host-record", "--out", "--progressive", "--exhaustive"],
         "tune compare" => ["--baseline", "--candidate"],
         _ => [],
     };
@@ -73,13 +73,14 @@ internal static class ShellCompletion
 
         var options = Options(command);
         var previous = prior[^1];
-        if (options.Contains(previous, StringComparer.Ordinal) && previous != "--no-stream" &&
+        if (options.Contains(previous, StringComparer.Ordinal) && previous is not ("--no-stream" or "--progressive" or "--exhaustive") &&
             (prefix.Length == 0 || prefix[0] != '-'))
         {
             if (previous is "-c" or "--config" or "--baseline" or "--candidate" or "--host-record" or "--out")
                 return PathCandidates(prefix);
             if (previous == "--max-concurrency")
-                return command == "tune run" ? ["1"] : Enumerable.Range(1, 8).Select(n => n.ToString(CultureInfo.InvariantCulture));
+                return command == "tune run" && !words.Contains("--progressive", StringComparer.Ordinal)
+                    ? ["1"] : Enumerable.Range(1, 8).Select(n => n.ToString(CultureInfo.InvariantCulture));
             if (previous is "-p" or "--priority") return ["background", "low", "normal", "high", "interactive"];
             if (previous is not ("-m" or "--model" or "-e" or "--engine" or "--profile")) return [];
 
