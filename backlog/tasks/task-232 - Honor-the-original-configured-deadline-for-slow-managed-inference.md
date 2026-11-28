@@ -5,6 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T22:21:00Z'
+updated_date: '2026-11-28T23:40:00Z'
 labels: []
 milestone: m-18
 dependencies: []
@@ -33,3 +34,11 @@ Read managed_operation_timeout_ms from the host section of its operator configur
 
 Preserve the original ingress cutoff in Tune and bind the selected host policy in its digest. Keep queue expiry, startup, first stream body byte or completed nonstream response, and idle limits distinct. Control and upload stay bounded. Test two simultaneous hosts, independently varied budgets below and above five minutes, a shorter caller deadline, recovery and zero duplicate operations or samples. Document a copyable two-host configuration; verify slow original requests through TASK-124.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The [hosted build and test job](https://github.com/ArborealML/Inference-Router/actions/runs/46201638922/job/141154950694) at 15d1239 observed two listener polls where CatalogFirstLaunchWaitsOnlyForItsOwnAppliedListener expected one at the deadline. A held authority read also allowed a poll after expiry. The assigned lifecycle implementer reproduced both and corrected the deadline checks at 9d5f2c7. Verify both cases locally and in hosted CI before closure.
+
+All 49 focused Release checks passed on the correction. Hosted verification is running on the existing feature pull request.
+<!-- SECTION:NOTES:END -->
