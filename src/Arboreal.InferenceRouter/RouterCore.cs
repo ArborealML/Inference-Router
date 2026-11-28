@@ -92,10 +92,11 @@ public sealed partial class RouterCore : IInferenceRouter
         _hostManager = hostManager;
         _nativeResetStartupInstance = nativeResetStartupInstance;
         _clock = clock;
-        if (enabledProviders.Length != 0)
-            _commercialCapacity = new(config.CommercialProviders.Values, directChat!.Recovery ??
-                throw new RouterConfigException("commercial admission requires qualified one-use recovery evidence"),
-                directChat.CapacityClockForTests ?? clock, SignalDispatch);
+        var recovery = enabledProviders.Length == 0 ? null : directChat!.Recovery ??
+            throw new RouterConfigException("commercial admission requires qualified one-use recovery evidence");
+        if (recovery is not null)
+            _commercialCapacity = new(config.CommercialProviders.Values, recovery, directChat!.CapacityClockForTests ?? clock,
+                SignalDispatch, claimImmediately: false);
         _wakeOnEngineState = WakeOnEngineState;
         _scheduler = scheduler ?? new PrefixAwareScheduler();
         _events = events ?? new EventRing(maxLiveSubscribers: config.MaxEventSubscribers);
@@ -104,41 +105,61 @@ public sealed partial class RouterCore : IInferenceRouter
             throw new RouterConfigException("Local lifecycle groups require ordinary queue admission.");
         var managedDomains = hostManager?.Validate(config);
         var engines = new Dictionary<string, EngineRuntime>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, def) in config.Engines)
-            // The dispatch hint closes the one wake gap the event feed leaves: switch outcome events are
-            // emitted before the capability transition commits, so a dispatcher woken by them still sees the
-            // engine marked as switching. Committing the transition nudges the loop again (§5.5).
-            engines[name] = CreateOrdinaryEngine(def, config, reload);
-        foreach (var provider in enabledProviders)
+        try
         {
-            var definition = new EngineDefinition
+            foreach (var (name, def) in config.Engines)
+                // The dispatch hint closes the one wake gap the event feed leaves: switch outcome events are
+                // emitted before the capability transition commits, so a dispatcher woken by them still sees the
+                // engine marked as switching. Committing the transition nudges the loop again (§5.5).
+                engines[name] = CreateOrdinaryEngine(def, config, reload);
+            foreach (var provider in enabledProviders)
             {
-                Name = provider.Name,
-                Endpoint = provider.ChatUri,
-                LifecycleOwner = EngineLifecycleOwner.External,
-                Catalog = provider.Models.Keys.ToDictionary(static key => key, static key => new EngineModelDefinition { Name = key },
-                    StringComparer.Ordinal),
-            };
-            engines.Add(provider.Name, new EngineRuntime(definition, config, _events, null, null, SignalDispatch, null, _clock,
-                directChat: provider));
+                var definition = new EngineDefinition
+                {
+                    Name = provider.Name,
+                    Endpoint = provider.ChatUri,
+                    LifecycleOwner = EngineLifecycleOwner.External,
+                    Catalog = provider.Models.Keys.ToDictionary(static key => key, static key => new EngineModelDefinition { Name = key },
+                        StringComparer.Ordinal),
+                };
+                engines.Add(provider.Name, new EngineRuntime(definition, config, _events, null, null, SignalDispatch, null, _clock,
+                    directChat: provider));
+            }
+            var groups = new Dictionary<string, LocalLifecycleGroup>(StringComparer.Ordinal);
+            foreach (var engine in engines.Values)
+            {
+                if (engine.Definition.LifecycleGroup is not { } groupName || hostManager?.Owns(engine.Name) == true) continue;
+                if (!groups.TryGetValue(groupName, out var group))
+                    groups.Add(groupName, group = new(groupName, SignalDispatch));
+                group.Attach(engine);
+                _localGroups[engine.Name] = group;
+            }
+            foreach (var (id, td) in config.Threads)
+                _threads[id] = new RouterThread(id, td.Priority, td.Weight, td.ModelAffinity, ChangeOwnedThreadPriority);
+            _generation = new ConfigurationGeneration(1, config, reload, engines);
+            _admission = hostManager?.Admission ?? admission;
+            _admission?.Attach(managedDomains ?? engines.ToDictionary(static entry => entry.Key,
+                static entry => new ExactTicketAdmission.DomainIdentity(entry.Key, Generation: 0), StringComparer.OrdinalIgnoreCase),
+                _clock, SignalDispatch, ReportAdmissionCleanupFailure, RejectVerifiedBinding);
+            hostManager?.Attach(_generation.Engines);
+            if (recovery is not null) CommercialCapacity.ClaimRecovery(recovery);
         }
-        var groups = new Dictionary<string, LocalLifecycleGroup>(StringComparer.Ordinal);
-        foreach (var engine in engines.Values)
+        catch when (recovery is not null)
         {
-            if (engine.Definition.LifecycleGroup is not { } groupName || hostManager?.Owns(engine.Name) == true) continue;
-            if (!groups.TryGetValue(groupName, out var group))
-                groups.Add(groupName, group = new(groupName, SignalDispatch));
-            group.Attach(engine);
-            _localGroups[engine.Name] = group;
+            _commercialCapacity?.Dispose();
+            _ = DisposeUnstartedCommercialEnginesAsync(engines.Values);
+            throw;
         }
-        foreach (var (id, td) in config.Threads)
-            _threads[id] = new RouterThread(id, td.Priority, td.Weight, td.ModelAffinity, ChangeOwnedThreadPriority);
-        _generation = new ConfigurationGeneration(1, config, reload, engines);
-        _admission = hostManager?.Admission ?? admission;
-        _admission?.Attach(managedDomains ?? engines.ToDictionary(static entry => entry.Key,
-            static entry => new ExactTicketAdmission.DomainIdentity(entry.Key, Generation: 0), StringComparer.OrdinalIgnoreCase),
-            _clock, SignalDispatch, ReportAdmissionCleanupFailure, RejectVerifiedBinding);
-        hostManager?.Attach(_generation.Engines);
+    }
+
+    private static async Task DisposeUnstartedCommercialEnginesAsync(IEnumerable<EngineRuntime> engines)
+    {
+        foreach (var engine in engines)
+        {
+            try { await engine.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
+            { /* Failed construction retains the original exception. No engine has started. */ }
+        }
     }
 
     private EngineRuntime CreateOrdinaryEngine(EngineDefinition definition, RouterConfig settings, ReloadConfiguration? source)

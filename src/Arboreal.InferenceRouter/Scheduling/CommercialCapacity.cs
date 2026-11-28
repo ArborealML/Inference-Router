@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Net.Http.Headers;
 
 namespace Arboreal.InferenceRouter;
 
@@ -34,6 +33,7 @@ internal sealed class CommercialRecovery(Guid writer, IReadOnlyList<RecoveredCom
     internal Guid Writer { get; } = writer;
     internal IReadOnlyList<RecoveredCommercialAttempt> Unknown { get; } = Array.AsReadOnly(unknown.ToArray());
     internal IReadOnlyList<RecoveredCommercialRestriction> Restrictions { get; } = Array.AsReadOnly(restrictions?.ToArray() ?? []);
+    internal bool IsClaimed => Volatile.Read(ref _claimed) != 0;
     internal bool TryClaim() => Writer != Guid.Empty && Interlocked.CompareExchange(ref _claimed, 1, 0) == 0;
     internal static CommercialRecovery EmptyFixture() => new(Guid.NewGuid(), []);
 }
@@ -71,7 +71,7 @@ internal sealed class CommercialCapacity : IDisposable
     internal object Gate { get; } = new();
 
     internal CommercialCapacity(IEnumerable<DirectChatProvider> providers, CommercialRecovery recovery,
-        TimeProvider clock, Action wake)
+        TimeProvider clock, Action wake, bool claimImmediately = true)
     {
         _clock = clock;
         _wake = wake;
@@ -96,6 +96,12 @@ internal sealed class CommercialCapacity : IDisposable
             var now = _clock.GetTimestamp();
             scope.Cooldown = new(now, restriction.Remaining);
         }
+        if (recovery.IsClaimed || recovery.Writer == Guid.Empty) throw InvalidRecovery();
+        if (claimImmediately) ClaimRecovery(recovery);
+    }
+
+    internal static void ClaimRecovery(CommercialRecovery recovery)
+    {
         if (!recovery.TryClaim()) throw InvalidRecovery();
     }
 
@@ -354,8 +360,8 @@ internal sealed class CommercialCapacity : IDisposable
                 int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var available) && available >= 0)
                 RecordRemaining(available, declaration.Limits.RateScope);
             if (response.StatusCode != HttpStatusCode.TooManyRequests) return;
-            var delay = RetryAfter(response.Headers, declaration.Response.RetryAfter, owner._clock.GetUtcNow(), declaration.Limits.MissingRetry);
-            RecordBackoff(delay);
+            var observed = DirectChatRetryAfter.ReadHeaders(response.Headers, declaration.Response.RetryAfter, owner._clock.GetUtcNow());
+            RecordBackoff(DirectChatRetryAfter.Delay(observed, declaration.Limits.MissingRetry));
         }
 
         private void RecordRemaining(int reported, CommercialScopeKind kind)
@@ -377,9 +383,8 @@ internal sealed class CommercialCapacity : IDisposable
             owner._wake();
         }
 
-        internal void ObserveMappedBackoff(DirectChatMetric observation) => RecordBackoff(
-            observation is { State: "available", Value: >= 0 }
-                ? TimeSpan.FromMilliseconds(observation.Value.Value) : provider!.Limits.MissingRetry);
+        internal void ObserveMappedBackoff(DirectChatMetric observation) =>
+            RecordBackoff(DirectChatRetryAfter.Delay(observation, provider!.Limits.MissingRetry));
 
         private void RecordBackoff(TimeSpan delay)
         {
@@ -468,30 +473,4 @@ internal sealed class CommercialCapacity : IDisposable
         internal TimeSpan Remaining(TimeProvider clock, long now) => Delay - clock.GetElapsedTime(Started, now);
     }
 
-    private static TimeSpan RetryAfter(HttpResponseHeaders headers, DirectChatScalar? mapped, DateTimeOffset now, TimeSpan fallback)
-    {
-        var standard = Read("Retry-After", DirectChatScalarUnit.Seconds, allowDate: true);
-        var custom = mapped is { Source: DirectChatScalarSource.Header } value ? Read(value.Name, value.Unit, allowDate: false) : null;
-        if (standard is null && custom is null) return fallback;
-        var milliseconds = Math.Max(standard ?? 0, custom ?? 0);
-        if (milliseconds <= 0) return TimeSpan.Zero;
-        return milliseconds >= (decimal)TimeSpan.MaxValue.TotalMilliseconds ? TimeSpan.MaxValue : TimeSpan.FromMilliseconds((double)milliseconds);
-
-        decimal? Read(string header, DirectChatScalarUnit unit, bool allowDate)
-        {
-            if (!headers.TryGetValues(header, out var values) || DirectChatMetrics.Single(values) is not { } text) return null;
-            if (allowDate && DateTimeOffset.TryParseExact(text, "R", CultureInfo.InvariantCulture,
-                    DateTimeStyles.AssumeUniversal, out var date)) return (decimal)(date - now).TotalMilliseconds;
-            if (!text.All(char.IsAsciiDigit)) return null;
-            if (!decimal.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var raw) || raw > decimal.MaxValue / 1000)
-                return decimal.MaxValue;
-            return unit switch
-            {
-                DirectChatScalarUnit.Seconds => raw * 1000,
-                DirectChatScalarUnit.UnixSeconds => raw * 1000 - now.ToUnixTimeMilliseconds(),
-                DirectChatScalarUnit.UnixMilliseconds => raw - now.ToUnixTimeMilliseconds(),
-                _ => raw,
-            };
-        }
-    }
 }

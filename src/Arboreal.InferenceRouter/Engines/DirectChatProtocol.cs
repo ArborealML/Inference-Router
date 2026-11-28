@@ -147,7 +147,7 @@ internal sealed class DirectChatMetrics(DirectChatResponseMapping mapping, HttpR
     private static readonly DirectChatMetric s_missing = new("missing");
     private static readonly DirectChatMetric s_invalid = new("invalid");
     private readonly object _gate = new();
-    private readonly long _observedAtUnixMilliseconds = clock.GetUtcNow().ToUnixTimeMilliseconds();
+    private readonly DateTimeOffset _observedAt = clock.GetUtcNow();
     private DirectChatMetric _prompt = s_missing;
     private DirectChatMetric _completion = s_missing;
     private DirectChatMetric _retryAfter = s_missing;
@@ -169,7 +169,8 @@ internal sealed class DirectChatMetrics(DirectChatResponseMapping mapping, HttpR
             _prompt = Combine(_prompt, ReadToken(usage, "prompt_tokens"));
             _completion = Combine(_completion, ReadToken(usage, "completion_tokens"));
         }
-        if (mapping.RetryAfter is { } retry) _retryAfter = Combine(_retryAfter, Read(retry, root));
+        if (mapping.RetryAfter is { Source: DirectChatScalarSource.Json } retry)
+            _retryAfter = DirectChatRetryAfter.Greatest(_retryAfter, Read(retry, root));
     }
 
     internal DirectChatEvidence Evidence()
@@ -180,15 +181,8 @@ internal sealed class DirectChatMetrics(DirectChatResponseMapping mapping, HttpR
     private DirectChatEvidence EvidenceUnderGate()
     {
         ObserveUnderGate(default);
-        if (mapping.RetryAfter is null && headers.TryGetValues("Retry-After", out var values))
-        {
-            var value = Single(values);
-            if (TryNatural(value, out var seconds)) _retryAfter = ConvertValue(seconds, DirectChatScalarUnit.Seconds);
-            else if (DateTimeOffset.TryParseExact(value, "R", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
-                _retryAfter = ConvertValue(date.ToUnixTimeMilliseconds(), DirectChatScalarUnit.UnixMilliseconds);
-            else _retryAfter = s_invalid;
-        }
-        return new(_prompt, _completion, _retryAfter);
+        return new(_prompt, _completion, DirectChatRetryAfter.Greatest(_retryAfter,
+            DirectChatRetryAfter.ReadHeaders(headers, mapping.RetryAfter, _observedAt)));
     }
 
     internal RouterRequestException Refusal(JsonElement root, int status)
@@ -239,22 +233,8 @@ internal sealed class DirectChatMetrics(DirectChatResponseMapping mapping, HttpR
             ? ConvertValue(scalarValue, scalar.Unit) : s_invalid;
     }
 
-    private DirectChatMetric ConvertValue(long value, DirectChatScalarUnit unit)
-    {
-        try
-        {
-            var result = unit switch
-            {
-                DirectChatScalarUnit.Seconds => checked(value * 1_000),
-                DirectChatScalarUnit.UnixSeconds => checked(value * 1_000 - _observedAtUnixMilliseconds),
-                DirectChatScalarUnit.UnixMilliseconds => checked(value - _observedAtUnixMilliseconds),
-                _ => value,
-            };
-            if (unit == DirectChatScalarUnit.Tokens) return new("available", result);
-            return result <= 86_400_000 ? new("available", Math.Max(0, result)) : s_invalid;
-        }
-        catch (OverflowException) { return s_invalid; }
-    }
+    private DirectChatMetric ConvertValue(long value, DirectChatScalarUnit unit) => unit == DirectChatScalarUnit.Tokens
+        ? new("available", value) : DirectChatRetryAfter.ReadBody(value, unit, _observedAt);
 
     private static DirectChatMetric ReadToken(JsonElement usage, string name)
     {
