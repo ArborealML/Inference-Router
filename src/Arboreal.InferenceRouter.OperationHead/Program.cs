@@ -14,7 +14,8 @@ internal sealed record OperationHeadBootstrap(int Version, HostReservationScope 
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? BrokerWriterUid = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? BrokerReaderUid = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? SuccessorReaderUid = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? RegistrarReaderUid = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? RegistrarReaderUid = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FirstResident = false);
 
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     AllowDuplicateProperties = false, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
@@ -95,6 +96,9 @@ internal static class Program
         var brokerEnabled = bootstrap?.BrokerWriterUid is not null || bootstrap?.BrokerReaderUid is not null;
         if (bootstrap is null || !OperationHeadProtocol.IsSupportedVersion(bootstrap.Version) ||
             !OperationHeadProtocol.IsScopeValid(bootstrap.Scope) ||
+            (bootstrap.FirstResident && (bootstrap.Version != OperationHeadProtocol.SuccessorVersion ||
+                bootstrap.SuccessorReaderUid is null || bootstrap.RegistrarReaderUid is null ||
+                bootstrap.BrokerWriterUid != bootstrap.ProducerUid)) ||
             (bootstrap.BrokerReaderUid is { } reader && bootstrap.BrokerWriterUid == reader) ||
             (bootstrap.SuccessorReaderUid is { } successorReader &&
              (bootstrap.Version != OperationHeadProtocol.SuccessorVersion || successorReader == bootstrap.ProducerUid ||
@@ -114,7 +118,7 @@ internal static class Program
         using var certificate = X509Certificate2.CreateFromPem(Encoding.UTF8.GetString(certFile.Bytes),
             Encoding.UTF8.GetString(keyFile.Bytes));
         var store = new OperationHeadStore(bootstrap.Scope, authority, descriptors, stableLock, bootstrap.Version,
-            brokerEnabled, cutForTests);
+            brokerEnabled, cutForTests, bootstrap.FirstResident);
         runtime.Verify();
         using var listener = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         // Resolve the bind through the held runtime directory, even if a pathname is renamed.
@@ -144,7 +148,7 @@ internal static class Program
                     {
                         decisionForTests?.Invoke();
                         return store.DecideBroker(request, budget, VerifyEndpoint);
-                    }, ct).ConfigureAwait(false);
+                    }, ct, bootstrap.FirstResident).ConfigureAwait(false);
             }
 
             void VerifyEndpoint()

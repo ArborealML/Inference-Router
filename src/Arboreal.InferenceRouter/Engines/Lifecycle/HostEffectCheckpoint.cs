@@ -75,10 +75,12 @@ internal sealed class HostEffectCheckpoint : IDisposable
     internal static HostEffectCheckpointCommitment ReadInstalledCommitment(string lockPath) =>
         ReadCommitted(Path.GetFullPath(lockPath) + CheckpointSuffix);
 
-    public HostMutation PrepareInitialLaunch(HostCheckpointPlan plan)
+    public HostMutation PrepareInitialLaunch(HostCheckpointPlan plan) => PrepareInitialLaunch(plan, NewLaunch(plan, 1));
+
+    internal HostMutation PrepareInitialLaunch(HostCheckpointPlan plan, HostMutation launch)
     {
         var current = RequirePhase(HostCheckpointPhase.Genesis);
-        var launch = NewLaunch(plan, 1);
+        if (!plan.Matches(launch, 1)) throw new InvalidOperationException("The launch does not match the initial plan.");
         Install(current, current with
         {
             Epoch = launch.Epoch, Phase = HostCheckpointPhase.LaunchPrepared,
@@ -273,9 +275,22 @@ internal sealed class HostEffectCheckpoint : IDisposable
 
     private static void WriteTemporary(string path, HostEffectCheckpointState state)
     {
+        var body = Encode(state);
+        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        WriteInstalled(file, body);
+    }
+
+    internal static void WriteGenesis(FileStream file) => WriteInstalled(file, Encode(HostEffectCheckpointState.Genesis));
+
+    private static byte[] Encode(HostEffectCheckpointState state)
+    {
         var body = JsonSerializer.SerializeToUtf8Bytes(state, HostEffectCheckpointJsonContext.Default.HostEffectCheckpointState);
         if (body.Length > MaxRecordLength - HashLength) throw new IOException("The host effect checkpoint is oversized.");
-        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        return body;
+    }
+
+    private static void WriteInstalled(FileStream file, byte[] body)
+    {
         file.Write(SHA256.HashData(body));
         file.Write(body);
         file.Flush(flushToDisk: true);

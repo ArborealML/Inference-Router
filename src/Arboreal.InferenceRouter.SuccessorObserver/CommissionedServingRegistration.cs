@@ -197,7 +197,7 @@ internal sealed class CommissionedServingRegistration(EnrolledSuccessorScope sco
             Convert.ToHexString(SHA256.HashData(executable)) == recipe.ExecutableSha256;
     }
 
-    private static bool ReadLifetime(int pid, out ServingHostLifetime lifetime)
+    internal static bool ReadLifetime(int pid, out ServingHostLifetime lifetime)
     {
         lifetime = new(pid, 0);
         if (pid <= 0) return false;

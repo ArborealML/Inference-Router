@@ -106,7 +106,8 @@ internal static class OperationHeadTransport
         X509Certificate2 certificate,
         HostReservationScope scope, int serviceVersion, TimeSpan duration,
         Func<OperationHeadRequest, OperationHeadBudget, OperationHeadReply> decide,
-        Func<BrokerAnchorRequest, OperationHeadBudget, BrokerAnchorReply> decideBroker, CancellationToken ct)
+        Func<BrokerAnchorRequest, OperationHeadBudget, BrokerAnchorReply> decideBroker, CancellationToken ct,
+        bool firstResident = false)
     {
         var started = TimeProvider.System.GetTimestamp();
         using var timeout = new CancellationTokenSource(duration);
@@ -142,7 +143,8 @@ internal static class OperationHeadTransport
             if (request is null) return;
             if (request.Version > serviceVersion || !request.IsValidFor(scope)) return;
             if (!operationPeer &&
-                (request.Version != OperationHeadProtocol.SuccessorVersion || request.Operation != OperationHeadProtocol.Read)) return;
+                (request.Operation != OperationHeadProtocol.Read ||
+                 request.Version != OperationHeadProtocol.SuccessorVersion && !firstResident)) return;
             budget.Check();
             var reply = decide(request, budget);
             if (!reply.Matches(request)) return;
@@ -161,7 +163,7 @@ internal static class OperationHeadTransport
     {
         var request = JsonSerializer.Deserialize(payload, BrokerAnchorJsonContext.Default.BrokerAnchorRequest);
         if (request is null || !request.IsValidFor(scope) ||
-            (!canAdvance && request.Operation == OperationHeadProtocol.CompareAdvance)) return;
+            (!canAdvance && request.Operation != OperationHeadProtocol.Read)) return;
         budget.Check();
         var reply = decide(request, budget);
         if (!reply.Matches(request)) return;

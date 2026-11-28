@@ -8,6 +8,9 @@ namespace Arboreal.InferenceRouter.Lifecycle;
 internal sealed record SuccessorDaemonAuditFrame(SuccessorDaemonIngressIntent Intent,
     HttpStatusCode? Status, string? InstanceId);
 
+// A null frame is affirmative absence only within a verified audit read.
+internal sealed record SuccessorDaemonAuditRead(SuccessorDaemonAuditFrame? Frame);
+
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
     AllowDuplicateProperties = false, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(SuccessorDaemonAuditFrame))]
@@ -26,12 +29,17 @@ internal sealed class ProtectedSuccessorDaemonAudit(HostReservationScope scope, 
     public bool TryRecord(SuccessorDaemonIngressEffect effect) => Amend(new(effect.Intent, effect.Status, effect.InstanceId));
 
     internal SuccessorDaemonIngressEffect? ReadAccepted(HostMutation operation, SuccessorDaemonIngressKind kind)
+        => ReadOutcome(operation, kind)?.Frame is { Status: { } status, InstanceId: { } id } accepted
+            ? new(accepted.Intent, status, id) : null;
+
+    internal SuccessorDaemonAuditRead? ReadOutcome(HostMutation operation, SuccessorDaemonIngressKind kind)
     {
         try
         {
             using var stream = new FileStream(installedPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return Read(stream)?.GetValueOrDefault((operation.Id, kind)) is { Status: { } status, InstanceId: { } id } accepted &&
-                accepted.Intent.Command.Operation == operation ? new(accepted.Intent, status, id) : null;
+            if (Read(stream) is not { } history) return null;
+            var frame = history.GetValueOrDefault((operation.Id, kind));
+            return frame is null || frame.Intent.Command.Operation == operation ? new(frame) : null;
         }
         catch (Exception error) when (OperationHeadTransport.IsUnavailable(error)) { return null; }
     }

@@ -53,6 +53,7 @@ internal sealed class OperationHeadStore
     private readonly SafeFileHandle _lock;
     private readonly OperationHeadLinux.Entry _lockIdentity;
     private readonly int _serviceVersion;
+    private readonly bool _firstResident;
     private readonly Action<OperationHeadCut>? _cutForTests;
     private State _current;
     private BrokerState? _brokerCurrent;
@@ -62,7 +63,8 @@ internal sealed class OperationHeadStore
     private sealed record BrokerState(OperationHeadLinux.Entry Identity, byte[] Bytes, BrokerAnchorSnapshot Snapshot);
 
     internal OperationHeadStore(HostReservationScope scope, OperationHeadRoot root, SafeFileHandle descriptors,
-        SafeFileHandle stableLock, int serviceVersion, bool brokerEnabled, Action<OperationHeadCut>? cutForTests)
+        SafeFileHandle stableLock, int serviceVersion, bool brokerEnabled, Action<OperationHeadCut>? cutForTests,
+        bool firstResident = false)
     {
         _scope = scope;
         _root = root;
@@ -70,6 +72,7 @@ internal sealed class OperationHeadStore
         _lock = stableLock;
         _lockIdentity = OperationHeadLinux.CheckRegular(stableLock, root.Identity);
         _serviceVersion = serviceVersion;
+        _firstResident = firstResident;
         _cutForTests = cutForTests;
         VerifyRootAndLock();
         _current = ReadState();
@@ -82,10 +85,23 @@ internal sealed class OperationHeadStore
         {
             budget.Check();
             var current = VerifyCurrentBroker(verifyEndpoint).Snapshot.Head;
+            if (request.Version == BrokerAnchorProtocol.FirstResidentVersion && !_firstResident)
+                throw OperationHeadLinux.InvalidObject();
             if (request.Operation == OperationHeadProtocol.Read)
-                return new(request, OperationHeadProtocol.Current, current);
+            {
+                if (current.Revision >= 0) return new(request, OperationHeadProtocol.Current, current);
+                if (request.Version == BrokerAnchorProtocol.FirstResidentVersion && request.Predecessor == current)
+                    return new(request, BrokerAnchorProtocol.NeverProvisioned, current);
+                throw OperationHeadLinux.InvalidObject();
+            }
             if (request.Predecessor != current || request.Next is not { } next)
                 return new(request, OperationHeadProtocol.Refused, null);
+
+            if (request.Operation == BrokerAnchorProtocol.Install)
+            {
+                VerifyCurrent(verifyEndpoint);
+                if (_current.Snapshot.Head != request.Initial) return new(request, OperationHeadProtocol.Refused, null);
+            }
 
             var snapshot = BrokerAnchorSnapshot.FromHead(next);
             var bytes = JsonSerializer.SerializeToUtf8Bytes(snapshot, BrokerAnchorJsonContext.Default.BrokerAnchorSnapshot);
@@ -132,7 +148,9 @@ internal sealed class OperationHeadStore
     {
         var (identity, bytes) = _root.Read(_descriptors, StateName, OperationHeadProtocol.MaxPayload);
         var snapshot = JsonSerializer.Deserialize(bytes, OperationHeadJsonContext.Default.OperationHeadSnapshot);
-        if (snapshot is null || !snapshot.IsValidFor(_scope, _serviceVersion)) throw OperationHeadLinux.InvalidObject();
+        if (snapshot is null || !(snapshot.IsValidFor(_scope, _serviceVersion) ||
+            _firstResident && snapshot.IsValidFor(_scope, OperationHeadProtocol.Version)))
+            throw OperationHeadLinux.InvalidObject();
         return new(identity, bytes, snapshot);
     }
 
@@ -140,7 +158,8 @@ internal sealed class OperationHeadStore
     {
         var (identity, bytes) = _root.Read(_descriptors, BrokerStateName, OperationHeadProtocol.MaxPayload);
         var snapshot = JsonSerializer.Deserialize(bytes, BrokerAnchorJsonContext.Default.BrokerAnchorSnapshot);
-        if (snapshot is null || !snapshot.IsValidFor(_scope)) throw OperationHeadLinux.InvalidObject();
+        if (snapshot is null || !(snapshot.IsValidFor(_scope) || _firstResident && snapshot.IsPristineFor(_scope)))
+            throw OperationHeadLinux.InvalidObject();
         return new(identity, bytes, snapshot);
     }
 
