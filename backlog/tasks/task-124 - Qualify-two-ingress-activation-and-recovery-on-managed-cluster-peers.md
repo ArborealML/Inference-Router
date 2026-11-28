@@ -14,6 +14,7 @@ dependencies:
   - TASK-118
   - TASK-51
   - TASK-227
+  - TASK-228
 ordinal: 122000
 ---
 
@@ -49,5 +50,5 @@ Use synthetic prompts with separate credentials. Capture X-Inference-Ticket at e
 <!-- SECTION:NOTES:BEGIN -->
 The configured source checkpoints and runtime inputs were staged and verified against their hashes. The peer needed a text-only Q8 export for the 27B model; sampled weights covered both source precision groups. The Vulkan worker streamed a visible answer and normal terminal. The exact Flash Next IQ3_S worker reached readiness on rotational storage, then timed out before its first token. The same n-gram shard on SSD produced a visible answer and normal terminal. Both original requests were observed at the backend and both GPU processes showed resident allocations.
 
-This qualifies direct text serving at one 8,192-token lane per recipe. Cold latency remains high. Machine inventory, exact paths, timings, digests and driver observations are held in the private physical receipts. Manager enrollment, simultaneous routing, fallback and rollback remain open.
+This qualifies direct text serving at one 8,192-token lane per recipe. Cold latency remains high. Private receipts hold the measured inventory and fingerprints. The installed config reader accepts the HIP device pair and rejects the Vulkan worker’s render-node-only list. TASK-228 owns that exact projection. Manager enrollment, simultaneous routing, fallback and rollback remain open.
 <!-- SECTION:NOTES:END -->
