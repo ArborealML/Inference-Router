@@ -70,7 +70,7 @@ internal sealed class CommercialSpendEnrollment
     private readonly FrozenDictionary<string, CommercialTariff> _tariffs;
     private readonly FrozenDictionary<string, DirectChatProvider> _declarations;
     private readonly CommercialBudget[] _budgets;
-    private readonly FrozenDictionary<string, CommercialScopeIdentity> _capacityProofs;
+    private readonly FrozenDictionary<string, (CommercialScopeIdentity Identity, CommercialScopeKind[] RateScopes)> _capacityProofs;
     private readonly byte[] _bindingKey;
     internal OwnedPolicyStore Policy { get; }
     internal OwnedPolicyGroup Group { get; }
@@ -106,7 +106,9 @@ internal sealed class CommercialSpendEnrollment
             throw new RouterConfigException("every enrolled commercial account requires a hard budget");
         Stamp = Sign(Manifest());
         _capacityProofs = _tariffs.Values.SelectMany(static tariff => tariff.Provider.Models.Values.Select(model =>
-            CommercialScopeIdentity.For(tariff.Provider, model))).Distinct().ToFrozenDictionary(CapacityStamp, StringComparer.Ordinal);
+            (Identity: CommercialScopeIdentity.For(tariff.Provider, model), Kind: tariff.Provider.Limits.RateScope)))
+            .GroupBy(static route => route.Identity).ToFrozenDictionary(group => CapacityStamp(group.Key),
+                static group => (group.Key, group.Select(static route => route.Kind).Distinct().ToArray()), StringComparer.Ordinal);
     }
 
     internal bool Covers(IReadOnlyDictionary<string, DirectChatProvider> declarations) => declarations.Count == _declarations.Count &&
@@ -121,7 +123,13 @@ internal sealed class CommercialSpendEnrollment
     internal string CapacityStamp(CommercialScopeIdentity scope) => Sign(FormattableString.Invariant(
         $"{Stamp}\ncapacity\n{scope.Provider}\n{scope.Account}\n{scope.Model}\n{scope.Key}"));
 
-    internal CommercialScopeIdentity? ResolveCapacity(string stamp) => _capacityProofs.GetValueOrDefault(stamp);
+    internal CommercialScopeIdentity? ResolveCapacity(string stamp) => _capacityProofs.GetValueOrDefault(stamp).Identity;
+
+    internal CommercialScope[] ResolveRateScopes(string stamp, CommercialScopeKind? kind)
+    {
+        if (!_capacityProofs.TryGetValue(stamp, out var route)) return [];
+        return route.RateScopes.Where(scope => kind is null || kind == scope).Select(route.Identity.Scope).ToArray();
+    }
 
     internal string Bind(DirectChatBinding binding, long max, string[] vector) => Sign(FormattableString.Invariant(
         $"{Stamp}\n{binding.Invocation:N}\n{binding.Writer:N}\n{binding.Ticket}\n{binding.Provider.Name}\n{binding.Provider.Account}\nPOST\n{binding.Provider.ChatUri.AbsoluteUri}\napplication/json\n{binding.Model.RequestId}\n{binding.Model.ServedId}\n{binding.CredentialEpoch}\n{Group.Revision}\n{max}\n{string.Join(',', vector)}\n{binding.BodySha256}"));
