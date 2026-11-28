@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.192)
+Status: draft, continuously revised (v0.12.194)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.194 — bind measured serial HIP and single-lane Vulkan native release to the existing accepted socket and original-use broker proof (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
@@ -5086,6 +5087,19 @@ identities. Controlled catalog, held-partition and Docker peers provide the appr
 fixture scope and report the actual fixture processes and socket identities. The fixture
 checks a buffered incumbent response, a queued successor SSE response and a stale
 same-address refusal across those executable boundaries.
+
+The optional [native terminal overlays](tools/serving-terminal/README.md) support the
+measured single-device serial HIP and single-lane Vulkan recipes. The approved bundle
+includes the executable, actual libraries and imports, effective environment, launch
+and device identity. The handler obtains a broker-v1 grant for its accepted socket
+before dispatch. Roster and state receipts carry zero worker fields. Application
+receipts carry the exact worker lifetime and a positive count of settled native
+legs. The worker proves completion after enqueue-capable producers finish and after
+checked device synchronization. The original remains fenced until AIR also proves
+accepted-descriptor absence and confirms durable retirement. An unknown or zero-dispatch
+application cannot produce a positive receipt. Ordinary backend serving remains
+available when the terminal endpoint is absent. Installed physical qualification of
+the measured bundles remains open.
 
 **Standalone serving roles.** Either binary accepts `serve --manager-router <protected-authority-directory>`
 for one public router queue with externally owned engines. That directory contains `router.toml`,

@@ -1,0 +1,494 @@
+diff --git a/serve/server.py b/serve/server.py
+--- a/serve/server.py
++++ b/serve/server.py
+@@ -82,6 +82,7 @@
+ from serve import launch_identity  # noqa: E402
+ from serve import logit_bias as bias_api  # noqa: E402
+ from serve import lifeline  # noqa: E402
++from serve import air_native_terminal  # noqa: E402
+ from serve.structured import StructuredOutputError, prepare_format, validated_json, extract_json  # noqa: E402
+ from serve import responses as responses_api  # noqa: E402
+ from serve.responses import ResponsesError, error_body as responses_error_body  # noqa: E402
+@@ -996,6 +997,7 @@
+         self.model_path = paths.get("--native") or paths.get("--pack", "pack/full")
+         self.log_path = log
+         self.proc, self.pump, self.log = None, None, None
++        self.air_serial = None
+         self.ended, self.unloaded = True, True
+         self.max_context = int(args[args.index("--max-context") + 1]) if "--max-context" in args else 4096
+         self.can_stop = False            # the engine honours a STOP line mid-request (READY <ctx> stop)
+@@ -1045,7 +1047,12 @@
+             pin["preexec_fn"] = lambda: (say_nice() if say_nice else None, os.nice(nice))[0]
+             print(f"[strata] engine priority: nice +{nice} (this PC has built-in Radeon graphics that usually draw the desktop; "
+                   "STRATA_ENGINE_NICE=0 turns it off)", flush=True)
+-        end_leftover_engines(exe)                        # one an earlier run lost still holds the GPU and the memory
++        commissioned = bool(air_native_terminal.endpoint())
++        if commissioned:
++            env = dict(os.environ if env is None else env)
++            env["AIR_NATIVE_SERIAL_TERMINAL"] = "1"
++        else:
++            end_leftover_engines(exe)                    # ordinary process cleanup remains opt-in to the existing server
+         spawned_at = time.monotonic()
+         try:
+             self.proc = popen("the Strata engine", [exe, "--serve", *args], cwd=cwd, stdin=subprocess.PIPE,
+@@ -1081,6 +1088,12 @@
+                 f = line.split()
+                 self.max_context = int(f[1])
+                 self.can_stop = "stop" in f[2:]
++                if commissioned:
++                    if self.can_stop and "air_terminal_v1" in f[2:]:
++                        self.air_serial = air_native_terminal.SerialWorker(self.proc)
++                    else:
++                        self.proc.terminate()
++                        self.max_context = 0
+                 break
+         loading.set()
+         if self.max_context <= 0:
+@@ -1193,9 +1206,13 @@
+
+     def _pump(self):
+         proc, lines = self.proc, self.lines             # this process's: a restart replaces both (#344)
++        serial = self.air_serial
+         slot_q = self.slot_q
+         line = None
+         for line in proc.stdout:
++            if serial is not None and line.startswith("AIR_RELEASE "):
++                serial.native_release(proc, line.removeprefix("AIR_RELEASE ").rstrip("\r\n"))
++                continue
+             # checked before batch routing: a fatal line is never a slot's own
+             if line.startswith(FATAL_PREFIXES):
+                 # release_gpu_waits invalidates the verifier, even if the native
+@@ -1229,6 +1246,8 @@
+             self.ended = True                           # its output closed: it is gone, even before the OS says so
+             if line and line.startswith("ERR"):         # #997 #890: why it exited, though no request may read it
+                 self.last_err = line[4:].strip()        # (a failed batch window: every request reads its slot)
++        if serial is not None:
++            serial.eof(proc)
+         lines.put(None)
+         for q in slot_q:
+             q.put(None)
+@@ -2228,13 +2247,16 @@
+                          "tok_s": round(r["generated"] / max(1e-6, now - ft), 1) if ft else None})
+         return view
+
+-    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False):
++    def generate(self, ids, max_new, sampling, cancel, embeddings=None, prefill_only=False, native_use=None):
+         """Yields token ids, and None as a heartbeat every 10 s while the engine is quiet (reading a long prompt):
+         the HTTP layer turns it into an SSE comment, which keeps clients' watchdogs calm and notices a client that
+         has gone.  A consumer that stops early (or `cancel`) makes the engine STOP, so it does not run to max_new."""
+         if not self.alive():
+             raise EngineDied("the engine is unavailable; this request was not sent")
+         bias_api.validate_request(sampling or {}, self, None)
++        serial = self.air_serial
++        if (serial is None) != (native_use is None) or (serial is not None and (embeddings or prefill_only or self.batch)):
++            raise EngineDied("the native terminal worker cannot own this request")
+         if getattr(self, "batch", 0):
+             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings)
+             return
+@@ -2253,12 +2275,20 @@
+             if embeddings or int(max_new) != 0:
+                 raise ValueError("prefill_only is a text prompt and max_new 0")
+             head = "GEN 0 prefill=1"
++        command = f"{head} {','.join(str(int(t)) for t in ids)}\n"
++        leg = None
+         try:
+-            self.proc.stdin.write(f"{head} {','.join(str(int(t)) for t in ids)}\n")
+-            self.proc.stdin.flush()
++            if serial is None:
++                self.proc.stdin.write(command)
++                self.proc.stdin.flush()
++            else:
++                leg = serial.start_leg(native_use, command, cancel)
++                if leg is None:
++                    return
+         except OSError:                                  # the pipe is gone: the engine died (not the client)
+             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})") from None
+         done = False
++        converged = False
+         # #481: how long the engine may stay silent from here.  Until the first line: the request's first prompt
+         # chunk at the slowest prompt reading on top of silence_s; a PP line resets it to its own chunk's time.
+         silence = float(self.silence_s or 0)
+@@ -2340,6 +2370,7 @@
+                 elif line.startswith("DONE"):
+                     self._parse_done(line)
+                     done = True
++                    converged = True
+                     if self.last.get("finish") == "nonfinite":   # #879
+                         raise EngineNonFinite("the engine's logits became non-finite (#879)")
+                     return
+@@ -2347,36 +2378,43 @@
+                     done = True
+                     raise ValueError(line[4:].strip())
+         finally:
+-            if not done:                                  # the consumer stopped early: stop the engine, drain to DONE
+-                if self.can_stop:
+-                    try:
+-                        self.proc.stdin.write("STOP\n")
+-                        self.proc.stdin.flush()
+-                    except OSError:
+-                        pass
+-                # #481: never an untimed wait here - it holds the request FIFO, and an engine that lost step never
+-                # answers.  An engine that honours STOP gets the current allowance in all (a STOP during a prompt
+-                # chunk is seen after it); an older one runs on to max_new, so each line only has to come in time.
+-                heard = time.monotonic()
+-                while True:
+-                    left = allow - (time.monotonic() - heard) if allow > 0 else None
+-                    try:
+-                        if carry is not NO_LINE:          # read already, after the last token
+-                            line, carry = carry, NO_LINE
+-                        elif left is not None and left <= 0:
+-                            raise queue.Empty
+-                        else:
+-                            line = self.lines.get(timeout=left)
+-                    except queue.Empty:
+-                        raise self._silent("the engine did not finish the request after it was stopped (STOP) "
+-                                           f"within {allow:.0f} s") from None
+-                    if line is None or line.startswith("ERR"):
+-                        break
+-                    if line.startswith("DONE"):
+-                        self._parse_done(line)
+-                        break
+-                    if not self.can_stop:
+-                        heard = time.monotonic()
++            try:
++                if not done:                                  # the consumer stopped early: stop the engine, drain to DONE
++                    if serial is not None:
++                        serial.stop(leg)
++                    elif self.can_stop:
++                        try:
++                            self.proc.stdin.write("STOP\n")
++                            self.proc.stdin.flush()
++                        except OSError:
++                            pass
++                    # #481: never an untimed wait here - it holds the request FIFO, and an engine that lost step never
++                    # answers.  An engine that honours STOP gets the current allowance in all (a STOP during a prompt
++                    # chunk is seen after it); an older one runs on to max_new, so each line only has to come in time.
++                    heard = time.monotonic()
++                    while True:
++                        left = allow - (time.monotonic() - heard) if allow > 0 else None
++                        try:
++                            if carry is not NO_LINE:          # read already, after the last token
++                                line, carry = carry, NO_LINE
++                            elif left is not None and left <= 0:
++                                raise queue.Empty
++                            else:
++                                line = self.lines.get(timeout=left)
++                        except queue.Empty:
++                            raise self._silent("the engine did not finish the request after it was stopped (STOP) "
++                                               f"within {allow:.0f} s") from None
++                        if line is None or line.startswith("ERR"):
++                            break
++                        if line.startswith("DONE"):
++                            self._parse_done(line)
++                            converged = True
++                            break
++                        if not self.can_stop:
++                            heard = time.monotonic()
++            finally:
++                if serial is not None:
++                    serial.drained(leg, converged)
+
+     def _activity(self) -> tuple[float, int] | None:
+         """#1317: (CPU seconds, I/O bytes) the engine process has used so far, or None when they cannot be read."""
+@@ -4395,6 +4433,8 @@
+         the free-VRAM check.  The caller holds self.fifo."""
+         if self.loaded() and not self._vision_down():
+             return
++        if air_native_terminal.endpoint():
++            raise EngineDied("the enrolled native worker is unavailable")
+         hook_failed = None
+         if self.before_load:
+             cmd = self.before_load
+@@ -5227,19 +5267,19 @@
+         return now
+
+     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None,
+-            declared_only=False) -> Iterator[tuple[str, object]]:
++            declared_only=False, native_use=None) -> Iterator[tuple[str, object]]:
+         """The request's events (see _run); with "prevent_sleep" in the config, the PC stays awake while it runs or waits."""
+         ka = self.keep_awake
+         if ka is not None:
+             ka.acquire()
+         try:
+-            yield from self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only)
++            yield from self._run(ids, thinking, tools, max_new, sampling, cancel, force, declared_only, native_use)
+         finally:
+             if ka is not None:
+                 ka.release()
+
+     def _run(self, ids, thinking, tools, max_new, sampling, cancel, force=None,
+-             declared_only=False) -> Iterator[tuple[str, object]]:
++             declared_only=False, native_use=None) -> Iterator[tuple[str, object]]:
+         """Yields ("event", Event) as text arrives, then ("done", {"finish": .., "completion_tokens": ..}).
+         `force` (forced_call): the opening of the call the reply must make - see prepare()."""
+         # the model card's sampling for this thinking state, then the config's block, then the Chat settings shared with
+@@ -5422,8 +5462,11 @@
+                     while True:
+                         segment_before = getattr(self.engine, "last", None)
+                         segments_before = len(segments)     # (#879: a pass sent again leaves no segment)
+-                        gen = self.engine.generate(prompt, max_new - n, sampling, cancel, embeddings=emb) if emb \
+-                            else self.engine.generate(prompt, max_new - n, sampling, cancel)
++                        if native_use is not None:
++                            gen = self.engine.generate(prompt, max_new - n, sampling, cancel, native_use=native_use)
++                        else:
++                            gen = self.engine.generate(prompt, max_new - n, sampling, cancel, embeddings=emb) if emb \
++                                else self.engine.generate(prompt, max_new - n, sampling, cancel)
+                         recover_prompt = None
+                         seg, wrap, leaving = [], False, False   # this pass's tokens; the budget is reached; closed
+                         nonfinite = False               # #879: the engine ended this pass on non-finite logits
+@@ -6150,7 +6193,7 @@
+             "time_ms": int(getattr(engine, "progress_ms", 0) or 0)}
+
+
+-def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, run=None, force=None):
++def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, run=None, force=None, native_use=None):
+     """`run`: the events to send instead of Service.run's (run_with_mcp); its ("mcp", {...}) items become chunks with
+     an empty delta and a `strata_mcp` field, which only the web app reads.  `force`: see Service.run."""
+     cid, created = "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
+@@ -6174,7 +6217,8 @@
+     calls = 0
+     streamed = {}                                  # tool call id -> index, for calls sent piece by piece
+     finished = set()                               # ... and the ones whose final tool_call came (#211)
+-    for kind, x in run if run is not None else svc.run(ids, thinking, tools, max_new, req, cancel, force=force, declared_only=True):
++    for kind, x in run if run is not None else svc.run(ids, thinking, tools, max_new, req, cancel, force=force,
++                                                       declared_only=True, native_use=native_use):
+         if kind == "ping":
+             # a PP line: the prompt is being read and there is nothing to say yet.  It used to be only the SSE comment;
+             # now it carries the progress when the client asked, and stays the comment when there is nothing to report.
+@@ -6526,8 +6570,33 @@
+
+         def handle_one_request(self):
+             self.answer_started = False
+-            super().handle_one_request()
+-            self._drain_body()
++            self.air_use = None
++            try:
++                super().handle_one_request()
++                self._drain_body()
++            finally:
++                if self.air_use is not None:
++                    self.air_use.seal()
++
++        def _begin_air_use(self):
++            address = air_native_terminal.endpoint()
++            if not address:
++                return True
++            self.close_connection = True
++            kind = {("GET", "/v1/models"): 2, ("GET", "/props"): 3,
++                    ("POST", "/v1/chat/completions"): 4}.get((self.command, self.path))
++            if kind is None:
++                self.send_error(404)
++                return False
++            if not isinstance(svc.engine, StrataEngine) or svc.engine.air_serial is None or svc.engine.batch:
++                self.send_error(503, "Commissioned worker unavailable")
++                return False
++            try:
++                self.air_use = air_native_terminal.Use.begin(self.connection, address, kind)
++            except OSError:
++                self.send_error(503, "Commissioned serving authority unavailable")
++                return False
++            return True
+
+         def send_response(self, code, message=None):
+             self.answer_started = True                 # a malformed-request answer can only replace one not yet begun
+@@ -6785,6 +6854,8 @@
+             return False
+
+         def do_GET(self):
++            if not self._begin_air_use():
++                return
+             path = self.path.split("?")[0].rstrip("/")
+             if path.startswith("/tool-media/"):
+                 if not self._authorized():
+@@ -7167,6 +7238,8 @@
+                 self._json(404, {"error": {"message": "not found"}})
+
+         def do_POST(self):
++            if not self._begin_air_use():
++                return
+             try:
+                 self._post()
+             except BadBody as e:                              # #893: a malformed or oversized chunked body
+@@ -7592,6 +7665,8 @@
+             bias_api.normalize(req.get("logit_bias"), len(getattr(svc.tok, "tokens", ())) or None)
+             messages, tools, kw = openai_to_messages(req)
+             require_messages(messages)                # an empty conversation is a 400, as OpenAI answers it, not a reply to nothing
++            if self.air_use is not None and (tools or req.get("strata_mcp") or req.get("strata_resume") or any(images_of(messages))):
++                raise ValueError("commissioned serving accepts only native text chat")
+             self._no_local_images(messages)
+             if tool_choice_of(req.get("tool_choice"))[0] == "none":   # as the Responses route: no tools are offered
+                 tools = None
+@@ -7641,7 +7716,7 @@
+             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
+             run = run_with_mcp(svc, svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req, cancel,
+                                {t["name"] for t in extra}) if use_mcp else None
+-            chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force)
++            chunks = openai_chunks(svc, req, ids, thinking, tools, max_new, cancel, run=run, force=force, native_use=self.air_use)
+             if validator is not None:
+                 chunks = structured_chunks(chunks, validator)
+             chunks = self._capture(chunks, "openai")
+@@ -9167,7 +9242,8 @@
+         atexit.register(hub.close)                      # the servers Strata started end with it
+     httpd = serve(svc, host=a.host, port=a.port)
+     bound_port = httpd.server_address[1]               # --port 0: report the port the OS actually assigned
+-    svc.start_idle_unload()
++    if not air_native_terminal.endpoint():
++        svc.start_idle_unload()
+     svc.start_vision_idle()
+     here = "[::1]" if a.host == "::" else "127.0.0.1" if a.host in ("0.0.0.0", "") else f"[{a.host}]" if ":" in a.host else a.host
+     print(f"ready: http://{here}:{bound_port}/v1  (OpenAI: /v1/chat/completions, Anthropic: /v1/messages, "
+diff --git a/src/program/generate.cpp b/src/program/generate.cpp
+--- a/src/program/generate.cpp
++++ b/src/program/generate.cpp
+@@ -11210,10 +11210,13 @@
+             }
+             return r;
+         };
+-        auto apply_pending = [&](bool wait) {
++        auto apply_pending = [&](bool wait, bool * measured_release = nullptr) {
+             if (peer.valid()) peer.apply_pending(wait);
+             if (pending.empty()) return;
+-            if (wait) cudaEventSynchronize(adapt_ev);
++            if (wait) {
++                const auto settled = cudaEventSynchronize(adapt_ev);
++                if (measured_release != nullptr && settled != cudaSuccess) { *measured_release = false; return; }
++            }
+             else if (cudaEventQuery(adapt_ev) != cudaSuccess) return;
+             for (auto& st : stages)
+                 if (st->adapt_live) {
+@@ -11238,6 +11241,8 @@
+             if (res_upload() == cudaSuccess) {   // the whole table: the hook has nothing left
+                 drive.d.res_dirty = false;
+                 drive.d.res_dirty_idx.clear();
++            } else if (measured_release != nullptr) {
++                *measured_release = false;
+             }
+         };
+         // Where the tier does not wait for its copies (STRATA_ADAPT_NOWAIT=1, STRATA_ADAPT_LAG > 1), its evictions reach
+@@ -11966,11 +11971,29 @@
+         // 0.1.44: the reader is detached and may sit in read(2) past QUIT (the server writes more, or closes stdin, while
+         // main returns and the process exits), so what it touches is shared with it, never main's locals: a line or
+         // EOF after QUIT used to lock a destroyed mutex (undefined behaviour; an abort on macOS).
++        const char * air_flag = std::getenv("AIR_NATIVE_SERIAL_TERMINAL");
++        const bool air_serial = air_flag != nullptr && std::strcmp(air_flag, "1") == 0;
++        if (air_serial) {
++#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
++            int devices = 0;
++            if (o.batch != 0 || o.spec != 2 || o.vision || multi_gpu || !stages.empty() ||
++                    o.peer_device >= 0 || prefill_helper_src ||
++                    std::any_of(o.expert_cache_remote.begin(), o.expert_cache_remote.end(), [](int64_t size) { return size > 0; }) ||
++                    cudaGetDeviceCount(&devices) != cudaSuccess || devices != 1 || primary_device != 0) {
++                std::fprintf(stderr, "AIR native terminal requires the enrolled single-device serial HIP recipe\n");
++                return 1;
++            }
++#else
++            std::fprintf(stderr, "AIR native terminal requires a HIP build\n");
++            return 1;
++#endif
++        }
+         struct StdinShared {
+             std::atomic<bool> stop_req{false};
+             std::mutex mu;
+             std::condition_variable cv;
+             std::deque<std::string> lines;
++            std::string air_leg;
+             bool eof = false;
+         };
+         const auto in_shared = std::make_shared<StdinShared>();
+@@ -11979,7 +12002,7 @@
+         std::condition_variable& in_cv = in_shared->cv;
+         std::deque<std::string>& in_lines = in_shared->lines;
+         bool& in_eof = in_shared->eof;
+-        std::thread([st = in_shared] {
++        std::thread([st = in_shared, air_serial] {
+             strata::platform::name_this_thread("strata-stdin");
+             strata::aux_cpus::pin_current_thread();
+             // read(2) on the descriptor, not std::cin: glibc's exit() flushes every stdio stream and waits for
+@@ -12012,8 +12035,24 @@
+             };
+             while (getline_fd(l)) {
+                 if (!l.empty() && l.back() == '\r') l.pop_back();
+-                if (l == "STOP") { st->stop_req.store(true); continue; }
++                if (!air_serial && l == "STOP") { st->stop_req.store(true); continue; }
+                 std::lock_guard<std::mutex> lk(st->mu);
++                if (air_serial && l != "QUIT") {
++                    if (l.rfind("AIRSTOP ", 0) == 0) {
++                        if (!st->air_leg.empty() && l.substr(8) == st->air_leg) st->stop_req.store(true);
++                        continue;
++                    }
++                    if (l.rfind("AIRGEN ", 0) != 0 || !st->air_leg.empty()) continue;
++                    const size_t end = l.find(' ', 7);
++                    if (end == std::string::npos || end <= 40 || end > 50 || l[39] != ':' ||
++                            !std::all_of(l.begin() + 7, l.begin() + 39, [](char c) {
++                                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
++                            }) || !std::all_of(l.begin() + 40, l.begin() + end, [](char c) { return c >= '0' && c <= '9'; }) ||
++                            l.compare(end + 1, 4, "GEN ") != 0) continue;
++                    st->air_leg = l.substr(7, end - 7);
++                    st->stop_req.store(false);
++                    l.erase(0, end + 1);
++                }
+                 st->lines.push_back(l);
+                 st->cv.notify_one();
+             }
+@@ -12238,7 +12277,7 @@
+         }
+         strata::core::pin_sim_report("at READY");
+         strata::core::pin_reserve_release_hard();   // the load is over: nothing else needs the headroom
+-        std::printf("READY %lld stop\n", (long long) o.max_context);   // "stop": this engine honours STOP
++        std::printf("READY %lld stop%s\n", (long long) o.max_context, air_serial ? " air_terminal_v1" : "");
+         std::fflush(stdout);
+         std::string line;
+         int64_t rounds = 0;
+@@ -13320,7 +13359,27 @@
+                 if (!pump(false)) return false;
+             return pmtp_settle();
+         };
++        bool air_entered = false;
++        bool air_completed = false;
+         for (;;) {
++            if (air_entered) {
++                // This runs after the previous command body and its local destructors.
++                // The stdin owner remains bound until all request producers are joined.
++                if (!air_completed || cudaSetDevice(primary_device) != cudaSuccess || !ver.wait_commit(err)) return 1;
++                strata::core::conversation_checkpoint_join(nullptr);
++                strata::core::conversation_park_join();
++                if (pool_refill.valid()) pool_refill.get();
++                bool settled = true;
++                apply_pending(true, &settled);
++                if (!settled || !adapt_tick(true) || cudaSetDevice(primary_device) != cudaSuccess ||
++                        cudaDeviceSynchronize() != cudaSuccess) return 1;
++                if (use_mtp && mtp.chain_live()) return 1;
++                std::lock_guard<std::mutex> lk(in_mu);
++                if (in_shared->air_leg.empty()) return 1;
++                if (std::printf("AIR_RELEASE %s\n", in_shared->air_leg.c_str()) < 0 || std::fflush(stdout) != 0) return 1;
++                in_shared->air_leg.clear();
++                air_entered = air_completed = false;
++            }
+             line_drain_ms = 0.0;
+             if (batch_on() || (piped && pipe_inflight())) {
+                 if (!try_next_line(line)) {
+@@ -13428,7 +13487,7 @@
+                     }
+                 }
+             }
+-            stop_req.store(false);   // a STOP that arrived between requests is stale
++            if (!air_serial) stop_req.store(false);   // a STOP that arrived between ordinary requests is stale
+             err.clear();
+             // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
+             // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
+@@ -13668,6 +13727,7 @@
+                 continue;
+             }
+             const bool geni = line.rfind("GENI ", 0) == 0;
++            if (air_serial && line.rfind("GEN ", 0) == 0) air_entered = true;
+             if (!geni && line.rfind("GEN ", 0) != 0) {
+                 std::printf("ERR expected: GEN <max_new> <id,id,...> or GENI <max_new> <file> <id,id,...>\n");
+                 continue;
+@@ -17325,6 +17385,7 @@
+                 helper_blobs_before = blobs;
+                 helper_bytes_before = bytes;
+             }
++            air_completed = air_entered;
+         }
+         save_profile("exit");   // #477: QUIT, or the server closed stdin
+ #if defined(STRATA_GPU_METAL)
