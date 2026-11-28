@@ -233,6 +233,9 @@ public sealed class RouterMonitor(HttpClient http) : IDisposable
             }
             _cursor = item.Seq;
             Add(item, null);
+            if (_ticketId is not null && item.TicketId == _ticketId &&
+                item.Kind is "request.waiting" or "request.selected" or "request.completed" or "request.failed" or "request.cancelled")
+                WakePoll();
             _revision++;
         }
     }

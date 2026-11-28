@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.189)
+Status: draft, continuously revised (v0.12.191)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -4610,23 +4611,42 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
 
 - `thread.registered`, `thread.priority_changed`
 - `request.enqueued {thread, ticket, model, priority, promptChars}`
-- `request.waiting {ticket, thread, model, reason}` — a changed queue blocker, including waits
-  without a narrower scope. The event and queued ticket expose the same optional PascalCase
-  `QueueDispatch` object with an `ObservationId`, classified `Reason`, optional `Scope` and
-  `AcceptedDrainScope`, and up to eight `Alternatives`. Each alternative names a configured
-  engine that declares or currently reports the requested model within the request's authorized
-  destinations. The state is `observed_ready`, `activation_required`, `blocked` or `not_evaluated`.
-  When the shared thread cap is full, listed routes have state `not_evaluated`. That list conveys
-  authorized model membership while engine health and profile readiness are unevaluated.
-  An evaluated blocker may include its classified reason and scope. `AlternativesTruncated`
-  marks additional omitted alternatives. Ready observations are advisory and exact take still
-  checks earlier competitors and shared caps. An `observed_ready` alternative with
-  `route_admission_wait` passed the route probe and did not obtain admission. The router publishes only from the current queue,
-  ticket, configuration, and relevant route and group observations. Equivalent later passes
-  reuse the same report. Selection and queue retirement clear it. `QueueWaitReason` and
-  `QueueWaitScope` remain available for clients that use the earlier status fields. The `engine`
-  event filter matches the event's top-level `Engine` field. Use the ticket, thread or unfiltered
-  feed to see wait alternatives.
+- `request.waiting {ticket, thread, model, reason}` — a changed queue blocker. The ordinary
+  feed and queued ticket expose the same optional PascalCase `QueueDispatch` object with an
+  `ObservationId`, classified `Reason`, optional `Scope` and `AcceptedDrainScope`, and up to
+  eight `Alternatives`. The list uses the admitted model, strict profile and context
+  constraints, and authorized destinations. Engines can qualify through their catalog or
+  their current reported model roster. Policy-hidden and incompatible engines are omitted
+  from both the list and the truncation count. A route whose measured window falls below
+  the explicit minimum qualifies only if the configured lifecycle can select a fitting
+  profile. Each row reflects what the dispatcher observed in that pass. `not_evaluated` means no route decision was made, including when
+  the shared thread cap stopped dispatch. `activation_required` indicates a matching
+  managed recipe, and `blocked` can include its wait reason and scope. `route_preparing`
+  identifies an accepted operation still pending in the reported scope.
+  `route_preparation_wait` identifies a wait for exact preparation without a matching
+  accepted preparation. A final take refusal
+  reports `blocked` even when the route initially passed its probe. Older retained reports
+  can contain `observed_ready`, which conveyed a probe only. A scheduler plugin that
+  returns a wait reports `scheduler_wait` at scheduler scope. An advisory grants no access
+  to slots, preparations, or lifecycle operations. `AlternativesTruncated` indicates omitted
+  eligible rows.
+
+  The router validates a bounded witness before publishing advice and when reading live
+  ticket status. It checks the queued entry, its deadline, its relevant observed contenders,
+  owned policy and configuration, and the local routing facts for eligible destinations,
+  including those beyond the display limit. Health and capacity updates on unrelated
+  destinations leave advice current when this ticket's membership and shared resources
+  stay the same. Reads use local evidence, so an unpublished backend or authority change
+  becomes visible once the router observes it. The plugin's own wait remains its last
+  recorded decision while the witnessed inputs are current. When the witness is stale,
+  ticket status omits `QueueDispatch`, `QueueWaitReason`, and `QueueWaitScope` together.
+  Equivalent later passes refresh the witness and reuse the observation ID. Events retain
+  their historical payloads. The `engine` event filter matches the event's top-level
+  `Engine` field. Use the ticket, thread or unfiltered feed to see wait alternatives.
+  A protected writer backed by an anchored request journal exposes current advice through
+  scoped `GET /admin/tickets/{id}`. Its scoped event feed carries the journal's committed
+  enqueue, selection and terminal records, with their original sequence numbers on restart.
+  Queue advice does not enter that journal or its event cursor.
 - `request.selected {ticket, engine, model, reason}` — the chosen route and, when one was skipped,
   the first observed higher-ranked blocker
 - `request.streaming_first_token {ticket, engine, msFromEnqueue}`
@@ -4642,7 +4662,9 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
   `model_unavailable`, and no `request.enqueued` event precedes it
 
 The operator dashboard reads current state from `/admin/status` and uses `/admin/tickets/{id}`
-for a known ticket. The event feed supplies retained observations. Label feed-derived counts
+for a known ticket. The event feed supplies retained observations. In `air top`, followed-ticket events prompt
+an exact ticket refresh. The current advisory comes from a successful ticket read, and the
+activity view labels retained advisories as recorded. Label feed-derived counts
 with the retained slice observed. Snapshot counters keep their own scope (§6).
 
 TASK-11 tracks the richer ticket fields, event coverage and status rates proposed for expanded

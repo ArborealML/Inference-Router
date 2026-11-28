@@ -39,6 +39,7 @@ public sealed class EngineRuntimeInfo
     internal IReadOnlyList<ServingProfile>? ManagedColdProfiles { get; init; }
     internal string? DefaultProfile { get; init; }
     internal CommercialRouteRank? CommercialRank { get; init; }
+    internal RouterCore.RouteWaitEvidence? WaitEvidence { get; init; }
 }
 
 /// <summary>Decision: engine name (null = wait) or rejection.</summary>
@@ -155,7 +156,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         {
             if (engine.Observation.SlotLimit == 0) return null;
             target = engine.NamedProfile is { } resolved ? resolved.Profile : EngineRuntime.UniqueNamedProfile(engine.ServingProfiles, named);
-            if (target is null || target.MaxContext < request.RequiredContextTokens) return null;
+            if (!FitsRequiredProfile(request, target)) return null;
         }
         else if (request.RequiredContextTokens > 0 && engine.ServingProfiles.Count > 0)
         {
@@ -178,6 +179,9 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         }
         return new(true, target?.Name);
     }
+
+    internal static bool FitsRequiredProfile(QueuedRequest request, ServingProfile? profile) =>
+        profile is not null && profile.MaxContext >= request.RequiredContextTokens;
 
     internal static ServingProfile? SmallestFittingProfile(IReadOnlyList<ServingProfile> profiles, long requiredTokens)
     {
