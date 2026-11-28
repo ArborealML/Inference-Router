@@ -18,7 +18,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement one authoritative writer for managed private and metered inference. Durable writer recovery is qualified.
+Writer restart passed in isolation. Mixed private and metered delivery failed hosted qualification.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -50,5 +50,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105), [protected serving](https://github.com/ArborealML/Inference-Router/pull/110) and the [combined writer](https://github.com/ArborealML/Inference-Router/pull/122) landed. Unknown legacy mixed selections stay unclassified; older readers can mislabel them private on downgrade. The [base](https://github.com/ArborealML/Inference-Router/actions/runs/46183474301) passed nine isolated cases. The [Tune composition](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) at ef95f01 returned HTTP 502 engine_unreachable at StockProcessCombinesManagedAndMeteredWriter line 142, after private retirement while paid output remained held. Trace the failed private delivery and verify the same protected two-ingress case before integration.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105), [protected serving](https://github.com/ArborealML/Inference-Router/pull/110) and the [combined writer](https://github.com/ArborealML/Inference-Router/pull/122) landed. Unknown legacy mixed selections stay unclassified; older readers can mislabel them private on downgrade. The [baseline](https://github.com/ArborealML/Inference-Router/actions/runs/46183474301) passed nine isolated cases. The [Tune composition](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) at ef95f01 returned HTTP 502 engine_unreachable at StockProcessCombinesManagedAndMeteredWriter line 142, after private retirement while paid output remained held. The same revision passed on the peer. Trace the 502 and qualify both ingresses before integration.
 <!-- SECTION:NOTES:END -->
