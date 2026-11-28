@@ -6,7 +6,7 @@ using System.Text.Json.Serialization;
 namespace Arboreal.InferenceRouter.Lifecycle;
 
 internal enum ManagerOfferKind { Activate = 1, Dispatch }
-internal enum ManagerReplyKind { Accepted = 1, Known, Conflict, Refused, Fenced, Unknown }
+internal enum ManagerReplyKind { Accepted = 1, Known, Conflict, Refused, Fenced, Unknown, AdoptionCompacted }
 internal enum ManagerEffect { Pending = 1, Possible, Ready, NoEffect, Failed, Ended }
 internal enum ManagerDelivery { Pending = 1, Delivered, Departed }
 internal enum ManagerRetirement { Pending = 1, NoUse, Retired }
@@ -44,10 +44,13 @@ internal sealed record ManagerOffer(ManagerAuthorityBinding Authority, Guid Oper
 
 internal sealed record ManagerDisposition(ManagerOffer Offer, ManagerEffect Effect, ManagerDelivery Delivery,
     ManagerRetirement Retirement, bool CancelRequested, VerifiedInstanceRoute? ReadyRoute, DateTimeOffset? SettledAt,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ProofAdopted = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ProofAdopted = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerProofSeal? Seal = null)
 {
     internal bool IsSettled => SettledAt is not null;
 }
+
+internal sealed record ManagerProofSeal(Guid IssuerEpoch, string Signature);
 
 internal sealed record ManagerOfferReply(ManagerReplyKind Outcome, ManagerDisposition? Disposition = null);
 internal sealed record ManagerSignal(ManagerOffer Offer, ManagerDelivery? Delivery,
@@ -92,5 +95,6 @@ internal static class RemoteManagerProtocol
 [JsonSerializable(typeof(ManagerOffer))]
 [JsonSerializable(typeof(ManagerOfferReply))]
 [JsonSerializable(typeof(ManagerSignal))]
+[JsonSerializable(typeof(ManagerDisposition))]
 [JsonSerializable(typeof(ManagerRouteInventory))]
 internal sealed partial class RemoteManagerJson : JsonSerializerContext;

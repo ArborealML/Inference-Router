@@ -61,7 +61,11 @@ public sealed partial class HostClosedRouteStagingTests
             {
                 var original = originalsForwarded ? forwarded : direct;
                 var heldBody = StockBody(first.A, "hold-inference-response", stream: true);
-                using var held = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, heldBody, firstProfile.Profile);
+                // The fixture profile has more than one real serving slot. Both originals
+                // use the same named thread's one-slot cap. The independent model does not.
+                const string sharedThread = "held-recovery-thread";
+                using var held = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, heldBody,
+                    firstProfile.Profile, sharedThread);
                 Assert.Equal(HttpStatusCode.OK, held.StatusCode);
                 var heldId = Assert.Single(held.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 var issued = await ReadStockBrokerAsync(first, record => HasIssuedUse(record, heldId),
@@ -76,12 +80,16 @@ public sealed partial class HostClosedRouteStagingTests
                     "the original writer's exact possible-send record", ct, roles.Writer, head);
 
                 var queuedBody = StockBody(first.A, "never-replayed", stream: true);
-                using var queued = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, queuedBody, firstProfile.Profile);
+                using var queued = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, queuedBody,
+                    firstProfile.Profile, sharedThread);
                 Assert.Equal(HttpStatusCode.OK, queued.StatusCode);
                 var queuedId = Assert.Single(queued.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 var queuedStatus = await TicketAsync(direct, caller, queuedId);
                 Assert.Equal("Queued", queuedStatus.State);
-                Assert.True(journal()?.Tickets.Single(row => row.Id == queuedId) is { Dispatch: null, Terminal: null });
+                Assert.Equal(sharedThread, queuedStatus.ThreadId);
+                await WaitAsync(() => journal()?.Tickets.Single(row => row.Id == queuedId) is
+                    { SelectedEvent: null, Activation: null, Dispatch: null, Terminal: null },
+                    "the accepted original behind the held thread with no possible effect", ct, roles.Writer, head);
 
                 var completedBody = StockBody(second.A, "terminal-before-writer-loss", stream: true);
                 using var completed = await IngressSendAsync(original, HttpMethod.Post, "/v1/chat/completions", caller, ct, completedBody, secondProfile.Profile);

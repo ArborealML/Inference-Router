@@ -332,6 +332,8 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
                 await SignalAsync(new(offer, Delivery: null, proof), _shutdownToken).ConfigureAwait(false);
             if (acknowledged is { Outcome: ManagerReplyKind.Known, Disposition: { ProofAdopted: true } recorded } &&
                 journal.Adopt(offer, recorded, acknowledged: true)) wake();
+            else if (acknowledged is { Outcome: ManagerReplyKind.AdoptionCompacted, Disposition: { } compacted } &&
+                journal.ConfirmCompactedAdoption(offer, compacted)) wake();
         }
     }
 

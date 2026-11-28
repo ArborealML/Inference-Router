@@ -77,13 +77,14 @@ internal static class CommissionedServer
                 var ledger = new ServingBrokerLedger(scope, bootstrap.IssuerEpoch, ServingBrokerFileStore.OpenReader(scope, anchor));
                 if (!await Current(native.StopToken).ConfigureAwait(false) || ledger.ReadManagerInventory(managed.Authority, route: null) is null)
                     throw Unavailable();
-                await using var recoveryApp = ManagerTransportServer.Build(managed, certificate, new RecoveringManager(managed.Authority, ledger));
+                await using var recoveryApp = ManagerTransportServer.Build(managed, certificate,
+                    new RecoveringManager(managed.Authority, ledger), bootstrap.IssuerEpoch);
                 return await RunHostAsync(recoveryApp, native.StopToken).ConfigureAwait(false);
             }
             var leaf = await native.ConnectManagerAsync(authority, managed.Authority, Current, native.StopToken).ConfigureAwait(false);
             await using (leaf.ConfigureAwait(false))
             {
-                await using var leafApp = ManagerTransportServer.Build(managed, certificate, leaf);
+                await using var leafApp = ManagerTransportServer.Build(managed, certificate, leaf, bootstrap.IssuerEpoch);
                 return await RunHostAsync(leafApp, native.StopToken).ConfigureAwait(false);
             }
         }
