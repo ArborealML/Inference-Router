@@ -1,0 +1,330 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Net;
+using Arboreal.InferenceRouter.Lifecycle;
+using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Arboreal.InferenceRouter.Tests;
+
+public sealed partial class ServingBrokerDirectSocketTests
+{
+    [Fact]
+    public void ManagerOperationRestartsWithTheAcceptedIntentAndTheCancellationFence()
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var delayed = ManagerUse(fixture.Binding, authority, 1, now);
+        Assert.Equal(ManagerReplyKind.Unknown, ledger.ReconcileManager(delayed).Outcome);
+        var cancelled = ledger.SignalManager(new(delayed, Delivery: null), now);
+        Assert.Equal(ManagerReplyKind.Known, cancelled.Outcome);
+        Assert.True(cancelled.Disposition?.IsSettled);
+
+        var first = ManagerUse(fixture.Binding, authority, 2, now);
+        var second = ManagerUse(fixture.Binding, authority, 3, now);
+        var excess = ManagerUse(fixture.Binding, authority, 4, now);
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(first, now).Outcome);
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(second, now).Outcome);
+        Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(excess, now).Outcome);
+        Assert.True(ledger.TryBeginManagerEffect(first, now));
+        Assert.True(ledger.IsCurrentManagerDispatch(first, now));
+        Assert.False(ledger.IsCurrentManagerDispatch(first, first.Deadline));
+
+        var reopened = fixture.Ledger();
+        Assert.True(reopened.BindManager(authority));
+        var old = authority with { Writer = Guid.NewGuid() };
+        Assert.False(reopened.BindManager(old));
+        Assert.Equal(ManagerReplyKind.Fenced, reopened.OfferManager(ManagerUse(fixture.Binding, old, 5, now), now).Outcome);
+        Assert.Equal(cancelled, reopened.OfferManager(delayed, now));
+        Assert.False(reopened.TryBeginManagerEffect(delayed, now));
+        Assert.Equal(ManagerReplyKind.Conflict, reopened.OfferManager(first with { BodyDigest = new string('E', 64) }, now).Outcome);
+        var recovered = reopened.OfferManager(first, now);
+        Assert.Equal(ManagerReplyKind.Known, recovered.Outcome);
+        Assert.Equal(ManagerEffect.Possible, recovered.Disposition?.Effect);
+        Assert.False(reopened.TryBeginManagerEffect(first, now));
+
+        Assert.True(reopened.MarkManagerResponseEnd(first, now));
+        Assert.False(reopened.SettleManagerUse(first, new(VerifiedRetirement.Confirmed), now));
+        var departed = reopened.SignalManager(new(first, ManagerDelivery.Departed), now);
+        Assert.Equal(ManagerRetirement.Pending, departed.Disposition?.Retirement);
+        Assert.False(departed.Disposition?.IsSettled);
+        Assert.False(reopened.IsCurrentManagerDispatch(first, now));
+        Assert.False(reopened.SettleManagerUse(first, new(VerifiedRetirement.Unconfirmed), now));
+        Assert.True(reopened.SettleManagerUse(first, new(VerifiedRetirement.Confirmed), now));
+        Assert.Equal(ManagerRetirement.Retired, fixture.Ledger().ReconcileManager(first).Disposition?.Retirement);
+        Assert.Equal(ManagerReplyKind.Accepted, reopened.OfferManager(excess, now).Outcome);
+    }
+
+    [Fact]
+    public void ManagerOperationCompactionRetainsUnsettledWorkAndFencesRetiredSequences()
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var early = ManagerUse(fixture.Binding, authority, 1, now);
+        var held = ManagerUse(fixture.Binding, authority, 2, now);
+        Assert.Equal(ManagerReplyKind.Known, ledger.SignalManager(new(early, Delivery: null), now).Outcome);
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(held, now).Outcome);
+        Assert.True(ledger.TryBeginManagerEffect(held, now));
+
+        for (var index = 3; index <= RemoteManagerProtocol.RecordLimit; index++)
+            Assert.Equal(ManagerReplyKind.Known, ledger.SignalManager(new(ManagerUse(fixture.Binding, authority, index, now), null), now).Outcome);
+
+        var later = now + RemoteManagerProtocol.Retention + TimeSpan.FromSeconds(1);
+        var replacement = ManagerUse(fixture.Binding, authority, RemoteManagerProtocol.RecordLimit + 1, later);
+        var reopened = fixture.Ledger();
+        Assert.Equal(ManagerReplyKind.Accepted, reopened.OfferManager(replacement, later).Outcome);
+        Assert.Equal(ManagerReplyKind.Fenced, reopened.OfferManager(early, later).Outcome);
+        Assert.Equal(ManagerReplyKind.Refused, reopened.OfferManager(replacement with { Operation = early.Operation }, later).Outcome);
+        Assert.Equal(ManagerEffect.Possible, reopened.ReconcileManager(held).Disposition?.Effect);
+        Assert.Equal(ManagerReplyKind.Refused, reopened.OfferManager(ManagerUse(fixture.Binding, authority, replacement.Sequence + 1, later), later).Outcome);
+        var records = Assert.IsType<ManagerOperationWindow>(fixture.Store.Read()?.Record.ManagerOperations);
+        Assert.Equal(RemoteManagerProtocol.RecordLimit, records.SequenceFloor);
+        Assert.Equal(2, records.Records.Length);
+    }
+
+    [Fact]
+    public void ManagerOperationCanSustainHealthyTrafficAroundAnOlderUnresolvedUse()
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var held = ManagerUse(fixture.Binding, authority, 1, now);
+        var delayed = ManagerUse(fixture.Binding, authority, 2, now);
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(held, now).Outcome);
+        Assert.True(ledger.TryBeginManagerEffect(held, now));
+
+        var firstEvictable = ManagerUse(fixture.Binding, authority, 3, now);
+        for (var sequence = 3; sequence < 3 + 2 * RemoteManagerProtocol.RecordLimit; sequence++)
+        {
+            var offer = ManagerUse(fixture.Binding, authority, sequence, now);
+            Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
+            Assert.True(ledger.TryBeginManagerEffect(offer, now));
+            Assert.True(ledger.FinishManagerBeforeIssue(offer, now));
+            Assert.True(ledger.SignalManager(new(offer, ManagerDelivery.Delivered), now).Disposition?.IsSettled);
+        }
+
+        var reopened = fixture.Ledger();
+        var committed = Assert.IsType<ManagerOperationWindow>(fixture.Open().Read()?.Record.ManagerOperations);
+        Assert.Equal(RemoteManagerProtocol.RecordLimit, committed.Records.Length);
+        Assert.True(committed.SequenceFloor >= firstEvictable.Sequence);
+        Assert.Equal(ManagerReplyKind.Fenced, reopened.OfferManager(firstEvictable, now).Outcome);
+        Assert.Equal(ManagerReplyKind.Fenced, reopened.OfferManager(delayed, now).Outcome);
+        Assert.Equal(ManagerReplyKind.Fenced, reopened.SignalManager(new(delayed, null), now).Outcome);
+        Assert.True(reopened.ReconcileManager(held).Disposition is { Effect: ManagerEffect.Possible, IsSettled: false });
+        Assert.True(reopened.IsCurrentManagerDispatch(held, now));
+        Assert.True(reopened.MarkManagerResponseEnd(held, now));
+        Assert.Equal(ManagerReplyKind.Known, reopened.SignalManager(new(held, ManagerDelivery.Departed), now).Outcome);
+        Assert.True(reopened.SettleManagerUse(held, new(VerifiedRetirement.Confirmed), now));
+        Assert.True(fixture.Ledger().ReconcileManager(held).Disposition is { Retirement: ManagerRetirement.Retired, IsSettled: true });
+    }
+
+    [Fact]
+    public void ManagerOperationSocketAndDispositionRetireUnderOneAnchorAdvance()
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var offer = ManagerUse(fixture.Binding, authority, 1, now);
+        var writer = Assert.IsType<Guid>(fixture.Store.Read()?.Record.ApplicationWriter);
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
+        Assert.True(ledger.TryBeginManagerEffect(offer, now));
+        var invocation = new VerifiedInstanceInvocation(fixture.Binding.Route, offer.Operation,
+            new("http://127.0.0.1/v1/chat/completions"), 1, writer);
+        var use = StartUse(ledger, fixture.Binding, invocation);
+        Assert.True(ledger.MarkManagerResponseEnd(offer, now));
+        Assert.Equal(ManagerReplyKind.Known, ledger.SignalManager(new(offer, ManagerDelivery.Delivered), now).Outcome);
+        var before = Assert.IsType<ServingBrokerSnapshot>(fixture.Store.Read());
+        Assert.True(ledger.Retire(use, Terminal(use.Accepted!)));
+
+        var after = Assert.IsType<ServingBrokerSnapshot>(fixture.Open().Read());
+        Assert.Equal(before.Record.Revision + 1, after.Record.Revision);
+        Assert.DoesNotContain(use, after.Record.Uses);
+        Assert.True(fixture.Ledger().ReconcileManager(offer).Disposition is
+            { Retirement: ManagerRetirement.Retired, Delivery: ManagerDelivery.Delivered, IsSettled: true });
+    }
+
+    [Fact]
+    public async Task ManagerOperationRecoveryWireAuthenticatesBeforeReadingTheOriginalDisposition()
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var now = DateTimeOffset.UtcNow;
+        var body = "original"u8.ToArray();
+        var offer = ManagerUse(fixture.Binding, authority, 1, now) with
+        {
+            BodyLength = body.Length,
+            BodyDigest = Convert.ToHexString(SHA256.HashData(body)),
+        };
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
+        Assert.True(ledger.TryBeginManagerEffect(offer, now));
+        var anchored = Assert.IsType<ServingBrokerSnapshot>(fixture.Store.Read());
+
+        using var serverCertificate = ManagerCertificate("manager");
+        using var routerCertificate = ManagerCertificate("router");
+        using var foreignCertificate = ManagerCertificate("foreign");
+        var pin = serverCertificate.GetCertHashString(HashAlgorithmName.SHA256);
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", Port: 0,
+            routerCertificate.GetCertHashString(HashAlgorithmName.SHA256));
+        await using var app = ManagerTransportServer.Build(settings, serverCertificate, new RecoveringManager(authority, fixture.Ledger()));
+        await app.StartAsync(time.Token);
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+        var endpoint = new Uri(Assert.Single(Assert.IsAssignableFrom<IServerAddressesFeature>(addresses).Addresses));
+        using var client = new AuthenticatedRemoteHostClient(endpoint, pin, authority, routerCertificate);
+        var inventory = await client.ReadInventoryAsync(time.Token);
+        Assert.True(inventory is { Authority: { } bound, AcceptingOperations: false, Route: null } && bound == authority);
+        var reconciled = await client.ReconcileAsync(offer, time.Token);
+        Assert.True(reconciled is { Outcome: ManagerReplyKind.Known, Disposition.Effect: ManagerEffect.Possible });
+        Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Refused), await ManagerDispatchWireFixture.OfferAsync(
+            endpoint, pin, routerCertificate, offer, "Original"u8.ToArray(), time.Token));
+        Assert.Equal(reconciled, await ManagerDispatchWireFixture.OfferAsync(endpoint, pin, routerCertificate, offer, body, time.Token));
+        Assert.Null(await client.ActivateAsync(offer.Recipe, ticket: null, request: null, time.Token));
+        Assert.Equal(anchored.Digest, fixture.Store.Read()?.Digest);
+
+        using var foreign = new AuthenticatedRemoteHostClient(endpoint, pin, authority, foreignCertificate);
+        Assert.Null(await foreign.ReconcileAsync(offer, time.Token));
+        using var wrongPin = new AuthenticatedRemoteHostClient(endpoint, new string('A', 64), authority, routerCertificate);
+        Assert.Null(await wrongPin.ReadInventoryAsync(time.Token));
+    }
+
+    [Fact(Timeout = 35_000)]
+    public async Task ManagerOperationFirstInferenceHeadersCanOutlastTheUploadBudget()
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        using var serverCertificate = ManagerCertificate("prefill-manager");
+        using var routerCertificate = ManagerCertificate("prefill-router");
+        var service = new HeldManagerHeaders(ledger);
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", Port: 0,
+            routerCertificate.GetCertHashString(HashAlgorithmName.SHA256));
+        await using var app = ManagerTransportServer.Build(settings, serverCertificate, service);
+        await app.StartAsync(deadline.Token);
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+        var endpoint = new Uri(Assert.Single(Assert.IsAssignableFrom<IServerAddressesFeature>(addresses).Addresses));
+        using var client = new AuthenticatedRemoteHostClient(endpoint, serverCertificate.GetCertHashString(HashAlgorithmName.SHA256),
+            authority, routerCertificate);
+        var recipe = ManagerUse(fixture.Binding, authority, 1, DateTimeOffset.UtcNow).Recipe;
+        var body = System.Text.Encoding.UTF8.GetBytes($$"""{"model":"{{recipe.Model}}","messages":[]}""");
+        var credential = VerifiedDispatchCredential.Capture(new EngineDefinition { Name = recipe.Engine, Endpoint = recipe.Endpoint }, null, 1);
+        var envelope = VerifiedDispatchEnvelope.Freeze(recipe, fixture.Binding.Route, Guid.NewGuid(), recipe.Endpoint, recipe.Model,
+            body, credential);
+        var ticket = new RouterTicket("held-prefill", "prefill", recipe.Model, DateTimeOffset.UtcNow);
+        var operation = client.Dispatch(recipe, envelope, ticket, deadline.Token);
+        try
+        {
+            var accepted = await service.Uploaded.Task.WaitAsync(deadline.Token);
+            Assert.Equal(ticket.Id, accepted.Ticket);
+            Assert.Equal(envelope.Body.Length, accepted.BodyLength);
+            // The old client ended this already uploaded inference after its ten-second
+            // metadata budget. Keep the headers gated across that boundary.
+            await Task.Delay(TimeSpan.FromSeconds(11), deadline.Token);
+            Assert.False(operation.Primary.IsCompleted);
+            service.ReleaseHeaders.TrySetResult();
+            var response = await operation.Primary.WaitAsync(deadline.Token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("{}", await response.Content.ReadAsStringAsync(deadline.Token));
+            ticket.CompletionTcs.TrySetResult("{}"u8.ToArray());
+        }
+        finally
+        {
+            service.ReleaseHeaders.TrySetResult();
+            operation.EndBorrow();
+        }
+        Assert.Equal(VerifiedRetirement.Confirmed, (await operation.Terminal.WaitAsync(deadline.Token)).Retirement);
+    }
+
+    private sealed class HeldManagerHeaders(ServingBrokerLedger ledger) : IManagerOperationService
+    {
+        internal TaskCompletionSource<ManagerOffer> Uploaded { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseHeaders { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult<ManagerRouteInventory?>(null);
+        public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
+        public ManagerOfferReply AcceptActivation(ManagerOffer offer) => new(ManagerReplyKind.Refused);
+
+        public ManagerOfferReply Signal(ManagerSignal signal)
+        {
+            var now = DateTimeOffset.UtcNow;
+            _ = ledger.SignalManager(signal, now);
+            _ = ledger.SettleManagerUse(signal.Offer, new(VerifiedRetirement.Confirmed), now);
+            return ledger.ReconcileManager(signal.Offer);
+        }
+
+        public async Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
+            Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
+            CancellationToken transportToken)
+        {
+            var now = DateTimeOffset.UtcNow;
+            Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
+            Assert.True(ledger.TryBeginManagerEffect(offer, now));
+            Uploaded.TrySetResult(offer);
+            await ReleaseHeaders.Task.WaitAsync(transportToken);
+            using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
+            await copyResponse(response, transportToken);
+            Assert.True(ledger.MarkManagerResponseEnd(offer, DateTimeOffset.UtcNow));
+            await endResponse(transportToken);
+            return ledger.ReconcileManager(offer);
+        }
+    }
+
+    private static X509Certificate2 ManagerCertificate(string name)
+    {
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        return new CertificateRequest("CN=" + name, key, HashAlgorithmName.SHA256)
+            .CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(10));
+    }
+
+    private static ServingBrokerLedger OpenManagerLedger(BrokerDiskFixture fixture, out ManagerAuthorityBinding authority)
+    {
+        var ledger = fixture.Ledger();
+        Assert.NotNull(ledger.BeginInitialProof(fixture.Binding, observedOpen: false));
+        OpenProbed(ledger, fixture.Binding);
+        var route = fixture.Binding.Route;
+        authority = new(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, Guid.NewGuid());
+        Assert.True(ledger.BindManager(authority));
+        return ledger;
+    }
+
+    private static ManagerOffer ManagerUse(ServingBrokerBinding binding, ManagerAuthorityBinding authority, long sequence, DateTimeOffset now)
+    {
+        var plan = binding.Applied.State.AppliedLaunch!.Plan;
+        return new(authority, RemoteManagerProtocol.OperationFor(authority, sequence), sequence, "ticket", ManagerOfferKind.Dispatch,
+            new(plan.Engine, plan.Model, plan.Tier!, plan.Digest(), new("http://127.0.0.1/v1")), binding.Route,
+            CredentialEpoch: 1, BodyLength: 1, new string('D', 64), now.AddMinutes(1));
+    }
+}
+
+internal static class ManagerDispatchWireFixture
+{
+    internal static async Task<ManagerOfferReply> OfferAsync(Uri endpoint, string pin, X509Certificate2 certificate,
+        ManagerOffer offer, byte[] body, CancellationToken ct)
+    {
+        using var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            SslOptions = new()
+            {
+                ClientCertificates = [certificate],
+                RemoteCertificateValidationCallback = (_, leaf, _, _) => leaf is not null &&
+                    leaf.GetCertHashString(HashAlgorithmName.SHA256) == pin,
+            },
+        };
+        using var http = new HttpClient(handler, disposeHandler: false) { BaseAddress = endpoint };
+        using var packet = new MemoryStream();
+        await BoundedJsonFrame.WriteAsync(packet, offer, RemoteManagerJson.Default.ManagerOffer, RemoteManagerProtocol.MaximumMetadata, ct);
+        await packet.WriteAsync(body, ct);
+        using var content = new ByteArrayContent(packet.ToArray());
+        using var response = await http.PostAsync(ManagerTransportServer.Prefix + "/dispatch", content, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("disposition", Assert.Single(response.Headers.GetValues(ManagerTransportServer.ResponseMarker)));
+        using var returned = await response.Content.ReadAsStreamAsync(ct);
+        return await BoundedJsonFrame.ReadAsync(returned, RemoteManagerJson.Default.ManagerOfferReply,
+            RemoteManagerProtocol.MaximumMetadata, ct);
+    }
+}

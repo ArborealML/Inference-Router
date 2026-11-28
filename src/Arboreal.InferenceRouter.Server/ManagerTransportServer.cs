@@ -1,0 +1,191 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Server.Kestrel.Https;
+using Arboreal.InferenceRouter.Lifecycle;
+using HttpProtocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols;
+
+namespace Arboreal.InferenceRouter.Server;
+
+internal sealed record ManagerServingSettings(ManagerAuthorityBinding Authority, string BindAddress, int Port, string RouterLeafSha256)
+{
+    internal bool IsValid() => Authority is { } authority && authority.IsValid() &&
+        IPAddress.TryParse(BindAddress, out _) && Port is > 0 and <= 65535 &&
+        OperationHeadProtocol.IsCanonicalDigest(RouterLeafSha256);
+}
+
+internal interface IManagerOperationService
+{
+    ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token);
+    ManagerOfferReply ReadDisposition(ManagerOffer offer);
+    ManagerOfferReply Signal(ManagerSignal signal);
+    ManagerOfferReply AcceptActivation(ManagerOffer offer);
+    Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
+        Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
+        CancellationToken transportToken);
+}
+
+// A restarted leaf may still answer exact disposition reads while its exclusive
+// physical boundary is unproved. It advertises no ready generation or offer lane.
+internal sealed class RecoveringManager(ManagerAuthorityBinding authority, ServingBrokerLedger ledger) : IManagerOperationService
+{
+    public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult<ManagerRouteInventory?>(
+        ledger.ReadManagerInventory(authority, route: null) is { } current
+            ? new(authority, current.Floor, current.Highest, null, null, 0, 0, 0, 0, AcceptingOperations: false) : null);
+
+    public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
+    public ManagerOfferReply Signal(ManagerSignal signal) => ReadDisposition(signal.Offer);
+    public ManagerOfferReply AcceptActivation(ManagerOffer offer) => ReadDisposition(offer);
+    public Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
+        Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
+        CancellationToken transportToken) => Task.FromResult(offer.BindsDispatchBody(body.Span)
+            ? ReadDisposition(offer) : new(ManagerReplyKind.Refused));
+}
+
+internal static class ManagerTransportServer
+{
+    internal const string Prefix = "/manager/v1";
+    internal const string ResponseMarker = "X-Air-Manager-Response";
+    private static readonly TimeSpan MetadataTimeout = TimeSpan.FromSeconds(10);
+    private const int DispatchLimit = 16;
+    private const int CopyBytes = 16 * 1024;
+
+    internal static WebApplication Build(ManagerServingSettings settings, X509Certificate2 certificate, IManagerOperationService leaf)
+    {
+        var builder = WebApplication.CreateSlimBuilder([]);
+        builder.WebHost.ConfigureKestrel(server =>
+        {
+            server.Limits.MaxRequestBodySize = RemoteManagerProtocol.MaximumBody + RemoteManagerProtocol.MaximumMetadata + sizeof(int);
+            server.Limits.MaxConcurrentConnections = 128;
+            server.Listen(IPAddress.Parse(settings.BindAddress), settings.Port, listener =>
+            {
+                listener.Protocols = HttpProtocols.Http1;
+                listener.UseHttps(tls =>
+                {
+                    tls.ServerCertificate = certificate;
+                    tls.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+                    tls.ClientCertificateValidation = (client, _, _) => string.Equals(
+                        client.GetCertHashString(HashAlgorithmName.SHA256), settings.RouterLeafSha256, StringComparison.Ordinal);
+                });
+            });
+        });
+        var app = builder.Build();
+        var liveDispatch = 0;
+        app.MapGet(Prefix + "/inventory", async (HttpContext ctx) =>
+        {
+            using var budget = StartBudget(ctx);
+            if (await leaf.ReadInventoryAsync(budget.Token).ConfigureAwait(false) is not { } inventory)
+            {
+                ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return;
+            }
+            await BoundedJsonFrame.WriteAsync(ctx.Response.Body, inventory, RemoteManagerJson.Default.ManagerRouteInventory,
+                RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
+        });
+        app.MapPost(Prefix + "/activate", async (HttpContext ctx) =>
+        {
+            using var budget = StartBudget(ctx);
+            var offer = await ReadOnlyOfferAsync(ctx, budget.Token).ConfigureAwait(false);
+            await ReplyAsync(ctx, leaf.AcceptActivation(offer), budget.Token).ConfigureAwait(false);
+        });
+        app.MapPost(Prefix + "/reconcile", async (HttpContext ctx) =>
+        {
+            using var budget = StartBudget(ctx);
+            var offer = await ReadOnlyOfferAsync(ctx, budget.Token).ConfigureAwait(false);
+            await ReplyAsync(ctx, leaf.ReadDisposition(offer), budget.Token).ConfigureAwait(false);
+        });
+        app.MapPost(Prefix + "/signal", async (HttpContext ctx) =>
+        {
+            using var budget = StartBudget(ctx);
+            CheckLength(ctx, RemoteManagerProtocol.MaximumMetadata + sizeof(int));
+            var signal = await BoundedJsonFrame.ReadAsync(ctx.Request.Body, RemoteManagerJson.Default.ManagerSignal,
+                RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
+            await EnsureEndAsync(ctx, budget.Token).ConfigureAwait(false);
+            await ReplyAsync(ctx, leaf.Signal(signal), budget.Token).ConfigureAwait(false);
+        });
+        app.MapPost(Prefix + "/dispatch", (RequestDelegate)DispatchAsync);
+        return app;
+
+        async Task DispatchAsync(HttpContext ctx)
+        {
+            if (Interlocked.Increment(ref liveDispatch) > DispatchLimit)
+            {
+                Interlocked.Decrement(ref liveDispatch);
+                // The handler never reaches the acceptance CAS in this case.
+                await ReplyAsync(ctx, new(ManagerReplyKind.Refused), ctx.RequestAborted).ConfigureAwait(false);
+                return;
+            }
+            var responseEnded = false;
+            try
+            {
+                using var budget = StartBudget(ctx);
+                CheckLength(ctx, RemoteManagerProtocol.MaximumBody + RemoteManagerProtocol.MaximumMetadata + sizeof(int));
+                var offer = await ReadOfferAsync(ctx, budget.Token).ConfigureAwait(false);
+                if (!offer.IsValid()) throw new BadHttpRequestException("Invalid manager dispatch metadata.");
+                var body = new byte[offer.BodyLength];
+                await ctx.Request.Body.ReadExactlyAsync(body, budget.Token).ConfigureAwait(false);
+                await EnsureEndAsync(ctx, budget.Token).ConfigureAwait(false);
+                var result = await leaf.DispatchAsync(offer, body, CopyAsync, EndAsync, ctx.RequestAborted).ConfigureAwait(false);
+                if (!ctx.Response.HasStarted) await ReplyAsync(ctx, result, ctx.RequestAborted).ConfigureAwait(false);
+                else if (!responseEnded) ctx.Abort();
+            }
+            finally { Interlocked.Decrement(ref liveDispatch); }
+
+            async Task CopyAsync(HttpResponseMessage response, CancellationToken token)
+            {
+                ctx.Response.StatusCode = (int)response.StatusCode;
+                ctx.Response.Headers[ResponseMarker] = "upstream";
+                ctx.Response.ContentType = response.Content.Headers.ContentType?.ToString();
+                using var upstream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                await ctx.Response.StartAsync(token).ConfigureAwait(false);
+                // Every read follows a completed downstream write. There is no application
+                // response queue between the two sockets.
+                await upstream.CopyToAsync(ctx.Response.Body, CopyBytes, token).ConfigureAwait(false);
+            }
+
+            async Task EndAsync(CancellationToken token)
+            {
+                await ctx.Response.CompleteAsync().WaitAsync(token).ConfigureAwait(false);
+                responseEnded = true;
+            }
+        }
+    }
+
+    private static CancellationTokenSource StartBudget(HttpContext ctx)
+    {
+        var budget = CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted);
+        budget.CancelAfter(MetadataTimeout);
+        return budget;
+    }
+
+    private static void CheckLength(HttpContext ctx, int maximum)
+    {
+        if (ctx.Request.ContentLength is not { } length || length <= sizeof(int) || length > maximum)
+            throw new BadHttpRequestException("Invalid manager request length.");
+    }
+
+    private static Task<ManagerOffer> ReadOfferAsync(HttpContext ctx, CancellationToken token) =>
+        BoundedJsonFrame.ReadAsync(ctx.Request.Body, RemoteManagerJson.Default.ManagerOffer,
+            RemoteManagerProtocol.MaximumMetadata, token).AsTask();
+
+    private static async Task<ManagerOffer> ReadOnlyOfferAsync(HttpContext ctx, CancellationToken token)
+    {
+        CheckLength(ctx, RemoteManagerProtocol.MaximumMetadata + sizeof(int));
+        var offer = await ReadOfferAsync(ctx, token).ConfigureAwait(false);
+        await EnsureEndAsync(ctx, token).ConfigureAwait(false);
+        return offer;
+    }
+
+    private static async Task EnsureEndAsync(HttpContext ctx, CancellationToken token)
+    {
+        if (await ctx.Request.Body.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
+            throw new BadHttpRequestException("Unexpected manager request data.");
+    }
+
+    private static ValueTask ReplyAsync(HttpContext ctx, ManagerOfferReply reply, CancellationToken token)
+    {
+        ctx.Response.Headers[ResponseMarker] = "disposition";
+        return BoundedJsonFrame.WriteAsync(ctx.Response.Body, reply, RemoteManagerJson.Default.ManagerOfferReply,
+            RemoteManagerProtocol.MaximumMetadata, token);
+    }
+}

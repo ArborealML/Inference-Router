@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Text.Json;
@@ -12,7 +13,8 @@ namespace Arboreal.InferenceRouter.Server;
 internal sealed record CommissionedServerBootstrap(CatalogAuthorityBootstrap Catalog, EnrolledCatalogClaim Claim,
     string CheckpointLock, SuccessorAuthorityPeer OperationObserver, SuccessorAuthorityPeer OperationHead,
     SuccessorAuthorityPeer BrokerHead, SuccessorAuthorityPeer HeldPartition, Guid IssuerEpoch, int DrainTimeoutMs,
-    string TerminalSocket, uint HandlerUid, int TerminalTimeoutMs)
+    string TerminalSocket, uint HandlerUid, int TerminalTimeoutMs,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerServingSettings? Manager = null)
 {
     internal bool IsValid() => Catalog is { Scope: { } scope, Observer: { } catalogObserver, Head: { } catalogHead } &&
         scope.IsValid() && Claim is not null && catalogObserver.IsValid() && catalogHead.IsValid() &&
@@ -24,7 +26,8 @@ internal sealed record CommissionedServerBootstrap(CatalogAuthorityBootstrap Cat
         HeldPartition.LeafSha256 != OperationObserver.LeafSha256 && HeldPartition.LeafSha256 != OperationHead.LeafSha256 &&
         IssuerEpoch != Guid.Empty && IsExactPath(CheckpointLock) && IsExactPath(TerminalSocket) &&
         TerminalSocket != OperationObserver.SocketPath && TerminalSocket != OperationHead.SocketPath &&
-        TerminalSocket != HeldPartition.SocketPath && DrainTimeoutMs > 0 && TerminalTimeoutMs > 0;
+        TerminalSocket != HeldPartition.SocketPath && DrainTimeoutMs > 0 && TerminalTimeoutMs > 0 &&
+        (Manager is null || Manager.IsValid() && Manager.Authority.Covers(scope.Reservation));
 
     private static bool IsExactPath(string path) => Path.IsPathFullyQualified(path) &&
         !path.Contains('\0', StringComparison.Ordinal) && Path.GetFullPath(path) == path;
@@ -41,11 +44,11 @@ internal sealed record CommissionedServerAuthority(CheckedEnrolledConfiguration 
 
 internal static class CommissionedServer
 {
-    private const int FileLimit = 2 * 1024 * 1024;
-
     internal static async Task<int> RunAsync(string[] args, string authorityDirectory, CancellationToken ct)
     {
-        var (bootstrap, toml) = ReadBootstrap(authorityDirectory);
+        var (bootstrap, toml, managerCertificate) = ReadBootstrap(authorityDirectory);
+        using var certificate = managerCertificate;
+        if (bootstrap.Manager is not null && args.Length != 0) throw Unavailable();
         using var listener = OpenTerminalListener(bootstrap);
         var intake = new CatalogAuthorityIntake(bootstrap.Catalog, TimeProvider.System);
         if (await intake.ReadStartupAsync(toml, bootstrap.Claim, ct).ConfigureAwait(false) is not { } startup)
@@ -55,17 +58,46 @@ internal static class CommissionedServer
         // The successor controller still uses its separate checkpoint and issue fences.
         using var writer = HostReservation.OpenEnrolled(startup.Authority.Scope.Reservation);
         await using var native = new CommissionedNativeProgram(bootstrap, listener, ct);
-        var app = await BuildAsync(args, bootstrap, startup, intake, native, native.StopToken).ConfigureAwait(false);
-        try
+        async Task<bool> Current(CancellationToken token) => await intake.IsCurrentAsync(startup.Authority, token).ConfigureAwait(false);
+        if (bootstrap.Manager is { } managed)
         {
-            await app.StartAsync(native.StopToken).ConfigureAwait(false);
-            await app.WaitForShutdownAsync(native.StopToken).ConfigureAwait(false);
-            return 0;
+            if (certificate is null) throw Unavailable();
+            CommissionedServerAuthority? authority;
+            try { authority = await ReadAuthorityAsync(bootstrap, startup, intake, native.StopToken).ConfigureAwait(false); }
+            catch (Exception error) when (error is InvalidOperationException || OperationHeadTransport.IsUnavailable(error))
+            {
+                native.StopToken.ThrowIfCancellationRequested();
+                authority = null;
+            }
+            if (authority is null)
+            {
+                var scope = startup.Authority.Scope.Reservation;
+                var anchor = OperationHeadServingBrokerAnchor.ForReader(scope,
+                    new UnixDomainSocketEndPoint(bootstrap.BrokerHead.SocketPath), bootstrap.BrokerHead.LeafSha256);
+                var ledger = new ServingBrokerLedger(scope, bootstrap.IssuerEpoch, ServingBrokerFileStore.OpenReader(scope, anchor));
+                if (!await Current(native.StopToken).ConfigureAwait(false) || ledger.ReadManagerInventory(managed.Authority, route: null) is null)
+                    throw Unavailable();
+                await using var recoveryApp = ManagerTransportServer.Build(managed, certificate, new RecoveringManager(managed.Authority, ledger));
+                return await RunHostAsync(recoveryApp, native.StopToken).ConfigureAwait(false);
+            }
+            var leaf = await native.ConnectManagerAsync(authority, managed.Authority, Current, native.StopToken).ConfigureAwait(false);
+            await using (leaf.ConfigureAwait(false))
+            {
+                await using var leafApp = ManagerTransportServer.Build(managed, certificate, leaf);
+                return await RunHostAsync(leafApp, native.StopToken).ConfigureAwait(false);
+            }
         }
-        finally
-        {
-            await app.DisposeAsync().ConfigureAwait(false);
-        }
+        var combinedAuthority = await ReadAuthorityAsync(bootstrap, startup, intake, native.StopToken).ConfigureAwait(false);
+        var combined = await native.ConnectAsync(args, combinedAuthority, Current, native.StopToken).ConfigureAwait(false);
+        await using (combined.ConfigureAwait(false))
+            return await RunHostAsync(combined, native.StopToken).ConfigureAwait(false);
+    }
+
+    private static async Task<int> RunHostAsync(WebApplication app, CancellationToken token)
+    {
+        await app.StartAsync(token).ConfigureAwait(false);
+        await app.WaitForShutdownAsync(token).ConfigureAwait(false);
+        return 0;
     }
 
     private static Socket OpenTerminalListener(CommissionedServerBootstrap bootstrap)
@@ -93,39 +125,21 @@ internal static class CommissionedServer
         throw Unavailable();
     }
 
-    private static (CommissionedServerBootstrap Bootstrap, string Toml) ReadBootstrap(string directoryPath)
-    {
-        if (!OperationHeadLinux.Supported || !Path.IsPathFullyQualified(directoryPath) ||
-            directoryPath.Contains('\0', StringComparison.Ordinal) || Path.GetFullPath(directoryPath) != directoryPath)
-            throw Unavailable();
-        using var directory = OperationHeadLinux.OpenDirectory(directoryPath);
-        var identity = OperationHeadLinux.DirectoryEntry(directory, OperationHeadLinux.EffectiveUid(), runtime: false);
-        using var descriptors = OperationHeadLinux.OpenDescriptors();
-        var bootstrap = JsonSerializer.Deserialize(ReadFixed("bootstrap.json"),
-            CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap);
-        if (bootstrap is null || !bootstrap.IsValid()) throw Unavailable();
-        var toml = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-            .GetString(ReadFixed("router.toml"));
-        return (bootstrap, toml);
-
-        byte[] ReadFixed(string name)
+    private static (CommissionedServerBootstrap Bootstrap, string Toml, X509Certificate2? ManagerCertificate) ReadBootstrap(string directoryPath) =>
+        ProtectedServingFiles.Read(directoryPath, read =>
         {
-            using var pinned = OperationHeadLinux.Pin(directory, name);
-            var entry = OperationHeadLinux.CheckRegular(pinned, identity);
-            using var data = OperationHeadLinux.ReopenRegular(descriptors, pinned, identity, entry);
-            using var stream = new FileStream(data, FileAccess.Read);
-            var bytes = new byte[FileLimit + 1];
-            var length = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
-            using var current = OperationHeadLinux.Pin(directory, name);
-            if (length == 0 || length > FileLimit || OperationHeadLinux.CheckRegular(data, identity) != entry ||
-                OperationHeadLinux.CheckRegular(current, identity) != entry)
-                throw Unavailable();
-            return bytes[..length];
-        }
-    }
+            var bootstrap = JsonSerializer.Deserialize(read("bootstrap.json"),
+                CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap);
+            if (bootstrap is null || !bootstrap.IsValid()) throw Unavailable();
+            var toml = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                .GetString(read("router.toml"));
+            var certificate = bootstrap.Manager is not null ? X509Certificate2.CreateFromPem(
+                Encoding.UTF8.GetString(read("manager-certificate.pem")), Encoding.UTF8.GetString(read("manager-key.pem"))) : null;
+            return (bootstrap, toml, certificate);
+        });
 
-    private static async ValueTask<WebApplication> BuildAsync(string[] args, CommissionedServerBootstrap bootstrap,
-        CheckedEnrolledStartup startup, CatalogAuthorityIntake intake, CommissionedNativeProgram native, CancellationToken ct)
+    private static async ValueTask<CommissionedServerAuthority> ReadAuthorityAsync(CommissionedServerBootstrap bootstrap,
+        CheckedEnrolledStartup startup, CatalogAuthorityIntake intake, CancellationToken ct)
     {
         var configured = startup.Configured;
         var trusted = startup.Authority;
@@ -161,9 +175,8 @@ internal static class CommissionedServer
             throw Unavailable();
         ct.ThrowIfCancellationRequested();
 
-        var authority = new CommissionedServerAuthority(configured, scope, target, binding, ledger,
+        return new CommissionedServerAuthority(configured, scope, target, binding, ledger,
             bootstrap.CheckpointLock, generation, bootstrap.IssuerEpoch, applicationWriter);
-        return await native.ConnectAsync(args, authority, token => intake.IsCurrentAsync(trusted, token), ct).ConfigureAwait(false);
     }
 
     private static InvalidOperationException Unavailable() =>

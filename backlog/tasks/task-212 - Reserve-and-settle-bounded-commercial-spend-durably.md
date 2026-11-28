@@ -1,11 +1,11 @@
 ---
 id: TASK-212
-title: "Reserve and settle bounded commercial spend durably"
+title: Reserve and settle bounded commercial spend durably
 status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-28T16:12:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -50,5 +50,5 @@ Exercise the existing dispatcher, protected HTTP writer and scoped read models w
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at d045d69 confirmed the transport’s first-write boundary and identified the separate durable exposure receipt, tariff proof and recovery requirements. Reuse the same attempt identifier as scoped concurrency. Recover unexpired rate debits even for completed upstream attempts. Manual reconciliation is sufficient initially.
+Source e635925 passed 181 focused checks. The [integration](https://github.com/ArborealML/Inference-Router/pull/108) passed 147 transport and policy checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46161697673). Review at a508a6b found lost cooldowns and blocked retirement after billing. At e172877 retirement anchors before release, scoped cooldowns survive reopening and unconfirmed publication fences the affected scope. Four baseline failures reproduced and 169 corrected checks passed. Eight integrated regressions and [corrected CI](https://github.com/ArborealML/Inference-Router/actions/runs/46163119339) passed at d352f59. Review confirmed both repairs and found three related gaps. Preserve superseded receipt replay, accept independent physical retirement during billing quarantine and apply later verified stricter rate holds, including across aliases and restart. External writer authority and live billing remain open.
 <!-- SECTION:NOTES:END -->

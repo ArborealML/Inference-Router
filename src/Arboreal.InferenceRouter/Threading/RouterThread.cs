@@ -135,7 +135,9 @@ public sealed class RouterTicket
     internal CancellationTokenSource? ExecCts;
     internal bool IsStateless { get; init; }
     internal bool IsStreamingRequest { get; init; }
+    internal bool IsHttpRequest { get; init; }
     internal bool IsHttpStream { get; init; }
+    internal TaskCompletionSource<bool>? RemoteBufferedDelivery { get; set; }
     private HttpStreamDelivery? _httpDelivery;
     private int _httpOutputEnded;
     internal bool HttpOutputEnded => Volatile.Read(ref _httpOutputEnded) != 0;

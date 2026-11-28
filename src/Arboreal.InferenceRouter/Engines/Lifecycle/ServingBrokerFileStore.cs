@@ -30,6 +30,9 @@ internal sealed class ServingBrokerFileStore(HostReservationScope scope, string 
     internal static ServingBrokerFileStore OpenWriter(HostReservationScope scope, IServingBrokerAnchor anchor) =>
         Open(scope, anchor, FileAccess.ReadWrite);
 
+    internal static ServingBrokerFileStore OpenReader(HostReservationScope scope, IServingBrokerAnchor anchor) =>
+        Open(scope, anchor, FileAccess.Read);
+
     // The commissioned peer is read-only at the protected authority. This callable opens
     // the existing broker files with read access and cannot append or create an artifact.
     internal static Func<Guid, EnrolledSuccessorRetirement?> OpenRetirementReader(HostReservationScope scope,

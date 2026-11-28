@@ -180,9 +180,10 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             throw new RouterConfigException("Owned private destinations require the qualified router transport.");
         _ownedPrivateTransport = ownedPrivateTransport;
         DirectChat = directChat;
+        var manager = hostEnrollment?.Manager;
+        localManaged |= manager?.OwnsCommissioned(def.Name) == true;
         if (def.LifecycleGroup is not null && !localManaged)
             throw new RouterConfigException("Local lifecycle engines must be bound through their router group.");
-        var manager = hostEnrollment?.Manager;
         config.ValidateLifecycleTopology(def, manager is null ? null : manager.OwnsCommissioned);
         if (!localManaged && def.Docker?.HasUnqualifiedTargetDocker == true)
             throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}: serving-tier Docker targets require host qualification before activation");

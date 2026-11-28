@@ -14,7 +14,7 @@ internal sealed class ExactTicketAdmission(
 {
     internal readonly record struct DomainIdentity(string Name, long Generation);
     internal readonly record struct DomainSnapshot(DomainIdentity Identity, int PreparationLimit, int Preparations,
-        int PhysicalUses, bool Transitioning, long RouteGeneration);
+        int PhysicalUses, bool Transitioning, long RouteGeneration, long TransitionRevision);
     internal readonly record struct Route(string Engine, string Model, string? Profile, VerifiedDispatchTarget? Recipe = null);
     internal readonly record struct Claim(QueuedRequest Request, Route Target, long Generation, bool SwitchRequired,
                                           long ExplicitContext, VerifiedDispatchResident? Resident = null)
@@ -40,6 +40,7 @@ internal sealed class ExactTicketAdmission(
         internal int Limit => Math.Max(2, Engines.Count);
         internal int Preparations;
         internal bool Transitioning;
+        internal long TransitionRevision;
         internal long RouteGeneration;
         internal VerifiedDispatchResident? ActiveResident;
         internal RouterTicket? ActivationOwner;
@@ -146,7 +147,7 @@ internal sealed class ExactTicketAdmission(
 
     // Called under the admission gate at the queue acceptance cut. No provider work starts here.
     internal bool TryBeginTransition(DomainIdentity identity, RouterTicket? ticket, CommissionedRouteIssuer? issuer,
-        TimeSpan drainBudget, out CommissionedHostCut? cut)
+        TimeSpan drainBudget, out CommissionedHostCut? cut, bool remote = false)
     {
         lock (Gate)
         {
@@ -156,7 +157,7 @@ internal sealed class ExactTicketAdmission(
                 (_preparations.ContainsKey(ticket) || HasActivationOwner(ticket))) return false;
             if (issuer is null)
             {
-                if (domain.Preparations != 0 || domain.Engines.Exists(static engine => engine.PhysicalUses != 0)) return false;
+                if (!remote && (domain.Preparations != 0 || domain.Engines.Exists(static engine => engine.PhysicalUses != 0))) return false;
             }
             else
             {
@@ -210,6 +211,7 @@ internal sealed class ExactTicketAdmission(
                 }
             }
             domain.Transitioning = true;
+            domain.TransitionRevision++;
             domain.ActivationOwner = ticket;
             if (issuer is null)
             {
@@ -221,6 +223,42 @@ internal sealed class ExactTicketAdmission(
         return true;
     }
 
+    internal bool PublishRemoteVerified(VerifiedDispatchResident resident, Func<bool> publishCapability, bool duringTransition,
+        long? expectedTransitionRevision)
+    {
+        List<Preparation> cleanup = [];
+        lock (Gate)
+        {
+            if (_stopped || !UsesVerifiedDispatch || resident.Issuer is not IRemoteHostClient ||
+                !resident.Target.Matches(resident.Route) || !_engines.TryGetValue(resident.Target.Engine, out var engine) ||
+                engine.Domain.Transitioning != duringTransition || expectedTransitionRevision is { } expected &&
+                engine.Domain.TransitionRevision != expected) return false;
+            var domain = engine.Domain;
+            var key = resident.Route;
+            if (key.HostGroup != domain.Identity.Name || key.EnrollmentGeneration != domain.Identity.Generation ||
+                key.RouteIncarnation < domain.RouteGeneration) return false;
+            var existing = _verifiedRoutes.GetValueOrDefault(resident.Target.Engine);
+            if (key.RouteIncarnation == domain.RouteGeneration && existing?.Resident?.Route != key) return false;
+            if (existing is { Open: true, Resident: { } previous } && previous.Route == resident.Route &&
+                previous.Target == resident.Target && previous.Credential.Epoch == resident.Credential.Epoch &&
+                previous.TotalSlots == resident.TotalSlots && previous.MeasuredWindow == resident.MeasuredWindow) return true;
+            if (!publishCapability()) return false;
+            foreach (var route in _verifiedRoutes.Values)
+                if (ReferenceEquals(route.Engine.Domain, domain)) route.Open = false;
+            _verifiedRoutes[resident.Target.Engine] = new(engine)
+            {
+                Generation = key.RouteIncarnation, Resident = resident, Open = true,
+            };
+            domain.RouteGeneration = key.RouteIncarnation;
+            if (!duringTransition) Volatile.Write(ref domain.ActiveResident, resident);
+            foreach (var entry in _preparations.Values)
+                if (ReferenceEquals(entry.Domain, domain) && Retire(entry)) cleanup.Add(entry);
+        }
+        foreach (var entry in cleanup) entry.RequestRetirement();
+        _wake?.Invoke();
+        return true;
+    }
+
     internal bool EndTransition(DomainIdentity identity)
     {
         VerifiedDispatchResident? resident;
@@ -228,6 +266,7 @@ internal sealed class ExactTicketAdmission(
         {
             var domain = _domains[identity];
             domain.Transitioning = false;
+            domain.TransitionRevision++;
             var active = _verifiedRoutes.Values.FirstOrDefault(route => route.Open && ReferenceEquals(route.Engine.Domain, domain));
             resident = _stopped ? null : active?.Resident;
             Volatile.Write(ref domain.ActiveResident, resident);
@@ -254,7 +293,7 @@ internal sealed class ExactTicketAdmission(
         {
             var domain = _domains[identity];
             return new(identity, domain.Limit, domain.Preparations, domain.Engines.Sum(static engine => engine.PhysicalUses),
-                domain.Transitioning, domain.RouteGeneration);
+                domain.Transitioning, domain.RouteGeneration, domain.TransitionRevision);
         }
     }
 
@@ -355,13 +394,14 @@ internal sealed class ExactTicketAdmission(
         return true;
     }
 
-    internal bool CloseVerified(VerifiedDispatchResident resident)
+    internal bool CloseVerified(VerifiedDispatchResident resident, long? expectedTransitionRevision = null)
     {
         List<Preparation> cleanup = [];
         lock (Gate)
         {
             if (_stopped || !_verifiedRoutes.TryGetValue(resident.Route.Engine, out var route) ||
-                !ReferenceEquals(route.Resident, resident) || !route.Open) return false;
+                !ReferenceEquals(route.Resident, resident) || !route.Open || expectedTransitionRevision is { } expected &&
+                route.Engine.Domain.TransitionRevision != expected) return false;
             route.Open = false;
             var domain = route.Engine.Domain;
             if (ReferenceEquals(domain.ActiveResident, resident))
@@ -768,7 +808,8 @@ internal sealed class ExactTicketAdmission(
         private int _physicalReleased;
         private bool _overlapsLogical = !detachedOwner; // guarded by the admission gate
 
-        internal bool IsCommissioned => uses is not null;
+        internal bool IsRemote => verifiedSender?.IsRemote == true;
+        internal bool IsCommissioned => uses is not null || IsRemote;
 
         internal long VerifiedCredentialEpoch => claim.Resident?.Credential.Epoch ?? 0;
 

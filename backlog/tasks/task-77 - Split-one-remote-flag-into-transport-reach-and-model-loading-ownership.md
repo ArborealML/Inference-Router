@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-18T02:37:00Z'
-updated_date: '2026-11-28T14:18:17Z'
+updated_date: '2026-11-28T16:05:00Z'
 labels:
   - lifecycle
   - scheduling
@@ -24,7 +24,7 @@ ordinal: 77000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement the authenticated router and host-manager roles on the protected serving path. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
+Qualify standalone recovery during an unresolved use. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -57,5 +57,5 @@ Preserve incumbents on definite pre-mutation refusal. Withdraw readiness after u
 
 Prior [authority/recovery](https://github.com/ArborealML/Inference-Router/commit/2f04f2b) passed 365 Release tests and Native AOT.
 
-Reviews at 42f2369/d84dccc identified replay risks. Seven admission, authentication and recovery checks passed at 8e4f5e0. Review at 8e4f5e0 identified four failures. At 09f43a4, 256 settled operations preserve an older unresolved use, duplicate domains refuse, inference headers use the operation deadline, and copied router directories share the external reservation. Twelve focused checks passed. At 55420eb both combined executables [failed stock CI](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) at startup. Fix d51ed44 attaches engines before verifying the resident. Three hosted executable cases and installed-domain qualification remain open.
+At 09f43a4 twelve checks qualified replay, unique domains, deadlines and writer fencing. The [combined startup regression](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) at 55420eb was corrected at d51ed44. The [manager startup failure](https://github.com/ArborealML/Inference-Router/actions/runs/46160004284) at 83e03d1 exposed missing commissioned enrollment. The [next run](https://github.com/ArborealML/Inference-Router/actions/runs/46161003437) at bd9aedf reached manager readiness, then rejected the router fixture’s missing engine kind. Fix 6a9f5b0 also binds dispatch replay to original bytes. Fourteen focused checks passed. The [four-case run](https://github.com/ArborealML/Inference-Router/actions/runs/46162362037) at add71b5 passed both combined modes and the independent manager switch. After the incumbent reply, the crash fixture’s second broker read returned null before the crash. Qualify the exact ticket and issued use together. Installed domains remain open.
 <!-- SECTION:NOTES:END -->

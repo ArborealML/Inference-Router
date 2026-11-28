@@ -1,0 +1,243 @@
+using System.Collections.Concurrent;
+using Arboreal.InferenceRouter.Lifecycle;
+
+namespace Arboreal.InferenceRouter.Server;
+
+// A leaf holds only active accepted operations. The router's original ticket is the
+// queue entry. The independently anchored broker holds each acknowledgment and its
+// replay fence, even if the transport or this leaf stops before the reply.
+internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority, ServingBrokerLedger ledger,
+    InProcessHostManager manager, IReadOnlyDictionary<string, EngineRuntime> engines, CommissionedNativeProgram native,
+    CancellationToken shutdown) : IManagerOperationService, IAsyncDisposable
+{
+    private readonly ConcurrentDictionary<Guid, Operation> _active = new();
+
+    public async ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token)
+    {
+        var resident = await native.ReadManagerResidentAsync(expected: null, token).ConfigureAwait(false);
+        var view = ledger.ReadManagerInventory(authority, resident?.Route);
+        return view is { } current ? new(authority, current.Floor, current.Highest, resident?.Route,
+            resident?.Target, current.Slots, resident?.TotalSlots ?? 0, resident?.MeasuredWindow ?? 0,
+            resident?.Credential.Epoch ?? 0) : null;
+    }
+
+    public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
+
+    public ManagerOfferReply Signal(ManagerSignal signal)
+    {
+        if (!signal.Offer.IsValid() || signal.Offer.Authority != authority) return new(ManagerReplyKind.Refused);
+        var departure = signal.Delivery is null or ManagerDelivery.Departed;
+        var operation = _active.TryGetValue(signal.Offer.Operation, out var current) && current.Offer == signal.Offer
+            ? current : null;
+        if (departure) operation?.Revoke();
+        var result = ledger.SignalManager(signal, DateTimeOffset.UtcNow);
+        if (result is { Outcome: ManagerReplyKind.Known, Disposition.Delivery: not ManagerDelivery.Pending })
+            operation?.Delivery.TrySetResult();
+        return result;
+    }
+
+    public ManagerOfferReply AcceptActivation(ManagerOffer offer)
+    {
+        if (offer.Kind != ManagerOfferKind.Activate || !Admits(offer)) return new(ManagerReplyKind.Refused);
+        var result = ledger.OfferManager(offer, DateTimeOffset.UtcNow);
+        if (result.Outcome == ManagerReplyKind.Accepted && NewOperation(offer) is { } operation)
+            _ = operation.Start(() => ActivateAsync(operation));
+        return result;
+    }
+
+    private async Task ActivateAsync(Operation operation)
+    {
+        var offer = operation.Offer;
+        try
+        {
+            if (!ledger.TryBeginManagerEffect(offer, DateTimeOffset.UtcNow))
+            {
+                ledger.FinishManagerBeforeIssue(offer, DateTimeOffset.UtcNow);
+                return;
+            }
+            if (manager.TryAccept(offer.Recipe.Engine, offer.Recipe.Model, offer.Recipe.Tier,
+                    ticket: null, operation.Token, offer.Recipe) is not { } transition)
+            {
+                ledger.FinishManagerBeforeIssue(offer, DateTimeOffset.UtcNow);
+                return;
+            }
+
+            if ((await manager.ExecuteAsync(transition).ConfigureAwait(false)).IsReady &&
+                await native.ReadManagerResidentAsync(expected: null, operation.Token).ConfigureAwait(false) is { } resident &&
+                resident.Target == offer.Recipe)
+                ledger.MarkManagerReady(offer, resident.Route, DateTimeOffset.UtcNow);
+        }
+        catch (Exception error) when (OperationHeadTransport.IsUnavailable(error) || error is HttpRequestException)
+        {
+            // Lost effect/readback stays possible. A later authenticated read can report it
+            // without invoking the transition again.
+        }
+        finally { Remove(operation); }
+    }
+
+    public async Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
+        Func<HttpResponseMessage, CancellationToken, Task> copyResponse,
+        Func<CancellationToken, Task> endResponse, CancellationToken transportToken)
+    {
+        if (!Admits(offer) || !offer.BindsDispatchBody(body.Span))
+            return new(ManagerReplyKind.Refused);
+
+        var prior = ledger.ReconcileManager(offer);
+        if (prior.Outcome != ManagerReplyKind.Unknown) return prior;
+        if (await native.ReadManagerResidentAsync(offer.Route, transportToken).ConfigureAwait(false) is not { } resident ||
+            resident.Target != offer.Recipe || resident.Credential.Epoch != offer.CredentialEpoch)
+            return new(ManagerReplyKind.Refused);
+
+        VerifiedDispatchEnvelope envelope;
+        try
+        {
+            envelope = VerifiedDispatchEnvelope.Freeze(offer.Recipe, resident.Route, offer.Operation, resident.Endpoint,
+                offer.Recipe.Model, body, resident.Credential, VerifiedInstanceInvocation.IssueSequence(), native.ApplicationWriter);
+            if (!envelope.Body.AsSpan().SequenceEqual(body.Span)) return new(ManagerReplyKind.Refused);
+        }
+        catch (VerifiedDispatchBindingException) { return new(ManagerReplyKind.Refused); }
+
+        var accepted = ledger.OfferManager(offer, DateTimeOffset.UtcNow);
+        if (accepted.Outcome != ManagerReplyKind.Accepted || NewOperation(offer) is not { } operation) return accepted;
+        await operation.Start(() => RunDispatchAsync(operation, envelope, resident.Issuer, copyResponse, endResponse,
+            transportToken)).ConfigureAwait(false);
+        return ledger.ReconcileManager(offer);
+    }
+
+    private async Task RunDispatchAsync(Operation operation, VerifiedDispatchEnvelope envelope, IVerifiedDispatchIssuer issuer,
+        Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
+        CancellationToken transportToken)
+    {
+        using var transport = CancellationTokenSource.CreateLinkedTokenSource(transportToken, operation.Token);
+        VerifiedTransportOperation? exchange = null;
+        try
+        {
+            transport.Token.ThrowIfCancellationRequested();
+            if (!ledger.TryBeginManagerEffect(operation.Offer, DateTimeOffset.UtcNow)) return;
+            var guarded = new OperationIssuer(issuer, operation, ledger);
+            exchange = new VerifiedInstanceTransport(envelope.Invocation, guarded).SendVerified(envelope, transport.Token);
+            var response = await exchange.Primary.ConfigureAwait(false);
+            await copyResponse(response, transport.Token).ConfigureAwait(false);
+            if (!ledger.MarkManagerResponseEnd(operation.Offer, DateTimeOffset.UtcNow)) throw new IOException();
+            await endResponse(transport.Token).ConfigureAwait(false);
+            await operation.Delivery.Task.WaitAsync(transport.Token).ConfigureAwait(false);
+        }
+        catch (Exception error) when (OperationHeadTransport.IsUnavailable(error) || error is HttpRequestException)
+        {
+            operation.Revoke();
+            // Delivery was interrupted. It supplies no physical proof for the original use.
+            _ = ledger.SignalManager(new(operation.Offer, ManagerDelivery.Departed), DateTimeOffset.UtcNow);
+        }
+        finally
+        {
+            try
+            {
+                if (exchange is not null)
+                {
+                    exchange.EndBorrow();
+                    var terminal = await exchange.Terminal.ConfigureAwait(false);
+                    ledger.SettleManagerUse(operation.Offer, terminal, DateTimeOffset.UtcNow);
+                }
+                else ledger.FinishManagerBeforeIssue(operation.Offer, DateTimeOffset.UtcNow);
+            }
+            finally { Remove(operation); }
+        }
+    }
+
+    private bool Admits(ManagerOffer offer) => !shutdown.IsCancellationRequested && offer.IsValid() &&
+        offer.Authority == authority && native.Approves(offer.Recipe);
+
+    private Operation? NewOperation(ManagerOffer offer)
+    {
+        var operation = new Operation(offer, shutdown);
+        if (_active.TryAdd(offer.Operation, operation)) return operation;
+#pragma warning disable IDISP017 // A successful insertion transfers ownership to the active-operation table.
+        operation.Dispose();
+#pragma warning restore IDISP017
+        return null;
+    }
+
+    private void Remove(Operation operation)
+    {
+        if (_active.TryRemove(operation.Offer.Operation, out var owned)) owned.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        manager.Admission.Stop();
+        var active = _active.Values.ToArray();
+        foreach (var operation in active) operation.Revoke();
+        await Task.WhenAll(active.Select(operation => operation.Exited.Task)).ConfigureAwait(false);
+        foreach (var engine in engines.Values) await engine.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private sealed class Operation : IDisposable
+    {
+        private readonly Lock _gate = new();
+        private readonly CancellationTokenSource _lifetime;
+        private bool _revoked;
+        private bool _disposed;
+        internal ManagerOffer Offer { get; }
+        internal CancellationToken Token { get; }
+        internal TaskCompletionSource Delivery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Exited { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal Operation(ManagerOffer offer, CancellationToken shutdown)
+        {
+            Offer = offer;
+            _lifetime = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+            Token = _lifetime.Token;
+            var remaining = offer.Deadline - DateTimeOffset.UtcNow;
+            _lifetime.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
+        }
+
+        internal async Task Start(Func<Task> run)
+        {
+            try { await run().ConfigureAwait(false); }
+            finally { Exited.TrySetResult(); }
+        }
+
+        internal IAsyncDisposable? TryAuthorize(Func<IAsyncDisposable?> issue)
+        {
+            lock (_gate) return _revoked || Token.IsCancellationRequested || DateTimeOffset.UtcNow >= Offer.Deadline ? null : issue();
+        }
+
+        internal void Revoke()
+        {
+            lock (_gate)
+            {
+                if (_revoked || _disposed) return;
+                _revoked = true;
+                _ = _lifetime.CancelAsync();
+            }
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _disposed = true;
+                _lifetime.Dispose();
+            }
+        }
+    }
+
+    private sealed class OperationIssuer(IVerifiedDispatchIssuer issuer, Operation operation,
+        ServingBrokerLedger ledger) : IVerifiedDispatchIssuer
+    {
+        private bool IsCurrent() => ledger.IsCurrentManagerDispatch(operation.Offer, DateTimeOffset.UtcNow);
+
+        public ValueTask<VerifiedInstanceGrant?> CheckoutAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
+            ValueTask.FromException<VerifiedInstanceGrant?>(new InvalidOperationException("A manager dispatch requires exact certified checkout."));
+
+        public ValueTask<VerifiedCheckout> CheckoutVerifiedAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
+            IsCurrent() ? issuer.CheckoutVerifiedAsync(invocation, ct) : ValueTask.FromResult(new VerifiedCheckout(VerifiedCheckoutDisposition.NoTransfer));
+
+        public async ValueTask<bool> CheckBeforeFirstWriteAsync(VerifiedInstanceGrant grant, CancellationToken ct) =>
+            IsCurrent() && await issuer.CheckBeforeFirstWriteAsync(grant, ct).ConfigureAwait(false);
+
+        public IAsyncDisposable? TryAuthorizeFirstWrite(VerifiedInstanceGrant grant) =>
+            operation.TryAuthorize(() => issuer.TryAuthorizeFirstWrite(grant));
+    }
+}

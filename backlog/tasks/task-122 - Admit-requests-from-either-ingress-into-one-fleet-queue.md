@@ -1,11 +1,11 @@
 ---
 id: TASK-122
 title: Admit requests from either ingress into one fleet queue
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-sol'
+  - '@gpt-6.2-sol-release'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T13:28:00Z'
+updated_date: '2026-11-28T15:57:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -48,5 +48,5 @@ Count queue entries, claims, upstream POSTs, terminals and releases from both in
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Independent review at 58b2f4d found that ordinary ticket headers do not prove acceptance, the writer ticket index is volatile, and one HttpClient call can retry internally. Exercise the published runtime with real connections. TASK-51 owns the no-option deadline. TASK-124 owns deployment qualification.
+Independent review at 58b2f4d found that ordinary ticket headers do not prove acceptance, the writer ticket index is volatile, and one HttpClient call can retry internally. Exercise the published runtime with real connections. Use the same owned caller verifier at the writer for direct and forwarded traffic. The peer identity authenticates the hop. Prove the published paths against fixed private routes first, then qualify manager-hosted placement. TASK-51 owns the no-option deadline. TASK-124 owns deployment qualification.
 <!-- SECTION:NOTES:END -->

@@ -9,7 +9,7 @@ internal sealed record HostManagerEnrollment(ExactTicketAdmission.DomainIdentity
     Func<HostClosedRouteStage, VerifiedDispatchResident?> ObserveResident,
     Func<EngineDefinition, LifecycleTarget, VerifiedDispatchTarget?> ResolveRecipe);
 
-internal sealed class InProcessHostManager
+internal sealed partial class InProcessHostManager
 {
     private readonly Dictionary<ExactTicketAdmission.DomainIdentity, CommissionedRouteIssuer> _commissioned = [];
     private readonly TimeSpan _drainBudget;
@@ -19,7 +19,8 @@ internal sealed class InProcessHostManager
     private readonly Dictionary<(string Engine, string Model), IReadOnlyList<ServingProfile>> _supportedProfiles = [];
     private IReadOnlyDictionary<string, EngineRuntime>? _engines;
 
-    internal InProcessHostManager(IEnumerable<HostManagerEnrollment> enrollments, TimeSpan? drainBudget = null)
+    internal InProcessHostManager(IEnumerable<HostManagerEnrollment> enrollments, TimeSpan? drainBudget = null,
+        IEnumerable<RemoteHostEnrollment>? remotes = null)
     {
         _drainBudget = drainBudget ?? TimeSpan.FromSeconds(30);
         if (_drainBudget <= TimeSpan.Zero) throw InvalidEnrollment();
@@ -49,6 +50,17 @@ internal sealed class InProcessHostManager
                 if (fixture is null && !enrollment.Controller.UsesCommissionedDriver || !_members.TryAdd(engine, enrollment))
                     throw InvalidEnrollment();
         }
+        Guid? commonWriter = null;
+        var remoteDomains = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        foreach (var remote in remotes ?? [])
+        {
+            if (!remote.Authority.IsValid() || !remoteDomains.Add(remote.Domain.Name) || !issuers.Add(remote.Client) ||
+                commonWriter is { } writer && remote.Authority.Writer != writer ||
+                remote.Recipes.Count == 0) throw InvalidEnrollment();
+            commonWriter ??= remote.Authority.Writer;
+            foreach (var engine in remote.Recipes.Select(recipe => recipe.Engine).Distinct(StringComparer.Ordinal))
+                if (_members.ContainsKey(engine) || !_remoteEngines.TryAdd(engine, remote)) throw InvalidEnrollment();
+        }
     }
 
     internal ExactTicketAdmission Admission { get; } = new(
@@ -56,10 +68,10 @@ internal sealed class InProcessHostManager
         static (_, _) => throw new InvalidOperationException("Managed admission requires the enrolled issuer."),
         static (claim, _) => ValueTask.FromResult<VerifiedPreparedSender?>(VerifiedPreparedSender.CreateFromResident(claim)));
 
-    internal bool OwnsCommissioned(string engine) => _members.TryGetValue(engine, out var enrollment) &&
+    internal bool OwnsCommissioned(string engine) => OwnsRemote(engine) || _members.TryGetValue(engine, out var enrollment) &&
         _commissioned.ContainsKey(enrollment.Domain);
 
-    internal bool Owns(string engine) => _members.ContainsKey(engine);
+    internal bool Owns(string engine) => _members.ContainsKey(engine) || OwnsRemote(engine);
 
     internal bool IsResident(string engine) => Admission.IsManagedResident(engine);
 
@@ -71,11 +83,11 @@ internal sealed class InProcessHostManager
     internal bool MatchesResident(string engine, string model, string tier) =>
         Recipe(engine, model, tier) is { } expected && Admission.ReadManagedResident(engine)?.Target == expected;
 
-    internal string? Scope(string engine) => _members.GetValueOrDefault(engine)?.Domain.Name;
+    internal string? Scope(string engine) => _members.GetValueOrDefault(engine)?.Domain.Name ?? _remoteEngines.GetValueOrDefault(engine)?.Domain.Name;
 
     internal IReadOnlyDictionary<string, ExactTicketAdmission.DomainIdentity> Validate(RouterConfig config)
     {
-        if (_engines is not null || _members.Count == 0) throw InvalidEnrollment();
+        if (_engines is not null || _members.Count == 0 && _remoteEngines.Count == 0) throw InvalidEnrollment();
         foreach (var (engine, enrollment) in _members)
             if (!config.Engines.TryGetValue(engine, out var definition) || definition.Name != engine ||
                 definition.LifecycleGroup is null && !_commissioned.ContainsKey(enrollment.Domain) ||
@@ -128,7 +140,9 @@ internal sealed class InProcessHostManager
                 _supportedProfiles.Add((name, model), supported.AsReadOnly());
             }
         }
-        return _members.ToDictionary(static entry => entry.Key, static entry => entry.Value.Domain, StringComparer.Ordinal);
+        var domains = _members.ToDictionary(static entry => entry.Key, static entry => entry.Value.Domain, StringComparer.Ordinal);
+        ValidateRemote(config, domains);
+        return domains;
     }
 
     internal bool TryAttachInitial(VerifiedDispatchResident resident, EnrolledInitialReadiness evidence,
@@ -157,22 +171,25 @@ internal sealed class InProcessHostManager
 
     internal void Attach(IReadOnlyDictionary<string, EngineRuntime> engines) => _engines = engines;
 
-    internal ExactTicketAdmission.DomainSnapshot? Snapshot(string engine) =>
-        _members.TryGetValue(engine, out var enrollment) ? Admission.Snapshot(enrollment.Domain) : null;
+    internal ExactTicketAdmission.DomainSnapshot? Snapshot(string engine) => _members.TryGetValue(engine, out var enrollment)
+        ? Admission.Snapshot(enrollment.Domain) : _remoteEngines.TryGetValue(engine, out var remote) ? Admission.Snapshot(remote.Domain) : null;
 
     internal Transition? TryAccept(string engine, string model, string profile, RouterTicket? ticket, CancellationToken ct,
-        VerifiedDispatchTarget? expected = null)
+        VerifiedDispatchTarget? expected = null, InferenceRequest? request = null)
     {
         if (ct.IsCancellationRequested || _engines?.GetValueOrDefault(engine) is not { } runtime ||
-            !_members.TryGetValue(engine, out var enrollment) || runtime.CanonicalModel(model) is not { } canonical ||
+            runtime.CanonicalModel(model) is not { } canonical ||
             runtime.GetProfile(canonical, profile) is not { } tier || Recipe(engine, canonical, tier.Name) is not { } recipe ||
             expected is not null && expected != recipe) return null;
+        var remote = _remoteEngines.GetValueOrDefault(engine);
+        if (remote is not null && !CanReachRemote(engine)) return null;
+        var domain = remote?.Domain ?? _members[engine].Domain;
         lock (Admission.Gate)
         {
-            if (!Admission.TryBeginTransition(enrollment.Domain, ticket, _commissioned.GetValueOrDefault(enrollment.Domain),
-                _drainBudget, out var cut)) return null;
-            var transition = new Transition(this, runtime, canonical, tier, enrollment.Domain, recipe, cut, ct);
-            _active.Add(enrollment.Domain, transition);
+            if (!Admission.TryBeginTransition(domain, ticket, _commissioned.GetValueOrDefault(domain),
+                _drainBudget, out var cut, remote: remote is not null)) return null;
+            var transition = new Transition(this, runtime, canonical, tier, domain, recipe, cut, ticket, request, ct);
+            _active.Add(domain, transition);
             return transition;
         }
     }
@@ -208,10 +225,14 @@ internal sealed class InProcessHostManager
         bool published;
         try
         {
-            var observed = await transition.Runtime.EnsureLoadedAsync(transition.Model, transition.Profile, Timeout.InfiniteTimeSpan,
-                queue: null, transition.Cancellation,
-                exactProfile: true, hostTransition: transition).ConfigureAwait(false);
-            result = observed.Result;
+            if (_remoteEngines.GetValueOrDefault(transition.Runtime.Name) is { } remote)
+                result = await ExecuteRemoteAsync(remote, transition).ConfigureAwait(false);
+            else
+            {
+                var observed = await transition.Runtime.EnsureLoadedAsync(transition.Model, transition.Profile, Timeout.InfiniteTimeSpan,
+                    queue: null, transition.Cancellation, exactProfile: true, hostTransition: transition).ConfigureAwait(false);
+                result = observed.Result;
+            }
         }
         catch (Exception error)
         {
@@ -256,7 +277,8 @@ internal sealed class InProcessHostManager
         new("Managed lifecycle requires current enrollment for every physical domain and its engines.");
 
     internal sealed class Transition(InProcessHostManager manager, EngineRuntime runtime, string model, ServingProfile tier,
-        ExactTicketAdmission.DomainIdentity domain, VerifiedDispatchTarget recipe, CommissionedHostCut? cut, CancellationToken cancellation)
+        ExactTicketAdmission.DomainIdentity domain, VerifiedDispatchTarget recipe, CommissionedHostCut? cut,
+        RouterTicket? ticket, InferenceRequest? request, CancellationToken cancellation)
     {
         internal bool Started;
         internal bool RuntimeClaimed;
@@ -268,6 +290,8 @@ internal sealed class InProcessHostManager
         internal VerifiedDispatchTarget Recipe => recipe;
         internal CancellationToken Cancellation => cancellation;
         internal CommissionedHostCut? Cut => cut;
+        internal RouterTicket? Ticket => ticket;
+        internal InferenceRequest? Request => request;
 
         internal bool BelongsTo(InProcessHostManager owner) => ReferenceEquals(owner, manager);
 
