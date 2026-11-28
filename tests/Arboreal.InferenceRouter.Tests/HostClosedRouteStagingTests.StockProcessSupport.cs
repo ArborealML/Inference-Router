@@ -187,9 +187,13 @@ public sealed partial class HostClosedRouteStagingTests
             var record = fence?.ReadHead();
             return record is null ? null : FormattableString.Invariant($"{record.Revision}/{record.Current?.Phase}");
         });
-        var broker = ReadStockDiagnostic(() => readBroker()?.Record is { } record
-            ? FormattableString.Invariant($"{record.Revision}/open={record.Open}/conclusive={record.Close?.Conclusive}/uses={record.Uses.Length}")
-            : null);
+        var broker = ReadStockDiagnostic(() =>
+        {
+            if (readBroker()?.Record is not { } record) return null;
+            var operations = record.ManagerOperations?.Records.Where(state => state.Offer.Ticket == ticket).Take(4)
+                .Select(state => $"{state.Offer.Kind}/{state.Effect}/{state.Delivery}/{state.Retirement}");
+            return FormattableString.Invariant($"{record.Revision}/open={record.Open}/conclusive={record.Close?.Conclusive}/uses={record.Uses.Length}/manager={string.Join(',', operations ?? [])}");
+        });
         return $"{status} checkpoint={checkpoint} operation_head={head} journal={issue} broker={broker} {daemon.Describe()}";
     }
 

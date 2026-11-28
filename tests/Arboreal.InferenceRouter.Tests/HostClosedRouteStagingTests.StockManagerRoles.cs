@@ -1,0 +1,227 @@
+using System.Globalization;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
+using Arboreal.InferenceRouter.Lifecycle;
+using Arboreal.InferenceRouter.Server;
+
+namespace Arboreal.InferenceRouter.Tests;
+
+public sealed partial class HostClosedRouteStagingTests
+{
+    [StockProcessTheory(Timeout = 165_000)]
+    [InlineData("air")]
+    public async Task StockProcessRoutesThroughTwoIndependentManagerLeaves(string executable)
+    {
+        Assert.True(OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64);
+        Assert.Equal(0U, HeadReadV1Tests.EffectiveUid());
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(145));
+        var ct = guard.Token;
+        var artifacts = Environment.GetEnvironmentVariable("AIR_STOCK_PROCESS_BINARIES") ?? throw new InvalidOperationException();
+        var binary = Path.Combine(artifacts, executable);
+        using var routerKey = new StockPeerKey("router-only");
+        using var firstKey = new StockPeerKey("first-manager");
+        using var secondKey = new StockPeerKey("second-manager");
+        using var secondary = new HostClosedRouteStagingTests();
+        var firstRole = new StockManagerRole(Guid.NewGuid(), Guid.NewGuid(), 29191, routerKey.Pin, firstKey);
+        var secondRole = new StockManagerRole(Guid.NewGuid(), Guid.NewGuid(), 29192, routerKey.Pin, secondKey);
+        await WithStockHostAsync(artifacts, alternate: false, firstRole, first =>
+            secondary.WithStockHostAsync(artifacts, alternate: true, secondRole, second => ExerciseRolesAsync(first, second), ct), ct);
+
+        async Task ExerciseRolesAsync(StockInstalledHost first, StockInstalledHost second)
+        {
+            var firstPeer = Peer(first, firstKey, first.A, first.B);
+            var secondPeer = Peer(second, secondKey, second.A);
+            var routerDirectory = await PrepareRoleAsync("router-only", 0, null, ct);
+            await WritePrivateAsync(routerDirectory, "router.lock", [], 0, ct);
+            await WritePrivateAsync(routerDirectory, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
+                new RemoteRouterBootstrap(1, [firstPeer, secondPeer]), RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap), 0, ct);
+            await WritePrivateAsync(routerDirectory, "router.toml", Encoding.UTF8.GetBytes(RouterToml(first, second)), 0, ct);
+            await WritePrivateAsync(routerDirectory, "router-certificate.pem", Encoding.UTF8.GetBytes(routerKey.Certificate.ExportCertificatePem()), 0, ct);
+            await WritePrivateAsync(routerDirectory, "router-key.pem", Encoding.UTF8.GetBytes(routerKey.PrivateKey), 0, ct);
+
+            await using var firstManager = StartManager(first);
+            using var firstControl = OpenControl(firstPeer);
+            await WaitForManagerAsync(firstControl, firstManager, accepts: true, ct);
+            var authority = firstPeer.Authority;
+            var delayed = new ManagerOffer(authority, RemoteManagerProtocol.OperationFor(authority, 5), 5, "delayed",
+                ManagerOfferKind.Activate, first.B.Target, Route: null, CredentialEpoch: 1, BodyLength: 2,
+                new string('D', 64), DateTimeOffset.UtcNow.AddMinutes(1));
+            var tombstone = await firstControl.SignalAsync(new(delayed, Delivery: null), ct);
+            Assert.True(tombstone is { Outcome: ManagerReplyKind.Known, Disposition: { Effect: ManagerEffect.NoEffect, IsSettled: true } });
+            Assert.Equal(tombstone, await firstControl.OfferActivationAsync(delayed, ct));
+            Assert.Equal(ManagerReplyKind.Conflict, (await firstControl.OfferActivationAsync(delayed with { BodyLength = 3 }, ct))?.Outcome);
+            var stale = authority with { Writer = Guid.NewGuid() };
+            Assert.Equal(ManagerReplyKind.Refused, (await firstControl.OfferActivationAsync(delayed with
+            {
+                Authority = stale, Operation = RemoteManagerProtocol.OperationFor(stale, delayed.Sequence),
+            }, ct))?.Outcome);
+            Assert.Empty(first.Daemon.Effects);
+            await using var legacy = StockChild.StartRole(BackendUid, "env", "-u", "FIXTURE_FAIL", "FIXTURE_PORT=18123",
+                "FIXTURE_MODEL=fixture-model", "python3", "-I", Path.Combine(artifacts, "fake-upstream.py"));
+            Assert.Contains("listening", await legacy.ReadReadyAsync(ct), StringComparison.Ordinal);
+            const string entry = "http://127.0.0.1:29190";
+            await using var router = StockChild.Start(binary, "serve", "--manager-router", routerDirectory, "--urls", entry);
+            using var http = new HttpClient { BaseAddress = new Uri(entry), Timeout = Timeout.InfiniteTimeSpan };
+            await WaitForRouterAsync(http, router, ct);
+
+            var bodyA = StockBody(first.A, "held-original");
+            using var replyA = await PostStockAsync(http, first.A, bodyA, ct);
+            var ticketA = Assert.Single(replyA.Headers.GetValues("X-Inference-Ticket"));
+            if (!replyA.IsSuccessStatusCode)
+            {
+                var evidence = await DescribeStockTransitionAsync(http, ticketA, first.Seed, first.Operation, first.Journal,
+                    first.ReadBroker, first.Daemon);
+                throw new Xunit.Sdk.XunitException(FormattableString.Invariant($"The standalone incumbent returned {(int)replyA.StatusCode}. {evidence}"));
+            }
+            await ValidateStockBufferedAsync(replyA, first.A.Key.Model, ct);
+            var aUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker()).Record.Uses,
+                use => use is { Kind: ServingBrokerUseKind.Application, Phase: ServingBrokerUsePhase.Issued });
+            ValidateReceipt(first.ReceiptsA, bodyA, first.Initial, aUse);
+            Assert.True(Assert.Single(Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker()).Record.ManagerOperations!.Records,
+                state => state.Offer.Ticket == ticketA).Offer.Sequence > delayed.Sequence);
+
+            var bodyB = StockBody(first.B, "queued-original", stream: true);
+            using var replyB = await PostStockAsync(http, first.B, bodyB, ct);
+            Assert.Equal(HttpStatusCode.OK, replyB.StatusCode);
+            Assert.Equal("text/event-stream", replyB.Content.Headers.ContentType?.MediaType);
+            var firstPayload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var streamed = ValidateStockStreamAsync(replyB, first.B.Key.Model, firstPayload, ct);
+            var ticketB = await ReadQueuedTicketAsync(http, first.B, ct);
+            Assert.Equal(ticketB, Assert.Single(replyB.Headers.GetValues("X-Inference-Ticket")));
+            await WaitAsync(() => first.ReadBroker()?.Record.Close is { Conclusive: false },
+                "sealed first manager with its original application still held", ct, firstManager, router);
+            Assert.Empty(first.Daemon.Effects);
+            Assert.Empty(File.ReadAllLines(first.ReceiptsB));
+            Assert.False(firstPayload.Task.IsCompleted);
+
+            // Start the other manager only once the first backend is independently
+            // known to be sealed. Both residents have the same canonical model.
+            await using var secondManager = StartManager(second);
+            using var secondControl = OpenControl(secondPeer);
+            await WaitForManagerAsync(secondControl, secondManager, accepts: true, ct);
+            var independentBody = StockBody(second.A, "independent-peer");
+            using var independent = await PostStockAsync(http, second.A, independentBody, ct);
+            Assert.Equal(HttpStatusCode.OK, independent.StatusCode);
+            await ValidateStockBufferedAsync(independent, second.A.Key.Model, ct);
+            var independentTicket = Assert.Single(independent.Headers.GetValues("X-Inference-Ticket"));
+            ValidateReceipt(second.ReceiptsA, independentBody, second.Initial);
+            Assert.Empty(second.Daemon.Effects);
+            Assert.Empty(first.Daemon.Effects);
+            Assert.False(firstPayload.Task.IsCompleted);
+            using var legacyRequest = new StringContent("""{"model":"fixture-model","messages":[{"role":"user","content":"forward"}]}""",
+                Encoding.UTF8, "application/json");
+            using var legacyReply = await http.PostAsync("/v1/chat/completions", legacyRequest, ct);
+            Assert.Equal(HttpStatusCode.OK, legacyReply.StatusCode);
+            using var forwarded = JsonDocument.Parse(await legacyReply.Content.ReadAsByteArrayAsync(ct));
+            Assert.Equal("fixture-model", forwarded.RootElement.GetProperty("model").GetString());
+            Assert.Equal("fixture-ok", forwarded.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+            Assert.Empty(first.Daemon.Effects);
+            Assert.Empty(second.Daemon.Effects);
+
+            await File.WriteAllBytesAsync(first.Release, [], ct);
+            try
+            {
+                if (await Task.WhenAny(firstPayload.Task, streamed).WaitAsync(ct) == streamed) await streamed;
+            }
+            catch (Exception error)
+            {
+                var evidence = await DescribeStockTransitionAsync(http, ticketB, first.Seed, first.Operation, first.Journal,
+                    first.ReadBroker, first.Daemon);
+                throw new Xunit.Sdk.XunitException($"The original standalone successor failed ({error.GetType().Name}). {evidence}");
+            }
+            Assert.Equal(StockExpectedEffects, first.Daemon.Effects);
+            var finalBackend = Assert.IsType<StockBackend>(first.Daemon.Successor);
+            var bUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker()).Record.Uses,
+                use => use is { Kind: ServingBrokerUseKind.Application, Phase: ServingBrokerUsePhase.Issued });
+            ValidateReceipt(first.ReceiptsB, bodyB, finalBackend, bUse);
+            await File.WriteAllBytesAsync(first.ReleaseSuccessor, [], ct);
+            await streamed.WaitAsync(ct);
+            var cutoff = await AssertRequestDispositionsAsync(http, ticketA, ticketB, ct);
+
+            ManagerDisposition? retired = null;
+            await WaitAsync(() => (retired = first.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(state =>
+                    state.Offer.Ticket == ticketB && state.Offer.Kind == ManagerOfferKind.Dispatch)) is
+                    { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Retired, IsSettled: true },
+                "anchored successor delivery and physical retirement", ct, firstManager, router);
+            var completed = Assert.IsType<ManagerDisposition>(retired);
+            var splitHead = Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker());
+            Assert.Equal(ticketB, Assert.Single(splitHead.Record.ManagerOperations!.Records, state =>
+                state.Offer.Kind == ManagerOfferKind.Activate && state.Effect == ManagerEffect.Ready).Offer.Ticket);
+            Assert.Equal(bUse.ExchangeId, completed.Offer.Operation);
+            Assert.Equal(bUse.Invocation?.Id, completed.Offer.Operation);
+
+            var firstIdentity = firstManager.Identity(0);
+            await firstManager.StopAsync();
+            File.Delete(first.TerminalSocket);
+            await using var restarted = StartManager(first);
+            await WaitForManagerAsync(firstControl, restarted, accepts: false, ct);
+            Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Known, completed), await firstControl.ReconcileAsync(completed.Offer, ct));
+            Assert.Equal(splitHead.Digest, first.ReadBroker()?.Digest);
+            Assert.Single(File.ReadAllLines(first.ReceiptsB));
+            Assert.Equal(StockExpectedEffects, first.Daemon.Effects);
+            await File.WriteAllLinesAsync(Path.Combine(artifacts, "manager-roles.proof"),
+            [
+                "router " + router.Identity(0), "manager_a " + firstIdentity,
+                "manager_b " + secondManager.Identity(0), "reopened_a " + restarted.Identity(0),
+                FormattableString.Invariant($"incumbent={ticketA} successor={ticketB} independent={independentTicket} terminal_seq={cutoff}"),
+                "initial " + Assert.Single(File.ReadAllLines(first.ReceiptsA)),
+                "successor " + Assert.Single(File.ReadAllLines(first.ReceiptsB)),
+                "independent " + Assert.Single(File.ReadAllLines(second.ReceiptsA)),
+                "effects_a=" + string.Join(',', first.Daemon.Effects) + " effects_b=0 disposition=delivered_and_retired replay=0",
+            ], ct);
+        }
+
+        StockChild StartManager(StockInstalledHost host) => StockChild.Activate(0, [host.TerminalSocket], binary,
+            "serve", "--commissioned", host.Authority);
+
+        AuthenticatedRemoteHostClient OpenControl(RemoteManagerEndpoint peer) =>
+            new(peer.Endpoint, peer.ManagerLeafSha256, peer.Authority, routerKey.Certificate);
+    }
+
+    private static async Task WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager, bool accepts, CancellationToken ct)
+    {
+        while (true)
+        {
+            await manager.RequireRunningAsync("authenticated manager readiness");
+            if (await control.ReadInventoryAsync(ct) is { } inventory && inventory.AcceptingOperations == accepts &&
+                (inventory.Route is not null) == accepts) return;
+            await Task.Delay(30, ct);
+        }
+    }
+
+    private static RemoteManagerEndpoint Peer(StockInstalledHost host, StockPeerKey key, params CheckedEnrolledTarget[] targets)
+    {
+        var manager = Assert.IsType<ManagerServingSettings>(host.Manager);
+        return new(manager.Authority, new UriBuilder("https", manager.BindAddress, manager.Port).Uri, key.Pin,
+            [.. targets.Select(target => target.Target)]);
+    }
+
+    private static string RouterToml(StockInstalledHost first, StockInstalledHost second)
+    {
+        var toml = new StringBuilder("auto_switch = true\n");
+        Append(first.A, first.Seed.ProfileFor(first.A));
+        Append(first.B, first.Seed.ProfileFor(first.B));
+        Append(second.A, second.Seed.ProfileFor(second.A));
+        toml.AppendLine("""
+            [engine.fixture]
+            endpoint = "http://127.0.0.1:18123/v1"
+            remote = true
+            models_endpoint = "/v1/models"
+
+            [engine.fixture.catalog."fixture-model"]
+            """);
+        return toml.ToString();
+
+        void Append(CheckedEnrolledTarget target, ServingBackendProfile profile)
+        {
+            var path = $"engine.{target.Key.Engine}.catalog.\"{target.Key.Model}\"";
+            toml.AppendLine(CultureInfo.InvariantCulture, $"[engine.{target.Key.Engine}]");
+            toml.AppendLine(CultureInfo.InvariantCulture, $"endpoint = \"{target.Endpoint.AbsoluteUri}\"\nlifecycle_owner = \"external\"");
+            toml.AppendLine(CultureInfo.InvariantCulture, $"[{path}]\ndefault_profile = \"{profile.Profile}\"");
+            toml.AppendLine(CultureInfo.InvariantCulture, $"[[{path}.serving]]\nname = \"{profile.Profile}\"");
+            toml.AppendLine(CultureInfo.InvariantCulture, $"max_context = {profile.Context}\nmax_slots = {profile.Slots}");
+        }
+    }
+}

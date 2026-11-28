@@ -178,6 +178,7 @@ internal sealed partial class InProcessHostManager
             runtime.GetProfile(canonical, profile) is not { } tier || Recipe(engine, canonical, tier.Name) is not { } recipe ||
             expected is not null && expected != recipe) return null;
         var remote = _remoteEngines.GetValueOrDefault(engine);
+        if (remote is not null && !CanReachRemote(engine)) return null;
         var domain = remote?.Domain ?? _members[engine].Domain;
         lock (Admission.Gate)
         {
