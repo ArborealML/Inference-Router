@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.191)
+Status: draft, continuously revised (v0.12.192)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
@@ -1793,21 +1794,28 @@ full ID. The coordinator supplies repository and platform verification by runnin
 
 **Resource projection.** When configured, the checked resource settings in §7 populate
 `HostConfig` in the same create request as `PortBindings` and `NetworkMode`. The pinned image,
-command, environment, labels and stop timeout keep their existing meanings. HIP uses exact
-same-path Docker `Devices` mappings with `rwm`. NVIDIA uses one `DeviceRequests` entry for
+command, environment, labels and stop timeout keep their existing meanings. A DRM device list
+projects exact same-path Docker `Devices` mappings with `rwm` in declaration order. Including
+`/dev/kfd` in the list requests the HIP compute device. NVIDIA uses one `DeviceRequests` entry for
 all GPUs or ordered device IDs. Structured bind mounts request the existing daemon-host
 source and its explicit access mode. CPU, memory, total memory plus swap, shared memory
 and ulimits reach their typed Docker fields.
 
 Resource-bearing requests are available for offline validation and projection. Provider
 preflight and direct mutators refuse with `docker_resources_not_qualified` before any
-Docker write. Enrolled and injected lifecycle activation also refuse resource-bearing configs.
-Omitting resources preserves the previous switch and create behavior. The measured HIP Qwen
-archive and the unqualified Bonsai Q8 script supply distinct offline fixtures. A passing
-projection establishes the requested Docker fields. Activation requires host-bound authority,
-effective resource inspection, artifact and live instance identity, and reconciliation of
-an uncertain create while the host reservation is held. It also requires verification of
-read-only bind enforcement for nested mounts.
+Docker write. Unqualified injected and enrolled lifecycle activation also refuse
+resource-bearing configs. Omitting resources preserves the previous switch and create
+behavior. The measured HIP Qwen archive and the unqualified Bonsai Q8 script supply
+distinct offline fixtures.
+
+Generic commissioned enrollment compares the target plan digest and the frozen Docker
+create request against the current approval. Changes to device paths or their order require a
+matching approval. The older pair enrollment requires an all-GPU NVIDIA request.
+Resident comparison checks the exact modeled `Devices` and `DeviceRequests` fields.
+Activation requires host-bound authority, artifact and live instance identity, and
+reconciliation of an uncertain create while the host reservation is held. Actual character
+devices, device permissions, privileged mode, cgroup device rules and read-only bind enforcement
+require independent host qualification.
 
 Native serving tiers can declare literal commands, environment, mounts, memory limits, a single
 NVIDIA device, shared memory and Docker health checks for offline create projection. Each of
@@ -4066,7 +4074,7 @@ an active native Docker configuration while resource-bearing activation is gated
 | Field | Accepted input |
 | --- | --- |
 | `gpu` | `{ all = true }` or `{ device_ids = ["1", "0"] }`. IDs are distinct canonical numeric strings. The request retains their order. |
-| `device_paths` | HIP requires `/dev/kfd` and at least one distinct `/dev/dri/renderD<N>`. Paths map to the same container paths. Choose either raw HIP devices or an NVIDIA request. |
+| `device_paths` | An ordered list of distinct `/dev/dri/renderD<N>` paths with at least one render node and optional exact `/dev/kfd`. `N` is an ASCII decimal index with no leading zero except `0`. Each path maps to itself with `rwm`. Choose either this list or an NVIDIA request. |
 | `bind_mounts` | A nonempty list of `{ source, target, read_only }` entries. Both paths are clean absolute Linux paths outside control directories. Container destinations must be distinct and may not overlap. Set `read_only` explicitly. |
 | `nano_cpus` | A positive integer in billionths of a CPU. |
 | `memory_bytes`, `memory_swap_bytes` | Memory is at least 6 MiB when set. The positive swap-inclusive total requires memory and is at least that value. Equal values permit no extra swap. |
@@ -4140,7 +4148,7 @@ A tier's `docker.gpu = { device_ids = ["1"] }` replaces the entire common NVIDIA
 Supply exactly one canonical numeric device ID as a string. Omission inherits the exact
 common selection, including device order or the all-GPU request. The loader validates the
 common request even when a tier replaces it. A tier NVIDIA request cannot coexist with
-common HIP `device_paths`. Use `gpu` only inside serving-tier `docker` or engine-wide
+common `device_paths`. Use `gpu` only inside serving-tier `docker` or engine-wide
 `docker.resources`. A GPU-only tier opts the whole engine into the offline mutation gate.
 Before activation, verify the actual device mapping, toolkit and driver support, allocation
 and serving fit on the daemon host.

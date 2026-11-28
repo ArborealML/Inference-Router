@@ -78,16 +78,19 @@ internal sealed record DockerLaunchResources(
     private static ImmutableArray<string> ParseDevices(string[]? values, string path)
     {
         if (values is null) return [];
-        if (values.Length < 2 || !values.Contains(Kfd, StringComparer.Ordinal))
-            throw new RouterConfigException($"{path} requires /dev/kfd and at least one DRM render node");
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var hasRenderNode = false;
         for (var i = 0; i < values.Length; i++)
         {
             var item = values[i];
-            if (item is null || (item != Kfd && (!item.StartsWith(RenderNode, StringComparison.Ordinal) ||
-                  !IsCanonicalIndex(item.AsSpan(RenderNode.Length)))) || !seen.Add(item))
+            var isRenderNode = item is not null && item.StartsWith(RenderNode, StringComparison.Ordinal) &&
+                IsCanonicalIndex(item.AsSpan(RenderNode.Length));
+            if (item is null || (item != Kfd && !isRenderNode) || !seen.Add(item))
                 throw new RouterConfigException($"{path}[{i}] must be /dev/kfd or a distinct /dev/dri/renderD<N> node");
+            hasRenderNode |= isRenderNode;
         }
+        if (!hasRenderNode)
+            throw new RouterConfigException($"{path} requires at least one DRM render node");
         return [.. values];
     }
 
