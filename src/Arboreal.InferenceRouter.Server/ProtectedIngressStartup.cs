@@ -16,10 +16,11 @@ internal sealed record ProtectedIngressWriterBootstrap(int Version, HostReservat
     ProtectedIngressListener Direct, ProtectedIngressListener Forwarded, Guid ForwarderIdentity, string ForwarderLeafSha256,
     int DeadlineMs, int ClockSkewMs, string PolicySnapshot, string PolicyHeadDirectory, ProtectedCallerEnrollment[] Callers,
     PrivateDestinationEnrollment[] Destinations, ImmutableArray<RemoteManagerEndpoint> Managers,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterTuningGrant? Tuning = null)
 {
     internal ProtectedWriterIngress Ingress() => new(WriterFence, Direct, Forwarded, ForwarderIdentity, ForwarderLeafSha256,
-        DeadlineMs, ClockSkewMs, Managers, Recovery);
+        DeadlineMs, ClockSkewMs, Managers, Recovery, Tuning);
 
     internal bool IsValid() => Version == 1 && Ingress().IsValid() &&
         ProtectedIngressStartup.IsCanonicalPath(PolicySnapshot) && ProtectedIngressStartup.IsCanonicalPath(PolicyHeadDirectory) &&
@@ -30,7 +31,8 @@ internal sealed record ProtectedIngressWriterBootstrap(int Version, HostReservat
 internal sealed record ProtectedWriterIngress(HostReservationScope WriterFence, ProtectedIngressListener Direct,
     ProtectedIngressListener Forwarded, Guid ForwarderIdentity, string ForwarderLeafSha256, int DeadlineMs, int ClockSkewMs,
     ImmutableArray<RemoteManagerEndpoint> Managers,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterTuningGrant? Tuning = null)
 {
     internal bool IsValid() => WriterFence is { } fence && OperationHeadProtocol.IsScopeValid(fence) &&
         Direct is { } direct && direct.IsValid() && Forwarded is { } forwarded && forwarded.IsValid() && direct.Port != forwarded.Port &&
@@ -38,14 +40,23 @@ internal sealed record ProtectedWriterIngress(HostReservationScope WriterFence, 
         OperationHeadProtocol.IsCanonicalDigest(ForwarderLeafSha256) && ProtectedIngressStartup.ValidDeadline(DeadlineMs) &&
         ClockSkewMs is >= 0 and <= 1000 && ClockSkewMs < DeadlineMs &&
         !Managers.IsDefault && (Managers.IsEmpty || new RemoteRouterBootstrap(1, WriterFence, Managers).IsValid()) &&
-        (Recovery is null || Recovery.IsValid(fence, ForwarderIdentity) && Managers.All(manager => manager.AdoptionSignerSha256 is not null));
+        (Recovery is null || Recovery.IsValid(fence, ForwarderIdentity) && Managers.All(manager => manager.AdoptionSignerSha256 is not null)) &&
+        (Tuning is null || Recovery is not null && Tuning.IsValid() &&
+            Managers.Count(manager => manager.Recipes.Any(Tuning.Target.Matches)) == 1);
+
+    private bool VerifyRecovered(WriterJournalSnapshot recovered) => recovered.Managers.All(mark =>
+        Managers.Any(manager => manager.Authority == mark.Authority)) &&
+        (recovered.Tuning is not { Released: false } reservation || Tuning is { } tune &&
+            tune.Target.Matches(reservation.Acquire.Target) && tune.OwnerSha256 == reservation.Acquire.OwnerSha256 &&
+            tune.Target.CapabilitySha256 == reservation.Acquire.CapabilitySha256 &&
+            Managers.Any(manager => manager.Authority == reservation.Acquire.Authority &&
+                manager.Recipes.Contains(reservation.Acquire.Target)));
 
     internal WriterRequestJournal OpenJournal(ProtectedWriterRecovery recovery, RouterConfig config,
         CommercialSpendStore? spend = null) => WriterRequestJournal.Open(recovery.Scope,
         WriterFence.Identity, OperationHeadServingBrokerAnchor.ForWriter(recovery.Scope,
             new UnixDomainSocketEndPoint(recovery.HeadSocket), recovery.HeadLeafSha256), recovery.Epoch, recovery.IngressIdentity,
-        TimeProvider.System, config.MaxEventSubscribers, recovered => recovered.Managers.All(mark =>
-            Managers.Any(manager => manager.Authority == mark.Authority)), spend?.Domain ?? Guid.Empty,
+        TimeProvider.System, config.MaxEventSubscribers, VerifyRecovered, spend?.Domain ?? Guid.Empty,
         spend is null ? null : spend.ResolveWriterUse);
 }
 
@@ -107,7 +118,10 @@ internal static class ProtectedIngressStartup
             if (head is null) throw Unavailable();
             using var policy = await OwnedPolicyStore.OpenAsync(bootstrap.PolicySnapshot, new FixedPolicyHead(head), cancellationToken: ct)
                 .ConfigureAwait(false);
-            var verifier = new ProtectedCallerVerifier(bootstrap.Callers);
+            const OwnedInferencePermission allowed = OwnedInferencePermission.Inference | OwnedInferencePermission.Read | OwnedInferencePermission.Cancel;
+            var verifier = new ProtectedCallerVerifier(bootstrap.Callers, bootstrap.Tuning is null ? allowed : allowed | OwnedInferencePermission.Tune);
+            if (bootstrap.Tuning is { } tune && !tune.MatchesCallers(verifier.Scopes))
+                throw Unavailable();
             var composition = new OwnedPrivateServerComposition(policy, bootstrap.Destinations, verifier.VerifyAsync);
             foreach (var scope in verifier.Scopes)
             {
@@ -130,7 +144,7 @@ internal static class ProtectedIngressStartup
             using var managerIdentity = ProtectedServingFiles.Read(path, read => ReadCertificate(read, "router"));
             var managerPin = managerIdentity.GetCertHashString(HashAlgorithmName.SHA256);
             if (managerPin == ownPin || managerPin == bootstrap.ForwarderLeafSha256) throw Unavailable();
-            return await RemoteRouterProgram.ServeAsync([], config, bootstrap.Managers, managerIdentity, ct, composition, transport)
+            return await RemoteRouterProgram.ServeAsync([], config, bootstrap.Managers, managerIdentity, ct, composition, transport, tuning: bootstrap.Tuning)
                 .ConfigureAwait(false);
         }
     }

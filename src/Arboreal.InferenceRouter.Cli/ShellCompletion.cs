@@ -21,7 +21,7 @@ internal static class ShellCompletion
         "config" => ["-c", "--config"],
         "serve" => ["-c", "--config", "-l", "--listen"],
         "tune plan" => ["--config", "--engine", "--model", "--profile", "--seed", "--max-concurrency"],
-        "tune run" => ["--config", "--engine", "--model", "--profile", "--seed", "--max-concurrency", "--host-record", "--out", "--progressive", "--exhaustive"],
+        "tune run" => ["--config", "--engine", "--model", "--profile", "--seed", "--max-concurrency", "--host-record", "--out", "--admission", "--progressive", "--exhaustive"],
         "tune compare" => ["--baseline", "--candidate"],
         _ => [],
     };
@@ -76,7 +76,7 @@ internal static class ShellCompletion
         if (options.Contains(previous, StringComparer.Ordinal) && previous is not ("--no-stream" or "--progressive" or "--exhaustive") &&
             (prefix.Length == 0 || prefix[0] != '-'))
         {
-            if (previous is "-c" or "--config" or "--baseline" or "--candidate" or "--host-record" or "--out")
+            if (previous is "-c" or "--config" or "--baseline" or "--candidate" or "--host-record" or "--out" or "--admission")
                 return PathCandidates(prefix);
             if (previous == "--max-concurrency")
                 return command == "tune run" && !words.Contains("--progressive", StringComparer.Ordinal)

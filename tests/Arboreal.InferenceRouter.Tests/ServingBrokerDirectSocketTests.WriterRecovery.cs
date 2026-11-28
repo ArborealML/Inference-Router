@@ -603,13 +603,17 @@ public sealed partial class ServingBrokerDirectSocketTests
     }
 
     private sealed class AdoptionManager(ServingBrokerLedger ledger, ManagerRouteInventory? inventory = null,
-        TaskCompletionSource? cancellationRequested = null, Task? releaseCancellation = null) : IManagerOperationService
+        TaskCompletionSource? cancellationRequested = null, Task? releaseCancellation = null,
+        Func<ManagerTuningRequest, ReadOnlyMemory<byte>, ManagerTuningReply>? tune = null) : IManagerOperationService, IManagerTuningService
     {
         private int _effects;
         internal int Effects => Volatile.Read(ref _effects);
 
         public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult(inventory);
         public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
+        public Task<ManagerTuningReply> TuneAsync(ManagerTuningRequest request, ReadOnlyMemory<byte> body, CancellationToken cancellationToken) =>
+            Task.FromResult(tune?.Invoke(request, body) ?? new(TuningBrokerOutcome.Refused));
+
         public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false)
         {
             if (signal is { Delivery: null, AdoptedProof: null } && releaseCancellation?.IsCompleted == false)

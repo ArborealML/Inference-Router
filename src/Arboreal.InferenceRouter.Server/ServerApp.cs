@@ -67,7 +67,7 @@ public static partial class ServerApp
         OwnedPrivateServerComposition? ownedComposition = null, InProcessHostManager? hostManager = null,
         bool startDispatcher = true,
         DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null,
-        ProtectedIngressWriter? protectedIngress = null, TimeProvider? routerClock = null)
+        ProtectedIngressWriter? protectedIngress = null, TimeProvider? routerClock = null, ProtectedWriterTuning? tuning = null)
     {
         configPath = RouterConfigLoader.ResolveFilePath(configPath);
         var credential = configOverride is null && hostManager is null
@@ -116,7 +116,10 @@ public static partial class ServerApp
 
         var app = builder.Build();
         if (protectedIngress is not null)
-            app.Use((ctx, next) => AcceptProtectedIngressAsync(ctx, next, protectedIngress, streamClock));
+            app.Use((ctx, next) => AcceptProtectedIngressAsync(ctx, next, protectedIngress, streamClock,
+                tuning is not null));
+        if (tuning is not null && protectedIngress is not null && ownedComposition is not null)
+            app.Use((ctx, next) => AcceptTuningAsync(ctx, next, tuning, protectedIngress, ownedComposition, streamClock));
         if (ownedComposition is not null)
             app.Use((ctx, next) => AuthorizeOwnedRequestAsync(ctx, next, ownedComposition));
         // Explicit --urls / ASPNETCORE_URLS win over the config's listen address; setting
@@ -181,7 +184,8 @@ public static partial class ServerApp
 
     // ── inference endpoints ─────────────────────────────────────────────────
 
-    private static async Task HandleInference(HttpContext ctx, RouterCore router, TimeProvider streamClock)
+    private static async Task HandleInference(HttpContext ctx, RouterCore router, TimeProvider streamClock,
+        byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null)
     {
         var ct = ctx.RequestAborted;
         var owned = ReadOwnedRequest(ctx);
@@ -210,7 +214,7 @@ public static partial class ServerApp
         var protectedRequest = ctx.Items.TryGetValue(ProtectedInferenceRequest, out var proof);
         var privateAdmission = proof as OwnedHttpAdmission;
         if (protectedRequest) UseCountedIngressBody(ctx);
-        var read = await ReadBodyAsync(ctx, router, ct).ConfigureAwait(false);
+        var read = tuningBody ?? await ReadBodyAsync(ctx, router, ct).ConfigureAwait(false);
         if (read is null) return;              // the refusal is already on the wire
         var payload = read;
 
@@ -254,12 +258,13 @@ public static partial class ServerApp
                 IsLegacyCompletionHttp = ctx.Request.Path.Value!.TrimEnd('/').Equals("/v1/completions", StringComparison.OrdinalIgnoreCase),
                 Stream = stream,
                 Body = payload,
+                Tuning = tuning,
                 Options = new RouterRequestOptions
                 {
                     Priority = declaredPriority,
                     CacheAffinityHash = owned is null ? affinity : null,
-                    Profile = ProfileFromHeader(ctx),
-                    RequiredContext = RequiredContextFromHeader(ctx),
+                    Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx),
+                    RequiredContext = tuning?.RequiredContext ?? RequiredContextFromHeader(ctx),
                 },
             };
             if (owned is null) ticket = await router.EnqueueHttpAsync(threadId, request, ct).ConfigureAwait(false);

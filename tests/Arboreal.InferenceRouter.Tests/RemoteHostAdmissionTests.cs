@@ -6,6 +6,151 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed class RemoteHostAdmissionTests
 {
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ScopedQueueAdviceTracksATuneFenceWithoutBlockingAnIndependentRoute(bool sharedThread)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var writer = Guid.NewGuid();
+        var held = Recipe("held", "tuned.model", 29121, 'A');
+        var other = Recipe("other", "independent.model", 29122, 'B');
+        var hidden = Recipe("hidden", held.Model, 29123, 'C');
+        var releaseResponse = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var manager = new ControlledManager("tune-domain", held, writer, initiallyReady: true);
+        var independent = new ControlledManager("other-domain", other, writer, initiallyReady: true)
+        {
+            ResponseHold = releaseResponse.Task,
+        };
+        var denied = new ControlledManager("hidden-domain", hidden, writer, initiallyReady: true);
+        var host = new InProcessHostManager([], remotes: [manager.Enrollment, independent.Enrollment, denied.Enrollment]);
+        var state = Directory.CreateTempSubdirectory("air-tuning-advice-");
+        try
+        {
+            using var store = await OwnedPolicyStore.OpenAsync(Path.Combine(state.FullName, "policy"),
+                new OwnedPrivatePolicyTests.Authority(), initialize: true, ct);
+            var root = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, newRootIntent: "root",
+                allow: [held.Engine, other.Engine]);
+            var group = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(root, null, mayCreate: true, ct));
+            var scope = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference | OwnedInferencePermission.Tune,
+                existingGroup: group.Group);
+            var authorization = new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat);
+            var definitions = new[] { held, other, hidden }.Select(Engine).ToDictionary(engine => engine.Name, StringComparer.Ordinal);
+            var policy = new OwnedPrivatePolicy(store, definitions.Values.Select(engine =>
+                new PrivateDestinationEnrollment(engine.Name, engine.Endpoint, engine.ModelsEndpoint, "/props",
+                    PrivateDestinationCapability.Chat)).ToArray());
+            var config = new RouterConfig { OwnedPrivatePolicy = true, AutoSwitch = false, Engines = definitions };
+            await using var router = new RouterCore(config, null, null, TimeProvider.System, hostManager: host,
+                ownedPolicy: policy, protectedFixedPlacement: true);
+            try
+            {
+                var resident = await PublishAsync(manager, held);
+                await PublishAsync(independent, other);
+                await PublishAsync(denied, hidden);
+                var acquisition = new TuningAcquire(Guid.CreateVersion7(), new string('A', 64), manager.Enrollment.Authority,
+                    held, resident.Route, resident.Credential.Epoch, new string('B', 64));
+                Assert.True(router.TryFenceTuning(acquisition, authorization));
+
+                var separate = await router.EnqueueOwnedHttpAsync(sharedThread ? "thread" : "independent",
+                    Request(other), authorization, ct);
+                await DispatchAsync(independent, separate);
+                var original = await router.EnqueueOwnedHttpAsync("thread", Request(held), authorization, ct);
+                Assert.False(router.TryDispatchRound());
+                var report = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+                Assert.Equal(sharedThread ? "thread_concurrency_limit" : "tuning_domain_reserved", report.Reason);
+                var alternative = Assert.Single(report.Alternatives);
+                Assert.Equal(held.Engine, alternative.Engine);
+                Assert.Equal(sharedThread ? "not_evaluated" : "blocked", alternative.State);
+                Assert.Equal(sharedThread ? null : "tuning_domain_reserved", alternative.Reason);
+                var evt = Assert.Single(router.OwnedEventFeed.Replay(0),
+                    evt => evt.Kind == "request.waiting" && evt.TicketId == original.Id);
+                Assert.Equal(group.Key, evt.OwnerGroup);
+                Assert.Equal("thread", evt.ThreadId);
+                Assert.Same(report, evt.QueueDispatch);
+                Assert.Null(router.TryGetTicket(original.Id, new PolicyGroupKey("another-owner", group.Group)));
+                Assert.Equal(0, manager.Sends);
+                Assert.Equal(1, independent.Sends);
+                Assert.Equal(0, denied.Sends);
+
+                var changed = resident with
+                {
+                    Credential = VerifiedDispatchCredential.Capture(definitions[held.Engine], resolvedKey: null, epoch: 2),
+                };
+                Assert.True(host.Admission.PublishRemoteVerified(changed, static () => true, false, null));
+                Assert.Equal(TuningRefusalStage.WriterResidentChanged, router.TuningReservationRefusal(acquisition, authorization));
+                Assert.Null(router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+                Assert.False(router.TryDispatchRound());
+                Assert.Same(report, router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+
+                router.EndTuningFence(acquisition, released: false);
+                Assert.Null(router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+                Assert.False(router.TryDispatchRound());
+                Assert.Same(report, router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+                router.EndTuningFence(acquisition, released: false);
+                Assert.Same(report, router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+
+                router.EndTuningFence(acquisition, released: true);
+                Assert.Null(router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+                Assert.Same(report, evt.QueueDispatch);
+                Assert.Equal(1, manager.InventoryReads);
+                Assert.Equal(1, independent.InventoryReads);
+                Assert.Equal(1, denied.InventoryReads);
+                if (sharedThread)
+                {
+                    Assert.False(router.TryDispatchRound());
+                    Assert.Same(report, router.TryGetTicket(original.Id, group.Key)?.QueueDispatch);
+                    Assert.Single(router.OwnedEventFeed.Replay(0),
+                        evt => evt.Kind == "request.waiting" && evt.TicketId == original.Id);
+                }
+
+                releaseResponse.TrySetResult();
+                Assert.Equal("{}"u8.ToArray(), await separate.CompletionTask.WaitAsync(ct));
+                await DispatchAsync(manager, original);
+                Assert.Equal("{}"u8.ToArray(), await original.CompletionTask.WaitAsync(ct));
+                var body = Request(held);
+                var stale = await router.EnqueueOwnedHttpAsync("new-thread", new()
+                {
+                    Model = body.Model,
+                    Body = body.Body,
+                    Options = body.Options,
+                    Tuning = new(new(acquisition.Id, Guid.NewGuid()), held, acquisition.Route, 512),
+                }, authorization, ct);
+                Assert.False(router.TryDispatchRound());
+                var staleAdvice = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(stale.Id, group.Key)?.QueueDispatch);
+                Assert.Equal("tuning_original_ineligible", staleAdvice.Reason);
+                Assert.Equal(held.Engine, Assert.Single(staleAdvice.Alternatives).Engine);
+                Assert.Equal(1, manager.Sends);
+                Assert.Equal(0, denied.Sends);
+            }
+            finally { releaseResponse.TrySetResult(); }
+
+            async ValueTask<VerifiedDispatchResident> PublishAsync(ControlledManager target, VerifiedDispatchTarget recipe)
+            {
+                var inventory = Assert.IsType<ManagerRouteInventory>(await target.ReadInventoryAsync(ct));
+                var engine = router.CurrentGeneration.Engines[recipe.Engine];
+                var credential = VerifiedDispatchCredential.Capture(engine.Definition, resolvedKey: null, inventory.CredentialEpoch);
+                var route = Assert.IsType<VerifiedInstanceRoute>(inventory.Route);
+                var resident = new VerifiedDispatchResident(recipe, route, inventory.Context, inventory.Context,
+                    inventory.TotalSlots, recipe.Endpoint, credential, target);
+                Assert.True(host.Admission.PublishRemoteVerified(resident, () => engine.TryPublishRemoteResident(resident, ct), false, null));
+                return resident;
+            }
+
+            async Task DispatchAsync(ControlledManager target, RouterTicket exact)
+            {
+                while (!target.Dispatched.Task.IsCompleted)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    router.TryDispatchRound();
+                    await Task.Yield();
+                }
+                Assert.Same(exact, await target.Dispatched.Task.WaitAsync(ct));
+            }
+        }
+        finally { state.Delete(recursive: true); }
+    }
+
     [Fact]
     public async Task RemoteHostAdmissionRechecksTheOriginalColdTicketWhileAnotherManagerProgresses()
     {
@@ -101,7 +246,10 @@ public sealed class RemoteHostAdmissionTests
     {
         private ManagerRouteInventory _inventory;
         private int _sends;
+        private int _inventoryReads;
         internal int Sends => Volatile.Read(ref _sends);
+        internal int InventoryReads => Volatile.Read(ref _inventoryReads);
+        internal Task? ResponseHold { get; init; }
         internal TaskCompletionSource<RouterTicket> Activated { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource<RouterTicket> Dispatched { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource AllowReadiness { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -114,7 +262,11 @@ public sealed class RemoteHostAdmissionTests
             _inventory = initiallyReady ? Ready(identity, recipe) : new(identity, 0, 0, null, null, 0, 0, 0, 0);
         }
 
-        public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken ct) => ValueTask.FromResult<ManagerRouteInventory?>(Volatile.Read(ref _inventory));
+        public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken ct)
+        {
+            Interlocked.Increment(ref _inventoryReads);
+            return ValueTask.FromResult<ManagerRouteInventory?>(Volatile.Read(ref _inventory));
+        }
 
         public async ValueTask<ManagerRouteInventory?> ActivateAsync(VerifiedDispatchTarget recipe, RouterTicket? ticket,
             InferenceRequest? request, CancellationToken ct)
@@ -140,8 +292,9 @@ public sealed class RemoteHostAdmissionTests
             return operation;
         }
 
-        private static async Task DeliverAsync(VerifiedTransportOperation operation)
+        private async Task DeliverAsync(VerifiedTransportOperation operation)
         {
+            if (ResponseHold is { } hold) await hold;
             using var response = new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}") };
             operation.PublishResponse(response);
             await operation.EndOfUse;
