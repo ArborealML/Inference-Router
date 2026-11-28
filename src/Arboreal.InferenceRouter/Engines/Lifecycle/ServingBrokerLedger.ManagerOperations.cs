@@ -4,14 +4,23 @@ internal sealed partial class ServingBrokerLedger
 {
     // The protected bootstrap supplies the writer/domain binding while holding the
     // original reservation. A reopened writer may adopt only the exact binding.
-    internal bool BindManager(ManagerAuthorityBinding authority)
+    internal bool BindManager(ManagerAuthorityBinding authority, string? signerSha256 = null)
     {
         using var mutation = _mutate.EnterScope();
         if (!authority.Covers(scope) || ReadCurrent() is not { } current ||
-            current.Record.IssuerEpoch != issuerEpoch) return false;
-        if (current.Record.ManagerOperations is { } existing) return existing.Authority == authority;
-        return Write(current, current.Record with { ManagerOperations = new(authority, 0, 0, []) });
+            current.Record.IssuerEpoch != issuerEpoch ||
+            signerSha256 is not null && !OperationHeadProtocol.IsCanonicalDigest(signerSha256)) return false;
+        if (current.Record.ManagerOperations is not { } existing)
+            return Write(current, current.Record with { ManagerOperations = new(authority, 0, 0, [], signerSha256) });
+        if (existing.Authority != authority) return false;
+        if (existing.AdoptionSignerSha256 == signerSha256) return true;
+        if (existing.AdoptionSignerSha256 is not null || existing.Records.Any(row => row.Offer.RetainProofUntilAdopted)) return false;
+        return Save(current, existing with { AdoptionSignerSha256 = signerSha256 });
     }
+
+    internal bool MatchesManagerSigner(ManagerAuthorityBinding authority, string? signerSha256) =>
+        ReadCurrent()?.Record is { ManagerOperations: { } window } record && record.IssuerEpoch == issuerEpoch &&
+        window.Authority == authority && window.AdoptionSignerSha256 == signerSha256;
 
     internal ManagerOfferReply OfferManager(ManagerOffer offer, DateTimeOffset now) =>
         ResolveOffer(offer, now, action: OfferAction.Accept);
@@ -19,14 +28,46 @@ internal sealed partial class ServingBrokerLedger
     internal ManagerOfferReply ReconcileManager(ManagerOffer offer) =>
         ResolveOffer(offer, default, action: OfferAction.Read);
 
-    internal ManagerOfferReply SignalManager(ManagerSignal signal, DateTimeOffset now) =>
-        ResolveOffer(signal.Offer, now, signal.Delivery switch
+    internal ManagerOfferReply SignalManager(ManagerSignal signal, DateTimeOffset now,
+        bool authenticatedProof = false, bool mayPersistAdoption = true) => signal.AdoptedProof is { } proof
+        ? AdoptManagerProof(signal.Offer, signal.Delivery, proof, authenticatedProof, mayPersistAdoption)
+        : ResolveOffer(signal.Offer, now, signal.Delivery switch
         {
             null => OfferAction.Cancel,
             ManagerDelivery.Departed => OfferAction.Departed,
             ManagerDelivery.Delivered => OfferAction.Delivered,
             _ => OfferAction.Invalid,
         });
+
+    private ManagerOfferReply AdoptManagerProof(ManagerOffer offer, ManagerDelivery? delivery, ManagerDisposition proof,
+        bool authenticatedProof, bool mayPersist)
+    {
+        if (delivery is not null || !offer.IsValid() || !offer.RetainProofUntilAdopted ||
+            proof.Offer != offer || !proof.IsSettled || proof.Retirement is not (ManagerRetirement.NoUse or ManagerRetirement.Retired))
+            return new(ManagerReplyKind.Refused);
+        using var mutation = _mutate.EnterScope();
+        if (ReadCurrent() is not { } current) return new(ManagerReplyKind.Unknown);
+        if (current.Record.IssuerEpoch != issuerEpoch || current.Record.ManagerOperations is not { } window ||
+            window.Authority != offer.Authority) return new(ManagerReplyKind.Fenced);
+        var index = IndexOf(window, offer);
+        if (index < 0)
+        {
+            if (offer.Sequence > window.SequenceFloor) return new(ManagerReplyKind.Unknown);
+            // Only an authentic positive proof for this issuer could have been retained.
+            // A protected proof can leave the window only after exact adoption commits.
+            return authenticatedProof && proof.Seal is { } seal && seal.IssuerEpoch == issuerEpoch &&
+                seal.SignerSha256 == window.AdoptionSignerSha256
+                ? new(ManagerReplyKind.AdoptionCompacted, proof with { ProofAdopted = true })
+                : new(ManagerReplyKind.Fenced);
+        }
+        var retained = window.Records[index];
+        if ((retained with { ProofAdopted = proof.ProofAdopted }) != (proof with { Seal = null })) return new(ManagerReplyKind.Conflict);
+        if (!mayPersist || window.AdoptionSignerSha256 is not null && !authenticatedProof)
+            return new(ManagerReplyKind.Known, retained);
+        var adopted = retained with { ProofAdopted = true };
+        return retained.ProofAdopted || Save(current, window with { Records = window.Records.SetItem(index, adopted) })
+            ? new(ManagerReplyKind.Known, adopted) : new(ManagerReplyKind.Unknown);
+    }
 
     internal bool TryBeginManagerEffect(ManagerOffer offer, DateTimeOffset now) =>
         ChangeManagerEffect(offer, now, state => !state.CancelRequested && state.Effect == ManagerEffect.Pending &&
@@ -213,7 +254,7 @@ internal sealed partial class ServingBrokerLedger
         for (var index = retained.Count - 1; index >= 0; index--)
         {
             var record = retained[index];
-            if (record.SettledAt is not { } settled || now - settled < RemoteManagerProtocol.Retention) continue;
+            if (record.SettledAt is not { } settled || !CanEvictReceipt(record) || now - settled < RemoteManagerProtocol.Retention) continue;
             floor = Math.Max(floor, record.Offer.Sequence);
             retained.RemoveAt(index);
         }
@@ -222,7 +263,7 @@ internal sealed partial class ServingBrokerLedger
         // to admit work even when the retention horizon has not elapsed. Keep the
         // newest receipts as space allows, and retain every unresolved operation.
         if (retained.Count >= RemoteManagerProtocol.RecordLimit &&
-            retained.Where(record => record.IsSettled).MinBy(record => record.Offer.Sequence) is { } oldest)
+            retained.Where(CanEvictReceipt).MinBy(record => record.Offer.Sequence) is { } oldest)
         {
             floor = Math.Max(floor, oldest.Offer.Sequence);
             retained.Remove(oldest);
@@ -230,6 +271,9 @@ internal sealed partial class ServingBrokerLedger
 
         return retained.Count == window.Records.Length ? window : window with { SequenceFloor = floor, Records = retained.ToImmutable() };
     }
+
+    private static bool CanEvictReceipt(ManagerDisposition record) => record.IsSettled &&
+        (!record.Offer.RetainProofUntilAdopted || record.ProofAdopted);
 
     private static ManagerDisposition? Signal(ManagerDisposition state, OfferAction action, DateTimeOffset now)
     {

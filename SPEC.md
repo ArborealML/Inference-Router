@@ -10,6 +10,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
+- v0.12.185 — reopen a fenced protected writer from anchored admission, use and terminal records. Preserve scoped ticket and event identities, check the manager's pinned settlement capability before recording possible use, and require exact manager proof before releasing recovered physical liability (§§6.1, 12.1–12.1.1).
 - v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, counted uploads, finite connection and request phases, exact acceptance receipts and no replay after connection loss (§§6.1, 12.1.1).
 - v0.12.183 — compose protected commercial HTTPS serving through the ordinary owned inference endpoint and durable spend guard. Require external writer, caller, endpoint, credential and tariff enrollment, with rate ingress recovery before dispatch (§§5.7, 6–7, 10, 14).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
@@ -5058,6 +5059,31 @@ serve exact readbacks from its anchored window with no advertised serving route 
 Installed multi-host deployment and physical recovery of an unresolved operation require their
 separate evidence.
 
+The replay floor fences absent sequences. Retirement requires positive evidence for the exact
+offer. An offer with `RetainProofUntilAdopted` keeps its settled disposition through pressure and
+expiry until the writer acknowledges durable adoption. The acknowledgment carries the exact
+settled disposition in `AdoptedProof`. A protected manager enrollment pins `AdoptionSignerSha256`,
+the SHA-256 digest of the signing key's DER SubjectPublicKeyInfo. The manager reads
+`adoption-certificate.pem` and `adoption-key.pem` through the protected bootstrap and anchors the key
+for the issuer. Before accepting protected effects, it requires a currently valid enrollment and a
+working bounded signing key. Every managed destination in a writer recovery bootstrap pins that
+same signer. Before recording a possible activation or dispatch, the writer reads
+`/manager/v1/inventory?protected=1` on the enrolled mutual TLS connection and requires an accepting
+manager with a matching `AvailableAdoptionSignerSha256`. Ordinary inventory omits this field.
+A refusal after the writer records the offer still requires exact settlement evidence. When the
+enrollment has expired, an active manager with the anchored signer can still commit and seal a
+cancellation of the original offer when it proves no effect. The signing key remains stable across
+manager TLS certificate and key rotation. Its own certificate can renew with the same key. Historical
+proof lookup and verification remain available when the key's enrollment expires. An installation keeps the issuer's
+signer until its protected obligations retire before replacing the proof identity. Managers
+without a signer can serve unprotected mode. The manager seals the protected settlement and its
+issuer epoch and can evict the disposition only after adoption commits.
+If the acknowledgment was lost and the adopted proof was evicted, an authenticated replay of the
+same sealed settlement at or below the floor returns `AdoptionCompacted`. The writer can finish
+the acknowledgment only against the same exact proof already committed in its journal. This
+outcome grants no physical credit. A missing, fenced or unrelated receipt leaves any unproved
+physical liability unresolved.
+
 #### 12.1.1 Protected fixed-placement ingress
 
 Both `serve --ingress-writer <directory>` and `serve --ingress-forwarder <directory>` select
@@ -5111,8 +5137,53 @@ status and lowercase envelope even for a request that asked for SSE.
 `X-Inference-Ticket` still identifies any indexed ticket, including a refusal. Lost or malformed
 acknowledgment after possible delivery leaves the caller with an unknown result. If the response has
 started and the upstream stream truncates, the forwarder aborts the connection. Normal scoped status
-and cancellation remain available when the caller received a ticket. Writer restart recovery and
-actual multi-host deployment retain their separate qualification requirements.
+and cancellation remain available when the caller received a ticket.
+
+A protected writer can enroll restart recovery with `Recovery` in its bootstrap. It names an
+independently commissioned journal `Scope`, `HeadSocket` and `HeadLeafSha256`, the next positive
+`Epoch` and its `IngressIdentity`. The identity is the first sixteen SHA-256 bytes of the stable
+writer UUID bytes in network order followed by the epoch as an eight-byte big-endian integer.
+The existing operation-head broker anchor binds a separately
+installed framed genesis and the exact digest of each committed snapshot. The writer holds its
+shared enrolled reservation before opening the journal and across every subsequent admission or
+network effect. The supervisor fences the former writer before issuing replacement enrollment.
+The manager's approved writer binding remains stable. The forwarder grants forwarding only with
+the current `WriterIngressIdentity` in its protected bootstrap. An obsolete ingress stamp is refused
+before the queue. A writer with missing or inconsistent anchored state or a stale epoch refuses startup.
+
+The recovery journal stores ticket scope and identifiers, the original expiry, bounded lifecycle
+events, exact possible effects and the terminal outcome. It stores no request or response bodies. A reserved queue entry
+is ineligible until the journal commits admission. The router rechecks the original caller deadline
+and policy at publication, then acknowledges the original ticket. Before first effect, a managed
+activation and dispatch each capture their complete original offer, under their respective kind
+and with an expiry no later than the original deadline.
+A forward-only use captures the exact destination and request digest. Ticket allocations use
+disjoint anchored epoch ranges and every retained event keeps its committed sequence across reopen.
+The journal retains up to 64 tickets and evicts only an already terminal ticket with every use
+settled and exact manager proofs acknowledged. Admission fails closed when the journal cannot
+commit. An uncertain slot has no authority until independently read back as committed.
+
+Reopen keeps a committed logical terminal. An admitted ticket with no possible effect becomes
+cancelled. An original ticket with a possible effect and no committed terminal gets one
+`writer_outcome_indeterminate` terminal. The replacement never requeues original requests. The
+ordinary scoped ticket and event routes project the retained records, including the same terminal
+sequence. The writer anchors a terminal before publishing it. For SSE, the writer drains the
+response prefix before committing success, then emits the held `[DONE]` frame and separately
+reports the actual downstream flush. Physical settlement cannot replace the client's recorded
+terminal.
+
+Each manager reconciles independently on its authenticated connection. The writer queries the
+complete original offer. A missing offer can receive an exact cancellation request that anchors
+a no-use tombstone. Only a successful exact disposition can release the related recovered physical
+liability. The writer commits that proof before acknowledging it to the manager, which keeps the
+proof through retention expiry and pressure before this acknowledgment. A read-only recovering
+manager preserves the exact proof until a writable owner can record the acknowledgment. Missing proof, replay
+fencing and unknown effects retain liability. The same verified scope can inspect these tickets
+and request cancellation while their effects remain unresolved. A recovered forward-only exchange
+without conclusive end evidence remains quarantined for its endpoint, and scoped ticket status
+reports that state. The router cannot recover external retirement evidence for those unmanaged
+exchanges. Independent enrolled domains remain eligible. Installed multi-host deployment retains
+its separate qualification requirement.
 
 ### 12.2 Cross-host prefix prioritization
 Scheduler gains a peer-level trie: prefer the peer whose trie already holds

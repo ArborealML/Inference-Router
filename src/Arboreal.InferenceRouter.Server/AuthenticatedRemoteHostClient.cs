@@ -1,4 +1,5 @@
 using System.Net;
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json.Serialization.Metadata;
@@ -13,14 +14,18 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
     private readonly HttpClient _http;
     private readonly HttpClient _dispatch;
     private readonly ManagerAuthorityBinding _authority;
+    private readonly string? _adoptionSignerSha256;
+    private WriterRequestJournal? _writerJournal;
+    private readonly ConcurrentDictionary<Guid, byte> _departedActivations = new();
     private readonly CancellationTokenSource _shutdown = new();
     private readonly CancellationToken _shutdownToken;
     private long _sequence;
 
     internal AuthenticatedRemoteHostClient(Uri endpoint, string pinnedLeaf, ManagerAuthorityBinding authority,
-        X509Certificate2 routerCertificate)
+        X509Certificate2 routerCertificate, string? adoptionSignerSha256 = null)
     {
         _authority = authority;
+        _adoptionSignerSha256 = adoptionSignerSha256;
         _shutdownToken = _shutdown.Token;
         _http = CreateClient();
         // Keep delivery/reconciliation off the connection whose response is waiting
@@ -66,17 +71,21 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         }
     }
 
+    internal void AttachWriterJournal(WriterRequestJournal journal) => _writerJournal = journal;
+
     public async ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken ct)
     {
         using var budget = StartBudget(IoTimeout, ct);
         try
         {
-            using var reply = await _http.GetAsync(ManagerTransportServer.Prefix + "/inventory", HttpCompletionOption.ResponseHeadersRead,
+            var option = _writerJournal is null ? "" : ManagerTransportServer.ProtectedInventoryOption;
+            using var reply = await _http.GetAsync(ManagerTransportServer.Prefix + "/inventory" + option, HttpCompletionOption.ResponseHeadersRead,
                 budget.Token).ConfigureAwait(false);
             if (!reply.IsSuccessStatusCode) return null;
             var result = await ReadFramedAsync(reply, RemoteManagerJson.Default.ManagerRouteInventory, budget.Token).ConfigureAwait(false);
             if (result.Authority != _authority || result.SequenceFloor < 0 || result.HighestSequence < result.SequenceFloor ||
-                result.HighestSequence == long.MaxValue) return null;
+                result.HighestSequence == long.MaxValue || _writerJournal is not null &&
+                (_adoptionSignerSha256 is null || result.AvailableAdoptionSignerSha256 != _adoptionSignerSha256)) return null;
             RaiseSequence(result.HighestSequence);
             return result;
         }
@@ -87,25 +96,32 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         InferenceRequest? request, CancellationToken ct)
     {
         using var budget = StartBudget(OperationTimeout, ct);
-        if (await ReadInventoryAsync(budget.Token).ConfigureAwait(false) is not { AcceptingOperations: true } initial) return null;
+        if (await ReadInventoryAsync(budget.Token).ConfigureAwait(false) is not { AcceptingOperations: true } initial ||
+            budget.IsCancellationRequested) return null;
         if (initial.ResidentRecipe == recipe && initial.Route is not null) return initial;
         var bytes = request is null ? "{}"u8.ToArray() : ModelRewriter.Rewrite(request.Body, recipe.Model);
-        var offer = BuildOffer(recipe, null, ManagerOfferKind.Activate, ticket?.Id ?? "operator", credential: 1, bytes);
-        if (!offer.IsValid()) return null;
+        var offer = BuildOffer(recipe, null, ManagerOfferKind.Activate, ticket, credential: 1, bytes);
+        if (offer?.IsValid() != true) return null;
         var ready = false;
         try
         {
+            if (_writerJournal?.Available == false || offer.Deadline <= DateTimeOffset.UtcNow) return null;
             var reply = await OfferActivationAsync(offer, budget.Token).ConfigureAwait(false);
             while (!budget.IsCancellationRequested)
             {
-                if (reply is { Disposition: { Effect: ManagerEffect.Ready, ReadyRoute: { } route } })
+                if (reply is { Outcome: ManagerReplyKind.Known, Disposition: { Effect: ManagerEffect.Ready, ReadyRoute: { } route } })
                 {
+                    if (_writerJournal is not null && !Adopt(offer, reply)) return null;
                     var current = await ReadInventoryAsync(budget.Token).ConfigureAwait(false);
                     ready = current?.Route == route && current.ResidentRecipe == recipe;
                     return ready ? current : null;
                 }
                 if (reply is { Outcome: ManagerReplyKind.Refused or ManagerReplyKind.Conflict or ManagerReplyKind.Fenced } ||
-                    reply?.Disposition?.IsSettled == true) return null;
+                    reply?.Disposition?.IsSettled == true)
+                {
+                    _ = Adopt(offer, reply);
+                    return null;
+                }
                 await Task.Delay(TimeSpan.FromMilliseconds(75), budget.Token).ConfigureAwait(false);
                 reply = await SendOfferAsync("/reconcile", offer, budget.Token).ConfigureAwait(false);
             }
@@ -114,7 +130,11 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         catch (OperationCanceledException) { return null; }
         finally
         {
-            if (!ready) await ReportAsync(offer, delivery: null).ConfigureAwait(false);
+            if (!ready)
+            {
+                var reported = await ReportAsync(offer, delivery: null).ConfigureAwait(false);
+                if (_writerJournal is not null && !Adopt(offer, reported)) _departedActivations.TryAdd(offer.Operation, 0);
+            }
         }
     }
 
@@ -130,20 +150,27 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         VerifiedDispatchEnvelope envelope, RouterTicket ticket, CancellationToken ct)
     {
         var bytes = envelope.Body.AsMemory();
-        var offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket.Id, envelope.Credential.Epoch, bytes);
-        var retirement = VerifiedRetirement.Unconfirmed;
+        ManagerOffer? offer = null;
+        var retirement = VerifiedRetirement.NoUse;
         var delivery = ManagerDelivery.Departed;
         HttpResponseMessage? response = null;
         try
         {
-            if (!offer.IsValid())
+            if (_writerJournal is not null)
             {
-                retirement = VerifiedRetirement.NoUse;
-                throw new HttpRequestException("The selected manager request exceeds its admitted bounds.");
+                if (ticket.WriterDeadline is not { } deadline) throw new IOException("The protected dispatch lacks its original deadline.");
+                using var check = StartBudget(deadline - DateTimeOffset.UtcNow, ct);
+                if (await ReadInventoryAsync(check.Token).ConfigureAwait(false) is not { AcceptingOperations: true } || check.IsCancellationRequested)
+                    throw new HttpRequestException("The manager cannot accept protected work.");
             }
+            offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket, envelope.Credential.Epoch, bytes);
+            if (offer?.IsValid() != true)
+                throw new HttpRequestException("The selected manager request exceeds its admitted bounds.");
+            retirement = VerifiedRetirement.Unconfirmed;
             using var budget = StartBudget(offer.Deadline - DateTimeOffset.UtcNow, ct);
             using var request = await CreateRequestAsync("/dispatch", offer, RemoteManagerJson.Default.ManagerOffer,
                 bytes, budget.Token).ConfigureAwait(false);
+            if (_writerJournal?.Available == false) throw new IOException("The protected writer lacks current dispatch authority.");
             // The content writer and connector have short I/O ceilings. Once uploaded,
             // inference can spend the remainder of the original operation/caller budget.
             response = await _dispatch.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
@@ -151,7 +178,7 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             if (marker != "upstream")
             {
                 if (marker == "disposition" && await ReadDispatchDispositionAsync(response, offer, budget.Token).ConfigureAwait(false) is { } reply)
-                    retirement = ReadRetirement(reply, definitiveOfferRefusal: true);
+                    retirement = ObserveRetirement(offer, reply, definitiveOfferRefusal: _writerJournal is null);
                 throw new HttpRequestException("The manager did not transfer an upstream response.");
             }
 
@@ -159,6 +186,8 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             await operation.EndOfUse.WaitAsync(budget.Token).ConfigureAwait(false);
             if (ticket.RemoteBufferedDelivery is { } buffered)
                 delivery = await buffered.Task.WaitAsync(budget.Token).ConfigureAwait(false) ? ManagerDelivery.Delivered : ManagerDelivery.Departed;
+            else if (ticket.WriterStreamFlush is { } streamed)
+                delivery = await streamed.Task.WaitAsync(budget.Token).ConfigureAwait(false) ? ManagerDelivery.Delivered : ManagerDelivery.Departed;
             else if (ticket.HttpDelivery is { } sink && sink.Outcome.IsCompletedSuccessfully)
                 delivery = (await sink.Outcome.ConfigureAwait(false)) is { Code: null } or { SuppressTerminalFrame: true }
                     ? ManagerDelivery.Delivered : ManagerDelivery.Departed;
@@ -173,7 +202,7 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             response?.Dispose();
             try
             {
-                if (retirement == VerifiedRetirement.Unconfirmed)
+                if (retirement == VerifiedRetirement.Unconfirmed && offer is not null)
                     retirement = await ConfirmRetirementAsync(offer, delivery).ConfigureAwait(false);
             }
             finally { operation.Complete(new(retirement)); }
@@ -199,12 +228,13 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             {
                 var signal = signalled ? await SendOfferAsync("/reconcile", offer, _shutdownToken).ConfigureAwait(false)
                     : await ReportAsync(offer, delivery).ConfigureAwait(false);
-                if (signal is not null && ReadRetirement(signal) is { } known && known != VerifiedRetirement.Unconfirmed)
+                if (_writerJournal is not null && signal?.Outcome is ManagerReplyKind.Unknown or ManagerReplyKind.Refused)
+                    signal = await ReportAsync(offer, delivery: null).ConfigureAwait(false);
+                if (signal is not null && ObserveRetirement(offer, signal) is { } known && known != VerifiedRetirement.Unconfirmed)
                     return known;
-                if (signal?.Outcome == ManagerReplyKind.Fenced &&
-                    await ReadInventoryAsync(_shutdownToken).ConfigureAwait(false) is { } inventory &&
-                    offer.Sequence <= inventory.SequenceFloor) return VerifiedRetirement.Confirmed;
-                signalled |= signal?.Disposition is { Delivery: not ManagerDelivery.Pending };
+                if (signal?.Outcome is ManagerReplyKind.Fenced or ManagerReplyKind.Conflict or ManagerReplyKind.Refused)
+                    return VerifiedRetirement.Unconfirmed;
+                signalled |= signal is { Outcome: ManagerReplyKind.Known, Disposition.Delivery: not ManagerDelivery.Pending };
                 await Task.Delay(TimeSpan.FromMilliseconds(250), _shutdownToken).ConfigureAwait(false);
             }
         }
@@ -245,20 +275,81 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
     private static bool MatchesReply(ManagerOfferReply reply, ManagerOffer offer) => Enum.IsDefined(reply.Outcome) &&
         (reply.Disposition is { } state ? state.Offer == offer : reply.Outcome is not (ManagerReplyKind.Accepted or ManagerReplyKind.Known));
 
-    private static VerifiedRetirement ReadRetirement(ManagerOfferReply reply, bool definitiveOfferRefusal = false) => reply switch
+    private VerifiedRetirement ObserveRetirement(ManagerOffer offer, ManagerOfferReply reply, bool definitiveOfferRefusal = false) => reply switch
     {
-        { Disposition.Retirement: ManagerRetirement.Retired, Disposition.IsSettled: true } => VerifiedRetirement.Confirmed,
-        { Disposition.Retirement: ManagerRetirement.NoUse, Disposition.IsSettled: true } => VerifiedRetirement.NoUse,
+        { Outcome: ManagerReplyKind.Known, Disposition: { } proof } when WriterManagerUse.IsRetirementProof(offer, proof) &&
+            (_writerJournal is null || Adopt(offer, reply)) =>
+            proof.Retirement == ManagerRetirement.Retired ? VerifiedRetirement.Confirmed : VerifiedRetirement.NoUse,
         { Outcome: ManagerReplyKind.Refused, Disposition: null } when definitiveOfferRefusal => VerifiedRetirement.NoUse,
         _ => VerifiedRetirement.Unconfirmed,
     };
 
-    private ManagerOffer BuildOffer(VerifiedDispatchTarget recipe, VerifiedInstanceRoute? route, ManagerOfferKind kind,
-        string ticket, long credential, ReadOnlyMemory<byte> bytes)
+    private ManagerOffer? BuildOffer(VerifiedDispatchTarget recipe, VerifiedInstanceRoute? route, ManagerOfferKind kind,
+        RouterTicket? ticket, long credential, ReadOnlyMemory<byte> bytes)
     {
-        var sequence = Interlocked.Increment(ref _sequence);
-        return new(_authority, RemoteManagerProtocol.OperationFor(_authority, sequence), sequence, ticket, kind, recipe, route,
-            credential, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes.Span)), DateTimeOffset.UtcNow + OperationTimeout);
+        var digest = Convert.ToHexString(SHA256.HashData(bytes.Span));
+        var deadline = DateTimeOffset.UtcNow + OperationTimeout;
+        if (_writerJournal is null) return Materialize(Interlocked.Increment(ref _sequence));
+        if (ticket?.WriterDeadline is not { } original || original <= DateTimeOffset.UtcNow) return null;
+        if (original < deadline) deadline = original.ToUniversalTime();
+        var offered = _writerJournal.PrepareManagerUse(ticket.Id, _authority, Interlocked.Read(ref _sequence), kind, Materialize);
+        if (offered is not null) RaiseSequence(offered.Sequence);
+        return offered;
+
+        ManagerOffer Materialize(long sequence) => new(_authority, RemoteManagerProtocol.OperationFor(_authority, sequence),
+            sequence, ticket?.Id ?? "operator", kind, recipe, route, credential, bytes.Length, digest, deadline, _writerJournal is not null);
+    }
+
+    private bool Adopt(ManagerOffer offer, ManagerOfferReply? reply) =>
+        reply is { Outcome: ManagerReplyKind.Known, Disposition: { } proof } && MatchesProtectedSigner(proof) &&
+        _writerJournal?.Adopt(offer, proof) == true;
+
+    private bool MatchesProtectedSigner(ManagerDisposition proof) => _adoptionSignerSha256 is { } signer && proof.Seal?.SignerSha256 == signer;
+
+    internal async Task ReconcileWriterAsync(Action wake)
+    {
+        if (_writerJournal is not { } journal) return;
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
+        try
+        {
+            do
+            {
+                if (!journal.Available) return;
+                foreach (var ticket in journal.Read().Tickets)
+                {
+                    await ConfirmUseAsync(ticket, ticket.Activation).ConfigureAwait(false);
+                    await ConfirmUseAsync(ticket, ticket.Dispatch).ConfigureAwait(false);
+                }
+            } while (await timer.WaitForNextTickAsync(_shutdownToken).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (_shutdownToken.IsCancellationRequested) { }
+
+        async Task ConfirmUseAsync(WriterTicketRecord ticket, WriterManagerUse? use)
+        {
+            if (use is null || use.Offer.Authority != _authority || use.Acknowledged || _shutdownToken.IsCancellationRequested) return;
+            var offer = use.Offer;
+            if (use.Proof is not { } proof)
+            {
+                if (!journal.Recovered(ticket.Id) && !_departedActivations.ContainsKey(offer.Operation)) return;
+                var reply = await ReconcileAsync(offer, _shutdownToken).ConfigureAwait(false);
+                if (reply is { Outcome: ManagerReplyKind.Unknown } or
+                    { Outcome: ManagerReplyKind.Known, Disposition.IsSettled: false })
+                    reply = await ReportAsync(offer, delivery: null).ConfigureAwait(false);
+                if (!Adopt(offer, reply)) return;
+                _ = _departedActivations.TryRemove(offer.Operation, out _);
+                wake();
+                proof = reply!.Disposition!;
+            }
+
+            var acknowledged = proof.ProofAdopted ? new ManagerOfferReply(ManagerReplyKind.Known, proof) :
+                await SignalAsync(new(offer, Delivery: null, proof), _shutdownToken).ConfigureAwait(false);
+            if (acknowledged is { Outcome: ManagerReplyKind.Known, Disposition: { ProofAdopted: true } recorded } &&
+                MatchesProtectedSigner(recorded) && journal.Adopt(offer, recorded, acknowledged: true)) wake();
+            else if (acknowledged is { Outcome: ManagerReplyKind.AdoptionCompacted, Disposition: { } compacted } &&
+                MatchesProtectedSigner(compacted) && journal.ConfirmCompactedAdoption(offer, compacted)) wake();
+            else if (proof.Seal is null && acknowledged is { Outcome: ManagerReplyKind.Known, Disposition.Seal: not null })
+                _ = Adopt(offer, acknowledged);
+        }
     }
 
     private void RaiseSequence(long observed)

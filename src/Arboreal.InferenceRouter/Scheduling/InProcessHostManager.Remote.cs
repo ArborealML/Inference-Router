@@ -12,6 +12,8 @@ internal sealed partial class InProcessHostManager
 
     internal bool OwnsRemote(string engine) => _remoteEngines.ContainsKey(engine);
 
+    internal ManagerAuthorityBinding? RemoteAuthority(string engine) => _remoteEngines.GetValueOrDefault(engine)?.Authority;
+
     internal bool CanReachRemote(string engine) => _remoteEngines.GetValueOrDefault(engine) is { } remote &&
         _remoteOnline.TryGetValue(remote.Domain, out var online) && online;
 

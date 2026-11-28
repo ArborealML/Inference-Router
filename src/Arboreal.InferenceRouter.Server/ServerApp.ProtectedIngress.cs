@@ -7,11 +7,14 @@ using Microsoft.AspNetCore.Http.Features;
 
 namespace Arboreal.InferenceRouter.Server;
 
-internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap settings, X509Certificate2 identity, int maximumBody)
+internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap settings, X509Certificate2 identity, int maximumBody,
+    Func<WriterRequestJournal>? recover = null)
 {
     internal int PeerPort => settings.Forwarded.Port;
     internal int DirectPort => settings.Direct.Port;
     internal TimeSpan Deadline { get; } = TimeSpan.FromMilliseconds(settings.DeadlineMs);
+    internal WriterRequestJournal? Journal { get; private set; }
+    internal WriterRequestJournal? OpenJournal() => Journal = recover?.Invoke();
 
     internal bool AuthenticatesPeer(HttpContext context) => context.Connection.ClientCertificate is { } client &&
         client.GetCertHashString(HashAlgorithmName.SHA256) == settings.ForwarderLeafSha256;
@@ -29,7 +32,8 @@ internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap set
 
     internal TimeSpan? CheckForwarded(HttpRequest request, DateTimeOffset now) =>
         request.Headers.TryGetValue(ProtectedIngressProtocol.Forward, out var values) && values is [string stamp]
-            ? ProtectedIngressProtocol.Remaining(stamp, settings.WriterFence.Identity, settings.ForwarderIdentity, now,
+            ? ProtectedIngressProtocol.Remaining(stamp, settings.Recovery?.IngressIdentity ?? settings.WriterFence.Identity,
+                settings.ForwarderIdentity, now,
                 TimeSpan.FromMilliseconds(settings.ClockSkewMs)) : null;
 }
 
@@ -60,22 +64,24 @@ public static partial class ServerApp
             return;
         }
 
+        OwnedHttpAdmission? admission = null;
         if (ProtectedIngressProtocol.IsInference(ctx.Request))
         {
-            var admission = peer ? new OwnedHttpAdmission() : null;
+            admission = peer || ingress.Journal is not null ? new OwnedHttpAdmission(peer) : null;
             ctx.Items[ProtectedInferenceRequest] = admission;
-            if (admission is not null)
+            if (admission is { Forwarded: true } forwardedAdmission)
             {
                 ctx.Response.OnStarting(() =>
                 {
-                    if (!admission.QueueInserted && ctx.Response.StatusCode is >= 400 and <= 599)
+                    if (!forwardedAdmission.QueueInserted && ctx.Response.StatusCode is >= 400 and <= 599)
                         ctx.Response.Headers[ProtectedIngressProtocol.Refused] = ProtectedIngressProtocol.RefusalVersion;
                     return Task.CompletedTask;
                 });
             }
         }
 
-        var remaining = peer ? ingress.CheckForwarded(ctx.Request, clock.GetUtcNow()) : ingress.Deadline;
+        var now = clock.GetUtcNow();
+        var remaining = peer ? ingress.CheckForwarded(ctx.Request, now) : ingress.Deadline;
         if (remaining is null)
         {
             await IngressRefused(ctx).ConfigureAwait(false);
@@ -87,7 +93,9 @@ public static partial class ServerApp
             return;
         }
 
-        using var timer = new CancellationTokenSource(Minimum(remaining.Value, ingress.Deadline), clock);
+        var allowed = Minimum(remaining.Value, ingress.Deadline);
+        if (admission is not null) admission.Deadline = now + allowed;
+        using var timer = new CancellationTokenSource(allowed, clock);
         var connection = ctx.RequestAborted;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection, timer.Token);
         ctx.RequestAborted = lifetime.Token;
@@ -212,7 +220,7 @@ public static partial class ServerApp
         outbound.Headers.ConnectionClose = true;
         outbound.Headers.TryAddWithoutValidation("Authorization", proof);
         outbound.Headers.TryAddWithoutValidation(ProtectedIngressProtocol.Forward,
-            ProtectedIngressProtocol.Stamp(settings.WriterIdentity, settings.ForwarderFence.Identity, end));
+            ProtectedIngressProtocol.Stamp(settings.WriterIngressIdentity ?? settings.WriterIdentity, settings.ForwarderFence.Identity, end));
         foreach (var name in ProtectedIngressProtocol.RequestHeaders)
             if (request.Headers.TryGetValue(name, out var value)) outbound.Headers.TryAddWithoutValidation(name, value.AsEnumerable());
         if (inference)
