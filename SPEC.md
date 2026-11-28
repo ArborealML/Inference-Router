@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.194 — bind measured serial HIP and single-lane Vulkan native release to the existing accepted socket and original-use broker proof (§12.1).
+- v0.12.194 — bind measured serial HIP and single-lane Vulkan native release to the existing accepted socket and original-use broker proof. Qualify the HIP window using the requested `--spec 2` and the measured default suffix expansion (§12.1).
 - v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
@@ -5223,8 +5223,12 @@ same-address refusal across those executable boundaries.
 The optional [native terminal overlays](tools/serving-terminal/README.md) support the
 measured single-device serial HIP and single-lane Vulkan recipes. The approved bundle
 includes the executable, actual libraries and imports, effective environment, launch
-and device identity. The handler obtains a broker-v1 grant for its accepted socket
-before dispatch. Roster and state receipts carry zero worker fields. Application
+and device identity. Strata's measured `--spec 2` uses a two-token MTP cap and a
+four-token verifier window with the default suffix policy. The guard requires the
+original width and the default suffix options for that expansion. Suffix proposals
+use the same serial verifier and release barrier. The handler obtains a broker-v1
+grant for its accepted socket before dispatch. Roster and state receipts carry zero
+worker fields. Application
 receipts carry the exact worker lifetime and a positive count of settled native
 legs. The worker proves completion after enqueue-capable producers finish and after
 checked device synchronization. The original remains fenced until AIR also proves

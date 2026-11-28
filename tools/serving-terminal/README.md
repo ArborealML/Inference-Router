@@ -33,6 +33,11 @@ manifest with `sha256sum --check` and apply the matching patch with
 `air_native_terminal.py` to `serve/`, rebuild the native worker and install the
 matching Python handler. Use the serial configuration with one effective lane
 and one visible HIP device, `--spec 2`, and no batch, slot, split or media worker.
+The default suffix policy retains the MTP cap of two and expands the verifier
+window to four. The commissioned guard checks both the requested and effective
+window and requires the default suffix settings for that expansion. The
+previously accepted `--spec 2` forms with an effective window of two retain
+their startup behavior. Chained lookup stays outside the commissioned recipe.
 For Vulkan, copy `air_native_terminal.hpp` to `tools/server/` and rebuild both
 the wrapper and the implementation library against the matching cpp-httplib.
 Use the enrolled single-lane Vulkan/CPU topology with the ordinary transfer
@@ -60,9 +65,15 @@ wire fields and ownership reducer without requiring an inference engine.
 
 ```sh
 python3 -B tools/serving-terminal/test_air_native_terminal.py
+python3 -B tools/serving-terminal/test_strata_serial_window.py /path/to/pinned/strata-source
 g++ -std=c++17 -Wall -Wextra -Werror -pthread tools/serving-terminal/test_air_native_terminal.cpp -o /tmp/air-native-terminal-test
 /tmp/air-native-terminal-test
 ```
+
+The Strata window control applies the overlay to a temporary copy of the
+manifest-verified native source and compiles the option parsing, normalization
+and startup predicate with a CPU device-count stub. Backend GPU qualification
+uses the separate disposable trials below.
 
 ## Stock broker controls
 

@@ -340,7 +340,38 @@ diff --git a/serve/server.py b/serve/server.py
 diff --git a/src/program/generate.cpp b/src/program/generate.cpp
 --- a/src/program/generate.cpp
 +++ b/src/program/generate.cpp
-@@ -11210,10 +11210,13 @@
+@@ -2953,6 +2953,7 @@
+     Options o;
+     bool have_tokens = false;
+     bool have_logits_stride = false;
++    bool air_lookup_override = false;
+     for (int i = 1; i < argc; ++i) {
+         const std::string a = argv[i];
+         auto next = [&](const char* what) -> const char* {
+@@ -3209,10 +3210,10 @@
+         else if (a == "--short-read") o.short_read = std::max(0LL, std::atoll(next("--short-read")));
+         else if (a == "--prefill-head-alias") o.prefill_head_alias = true;
+         else if (a == "--pipeline-windows") o.pipeline_windows = std::max(0, std::min(2, std::atoi(next("--pipeline-windows"))));
+-        else if (a == "--suffix-draft") o.suffix_draft = std::max(0, std::atoi(next("--suffix-draft")));
+-        else if (a == "--mtp-max-t") o.mtp_max_t = std::max(0, std::atoi(next("--mtp-max-t")));
+-        else if (a == "--lookup-chain") o.lookup_chain = std::clamp(std::atoi(next("--lookup-chain")), 0, 7);
+-        else if (a == "--lookup-chain-min") o.lookup_chain_min = std::max(3, std::atoi(next("--lookup-chain-min")));
++        else if (a == "--suffix-draft") { air_lookup_override = true; o.suffix_draft = std::max(0, std::atoi(next("--suffix-draft"))); }
++        else if (a == "--mtp-max-t") { air_lookup_override = true; o.mtp_max_t = std::max(0, std::atoi(next("--mtp-max-t"))); }
++        else if (a == "--lookup-chain") { air_lookup_override = true; o.lookup_chain = std::clamp(std::atoi(next("--lookup-chain")), 0, 7); }
++        else if (a == "--lookup-chain-min") { air_lookup_override = true; o.lookup_chain_min = std::max(3, std::atoi(next("--lookup-chain-min"))); }
+         else if (a == "--mtp-hnorm") {
+             const std::string v = next("--mtp-hnorm");
+             if (v != "pooled" && v != "stream") {
+@@ -3742,6 +3743,7 @@
+         return 2;
+     }
+     strata::core::qsa_set_kv_resident(o.kv_resident);
++    const int air_requested_spec = o.spec;
+     // Prompt lookup (the suffix drafter, on by default): the MTP keeps its --spec windows and a lookup window may be
+     // up to 2 tokens longer; the draft policy (strata/spec/draft_policy.hpp) takes one only where it pays. Code
+     // edits +6-11%, ordinary text unchanged (bench/results/2026-09-27-spec). --suffix-draft 0 turns it off.
+@@ -11210,10 +11212,13 @@
              }
              return r;
          };
@@ -356,7 +387,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
              else if (cudaEventQuery(adapt_ev) != cudaSuccess) return;
              for (auto& st : stages)
                  if (st->adapt_live) {
-@@ -11238,6 +11241,8 @@
+@@ -11238,6 +11243,8 @@
              if (res_upload() == cudaSuccess) {   // the whole table: the hook has nothing left
                  drive.d.res_dirty = false;
                  drive.d.res_dirty_idx.clear();
@@ -365,16 +396,19 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
              }
          };
          // Where the tier does not wait for its copies (STRATA_ADAPT_NOWAIT=1, STRATA_ADAPT_LAG > 1), its evictions reach
-@@ -11966,11 +11971,29 @@
+@@ -11966,11 +11973,32 @@
          // 0.1.44: the reader is detached and may sit in read(2) past QUIT (the server writes more, or closes stdin, while
          // main returns and the process exits), so what it touches is shared with it, never main's locals: a line or
          // EOF after QUIT used to lock a destroyed mutex (undefined behaviour; an abort on macOS).
 +        const char * air_flag = std::getenv("AIR_NATIVE_SERIAL_TERMINAL");
 +        const bool air_serial = air_flag != nullptr && std::strcmp(air_flag, "1") == 0;
++        // Match the requested width as well as the native width after suffix expansion.
++        [[maybe_unused]] const bool air_serial_window = air_requested_spec == 2 && o.lookup_chain == 0 &&
++            (o.spec == 2 || (!air_lookup_override && o.spec == 4 && o.mtp_max_t == 2 && o.suffix_draft == 3));
 +        if (air_serial) {
 +#if defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
 +            int devices = 0;
-+            if (o.batch != 0 || o.spec != 2 || o.vision || multi_gpu || !stages.empty() ||
++            if (o.batch != 0 || !air_serial_window || o.vision || multi_gpu || !stages.empty() ||
 +                    o.peer_device >= 0 || prefill_helper_src ||
 +                    std::any_of(o.expert_cache_remote.begin(), o.expert_cache_remote.end(), [](int64_t size) { return size > 0; }) ||
 +                    cudaGetDeviceCount(&devices) != cudaSuccess || devices != 1 || primary_device != 0) {
@@ -395,7 +429,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
              bool eof = false;
          };
          const auto in_shared = std::make_shared<StdinShared>();
-@@ -11979,7 +12002,7 @@
+@@ -11979,7 +12007,7 @@
          std::condition_variable& in_cv = in_shared->cv;
          std::deque<std::string>& in_lines = in_shared->lines;
          bool& in_eof = in_shared->eof;
@@ -404,7 +438,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
              strata::platform::name_this_thread("strata-stdin");
              strata::aux_cpus::pin_current_thread();
              // read(2) on the descriptor, not std::cin: glibc's exit() flushes every stdio stream and waits for
-@@ -12012,8 +12035,24 @@
+@@ -12012,8 +12040,24 @@
              };
              while (getline_fd(l)) {
                  if (!l.empty() && l.back() == '\r') l.pop_back();
@@ -430,7 +464,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
                  st->lines.push_back(l);
                  st->cv.notify_one();
              }
-@@ -12238,7 +12277,7 @@
+@@ -12238,7 +12282,7 @@
          }
          strata::core::pin_sim_report("at READY");
          strata::core::pin_reserve_release_hard();   // the load is over: nothing else needs the headroom
@@ -439,7 +473,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
          std::fflush(stdout);
          std::string line;
          int64_t rounds = 0;
-@@ -13320,7 +13359,27 @@
+@@ -13320,7 +13364,27 @@
                  if (!pump(false)) return false;
              return pmtp_settle();
          };
@@ -467,7 +501,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
              line_drain_ms = 0.0;
              if (batch_on() || (piped && pipe_inflight())) {
                  if (!try_next_line(line)) {
-@@ -13428,7 +13487,7 @@
+@@ -13428,7 +13492,7 @@
                      }
                  }
              }
@@ -476,7 +510,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
              err.clear();
              // Disk sessions: SAVE <path> | RESTORE <path>, between requests (the path runs to the end of the line,
              // UTF-8).  The file holds what a parked conversation holds (conversation_file.hpp).  Answers: SAVED /
-@@ -13668,6 +13727,7 @@
+@@ -13668,6 +13732,7 @@
                  continue;
              }
              const bool geni = line.rfind("GENI ", 0) == 0;
@@ -484,7 +518,7 @@ diff --git a/src/program/generate.cpp b/src/program/generate.cpp
              if (!geni && line.rfind("GEN ", 0) != 0) {
                  std::printf("ERR expected: GEN <max_new> <id,id,...> or GENI <max_new> <file> <id,id,...>\n");
                  continue;
-@@ -17325,6 +17385,7 @@
+@@ -17325,6 +17390,7 @@
                  helper_blobs_before = blobs;
                  helper_bytes_before = bytes;
              }
