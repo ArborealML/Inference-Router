@@ -72,7 +72,11 @@ def main():
     parser.add_argument("control_directory", type=Path)
     parser.add_argument("terminal_socket", type=Path)
     parser.add_argument("witness_file", type=Path)
+    parser.add_argument("--operation-timeout-ms", type=int, default=120_000,
+                        help="budget from checkout through retirement for each application (default: 120000)")
     args = parser.parse_args()
+    if not 0 < args.operation_timeout_ms <= 2_147_483_647:
+        parser.error("operation timeout must be a positive 32-bit millisecond duration")
     if os.geteuid() != 0 or platform.system() != "Linux" or platform.machine() != "x86_64":
         parser.error("requires disposable Linux x64 namespace with root pidfd access")
     if socket.if_nameindex() != [(1, "lo")]:
@@ -93,6 +97,7 @@ def main():
     if not control.is_dir() or terminal.exists() or any(control.iterdir()) or len(os.fsencode(terminal)) > 107:
         parser.error("use a fresh control directory and unused Unix path")
     witness = {"Mode": args.mode, "Model": args.model, "Profile": args.profile, "Context": args.context,
+               "OperationTimeoutMs": args.operation_timeout_ms,
                "BackendUid": uid, "ControlDirectory": str(control), "TerminalSocket": str(terminal),
                "Backend": {"Handler": handler, "Worker": worker, "Listener": listener,
                            "Namespace": {"Device": namespaces[0].st_dev, "Inode": namespaces[0].st_ino}}}

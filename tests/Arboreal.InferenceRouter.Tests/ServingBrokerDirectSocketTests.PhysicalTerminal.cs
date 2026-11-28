@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Arboreal.InferenceRouter.Lifecycle;
@@ -11,13 +12,42 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class ServingBrokerDirectSocketTests
 {
-    [PhysicalTerminalFact(Timeout = 135_000)]
+    private static readonly HealthProbeDefinition PhysicalTerminalProps = new()
+    {
+        Path = "/props",
+        ContextPath = "default_generation_settings.n_ctx",
+    };
+
+    [Theory]
+    [InlineData(8_192, "{\"default_generation_settings\":{\"n_ctx\":8192},\"total_slots\":1}", true)]
+    [InlineData(16_384, "{\"default_generation_settings\":{\"n_ctx\":16384},\"total_slots\":1}", true)]
+    [InlineData(8_192, "{\"default_generation_settings\":{\"n_ctx\":16384},\"total_slots\":1}", false)]
+    [InlineData(8_192, "{\"default_generation_settings\":{\"n_ctx\":8192},\"total_slots\":2}", false)]
+    [InlineData(8_192, "{\"n_ctx\":8192,\"total_slots\":1}", false)]
+    [InlineData(8_192, "{\"default_generation_settings\":{\"n_ctx\":8192}}", false)]
+    public void QualificationStateRequiresExactContextAndOneSlot(long context, string reply, bool matches)
+    {
+        var engine = new EngineDefinition { Name = "disposable", Endpoint = new("http://127.0.0.1/v1/"), Health = PhysicalTerminalProps };
+        var profile = new ServingBackendProfile("model", "disposable", context, 1);
+        Assert.Equal(matches, CommissionedServingProbeValidation.Matches(engine, profile, ServingBrokerUseKind.State, Encoding.UTF8.GetBytes(reply)));
+    }
+
+    [Theory]
+    [InlineData("{}", 120_000)]
+    [InlineData("{\"OperationTimeoutMs\":900000}", 900_000)]
+    public void QualificationWitnessParsesOptionalOperationBudget(string witness, int operationTimeoutMs)
+    {
+        var settings = Assert.IsType<PhysicalTerminalSettings>(JsonSerializer.Deserialize(witness, PhysicalTerminalJson.Default.PhysicalTerminalSettings));
+        Assert.Equal(operationTimeoutMs, settings.OperationTimeoutMs);
+    }
+
+    [PhysicalTerminalFact]
     public async Task PhysicalBrokerAcceptsMeasuredNativeTerminal()
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException();
         Assert.Equal(0U, HeadReadV1Tests.EffectiveUid());
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-        var ct = deadline.Token;
+        using var lifetime = new CancellationTokenSource();
+        var ct = lifetime.Token;
         var settingsPath = Environment.GetEnvironmentVariable("AIR_PHYSICAL_TERMINAL_BOOTSTRAP") ?? throw new InvalidOperationException();
         var settings = Assert.IsType<PhysicalTerminalSettings>(JsonSerializer.Deserialize(await File.ReadAllBytesAsync(settingsPath, ct),
             PhysicalTerminalJson.Default.PhysicalTerminalSettings));
@@ -26,6 +56,8 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.True(Path.IsPathFullyQualified(settings.ControlDirectory) && Path.IsPathFullyQualified(settings.TerminalSocket));
         Assert.True(settings.Backend.Listener.Bound.Address is "127.0.0.1" or "0.0.0.0");
         Assert.True(settings.Context > 0);
+        Assert.True(settings.OperationTimeoutMs > 0);
+        var operationTimeout = TimeSpan.FromMilliseconds(settings.OperationTimeoutMs);
         Assert.NotEqual(0U, settings.BackendUid);
         Assert.False(File.Exists(settings.TerminalSocket));
         var gate = settings.Mode switch
@@ -83,13 +115,18 @@ public sealed partial class ServingBrokerDirectSocketTests
         var receiving = terminal.RunAsync(listener, ct);
         var logical = new UriBuilder(Uri.UriSchemeHttp, backendAddress.Address, backendAddress.Port).Uri;
         var generation = new ServingBrokerIssuer(ledger, binding, endpoint, new Uri(logical, "v1/"), new Lock(),
-            route => route == binding.Route, invocation => invocation.CommissionedWriter == writer, TimeSpan.FromSeconds(50));
-        var credential = VerifiedDispatchCredential.Capture(new() { Name = "physical-fixture", Endpoint = new(logical, "v1/") }, null, 1);
+            route => route == binding.Route, invocation => invocation.CommissionedWriter == writer, operationTimeout);
+        var engine = new EngineDefinition { Name = "physical-fixture", Endpoint = new(logical, "v1/"), Health = PhysicalTerminalProps };
+        var credential = VerifiedDispatchCredential.Capture(engine, null, 1);
         try
         {
             var probe = Guid.NewGuid();
-            await ReadProbeAsync(ServingBrokerUseKind.Models, "v1/models", probe);
-            await ReadProbeAsync(ServingBrokerUseKind.State, "props", probe);
+            using (var readiness = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                readiness.CancelAfter(TimeSpan.FromSeconds(20));
+                await ReadProbeAsync(ServingBrokerUseKind.Models, "v1/models", probe, readiness.Token);
+                await ReadProbeAsync(ServingBrokerUseKind.State, PhysicalTerminalProps.Path, probe, readiness.Token);
+            }
             Assert.True(ledger.TryDelegateOpen(binding, probe));
 
             var incumbent = NewInvocation(1);
@@ -99,7 +136,10 @@ public sealed partial class ServingBrokerDirectSocketTests
             var prefillText = prefill ? string.Concat(Enumerable.Repeat(" A separate input token.", 1_200)) : "";
             var incumbentBody = Body("Incumbent" + prefillText, streaming);
             var successorBody = Body("Successor", streaming);
-            var first = Assert.IsType<VerifiedInstanceGrant>((await generation.CheckoutVerifiedAsync(incumbent, ct)).Grant);
+            using var originalDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            originalDeadline.CancelAfter(operationTimeout);
+            var originalCt = originalDeadline.Token;
+            var first = Assert.IsType<VerifiedInstanceGrant>((await generation.CheckoutVerifiedAsync(incumbent, originalCt)).Grant);
             var firstPermit = generation.TryAuthorizeFirstWrite(first);
             Assert.NotNull(firstPermit);
             var incumbentUse = Assert.Single(Read().Record.Uses, row => row.Invocation == incumbent);
@@ -109,17 +149,17 @@ public sealed partial class ServingBrokerDirectSocketTests
             var marker = Path.Combine(settings.ControlDirectory, key + "." + gate);
             var checkedStage = Path.Combine(settings.ControlDirectory, key + ".native-checked");
             var prefix = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            using var caller = CancellationTokenSource.CreateLinkedTokenSource(originalCt);
             var cancel = settings.Mode is "cancel" or "prefill-cancel";
             var initialResponse = ReadApplicationAsync(first, incumbentBody, prefix, streaming, settings.Mode, caller.Token);
             if (prefill)
             {
-                await WaitUntilAsync(() => File.Exists(marker) || initialResponse.IsCompleted, ct);
+                await WaitUntilAsync(() => File.Exists(marker) || initialResponse.IsCompleted, originalCt);
                 Assert.False(prefix.Task.IsCompleted);
                 Assert.False(initialResponse.IsCompleted);
             }
-            else if (await Task.WhenAny(prefix.Task, initialResponse).WaitAsync(ct) == initialResponse) await initialResponse;
-            incumbentReceipt = terminal.ReadTerminalAsync(accepted, ct).AsTask();
+            else if (await Task.WhenAny(prefix.Task, initialResponse).WaitAsync(originalCt) == initialResponse) await initialResponse;
+            incumbentReceipt = terminal.ReadTerminalAsync(accepted, originalCt).AsTask();
             Task? retiring = null;
             if (cancel)
             {
@@ -131,20 +171,20 @@ public sealed partial class ServingBrokerDirectSocketTests
             {
                 await initialResponse;
                 retiring = first.CloseAsync().AsTask();
-                Assert.NotNull(await incumbentReceipt.WaitAsync(ct));
+                Assert.NotNull(await incumbentReceipt.WaitAsync(originalCt));
             }
 
             var before = Read().Record.Revision;
             if (rejectProof)
             {
                 await initialResponse;
-                await WaitUntilAsync(() => File.Exists(marker) && File.Exists(checkedStage), ct);
+                await WaitUntilAsync(() => File.Exists(marker) && File.Exists(checkedStage), originalCt);
                 var expectedStart = settings.Mode == "bad-worker" ? witness.Worker.StartTicks + 1 : witness.Worker.StartTicks;
-                Assert.Equal(expectedStart.ToString(CultureInfo.InvariantCulture), (await File.ReadAllTextAsync(marker, ct)).Trim());
-                Assert.Null(await incumbentReceipt.WaitAsync(ct));
-                await Assert.ThrowsAsync<IOException>(() => first.CloseAsync().AsTask());
+                Assert.Equal(expectedStart.ToString(CultureInfo.InvariantCulture), (await File.ReadAllTextAsync(marker, originalCt)).Trim());
+                Assert.Null(await incumbentReceipt.WaitAsync(originalCt));
+                await Assert.ThrowsAsync<IOException>(() => first.CloseAsync().AsTask().WaitAsync(originalCt));
                 await Assert.ThrowsAsync<IOException>(() => firstPermit.DisposeAsync().AsTask());
-                await WaitUntilAsync(() => !AcceptedFdExists(accepted), ct);
+                await WaitForImmediateControlAsync(() => !AcceptedFdExists(accepted), originalCt);
                 Assert.Equal(before, Read().Record.Revision);
                 Assert.Equal(incumbentUse, Assert.Single(Read().Record.Uses, row => row.Invocation == incumbent));
                 Assert.Null(ledger.Reserve(binding, ServingBrokerUseKind.Application, successor.Id, successor));
@@ -154,19 +194,19 @@ public sealed partial class ServingBrokerDirectSocketTests
             }
             if (hasGate)
             {
-                await WaitUntilAsync(() => File.Exists(marker), ct);
+                await WaitUntilAsync(() => File.Exists(marker), originalCt);
                 var fdHeld = settings.Mode == "fd-held";
-                var markerValue = (await File.ReadAllTextAsync(marker, ct)).Trim();
+                var markerValue = (await File.ReadAllTextAsync(marker, originalCt)).Trim();
                 if (fdHeld)
                     Assert.Equal(accepted.AcceptedInode.ToString(CultureInfo.InvariantCulture), markerValue);
                 if (prefill)
                 {
                     var cancelled = Path.Combine(settings.ControlDirectory, key + ".prefill-cancelled");
-                    await WaitUntilAsync(() => File.Exists(cancelled), ct);
-                    Assert.Equal(markerValue, (await File.ReadAllTextAsync(cancelled, ct)).Trim());
+                    await WaitForImmediateControlAsync(() => File.Exists(cancelled), originalCt);
+                    Assert.Equal(markerValue, (await File.ReadAllTextAsync(cancelled, originalCt)).Trim());
                 }
                 if (fdHeld || cancel)
-                    await WaitUntilAsync(() => AcceptedFdExists(accepted) == fdHeld, ct);
+                    await WaitForImmediateControlAsync(() => AcceptedFdExists(accepted) == fdHeld, originalCt);
                 Assert.Equal(fdHeld, incumbentReceipt.IsCompleted);
                 if (retiring is not null) Assert.False(retiring.IsCompleted);
                 Assert.Equal(incumbentUse, Assert.Single(Read().Record.Uses, row => row.Invocation == incumbent));
@@ -174,9 +214,9 @@ public sealed partial class ServingBrokerDirectSocketTests
                 Assert.DoesNotContain(Read().Record.Uses, use => use.Invocation == successor);
                 Console.WriteLine(FormattableString.Invariant($"mode={settings.Mode} original={incumbent.Id} successor={successor.Id} use={incumbentUse.Id} inode={accepted.AcceptedInode} cookie={accepted.AcceptedCookie} before={before} accepted_fd={AcceptedFdExists(accepted)} proof_received={incumbentReceipt.IsCompletedSuccessfully}"));
                 File.Delete(Path.Combine(settings.ControlDirectory, gate + ".arm"));
-                await File.WriteAllBytesAsync(marker + ".release", [], ct);
-                await WaitUntilAsync(() => File.Exists(checkedStage), ct);
-                var nativeLeg = (await File.ReadAllTextAsync(checkedStage, ct)).Trim();
+                await File.WriteAllBytesAsync(marker + ".release", [], originalCt);
+                await WaitUntilAsync(() => File.Exists(checkedStage), originalCt);
+                var nativeLeg = (await File.ReadAllTextAsync(checkedStage, originalCt)).Trim();
                 Assert.NotEmpty(nativeLeg);
                 if (!fdHeld) Assert.Equal(markerValue, nativeLeg);
                 Console.WriteLine("checked_native_leg=" + nativeLeg);
@@ -184,29 +224,32 @@ public sealed partial class ServingBrokerDirectSocketTests
 
             if (!cancel) await initialResponse;
             if (settings.Mode == "retirement-held") await ObserveRetirementHoldAsync();
-            await (retiring ?? first.CloseAsync().AsTask()).WaitAsync(ct);
+            await (retiring ?? first.CloseAsync().AsTask()).WaitAsync(originalCt);
             await firstPermit.DisposeAsync();
             var after = Read();
             Assert.True(after.Record.Revision > before);
             Assert.False(AcceptedFdExists(accepted));
-            var proof = Assert.IsType<ServingHostTerminalProof>(await incumbentReceipt.WaitAsync(ct));
+            var proof = Assert.IsType<ServingHostTerminalProof>(await incumbentReceipt.WaitAsync(originalCt));
             Assert.Equal(accepted, proof.Socket);
             Assert.Equal(ServingHostTerminalKind.WorkTerminal, proof.Kind);
             Assert.DoesNotContain(after.Record.Uses, use => use.Invocation == incumbent);
 
-            var next = Assert.IsType<VerifiedInstanceGrant>((await generation.CheckoutVerifiedAsync(successor, ct)).Grant);
+            using var successorDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            successorDeadline.CancelAfter(operationTimeout);
+            var successorCt = successorDeadline.Token;
+            var next = Assert.IsType<VerifiedInstanceGrant>((await generation.CheckoutVerifiedAsync(successor, successorCt)).Grant);
             await using var nextPermit = generation.TryAuthorizeFirstWrite(next);
             Assert.NotNull(nextPermit);
             var nextUse = Assert.Single(Read().Record.Uses, row => row.Invocation == successor);
-            await ReadApplicationAsync(next, successorBody, new(TaskCreationOptions.RunContinuationsAsynchronously), streaming, "baseline", ct);
-            await next.CloseAsync();
+            await ReadApplicationAsync(next, successorBody, new(TaskCreationOptions.RunContinuationsAsynchronously), streaming, "baseline", successorCt);
+            await next.CloseAsync().AsTask().WaitAsync(successorCt);
             var final = Read();
             Assert.True(final.Record.Revision > after.Record.Revision);
             Assert.DoesNotContain(final.Record.Uses, use => use.Invocation == successor);
-            Assert.Equal(VerifiedCheckoutDisposition.Unknown, (await generation.CheckoutVerifiedAsync(successor, ct)).Disposition);
-            Assert.Equal(VerifiedCheckoutDisposition.Unknown, (await generation.CheckoutVerifiedAsync(incumbent, ct)).Disposition);
+            Assert.Equal(VerifiedCheckoutDisposition.Unknown, (await generation.CheckoutVerifiedAsync(successor, successorCt)).Disposition);
+            Assert.Equal(VerifiedCheckoutDisposition.Unknown, (await generation.CheckoutVerifiedAsync(incumbent, successorCt)).Disposition);
             Assert.Equal(final.Digest, Read().Digest);
-            Console.WriteLine(FormattableString.Invariant($"controlled_exclusion_and_anchor=true mode={settings.Mode} original={incumbent.Id} original_bytes_sha256={Convert.ToHexString(SHA256.HashData(incumbentBody))} successor={successor.Id} successor_use={nextUse.Id} successor_bytes_sha256={Convert.ToHexString(SHA256.HashData(successorBody))} retired={after.Record.Revision} successor_retired={final.Record.Revision} replays=0"));
+            Console.WriteLine(FormattableString.Invariant($"controlled_exclusion_and_anchor=true mode={settings.Mode} original={incumbent.Id} original_bytes_sha256={Convert.ToHexString(SHA256.HashData(incumbentBody))} successor={successor.Id} successor_use={nextUse.Id} successor_bytes_sha256={Convert.ToHexString(SHA256.HashData(successorBody))} retired={after.Record.Revision} successor_retired={final.Record.Revision} test_application_sends=2 both_recheckouts_refused=true"));
 
             async Task ObserveRetirementHoldAsync()
             {
@@ -215,14 +258,14 @@ public sealed partial class ServingBrokerDirectSocketTests
                 anchor.BeforeAdvance = proposed =>
                 {
                     pending.SetResult(proposed);
-                    if (!release.Wait(TimeSpan.FromSeconds(20), ct)) throw new TimeoutException("Retirement authority held too long.");
+                    if (!release.Wait(TimeSpan.FromSeconds(20), originalCt)) throw new TimeoutException("Retirement authority held too long.");
                 };
-                retiring = Task.Run(() => first.CloseAsync().AsTask(), ct);
+                retiring = Task.Run(() => first.CloseAsync().AsTask(), originalCt);
                 try
                 {
-                    var proposed = await pending.Task.WaitAsync(ct);
+                    var proposed = await pending.Task.WaitAsync(originalCt);
                     Assert.Equal(before + 1, proposed.Revision);
-                    Assert.NotNull(await incumbentReceipt.WaitAsync(ct));
+                    Assert.NotNull(await incumbentReceipt.WaitAsync(originalCt));
                     Assert.False(AcceptedFdExists(accepted));
                     Assert.False(retiring.IsCompleted);
                     Assert.Equal(before, Read().Record.Revision);
@@ -234,13 +277,13 @@ public sealed partial class ServingBrokerDirectSocketTests
                 {
                     anchor.BeforeAdvance = null;
                     release.Set();
-                    await retiring.WaitAsync(ct);
+                    await retiring.WaitAsync(originalCt);
                 }
             }
         }
         finally
         {
-            await deadline.CancelAsync();
+            await lifetime.CancelAsync();
             await receiving.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
 
@@ -252,19 +295,28 @@ public sealed partial class ServingBrokerDirectSocketTests
             settings.Model, [new("user", position + ": count from one to ten, one number per word.")], 12, streaming),
             PhysicalTerminalJson.Default.PhysicalTerminalBody);
 
-        async Task ReadProbeAsync(ServingBrokerUseKind kind, string path, Guid exchange)
+        async Task ReadProbeAsync(ServingBrokerUseKind kind, string path, Guid exchange, CancellationToken token)
         {
             var reserved = Assert.IsType<ServingBrokerUse>(ledger.Reserve(binding, kind, exchange, invocation: null));
             var issued = Assert.IsType<ServingBrokerUse>(ledger.Issue(reserved));
-            await using var connection = await ServingBackendConnection.OpenAsync(endpoint, exclusion.Binding, issued, deadline: null, ct);
+            await using var connection = await ServingBackendConnection.OpenAsync(endpoint, exclusion.Binding, issued, deadline: null, token);
             var use = Assert.IsType<ServingBrokerUse>(ledger.BindAccepted(issued, connection.Accepted));
-            var response = await connection.ReadProbeAsync(new(new(logical, path), ServingBackendConnection.MaxResponse), credential, ct);
-            using var doc = JsonDocument.Parse(response);
-            Assert.Equal(JsonValueKind.Object, doc.RootElement.ValueKind);
+            var response = await connection.ReadProbeAsync(new(new(logical, path), ServingBackendConnection.MaxResponse), credential, token);
             if (kind == ServingBrokerUseKind.Models)
+            {
+                using var doc = JsonDocument.Parse(response);
+                Assert.Equal(JsonValueKind.Object, doc.RootElement.ValueKind);
                 Assert.Contains(doc.RootElement.GetProperty("data").EnumerateArray(), model => model.GetProperty("id").ValueEquals(settings.Model));
+            }
+            else
+            {
+                Assert.True(CommissionedServingProbeValidation.Matches(engine, endpoint.Profile, kind, response),
+                    FormattableString.Invariant($"Expected /props to report context {endpoint.Profile.Context} and {endpoint.Profile.Slots} slot."));
+            }
             var proof = Assert.IsType<ServingHostTerminalProof>(await connection.CloseAndConfirmTerminalAsync(evidence, TimeSpan.FromSeconds(8)));
             Assert.True(ledger.CompleteProbe(use, proof));
+            if (kind == ServingBrokerUseKind.State)
+                Console.WriteLine(FormattableString.Invariant($"props_use={use.Id} props_context={endpoint.Profile.Context} props_slots={endpoint.Profile.Slots}"));
         }
 
         static async Task ReadApplicationAsync(VerifiedInstanceGrant grant, byte[] body, TaskCompletionSource firstPayload,
@@ -344,16 +396,22 @@ public sealed partial class ServingBrokerDirectSocketTests
         return Directory.EnumerateFileSystemEntries(descriptors).Any(path => new FileInfo(path).LinkTarget == link);
     }
 
-    private static async Task WaitUntilAsync(Func<bool> check, CancellationToken ct)
+    private static async Task WaitForImmediateControlAsync(Func<bool> check, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(20));
-        while (!check()) await Task.Delay(20, deadline.Token);
+        await WaitUntilAsync(check, deadline.Token);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> check, CancellationToken ct)
+    {
+        while (!check()) await Task.Delay(20, ct);
     }
 }
 
 internal sealed record PhysicalTerminalSettings(string Mode, string Model, string Profile, long Context, uint BackendUid,
-    string ControlDirectory, string TerminalSocket, HostClosedRouteStagingTests.StockBackendIdentity Backend);
+    string ControlDirectory, string TerminalSocket, HostClosedRouteStagingTests.StockBackendIdentity Backend,
+    int OperationTimeoutMs = 120_000);
 
 internal sealed record PhysicalTerminalBody(
     [property: JsonPropertyName("model")] string Model,

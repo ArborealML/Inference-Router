@@ -121,13 +121,23 @@ with the effective model ID, profile, context, port and PIDs for that trial.
 
 ```sh
 tools/serving-terminal/physical-witness.py native-held "$handler_pid" "$worker_pid" \
-  "$port" "$model" "$profile" "$context" "$control" "$terminal" "$witness"
+  "$port" "$model" "$profile" "$context" "$control" "$terminal" "$witness" \
+  --operation-timeout-ms "$operation_timeout_ms"
 tools/serving-terminal/qualify-physical.sh "$test_assembly" "$witness" "$receipt_directory"
 ```
 
+The optional timeout defaults to 120,000 ms. It applies separately to each
+application, including generation and retirement. Set it to the host's
+qualified operation duration. Readiness and observation of an already
+reached control gate have separate short deadlines.
+
 The real broker first joins roster and state GETs to separate accepted
-sockets. The test then keeps the same original successor invocation and bytes
-across a refused reservation and later send. In `native-held`, the disposable
+sockets. The trial requires the expected model in the roster and matches
+`/props` `default_generation_settings.n_ctx` and `total_slots` to the
+specified context and one slot. The operator supplies the profile label,
+and the source, executable and driver receipts bind the installed runtime
+separately. The test then keeps the same original successor invocation and
+bytes across a refused reservation and later send. In `native-held`, the disposable
 build stops an attributable submitted leg at the checked release path after
 the caller sees output. In `cancel`, the caller disconnects after output and
 the test observes the exact accepted descriptor disappear before allowing
@@ -135,8 +145,10 @@ native completion. In `fd-held`, the handler retains a duplicate of the exact
 accepted descriptor after the valid native completion frame reaches the AIR
 receiver. Each held trial requires pending broker occupancy before release
 and proven device release plus descriptor absence before retirement. It then
-observes one successor application and refuses reuse of the original
-invocation identities. Keep the per-use stage files and the TRX.
+sends the original successor once and checks the broker's refusal to reuse
+either invocation identity. The runner counts its own HTTP sends. Native
+invocation counts require a backend-side observation. Keep the per-use stage
+files and the TRX.
 
 The Vulkan `prefill-cancel` mode pauses in a successfully submitted batch
 with no output while the queue is yielded. It disconnects the original
