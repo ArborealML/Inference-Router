@@ -22,6 +22,7 @@ internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap set
         server.Limits.MaxRequestBodySize = maximumBody;
         server.Limits.MaxConcurrentConnections = 256;
         server.Limits.RequestHeadersTimeout = preRequest;
+        server.Limits.KeepAliveTimeout = preRequest;
         ProtectedIngressStartup.Listen(server, settings.Direct, identity, preRequest);
         ProtectedIngressStartup.Listen(server, settings.Forwarded, identity, preRequest, settings.ForwarderLeafSha256);
     });
@@ -119,6 +120,7 @@ public static partial class ServerApp
             server.Limits.MaxRequestBodySize = settings.MaxRequestBodyBytes;
             server.Limits.MaxConcurrentConnections = settings.MaxRelays * 2;
             server.Limits.RequestHeadersTimeout = preRequest;
+            server.Limits.KeepAliveTimeout = preRequest;
             ProtectedIngressStartup.Listen(server, settings.Ingress, identity, preRequest);
         });
         var app = builder.Build();
@@ -211,12 +213,9 @@ public static partial class ServerApp
         try
         {
             using var response = await client.SendAsync(outbound, HttpCompletionOption.ResponseHeadersRead, lifetime.Token).ConfigureAwait(false);
+            if (inference && !HasInferenceReceipt(response)) throw new IOException("The writer returned an invalid acceptance receipt.");
             ctx.Response.StatusCode = (int)response.StatusCode;
             ctx.Response.ContentType = response.Content.Headers.ContentType?.ToString();
-            if (response.Headers.TryGetValues(ProtectedIngressProtocol.Accepted, out var accepted) &&
-                (accepted.ToArray() is not [var receipt] || !response.Headers.TryGetValues(ProtectedIngressProtocol.Ticket, out var ticket) ||
-                ticket.ToArray() is not [var returned] || returned != receipt))
-                throw new IOException("The writer returned a mismatched acceptance receipt.");
             foreach (var name in ProtectedIngressProtocol.ResponseHeaders)
                 if (response.Headers.TryGetValues(name, out var value)) ctx.Response.Headers[name] = value.ToArray();
             await ctx.Response.StartAsync(lifetime.Token).ConfigureAwait(false);
@@ -233,6 +232,15 @@ public static partial class ServerApp
             else if (timer.IsCancellationRequested) await IngressDeadline(ctx).ConfigureAwait(false);
             else await WriteErrorAsync(ctx, 503, "ingress_unavailable", "the protected writer is unavailable").ConfigureAwait(false);
         }
+    }
+
+    private static bool HasInferenceReceipt(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues(ProtectedIngressProtocol.Accepted, out var accepted))
+            return !response.IsSuccessStatusCode;
+        return accepted.ToArray() is [var receipt] && ProtectedIngressProtocol.IsTicket(receipt) &&
+            response.Headers.TryGetValues(ProtectedIngressProtocol.Ticket, out var ticket) &&
+            ticket.ToArray() is [var returned] && returned == receipt;
     }
 
     private sealed class IngressUpload(Stream source, long? declaredLength, int limit, CancellationToken requestDeadline) : HttpContent
