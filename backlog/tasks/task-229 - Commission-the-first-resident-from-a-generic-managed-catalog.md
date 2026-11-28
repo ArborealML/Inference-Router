@@ -1,9 +1,9 @@
 ---
 id: TASK-229
 title: Commission the first resident from a generic managed catalog
-status: Testing
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T21:12:00Z'
 updated_date: '2026-11-28T22:08:00Z'
 labels: []
@@ -37,5 +37,5 @@ Implement the reviewed first-launch stage through commissioned manager startup. 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [candidate](https://github.com/ArborealML/Inference-Router/pull/130) at 7555f29 passed 249 focused cases. All four production Linux binaries published without warnings. The shipped native projector on the peer reproduced both measured Docker requests byte-for-byte and selected one Vulkan 8k resident. The privileged stock process cases and independent commit review are underway. Installed occupancy and backend retirement require separate physical qualification.
+The [candidate](https://github.com/ArborealML/Inference-Router/pull/130) at 7555f29 passed 249 focused cases. All four production Linux binaries published without warnings. The shipped native projector on the peer reproduced both measured Docker requests byte-for-byte and selected one Vulkan 8k resident. The [Linux CI run](https://github.com/ArborealML/Inference-Router/actions/runs/46194929657) passed nine stock cases. All four cold-start cases reached HTTP 200, then waited for a retired entry that the ledger removes. Correlate the original use before release and verify its removal at the advanced head. Rerun those four cases. Real unstarted containers also exposed image-inherited settings and Docker defaults that the adoption comparison must recognize. Installed occupancy and backend retirement require separate physical qualification.
 <!-- SECTION:NOTES:END -->
