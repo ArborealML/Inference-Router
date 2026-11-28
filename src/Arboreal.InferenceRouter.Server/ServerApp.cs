@@ -195,6 +195,7 @@ public static partial class ServerApp
             return;
         }
 
+        if (ctx.Items.ContainsKey(ProtectedInferenceRequest)) UseCountedIngressBody(ctx);
         var read = await ReadBodyAsync(ctx, router, ct).ConfigureAwait(false);
         if (read is null) return;              // the refusal is already on the wire
         var payload = read;
@@ -266,7 +267,7 @@ public static partial class ServerApp
         // The ticket id is how a client (or an agent harness) reaches /admin/tickets/{id} to watch
         // or cancel this request; without it the id only exists in the event stream.
         ctx.Response.Headers["X-Inference-Ticket"] = ticket.Id;
-        if (ticket.AcceptedByQueue && ctx.Items.ContainsKey(ForwardedInferenceRequest))
+        if (ticket.AcceptedByQueue && ctx.Items.TryGetValue(ProtectedInferenceRequest, out var forwarded) && forwarded is true)
             ctx.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket.Id;
 
         // A caller that goes away must stop costing an engine slot and an output buffer. Before this,
@@ -531,7 +532,8 @@ public static partial class ServerApp
         var buffer = new byte[64 * 1024];
         long total = 0;
         int read;
-        while ((read = await ctx.Request.Body.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        while ((read = await ctx.Request.Body.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, limit - total + 1)), ct)
+                   .ConfigureAwait(false)) > 0)
         {
             total += read;
             if (total > limit)

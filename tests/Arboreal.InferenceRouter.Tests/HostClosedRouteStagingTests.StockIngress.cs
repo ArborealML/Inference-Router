@@ -11,6 +11,31 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class HostClosedRouteStagingTests
 {
+    [Fact]
+    public async Task RemoteHostAdmissionProtectedPlacementRefusesAnUnmanagedEngineWithoutChangingStandaloneMode()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var authority = new IngressPolicyHead();
+        using var store = await OwnedPolicyStore.OpenAsync(StockPath("policy.json"), authority, initialize: true);
+        var managed = new Uri("http://127.0.0.1:29001/v1");
+        var uncovered = new Uri("http://127.0.0.1:29002/v1");
+        var routes = new OwnedPrivatePolicy(store, [IngressDestination("managed", managed), IngressDestination("uncovered", uncovered)]);
+        var profile = new ServingBackendProfile("managed-model", "tier", 8192, 1);
+        var configured = RouterConfigLoader.Load(IngressRouterToml([("managed", managed, profile.CanonicalModel, profile),
+            ("uncovered", uncovered, "uncovered-model", null)]));
+        routes.ValidateTopology(configured, unqualifiedComposition: false);
+
+        using var key = new StockPeerKey("offline-placement");
+        var manager = new ManagerAuthorityBinding(Guid.NewGuid(), "managed-fixture", 1, Guid.NewGuid());
+        var recipe = new VerifiedDispatchTarget("managed", profile.CanonicalModel, profile.Profile, new string('A', 64), managed);
+        using var client = new AuthenticatedRemoteHostClient(new("https://127.0.0.1:29003"), key.Pin, manager, key.Certificate);
+        var host = new InProcessHostManager([], remotes: [new(manager, [recipe], client)]);
+        Assert.Throws<RouterConfigException>(() => routes.ValidateTopology(configured, unqualifiedComposition: false, host));
+        var exact = RouterConfigLoader.Load(IngressRouterToml([("managed", managed, profile.CanonicalModel, profile)]));
+        routes.ValidateTopology(exact, unqualifiedComposition: false, host);
+        Assert.Single(host.Validate(exact));
+    }
+
     [StockProcessTheory(Timeout = 100_000)]
     [InlineData("air")]
     public async Task StockProcessForwardsTheOriginalProtectedRequestAtMostOnce(string executable)
@@ -32,6 +57,14 @@ public sealed partial class HostClosedRouteStagingTests
         await WithStockIngressAsync(runner, fence, writerConfig, destinations, [], routeKey: null,
             async (direct, forwarded, caller, other, link, roles) =>
             {
+                var overflows = await Task.WhenAll(ObserveChunkedOverflowAsync(direct, caller, ct),
+                    ObserveChunkedOverflowAsync(forwarded, caller, ct));
+                Assert.All(overflows, overflow =>
+                {
+                    Assert.Equal(HttpStatusCode.RequestEntityTooLarge, overflow.Status);
+                    Assert.Contains("\"code\":\"request_body_too_large\"", overflow.Body, StringComparison.Ordinal);
+                });
+                Assert.Equal(0, first.Posts + second.Posts);
                 using var forged = await IngressPostAsync(forwarded, "fixed-b", "ignored", caller with { Group = other.Group }, ct);
                 Assert.Equal(HttpStatusCode.Forbidden, forged.StatusCode);
                 Assert.Equal(0, second.Posts);
@@ -50,12 +83,12 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
                 using var visible = await IngressSendAsync(direct, HttpMethod.Get, "/admin/tickets/" + independent, caller, ct);
                 Assert.Equal(HttpStatusCode.OK, visible.StatusCode);
+                using var forwardedVisible = await IngressSendAsync(forwarded, HttpMethod.Get, "/admin/tickets/" + independent, caller, ct);
+                Assert.Equal(HttpStatusCode.OK, forwardedVisible.StatusCode);
+                Assert.Equal(await visible.Content.ReadAsStringAsync(ct), await forwardedVisible.Content.ReadAsStringAsync(ct));
 
                 var waiting = IngressPostAsync(forwarded, "fixed-a", "queued-cancel", caller, ct);
-                var pendingCount = 0;
-                var queueWitness = await ReadIngressEventsAsync(direct, caller, row => row is { Kind: "request.enqueued", Model: "fixed-a" } &&
-                    ++pendingCount == 2, ct);
-                var queued = queueWitness[^1].Ticket;
+                var queued = await ReadNthModelTicketAsync(direct, caller, "fixed-a", count: 2, ct);
                 Assert.Equal(1, first.Posts);
                 using var overflow = await IngressPostAsync(forwarded, "fixed-a", "overflow", caller, ct);
                 Assert.Equal(HttpStatusCode.TooManyRequests, overflow.StatusCode);
@@ -67,6 +100,15 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
                 using var cancelledQueued = await waiting.WaitAsync(ct);
                 Assert.Equal((HttpStatusCode)499, cancelledQueued.StatusCode);
+
+                var directWaiting = IngressPostAsync(direct, "fixed-a", "direct-queued-cancel", caller, ct);
+                var directQueued = await ReadNthModelTicketAsync(forwarded, caller, "fixed-a", count: 3, ct);
+                using var deniedDirectCancel = await IngressSendAsync(direct, HttpMethod.Delete, "/admin/tickets/" + directQueued, other, ct);
+                Assert.Equal(HttpStatusCode.NotFound, deniedDirectCancel.StatusCode);
+                using var directCancel = await IngressSendAsync(direct, HttpMethod.Delete, "/admin/tickets/" + directQueued, caller, ct);
+                Assert.Equal(HttpStatusCode.NoContent, directCancel.StatusCode);
+                using var cancelledDirect = await directWaiting.WaitAsync(ct);
+                Assert.Equal((HttpStatusCode)499, cancelledDirect.StatusCode);
 
                 first.Release.TrySetResult();
                 using var completed = await held.WaitAsync(ct);
@@ -103,15 +145,18 @@ public sealed partial class HostClosedRouteStagingTests
                 RequireIngressTicket(observed, original, "request.completed", 1);
                 RequireIngressTicket(observed, independent, "request.completed", 1);
                 RequireIngressTicket(observed, queued, "request.cancelled", 0);
-                var cancelled = Assert.Single(observed, row => row.Kind == "request.cancelled" && row.Ticket != queued);
+                RequireIngressTicket(observed, directQueued, "request.cancelled", 0);
+                var cancelled = Assert.Single(observed, row => row.Kind == "request.cancelled" && row.Ticket != queued && row.Ticket != directQueued);
                 RequireIngressTicket(observed, cancelled.Ticket, "request.cancelled", 1);
                 Assert.Equal(2, first.Posts);
                 Assert.Equal(2, second.Posts);
                 await RequireProtectedIngressDeadlineAsync(direct, caller, ct);
                 await RequireProtectedIngressDeadlineAsync(forwarded, caller, ct);
+                await RequireBoundedIngressConnectionsAsync(direct, forwarded, caller, first, second, link, roles, ct);
                 await File.WriteAllLinesAsync(Path.Combine(StockProcessBinaries(), "protected-ingress.proof"),
                     [roles.Writer.Identity(HeadReadV1Tests.EffectiveUid()), roles.Forwarder.Identity(HeadReadV1Tests.EffectiveUid()), "direct=" + original, "forwarded=" + independent,
-                        "lost=" + cancelled.Ticket, "ambiguous_peer_connections=1 incumbent_posts=2 independent_posts=2"], ct);
+                        "lost=" + cancelled.Ticket, "ambiguous_peer_connections=1 incumbent_posts=2 independent_posts=2",
+                        "chunked_413=both scoped_cancel=both partial_upload_posts=0 pre_protocol_timeouts=both slow_reader_cancelled=true"], ct);
             }, ct);
     }
 
@@ -139,7 +184,7 @@ public sealed partial class HostClosedRouteStagingTests
                 [IngressDestination(host.A.Key.Engine, host.A.Endpoint)], [peer], managerRouterKey,
                 async (direct, forwarded, caller, other, _, roles) =>
                 {
-                    var body = StockBody(host.A, "managed-forwarded");
+                    var body = StockBody(host.A, "held-original-managed-forwarded");
                     using var denied = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", other, ct, body, serving.Profile);
                     Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
                     Assert.Empty(File.ReadAllLines(host.ReceiptsA));
@@ -147,22 +192,12 @@ public sealed partial class HostClosedRouteStagingTests
                     Assert.Equal(HttpStatusCode.OK, received.StatusCode);
                     await ValidateStockBufferedAsync(received, host.A.Key.Model, ct);
                     var ticket = Assert.Single(received.Headers.GetValues(ProtectedIngressProtocol.Ticket));
-                    ServingBrokerSnapshot? snapshot = null;
-                    await WaitAsync(() => (snapshot = host.ReadBroker())?.Record.ManagerOperations?.Records.Any(state =>
-                        state.Offer.Ticket == ticket && state.Offer.Kind == ManagerOfferKind.Dispatch && state.Delivery == ManagerDelivery.Delivered) == true,
+                    var snapshot = await ReadStockBrokerAsync(host, record => FindDispatch(record, ticket) is
+                        { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Pending } && HasIssuedUse(record, ticket),
                         "the exact forwarded manager application", ct, manager, roles.Writer);
-                    var record = Assert.IsType<ServingBrokerSnapshot>(snapshot).Record;
-                    var offer = Assert.Single(record.ManagerOperations!.Records, state => state.Offer.Ticket == ticket).Offer;
-                    var use = Assert.Single(record.Uses, state => state.Kind == ServingBrokerUseKind.Application && state.ExchangeId == offer.Operation);
-                    Assert.Equal(host.A.Target, offer.Recipe);
-                    Assert.Equal(body.Length, offer.BodyLength);
-                    Assert.Equal(Convert.ToHexString(SHA256.HashData(body)), offer.BodyDigest);
-                    Assert.Equal(use.Route, offer.Route);
-                    Assert.Equal(use.Invocation?.Id, offer.Operation);
-                    var accepted = Assert.IsType<ServingHostAcceptedSocket>(use.Accepted);
-                    Assert.Equal(use.Id, accepted.Request.UseId);
-                    Assert.Equal(use.Invocation, accepted.Request.Invocation);
-                    Assert.Equal(ServingBrokerIssuer.ServingIdentity(record.Binding), accepted.Request.Binding);
+                    var record = snapshot.Record;
+                    var offer = Assert.IsType<ManagerDisposition>(FindDispatch(record, ticket)).Offer;
+                    var use = RequireIssuedApplication(record, ticket, host.A.Target, body, host.Initial.Identity);
                     ValidateReceipt(host.ReceiptsA, body, host.Initial, use);
                     await File.WriteAllBytesAsync(host.Release, [], ct);
                     await WaitAsync(() => host.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(state => state.Offer == offer) is
@@ -206,6 +241,21 @@ public sealed partial class HostClosedRouteStagingTests
             new UriBuilder("https", "127.0.0.1", link.Port).Uri, writerKey.Pin, 7500, 8, 128 * 1024);
         Assert.True(writerSettings.IsValid());
         Assert.True(forwarderSettings.IsValid());
+        if (!managers.IsEmpty)
+        {
+            await using var uncovered = new IngressFixtureBackend("uncovered");
+            await uncovered.StartAsync(ct);
+            var unplacedRoot = IngressDirectory("unplaced-writer");
+            var unplaced = IngressRouterToml([("unplaced", uncovered.Endpoint, "uncovered", null)], includeRouterSettings: false);
+            var mixedSettings = writerSettings with { Destinations = [.. destinations, IngressDestination("unplaced", uncovered.Endpoint)] };
+            await WriterAssetsAsync(unplacedRoot, mixedSettings, routerConfig + unplaced,
+                writerKey, routeKey, ct);
+            using var refuse = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            refuse.CancelAfter(TimeSpan.FromSeconds(8));
+            await using var incompleteWriter = StockChild.Start(runner, "serve", "--ingress-writer", unplacedRoot);
+            Assert.Equal(1, await incompleteWriter.WaitForExitAsync(refuse.Token));
+            Assert.Equal(0, uncovered.Posts + uncovered.Probes);
+        }
         await WriterAssetsAsync(writerRoot, writerSettings, routerConfig, writerKey, routeKey, ct);
         await ForwarderAssetsAsync(forwarderRoot, forwarderSettings, forwarderKey, ct);
         await using var writer = StockChild.Start(runner, "serve", "--ingress-writer", writerRoot);
@@ -269,8 +319,37 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal("deadline_exceeded", error.RootElement.GetProperty("error").GetProperty("code").GetString());
     }
 
+    private static async Task<(HttpStatusCode Status, string Body)> ObserveChunkedOverflowAsync(HttpClient client,
+        IngressCaller caller, CancellationToken ct)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = new IngressChunkedContent(new byte[(128 * 1024) + 1]),
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", caller.Proof);
+        request.Headers.Add(ProtectedIngressProtocol.Group, caller.Group);
+        request.Headers.TransferEncodingChunked = true;
+        request.Content.Headers.ContentType = new("application/json");
+        using var reply = await client.SendAsync(request, ct);
+        return (reply.StatusCode, await reply.Content.ReadAsStringAsync(ct));
+    }
+
+    private sealed class IngressChunkedContent(byte[] bytes) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => stream.WriteAsync(bytes).AsTask();
+        protected override bool TryComputeLength(out long length) { length = 0; return false; }
+    }
+
     private static Task<IngressEvent[]> ReadIngressEventsAsync(HttpClient client, IngressCaller caller, string sentinel, CancellationToken ct) =>
         ReadIngressEventsAsync(client, caller, row => row.Ticket == sentinel && row.Kind == "request.completed", ct);
+
+    private static async Task<string> ReadNthModelTicketAsync(HttpClient client, IngressCaller caller, string model, int count, CancellationToken ct)
+    {
+        var pending = 0;
+        var records = await ReadIngressEventsAsync(client, caller,
+            row => row.Kind == "request.enqueued" && row.Model == model && ++pending == count, ct);
+        return records[^1].Ticket;
+    }
 
     private static async Task<IngressEvent[]> ReadIngressEventsAsync(HttpClient client, IngressCaller caller,
         Func<IngressEvent, bool> reachesCutoff, CancellationToken ct)
@@ -303,9 +382,12 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal(terminal, Assert.Single(records, row => row.Kind is "request.completed" or "request.failed" or "request.cancelled").Kind);
     }
 
-    private static string IngressRouterToml(IEnumerable<(string Name, Uri Endpoint, string Model, ServingBackendProfile? Serving)> routes)
+    private static string IngressRouterToml(IEnumerable<(string Name, Uri Endpoint, string Model, ServingBackendProfile? Serving)> routes,
+        bool includeRouterSettings = true)
     {
-        var result = new StringBuilder("owned_private_policy = true\nmax_request_body_bytes = 131072\n[scheduler]\nmax_inflight_per_engine = 1\nmax_queue_per_model = 1\n");
+        var result = new StringBuilder();
+        if (includeRouterSettings)
+            result.Append("owned_private_policy = true\nmax_request_body_bytes = 131072\n[scheduler]\nmax_inflight_per_engine = 1\nmax_queue_per_model = 1\n");
         foreach (var (name, endpoint, model, serving) in routes)
         {
             result.AppendLine(System.Globalization.CultureInfo.InvariantCulture, $"[engine.{name}]\nkind = \"openai-compatible\"\nendpoint = \"{endpoint}\"\nlifecycle_owner = \"external\"\nmodels_endpoint = \"/v1/models\"");

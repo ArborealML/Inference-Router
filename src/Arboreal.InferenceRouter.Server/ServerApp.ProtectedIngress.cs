@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Microsoft.AspNetCore.Http.Features;
 
 namespace Arboreal.InferenceRouter.Server;
 
@@ -16,10 +18,12 @@ internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap set
 
     internal void Configure(WebApplicationBuilder builder) => builder.WebHost.ConfigureKestrel(server =>
     {
+        var preRequest = ProtectedIngressStartup.PreRequestTimeout(settings.DeadlineMs);
         server.Limits.MaxRequestBodySize = maximumBody;
         server.Limits.MaxConcurrentConnections = 256;
-        ProtectedIngressStartup.Listen(server, settings.Direct, identity);
-        ProtectedIngressStartup.Listen(server, settings.Forwarded, identity, settings.ForwarderLeafSha256);
+        server.Limits.RequestHeadersTimeout = preRequest;
+        ProtectedIngressStartup.Listen(server, settings.Direct, identity, preRequest);
+        ProtectedIngressStartup.Listen(server, settings.Forwarded, identity, preRequest, settings.ForwarderLeafSha256);
     });
 
     internal TimeSpan? CheckForwarded(HttpRequest request, DateTimeOffset now) =>
@@ -30,7 +34,8 @@ internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap set
 
 public static partial class ServerApp
 {
-    private static readonly object ForwardedInferenceRequest = new();
+    private static readonly object ProtectedInferenceRequest = new();
+    private const int IngressCopyBuffer = 16 * 1024;
 
     private static async Task AcceptProtectedIngressAsync(HttpContext ctx, RequestDelegate next,
         ProtectedIngressWriter ingress, TimeProvider clock)
@@ -70,7 +75,8 @@ public static partial class ServerApp
         var connection = ctx.RequestAborted;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection, timer.Token);
         ctx.RequestAborted = lifetime.Token;
-        if (peer && ProtectedIngressProtocol.IsInference(ctx.Request)) ctx.Items[ForwardedInferenceRequest] = true;
+        if (ProtectedIngressProtocol.IsInference(ctx.Request))
+            ctx.Items[ProtectedInferenceRequest] = peer;
         try { await next(ctx).ConfigureAwait(false); }
         catch (OperationCanceledException) when (timer.IsCancellationRequested && !connection.IsCancellationRequested)
         {
@@ -87,14 +93,33 @@ public static partial class ServerApp
 
     private static Task IngressRefused(HttpContext ctx) => WriteErrorAsync(ctx, 403, "verified_scope_required", "the protected ingress identity could not be verified");
 
+    private static Task IngressBodyTooLarge(HttpContext ctx) =>
+        WriteErrorAsync(ctx, 413, "request_body_too_large", "the protected request body exceeds its limit");
+
+    private static void UseCountedIngressBody(HttpContext ctx)
+    {
+        // The application reads inference bodies under its own byte budget. Leaving the
+        // equal transport cap active would preempt the structured refusal for chunked input.
+        if (ctx.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } size)
+            size.MaxRequestBodySize = null;
+        ctx.Response.OnStarting(static state =>
+        {
+            var response = (HttpResponse)state;
+            if (response.StatusCode == 413) response.Headers.Connection = "close";
+            return Task.CompletedTask;
+        }, ctx.Response);
+    }
+
     internal static WebApplication BuildIngressForwarder(ProtectedIngressForwarderBootstrap settings, X509Certificate2 identity)
     {
         var builder = WebApplication.CreateSlimBuilder([]);
         builder.WebHost.ConfigureKestrel(server =>
         {
+            var preRequest = ProtectedIngressStartup.PreRequestTimeout(settings.DeadlineMs);
             server.Limits.MaxRequestBodySize = settings.MaxRequestBodyBytes;
             server.Limits.MaxConcurrentConnections = settings.MaxRelays * 2;
-            ProtectedIngressStartup.Listen(server, settings.Ingress, identity);
+            server.Limits.RequestHeadersTimeout = preRequest;
+            ProtectedIngressStartup.Listen(server, settings.Ingress, identity, preRequest);
         });
         var app = builder.Build();
         var activeRelays = 0;
@@ -123,7 +148,7 @@ public static partial class ServerApp
             }
             if (ctx.Request.ContentLength > settings.MaxRequestBodyBytes)
             {
-                await WriteErrorAsync(ctx, 413, "request_body_too_large", "the protected request body exceeds its limit").ConfigureAwait(false);
+                await IngressBodyTooLarge(ctx).ConfigureAwait(false);
                 return;
             }
             if (Interlocked.Increment(ref activeRelays) > settings.MaxRelays)
@@ -177,8 +202,8 @@ public static partial class ServerApp
             if (request.Headers.TryGetValue(name, out var value)) outbound.Headers.TryAddWithoutValidation(name, value.AsEnumerable());
         if (inference)
         {
-            outbound.Content = new StreamContent(request.Body, bufferSize: 16 * 1024);
-            outbound.Content.Headers.ContentLength = request.ContentLength;
+            UseCountedIngressBody(ctx);
+            outbound.Content = new IngressUpload(request.Body, request.ContentLength, settings.MaxRequestBodyBytes, lifetime.Token);
             if (request.ContentType is { } contentType) outbound.Content.Headers.TryAddWithoutValidation("Content-Type", contentType);
         }
 
@@ -196,16 +221,56 @@ public static partial class ServerApp
                 if (response.Headers.TryGetValues(name, out var value)) ctx.Response.Headers[name] = value.ToArray();
             await ctx.Response.StartAsync(lifetime.Token).ConfigureAwait(false);
             await using var upstream = await response.Content.ReadAsStreamAsync(lifetime.Token).ConfigureAwait(false);
-            await upstream.CopyToAsync(ctx.Response.Body, 16 * 1024, lifetime.Token).ConfigureAwait(false);
+            await upstream.CopyToAsync(ctx.Response.Body, IngressCopyBuffer, lifetime.Token).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException)
         {
             if (ctx.RequestAborted.IsCancellationRequested) return;
             if (ctx.Response.HasStarted) ctx.Abort();
+            else if (outbound.Content is IngressUpload { Exceeded: true }) await IngressBodyTooLarge(ctx).ConfigureAwait(false);
             else if (inference && connection.MayHaveSubmitted)
                 await WriteErrorAsync(ctx, 502, "ingress_acceptance_unknown", "the writer may have accepted this request").ConfigureAwait(false);
             else if (timer.IsCancellationRequested) await IngressDeadline(ctx).ConfigureAwait(false);
             else await WriteErrorAsync(ctx, 503, "ingress_unavailable", "the protected writer is unavailable").ConfigureAwait(false);
+        }
+    }
+
+    private sealed class IngressUpload(Stream source, long? declaredLength, int limit, CancellationToken requestDeadline) : HttpContent
+    {
+        private int _started;
+        private int _exceeded;
+        internal bool Exceeded => Volatile.Read(ref _exceeded) != 0;
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, requestDeadline);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken ct)
+        {
+            if (Interlocked.Exchange(ref _started, 1) != 0) throw new IOException("The request body was already forwarded.");
+            var buffer = ArrayPool<byte>.Shared.Rent(IngressCopyBuffer);
+            var remaining = limit;
+            try
+            {
+                while (true)
+                {
+                    var count = await source.ReadAsync(buffer.AsMemory(0, Math.Min(IngressCopyBuffer, remaining + 1)), ct).ConfigureAwait(false);
+                    if (count == 0) return;
+                    if (count > remaining)
+                    {
+                        Volatile.Write(ref _exceeded, 1);
+                        throw new IOException("The protected request body exceeds its limit.");
+                    }
+                    await stream.WriteAsync(buffer.AsMemory(0, count), ct).ConfigureAwait(false);
+                    remaining -= count;
+                }
+            }
+            finally { ArrayPool<byte>.Shared.Return(buffer); }
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = declaredLength.GetValueOrDefault();
+            return declaredLength.HasValue;
         }
     }
 

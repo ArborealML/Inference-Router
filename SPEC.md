@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, bounded whole-request deadlines and no replay after connection loss (§§6.1, 12.1.1).
+- v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, counted uploads, TLS and header ceilings, bounded request deadlines and no replay after connection loss (§§6.1, 12.1.1).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
 - v0.12.180 — split commissioned serving into router and manager roles with mutually authenticated control, body-bound dispatch replay and separate downstream delivery and physical retirement (§12.1).
@@ -4842,8 +4842,10 @@ Version 1 writer bootstrap names `WriterFence`, `Direct`, `Forwarded`, `Forwarde
 `writer-key.pem`. The separately protected snapshot authority supplies `head.json` outside the
 policy snapshot directory. The writer confirms the exact preprovisioned, immutable groups at
 startup. Nonempty `Managers` uses the same bindings as the standalone router and the separate
-`router-certificate.pem` and `router-key.pem`. Each managed private destination has explicit
-private chat enrollment and an exact verified manager recipe. Local lifecycle and mutable policy
+`router-certificate.pem` and `router-key.pem`. A nonempty manager list requires one manager placement
+for every configured engine. Each managed private destination has explicit private chat enrollment
+and exact verified manager recipes. An empty manager list selects owned, forward-only loopback
+destinations. Local lifecycle and mutable policy
 groups require their own qualified compositions. The writer sends managed traffic through the
 authenticated manager and its existing first-write and physical-retirement checks.
 
@@ -4857,7 +4859,11 @@ Caller HTTP fields supply neither owner privileges nor manager authority. The fo
 only whitelisted request fields. Inference, discovery, group reads and scoped ticket reads, events
 and cancellation share the writer's existing route handlers and limits.
 
-Each ingress sets a finite monotonic lifetime before reading request bodies. The forwarder sends
+Each protected listener limits TLS handshake and request headers separately to the smaller of
+`DeadlineMs` and five seconds. Once headers are complete, each ingress sets a finite monotonic
+lifetime before reading request bodies. Both paths count body bytes, including chunked uploads,
+and return the lowercase `request_body_too_large` error on overflow. The forwarder bounds its
+request and response copies and admits a body only once to its peer connection. The forwarder sends
 its original expiry and both role identities on the authenticated writer connection. The writer
 checks those identities and clamps its own timer using the configured maximum clock skew and local
 deadline. Expiry or relay failure closes that exchange. A forwarder opens a fresh direct HTTP/1.1
