@@ -1,11 +1,11 @@
 ---
 id: TASK-210
 title: Configure commercial chat providers in the existing AOT transport
-status: To Do
+status: Preparing
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T14:34:28Z'
+updated_date: '2026-11-28T16:12:00Z'
 labels: []
 milestone: m-20
 dependencies:

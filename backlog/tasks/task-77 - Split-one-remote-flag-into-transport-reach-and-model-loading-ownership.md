@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T02:37:00Z'
-updated_date: '2026-11-28T15:57:00Z'
+updated_date: '2026-11-28T16:19:00Z'
 labels:
   - lifecycle
   - scheduling
@@ -24,13 +24,13 @@ ordinal: 77000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The coordinator resumes only after the [four-case executable run](https://github.com/ArborealML/Inference-Router/actions/runs/46162362037) and independent crash review at add71b5 finish. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
+Wake when the final executable qualification and independent receipt review finish. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Config declares the inference endpoint and lifecycle owner independently. TOML and JSON tests pin legacy remote mapping for omitted, false and true.
-- [ ] #2 An engine the router can reach but cannot start is switchable by a lifecycle provider that speaks to that host
+- [x] #2 An engine the router can reach but cannot start is switchable by a lifecycle provider that speaks to that host
 - [x] #3 The router never stops or launches an engine whose lifecycle it does not own, pinned
 - [x] #4 SPEC documents which requests the inference endpoint can serve and which lifecycle actions each owner can authorize.
 - [x] #5 An omitted remote never grants load authority: ownership comes from a target-bound lifecycle provider, never from a hostname or from a missing key
@@ -57,5 +57,5 @@ Preserve incumbents on definite pre-mutation refusal. Withdraw readiness after u
 
 Prior [authority/recovery](https://github.com/ArborealML/Inference-Router/commit/2f04f2b) passed 365 Release tests and Native AOT.
 
-At 09f43a4, twelve checks cover replay beyond 256 completions, domain uniqueness, inference deadlines and a shared writer reservation. The [combined startup regression](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) at 55420eb was corrected at d51ed44. The [manager startup failure](https://github.com/ArborealML/Inference-Router/actions/runs/46160004284) at 83e03d1 exposed missing commissioned enrollment. The [next run](https://github.com/ArborealML/Inference-Router/actions/runs/46161003437) at bd9aedf reached authenticated manager readiness and passed both combined cases. The standalone router exited before admission. At 6a9f5b0 the fixture declares the required engine kind and recovery verifies the original body. Fourteen focused checks passed. Installed domains remain open.
+Twelve checks at 09f43a4 qualified replay, domains, deadlines and writer fencing. Fixes d51ed44 and 6a9f5b0 restored [combined](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) and [standalone startup](https://github.com/ArborealML/Inference-Router/actions/runs/46161003437). The [first crash fixture](https://github.com/ArborealML/Inference-Router/actions/runs/46162362037) read two different broker revisions. At f659e86 [four executable cases passed](https://github.com/ArborealML/Inference-Router/actions/runs/46163500535). Restart retained one incumbent POST, zero successor POSTs and zero daemon effects. Exact replay returned known. Altered bytes were refused. At 3e921c2 the fixture also checks the full accepted socket, route and body against one snapshot. Installed cross-host evidence belongs to TASK-124.
 <!-- SECTION:NOTES:END -->
