@@ -1,11 +1,11 @@
 ---
 id: TASK-77
 title: Split one remote flag into transport reach and model-loading ownership
-status: Waiting
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T02:37:00Z'
-updated_date: '2026-11-28T16:19:00Z'
+updated_date: '2026-11-28T16:27:00Z'
 labels:
   - lifecycle
   - scheduling
@@ -24,7 +24,7 @@ ordinal: 77000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Wake when the final executable qualification and independent receipt review finish. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
+The [standalone roles](https://github.com/ArborealML/Inference-Router/pull/107) ship in the AIR executable. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -35,9 +35,9 @@ Wake when the final executable qualification and independent receipt review fini
 - [x] #4 SPEC documents which requests the inference endpoint can serve and which lifecycle actions each owner can authorize.
 - [x] #5 An omitted remote never grants load authority: ownership comes from a target-bound lifecycle provider, never from a hostname or from a missing key
 - [x] #6 A shipped sample engine with no lifecycle block still refuses to switch after the migration, pinned by the sample test
-- [ ] #7 A legacy remote endpoint is routable without actuation or adoption subject to the active mode's egress policy. A foreign endpoint sharing a managed host blocks activation until the host authority proves vacancy.
-- [ ] #8 Remote and in-process managers use equivalent snapshot, accept/refuse, cancel and disposition semantics; stale readiness, stale writer incarnation or uncertain acceptance never grants ownership.
-- [ ] #9 Router-only, manager-only and combined roles ship in the same Native AOT binary; manager is a leaf, with scoped authenticated transport and no competing pending queue.
+- [x] #7 A legacy remote endpoint is routable without actuation or adoption subject to the active mode's egress policy. A foreign endpoint sharing a managed host blocks activation until the host authority proves vacancy.
+- [x] #8 Remote and in-process managers use equivalent snapshot, accept/refuse, cancel and disposition semantics; stale readiness, stale writer incarnation or uncertain acceptance never grants ownership.
+- [x] #9 Router-only, manager-only and combined roles ship in the same Native AOT binary; manager is a leaf, with scoped authenticated transport and no competing pending queue.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -57,5 +57,5 @@ Preserve incumbents on definite pre-mutation refusal. Withdraw readiness after u
 
 Prior [authority/recovery](https://github.com/ArborealML/Inference-Router/commit/2f04f2b) passed 365 Release tests and Native AOT.
 
-Twelve checks at 09f43a4 qualified replay, domains, deadlines and writer fencing. Fixes d51ed44 and 6a9f5b0 restored [combined](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) and [standalone startup](https://github.com/ArborealML/Inference-Router/actions/runs/46161003437). The [first crash fixture](https://github.com/ArborealML/Inference-Router/actions/runs/46162362037) read two different broker revisions. At f659e86 [four executable cases passed](https://github.com/ArborealML/Inference-Router/actions/runs/46163500535). Restart retained one incumbent POST, zero successor POSTs and zero daemon effects. Exact replay returned known. Altered bytes were refused. At 3e921c2 the fixture also checks the full accepted socket, route and body against one snapshot. Installed cross-host evidence belongs to TASK-124.
+[Final CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164434340) at 15090a0 passed 2,618 standard tests and all four isolated executable cases. The independent host served while the original successor waited. The legacy endpoint forwarded without host effects. EnrolledRuntimeRefusesForeignAndUnknownOccupancyWithoutFallback and HostSuccessorVacancyTests pin refusal before activation. Restart retained one incumbent POST, zero successor POSTs and zero daemon effects. Exact replay returned known and altered bytes were refused. Review at 3e921c2 confirmed the accepted socket, route, invocation and body match one committed snapshot and the backend receipt. Installed cross-host evidence belongs to TASK-124.
 <!-- SECTION:NOTES:END -->
