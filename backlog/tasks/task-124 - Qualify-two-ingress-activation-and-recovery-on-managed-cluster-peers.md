@@ -5,7 +5,7 @@ status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T22:09:00Z'
+updated_date: '2026-11-28T23:45:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -53,7 +53,7 @@ During re-enrollment, supply the previously valid retained partition observation
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The primary's normal AIR endpoint served a streamed visible reply from Ternary Bonsai on the peer. The original ticket completed on the named peer engine. The existing worker retained its process lifetime, reported an 8,192-token context and one slot, and held 7.14 GiB in Radeon memory. This first route uses a private loopback tunnel and an externally running resident. Manager adoption, a second protected ingress, simultaneous primary progress and failure recovery still need live evidence.
+The primary AIR endpoint routed ordinary streaming requests concurrently to DeepSeek on the primary and Ternary Bonsai on the peer. Each completed its own ticket, emitted 64 visible chunks and ended normally. Their content overlapped for 1.26 seconds. Both worker PIDs and start times matched across this run. DeepSeek reported 262144 tokens and one slot. Bonsai reported 8192 tokens and one slot, and a previous read measured 7.14 GiB in Radeon memory. The peer uses a private tunnel to its existing worker. Managed activation, dual protected ingress and fault recovery remain open.
 
-Prior fit measurements for two larger alternatives remain available for later expansion. Their tuning and physical adapter work can proceed separately from the Bonsai deployment.
+An earlier tiny request without the intended floor selected the 32k DeepSeek profile and replaced the prior worker. An ordinary explicit 256k request restored the previous capacity before the successful overlap measurement. Larger peer models remain separate tuning work.
 <!-- SECTION:NOTES:END -->

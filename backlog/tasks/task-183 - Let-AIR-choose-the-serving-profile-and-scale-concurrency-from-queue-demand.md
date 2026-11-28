@@ -1,15 +1,18 @@
 ---
 id: TASK-183
 title: Let AIR choose the serving profile and scale concurrency from queue demand
-status: Preparing
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:49:00Z'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-28T23:48:00Z'
 labels: []
 milestone: m-22
 dependencies:
   - TASK-203
+references:
+  - src/Arboreal.InferenceRouter/RouterCore.Admission.cs
+  - src/Arboreal.InferenceRouter.Server/ProtectedIngressProtocol.cs
 priority: high
 ordinal: 175000
 ---
@@ -42,4 +45,6 @@ Land strict ingress normalization and shared candidate fit independently of elec
 
 <!-- SECTION:NOTES:BEGIN -->
 Previous review confirmed name matching and declaration-order tie-break. Revision 5 reconciliation, with the accepted corrective review amendments, supersedes wider-lane preference and contraction non-goal. Refresh plan review; TASK-190/197/198 retain transition authority.
+
+First Pi prerequisite. Independent plan review verified that an unnamed minimum presently replaces the estimate and that final tool schemas are absent from the message estimate. Implement opt-in numeric fit on actual outbound bytes. Positive capability must survive the actual forwarding path. Keep legacy semantics and reject unsupported or unverified counting. Two synthetic warm-worker comparisons matched actual usage at 33 plain and 302 with a tool schema; these are positive examples, not recipe-wide proof.
 <!-- SECTION:NOTES:END -->
