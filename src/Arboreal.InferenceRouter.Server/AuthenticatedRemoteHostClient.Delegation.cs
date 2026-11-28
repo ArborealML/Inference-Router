@@ -45,7 +45,8 @@ internal sealed partial class AuthenticatedRemoteHostClient
     }
 
     private static OwnedPolicyAttempt NewIntent(RouterTicket ticket, ManagerOffer offer, byte[] frame) =>
-        new(ticket, offer.Recipe.Engine, offer.Operation, Convert.ToHexString(SHA256.HashData(frame)));
+        new(ticket, offer.Recipe.Engine, offer.Operation, Convert.ToHexString(SHA256.HashData(frame)),
+            application: offer.Kind == ManagerOfferKind.Dispatch);
 
     private async Task FinishIntentAsync(OwnedPolicyAttempt intent, ManagerOffer offer)
     {

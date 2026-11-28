@@ -240,7 +240,8 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     private async Task WithStockWriterHeadAsync(HostReservationScope writer,
-        Func<ProtectedWriterRecovery, Func<WriterJournalSnapshot?>, StockChild, Task> exercise, CancellationToken ct)
+        Func<ProtectedWriterRecovery, Func<WriterJournalSnapshot?>, StockChild, Task> exercise, CancellationToken ct,
+        StockWriterTerminalCut? terminalCut = null)
     {
         var scope = HostReservation.ProvisionEnrolled(StockPath("requests.reservation"), new("fixture-writer-requests", 1));
         Directory.CreateDirectory(scope.AuthorityDirectory);
@@ -276,6 +277,42 @@ public sealed partial class HostClosedRouteStagingTests
         var view = new AnchoredSnapshotFile<WriterJournalSnapshot>(scope, records, anchor,
             static () => throw new InvalidOperationException(), WriterJournalJson.Default.WriterJournalSnapshot,
             (state, revision) => state.IsValid(writer.Identity, revision), static state => state.Predecessor, readOnly: true);
-        await exercise(new(scope, socket, key.Pin, 1, ProtectedWriterRecovery.IdentityFor(writer.Identity, 1)), () => view.Read()?.Record, head);
+        var epoch = new ProtectedWriterRecovery(scope, socket, key.Pin, 1, ProtectedWriterRecovery.IdentityFor(writer.Identity, 1));
+        if (terminalCut is null)
+        {
+            await exercise(epoch, () => view.Read()?.Record, head);
+            return;
+        }
+        var association = new UnixDomainSocketEndPoint(socket);
+        await using var valve = new StockSocketPeer(StockPath("terminal-head-valve.sock"), (accepted, certificate, token) =>
+            OperationHeadTransport.ServeAsync(accepted, requesterUid: 0, successorReaderUid: null, registrarReaderUid: null,
+                brokerWriterUid: 0, brokerReaderUid: null, certificate, scope, OperationHeadProtocol.Version, OperationHeadProtocol.Timeout,
+                static (_, _) => throw new InvalidOperationException("Expected a writer request head exchange."),
+                (request, budget) =>
+                {
+                    terminalCut.Observe(request, records, budget.Token);
+                    return OperationHeadTransport.ExchangeBrokerAsync(association, key.Pin, request).GetAwaiter().GetResult();
+                }, token));
+        await exercise(epoch with { HeadSocket = valve.CatalogPeer.SocketPath, HeadLeafSha256 = valve.CatalogPeer.LeafSha256 },
+            () => view.Read()?.Record, head);
+    }
+
+    private sealed class StockWriterTerminalCut
+    {
+        internal string? Ticket;
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        internal void Observe(BrokerAnchorRequest request, string records, CancellationToken ct)
+        {
+            if (Volatile.Read(ref Ticket) is not { } expected || request.Next is not { } proposed || Entered.Task.IsCompleted) return;
+            var slot = records + (proposed.Revision % 2 == 0 ? ".0" : ".1");
+            var bytes = File.ReadAllBytes(slot).AsSpan(sizeof(int));
+            Assert.Equal(proposed.Digest, Convert.ToHexString(SHA256.HashData(bytes)));
+            var candidate = JsonSerializer.Deserialize(bytes, WriterJournalJson.Default.WriterJournalSnapshot);
+            if (candidate?.Tickets.Any(row => row.Id == expected && row.Terminal?.State == TicketState.Completed) != true) return;
+            Entered.SetResult();
+            Release.Task.Wait(ct);
+        }
     }
 }

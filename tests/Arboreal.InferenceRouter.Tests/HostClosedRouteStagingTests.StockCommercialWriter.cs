@@ -40,8 +40,9 @@ public sealed partial class HostClosedRouteStagingTests
         var ports = IngressPorts(5);
         var role = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, ports[0], routerKey.Pin, managerKey, adoptionKey,
             new(authority.Domain, ManagerProofAuthentication.KeyDigest(delegator.Certificate)), delegator);
+        var terminalCut = new StockWriterTerminalCut();
         await WithStockHostAsync(artifacts, alternate: false, role, host => WithStockWriterHeadAsync(writerFence,
-            (recovery, readJournal, head) => ExerciseAsync(host, recovery, readJournal, head), ct), ct);
+            (recovery, readJournal, head) => ExerciseAsync(host, recovery, readJournal, head), ct, terminalCut), ct);
 
         async Task ExerciseAsync(StockInstalledHost host, ProtectedWriterRecovery recovery, Func<WriterJournalSnapshot?> readJournal, StockChild head)
         {
@@ -138,8 +139,18 @@ public sealed partial class HostClosedRouteStagingTests
             await ValidateStockBufferedAsync(second, host.A.Key.Model, ct);
             var secondId = Ticket(second);
             Assert.False(provider.ReleaseTail.Task.IsCompleted);
-            provider.ReleaseTail.SetResult();
-            await ReadPaidEventAsync(paidStream, terminal: true, ct);
+            Volatile.Write(ref terminalCut.Ticket, paidId);
+            var paidTerminal = ReadPaidEventAsync(paidStream, terminal: true, ct);
+            try
+            {
+                provider.ReleaseTail.SetResult();
+                await terminalCut.Entered.Task.WaitAsync(ct);
+                var beforeCommit = Assert.IsType<WriterJournalSnapshot>(readJournal());
+                Assert.Null(beforeCommit.Tickets.Single(row => row.Id == paidId).Terminal);
+                await Assert.ThrowsAsync<TimeoutException>(() => paidTerminal.WaitAsync(TimeSpan.FromMilliseconds(150), ct));
+            }
+            finally { terminalCut.Release.TrySetResult(); }
+            await paidTerminal;
             Assert.Null(await paidStream.ReadLineAsync(ct));
             await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == paidId && row.Terminal?.State == TicketState.Completed) == true,
                 "paid logical terminal before final wire completion", ct, writer, head);
@@ -168,9 +179,27 @@ public sealed partial class HostClosedRouteStagingTests
                 "exact anchored managed offer at writer cut", ct, manager, writer, head);
             Assert.Equal(Convert.ToHexString(SHA256.HashData(BoundedJsonFrame.Encode(oldOffer, RemoteManagerJson.Default.ManagerOffer,
                 RemoteManagerProtocol.MaximumMetadata))), offered?.FrameSha256);
+
+            var armedHandshake = provider.PauseNextHandshake(allowIncompleteTls: true);
+            using var orphanedPaid = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody());
+            await RequireRecoveryOkAsync(orphanedPaid, "paid original armed before writer loss", ct);
+            await armedHandshake.Entered.Task.WaitAsync(ct);
+            var orphanId = Ticket(orphanedPaid);
+            WriterCommercialUse? armedUse = null;
+            await WaitAsync(() => readJournal()?.Tickets.SingleOrDefault(row => row.Id == orphanId) is
+                { SelectedEvent: not null, Terminal: null, Commercial: { Disposition: WriterCommercialDisposition.Pending } use } &&
+                (armedUse = use) is not null, "exact possibly armed paid original at writer cut", ct, writer, head);
+            var orphanUse = Assert.IsType<WriterCommercialUse>(armedUse);
+            var armedRecord = Assert.Single(DirectChatTransportTests.ReadCommercialJournal(root, "example").Attempts,
+                entry => entry.Attempt == orphanUse.Attempt && entry.BindingStamp == orphanUse.BindingStamp);
+            Assert.Equal(CommercialSpendPhase.Armed, armedRecord.Phase);
+            Assert.False(armedRecord.UpstreamRetired);
+            Assert.Single(provider.Requests);
             var previous = writer.Identity(0);
             await writer.StopAsync();
             Assert.NotEqual(0, await writer.WaitForExitAsync(ct));
+            armedHandshake.Release.SetResult();
+            await armedHandshake.NoApplicationData.Task.WaitAsync(ct);
             await WaitAsync(() => !authority.HasWriter, "loss of the previous commercial lease", ct, manager, head);
             var successor = recovery with { Epoch = recovery.Epoch + 1,
                 IngressIdentity = ProtectedWriterRecovery.IdentityFor(writerFence.Identity, recovery.Epoch + 1) };
@@ -178,6 +207,21 @@ public sealed partial class HostClosedRouteStagingTests
             await using var replacement = StockChild.Start(binary, "serve", "--commercial-authority", root);
             await WaitForRouterAsync(direct, replacement, ct);
             Assert.NotEqual(previous, replacement.Identity(0));
+            using (var staleIngress = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody()))
+            {
+                Assert.Equal(HttpStatusCode.Forbidden, staleIngress.StatusCode);
+                Assert.False(staleIngress.Headers.Contains(ProtectedIngressProtocol.Ticket));
+            }
+            var previousForwarder = forwarder.Identity(0);
+            await forwarder.StopAsync();
+            var renewedRoot = IngressDirectory("combined-forwarder-next");
+            await ForwarderAssetsAsync(renewedRoot, forward with
+            {
+                Ingress = forward.Ingress with { Port = ports[4] }, WriterIngressIdentity = successor.IngressIdentity,
+            }, forwarderKey, ct);
+            await using var renewed = StockChild.Start(binary, "serve", "--ingress-forwarder", renewedRoot);
+            using var renewedIngress = IngressClient(forwarderKey.Pin, ports[4]);
+            await WaitForRouterAsync(renewedIngress, renewed, ct);
             var current = Assert.Single(Assert.IsType<SignedManagerWriterGrant[]>(authority.LatestManagerGrants)).Grant.Incarnation;
             var rebased = await ReadStockBrokerAsync(host, record => record.ManagerOperations?.WriterGrant?.Incarnation == current,
                 "new durable manager delegation", ct, replacement, manager);
@@ -188,7 +232,13 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.True(stale.IsValid() && stale.BindsDispatchBody(heldBody));
             Assert.Equal(ManagerReplyKind.Fenced, (await ManagerDispatchWireFixture.OfferAsync(peer.Endpoint, peer.ManagerLeafSha256,
                 routerKey.Certificate, stale, heldBody, ct)).Outcome);
-            var staleActivation = stale with { Kind = ManagerOfferKind.Activate, Route = null, Recipe = host.B.Target };
+            var activationBody = StockBody(host.B, "stale-activation-control", stream: true);
+            var staleActivation = stale with
+            {
+                Sequence = staleSequence + 1, Operation = RemoteManagerProtocol.OperationFor(peer.Authority, staleSequence + 1),
+                Kind = ManagerOfferKind.Activate, Route = null, Recipe = host.B.Target, BodyLength = activationBody.Length,
+                BodyDigest = Convert.ToHexString(SHA256.HashData(activationBody)),
+            };
             Assert.True(staleActivation.IsValid());
             Assert.Equal(ManagerReplyKind.Fenced, (await control.OfferActivationAsync(staleActivation, ct))?.Outcome);
             Assert.Equal(ManagerReplyKind.Fenced, (await control.SignalAsync(new(stale, null, CurrentWriter: oldSigned.Grant.Incarnation), ct))?.Outcome);
@@ -202,29 +252,43 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal("writer_outcome_indeterminate", oldStatus.ErrorCode);
             Assert.Equal("pending", oldStatus.WriterPhysicalState);
             Assert.Equal("Completed", (await ReadCombinedTicketAsync(direct, paidId)).State);
+            var paidUnknown = await ReadCombinedTicketAsync(direct, orphanId);
+            Assert.Equal("writer_outcome_indeterminate", paidUnknown.ErrorCode);
+            Assert.Equal("quarantined", paidUnknown.WriterPhysicalState);
+            Assert.Contains(DirectChatTransportTests.ReadCommercialJournal(root, "example").Attempts,
+                entry => entry.Attempt == armedRecord.Attempt && entry.BindingStamp == armedRecord.BindingStamp &&
+                    entry.Phase == CommercialSpendPhase.Armed && !entry.UpstreamRetired);
             await File.WriteAllBytesAsync(host.Release, [], ct);
             await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == cutId && row.Dispatch is
                 { Acknowledged: true, Proof.Retirement: ManagerRetirement.Retired }) == true, "retired old exact use with the new writer", ct, replacement, manager, head);
             Assert.Equal("retired", (await ReadCombinedTicketAsync(direct, cutId)).WriterPhysicalState);
             Assert.Equal(3, File.ReadAllLines(host.ReceiptsA).Length);
 
-            var evidence = await ReadIngressEventsAsync(direct, caller, paidId, ct);
+            authority.ConfirmNoPaidWrite(new(armedRecord.Attempt, orphanUse.Account, armedRecord.BindingStamp, "fixture-no-paid-write",
+                Final: true, NeverSent: true, UpstreamRetired: true, new(0, 0, 0, 0), RateHoldTicks: 0));
+            await WaitAsync(() => readJournal()?.Tickets.SingleOrDefault(row => row.Id == orphanId) is { Commercial: null },
+                "matching account no-use receipt adopted without replay", ct, replacement, head);
+            Assert.Single(provider.Requests);
+
+            var sentinel = await QualifySensitivityAsync(replacement, manager);
+            var evidence = await ReadIngressEventsAsync(direct, caller, sentinel, ct);
             RequireIngressTicket(evidence, firstId, "request.completed", 1);
             RequireIngressTicket(evidence, secondId, "request.completed", 1);
             RequireIngressTicket(evidence, paidId, "request.completed", 1);
             RequireIngressTicket(evidence, cutId, "request.failed", 1);
-
-            await QualifySensitivityAsync(replacement, manager);
+            RequireIngressTicket(evidence, orphanId, "request.failed", 1);
+            Assert.Equal(evidence.Length, evidence.Select(row => row.Sequence).Distinct().Count());
             await File.WriteAllLinesAsync(Path.Combine(artifacts, "combined-protected-writer.proof"),
-                [previous, replacement.Identity(0), manager.Identity(0), forwarder.Identity(0),
+                [previous, replacement.Identity(0), manager.Identity(0), previousForwarder, renewed.Identity(0),
                     "manager=" + firstId, "paid=" + paidId, "manager_during_paid=" + secondId,
-                    "writer_cut=" + cutId, "metered account retirement transferred", "stale activation, dispatch and cancellation fenced"], ct);
+                    "writer_cut=" + cutId, "armed_paid_cut=" + orphanId,
+                    "metered account retirement transferred", "stale activation, dispatch and cancellation fenced"], ct);
 
-            async Task QualifySensitivityAsync(StockChild replacement, StockChild manager)
+            async Task<string> QualifySensitivityAsync(StockChild replacement, StockChild manager)
             {
-                provider.HoldNextHandshake = true;
+                var handshake = provider.PauseNextHandshake();
                 var revoked = IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody(stream: false));
-                await provider.HandshakeHeld.Task.WaitAsync(ct);
+                await handshake.Entered.Task.WaitAsync(ct);
                 var hold = authority.Groups.HoldNext(group.Group);
                 try
                 {
@@ -233,8 +297,8 @@ public sealed partial class HostClosedRouteStagingTests
                     var beat = authority.HeartbeatReceipts;
                     await WaitAsync(() => authority.HeartbeatReceipts >= beat + 3, "heartbeat during held sensitivity CAS", ct, replacement, manager);
                     Assert.False(authority.SensitivityApplied.Task.IsCompleted);
-                    provider.ReleaseHandshake.SetResult();
-                    await provider.RefusedBeforeHeaders.Task.WaitAsync(ct);
+                    handshake.Release.SetResult();
+                    await handshake.NoApplicationData.Task.WaitAsync(ct);
                     using var refused = await revoked.WaitAsync(ct);
                     Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
                     Assert.Single(provider.Requests);
@@ -248,7 +312,7 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(previousReads, authority.CredentialReads);
 
                 var successorBody = StockBody(host.B, "current-epoch-private", stream: true);
-                using var privateNow = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, successorBody, profileB.Profile);
+                using var privateNow = await IngressSendAsync(renewedIngress, HttpMethod.Post, "/v1/chat/completions", caller, ct, successorBody, profileB.Profile);
                 await RequireRecoveryOkAsync(privateNow, "current writer activation after sensitivity escalation", ct);
                 await ValidateStockStreamAsync(privateNow, host.B.Key.Model, new(), ct);
                 var successorTicket = Ticket(privateNow);
@@ -257,6 +321,7 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(["stop", "vacant", "create", "start"], host.Daemon.Effects);
                 Assert.Single(File.ReadAllLines(host.ReceiptsB));
                 Assert.Single(provider.Requests);
+                return successorTicket;
             }
 
             async Task<TicketSnapshot> ReadCombinedTicketAsync(HttpClient ingress, string id)
@@ -331,6 +396,7 @@ public sealed partial class HostClosedRouteStagingTests
         private readonly ConcurrentBag<Task> _clients = [];
         private readonly Task _loop;
         private readonly X509Certificate2 _certificate;
+        private HandshakePause? _nextHandshake;
 
         internal StockPaidCapture(X509Certificate2 certificate)
         {
@@ -343,10 +409,20 @@ public sealed partial class HostClosedRouteStagingTests
         internal Uri Endpoint { get; }
         internal ConcurrentQueue<(string Head, byte[] Body)> Requests { get; } = [];
         internal TaskCompletionSource ReleaseTail { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource HandshakeHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource ReleaseHandshake { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal TaskCompletionSource RefusedBeforeHeaders { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        internal volatile bool HoldNextHandshake;
+        internal HandshakePause PauseNextHandshake(bool allowIncompleteTls = false)
+        {
+            var pause = new HandshakePause(allowIncompleteTls);
+            Assert.Null(Interlocked.CompareExchange(ref _nextHandshake, pause, null));
+            return pause;
+        }
+
+        internal sealed class HandshakePause(bool allowIncompleteTls)
+        {
+            internal bool AllowIncompleteTls { get; } = allowIncompleteTls;
+            internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal TaskCompletionSource NoApplicationData { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
 
         private async Task AcceptAsync()
         {
@@ -365,17 +441,18 @@ public sealed partial class HostClosedRouteStagingTests
             using (var tls = new SslStream(client.GetStream()))
             {
                 var ct = _stop.Token;
-                var held = HoldNextHandshake;
+                var held = Interlocked.Exchange(ref _nextHandshake, null);
+                var authenticated = false;
                 try
                 {
-                    if (held)
+                    if (held is not null)
                     {
-                        HoldNextHandshake = false;
-                        HandshakeHeld.TrySetResult();
-                        await ReleaseHandshake.Task.WaitAsync(ct);
+                        held.Entered.TrySetResult();
+                        await held.Release.Task.WaitAsync(ct);
                     }
                     await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _certificate,
                         ApplicationProtocols = [SslApplicationProtocol.Http11] }, ct);
+                    authenticated = true;
                     var headers = new byte[4096];
                     var offset = 0;
                     while (offset < headers.Length && await tls.ReadAsync(headers.AsMemory(offset, 1), ct) != 0)
@@ -383,10 +460,10 @@ public sealed partial class HostClosedRouteStagingTests
                         offset++;
                         if (offset >= 4 && headers.AsSpan(offset - 4, 4).SequenceEqual("\r\n\r\n"u8)) break;
                     }
-                    if (held)
+                    if (held is not null)
                     {
                         Assert.Equal(0, offset);
-                        RefusedBeforeHeaders.SetResult();
+                        held.NoApplicationData.SetResult();
                         return;
                     }
                     var header = Encoding.ASCII.GetString(headers, 0, offset);
@@ -401,6 +478,8 @@ public sealed partial class HostClosedRouteStagingTests
                     await ReleaseTail.Task.WaitAsync(ct);
                     await tls.WriteAsync(Tail, ct);
                 }
+                catch (Exception error) when (!authenticated && held?.AllowIncompleteTls == true && OperationHeadTransport.IsUnavailable(error))
+                { held.NoApplicationData.SetResult(); }
                 catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
             }
         }
