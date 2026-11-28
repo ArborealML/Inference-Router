@@ -1,11 +1,11 @@
 ---
 id: TASK-124
 title: Qualify two-ingress activation and recovery on managed cluster peers
-status: Blocked
+status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T19:24:00Z'
+updated_date: '2026-11-28T19:33:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -20,7 +20,7 @@ ordinal: 122000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The physical run waits for Claire’s disposition on the protected peer weight listing and optional idle GPU window in TASK-227. Qualify the first fixed-placement pair of managed hosts. Either ingress reaches one queue and each manager retains exclusive execution on its host.
+The coordinator is staging the configured peer weights and checking the peer GPU runtime under the owner’s authorization. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -47,9 +47,7 @@ Use synthetic prompts with separate credentials. Capture X-Inference-Ticket at e
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The primary answered its health and catalog endpoints. Its installed generation listed all three targets on primary engines. The saved configuration projects thirteen tiers. One tier labeled 256k declares 256000 tokens. Others declare 262144.
+On the primary, the installed catalog lists all three targets on local engines. The primary 27B recipe asks for two NVIDIA devices. On the peer, the setup mounts its benchmark model directory and links archived quants on a second volume. The coordinator verified complete Qwen3.6 35B Q2_K_XL, IQ3_XXS and Q4_K_XL. Only shard two of each older Flash Next variant was present. The 27B GGUF was Ternary Bonsai. Neither exact target was present before staging.
 
-Read-only inspection on the peer found Linux, about 30 GiB system memory, an 8 GiB NVIDIA device and a 16 GiB AMD device with a local HIP image. The primary 27B recipe requests two NVIDIA devices. Copying it unchanged cannot qualify that allocation. The peer’s older HIP and Flash measurements concern different weights or settings. The two exact payloads, peer recipe, manager enrollment and simultaneous residency remain unverified. Standard manager service and executable locations checked on the peer held no installation. The AMD render node and KFD device were identified. The current primary model, pack and MTP directories for Flash Next total 86.9 GB; the 27B model directory contains 15.8 GB. These are staged source sizes. Peer runtime overhead and measured fit remain unknown.
-
-TASK-219 completed the independent installed-router control. Physical acceptance still requires scoped cutover, rollback, two protected ingresses, verified host inventory and an external singleton writer.
+Peer hardware includes approximately 30 GiB system RAM, 8 GiB NVIDIA and 16 GiB AMD GPUs. The HIP image and parser are installed. The configured 27B and Flash Next payloads are staging. Fit, manager enrollment, simultaneous serving progress and rollback are open. The installed-router dispatch control is recorded in TASK-219.
 <!-- SECTION:NOTES:END -->
