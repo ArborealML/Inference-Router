@@ -36,6 +36,19 @@ public sealed partial class EngineRuntime
         }
     }
 
+    internal bool TryPublishRemoteResident(VerifiedDispatchResident resident, CancellationToken ct)
+    {
+        var model = resident.Target.Model;
+        var observation = new ModelsObservation(ImmutableList.Create(model), EngineCapability.NoModelContextWindows, model);
+        var capacity = new ServingCapacity(model, resident.MeasuredWindow, resident.TotalSlots, resident.Target.Tier);
+        lock (_transitionGate)
+        {
+            if (_stopped || _retiring || ct.IsCancellationRequested || _switchState.Model is not null) return false;
+            var current = Capability;
+            return ReferenceEquals(Interlocked.CompareExchange(ref _cap, WithModelsObservation(current, observation, capacity), current), current);
+        }
+    }
+
     private async ValueTask RunImmediateHostSwitchAsync(
         HostEngineEnrollment enrollment, SwitchState state, LifecycleTarget target, CancellationToken ct)
     {

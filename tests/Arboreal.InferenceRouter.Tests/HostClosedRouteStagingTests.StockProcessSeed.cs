@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
@@ -19,9 +20,46 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal(new ServingBackendProfile(successor.Key.Model, "256k-4", 256000, 4), seed.ProfileFor(successor));
     }
 
-    private async Task<StockSeed> SeedStockProcessAsync(string ingress, CancellationToken ct)
+    [Fact]
+    public async Task StockProcessSeedCanCommissionASecondDisjointDomain()
     {
-        var (original, pairClaim, grants) = EnrolledPairTopologyFixture(ingress);
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var seed = await SeedStockProcessAsync(Path.Combine(_directory.FullName, "ingress"), guard.Token, alternate: true);
+        Assert.Equal("fixture-partition-secondary", seed.Scope.Commission.Head.Partition);
+        Assert.Equal("secondary-" + DeepSeekEngineName, seed.Initial.Plan.Engine);
+        Assert.Equal(29195, Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan == seed.Initial.Plan).Endpoint.Port);
+    }
+
+    [Fact]
+    public async Task StockProcessLeafRuntimeAcceptsTheCheckedCommissionedEngineWithoutALocalGroup()
+    {
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var seed = await SeedStockProcessAsync(Path.Combine(_directory.FullName, "ingress"), guard.Token);
+        var config = seed.Configuration.Configuration;
+        var scope = seed.Scope.Reservation;
+        var engine = config.Engines[seed.Initial.Plan.Engine];
+        Assert.Null(engine.LifecycleGroup);
+        Assert.True(engine.Docker?.HasUnqualifiedTargetDocker);
+        Assert.Throws<RouterConfigException>(() => new EngineRuntime(engine, config, new EventRing()));
+
+        var domain = new ExactTicketAdmission.DomainIdentity(scope.Enrollment!.Group, scope.Enrollment.Generation);
+        var host = new FakeHost();
+        var staging = new HostClosedRouteStaging(host.FindLaunch, static (_, _) => default, enrolledDomain: domain);
+        var authority = new OfflineCommissionedAuthority(scope, host, staging);
+        var members = config.Engines.Values.ToDictionary(definition => definition.Name, _ => (HostStagedRuntimeFixture?)
+            new HostStagedRuntimeFixture(static (_, _) => Task.FromResult<HostStagedReadiness?>(null)), StringComparer.Ordinal);
+        var enrollment = new HostManagerEnrollment(domain, new HostLifecycleCoordinator(scope.Slot, host, staging), staging, authority,
+            members, static _ => null, static (_, _) => null);
+        var manager = new InProcessHostManager([enrollment]);
+        await using var runtime = new EngineRuntime(engine, config, new EventRing(), handler: null, lifecycle: null,
+            dispatchHint: null, hostEnrollment: manager.Bind(engine));
+        Assert.Equal(engine.Name, runtime.Name);
+        Assert.Equal(0, host.Creates);
+    }
+
+    private async Task<StockSeed> SeedStockProcessAsync(string ingress, CancellationToken ct, bool alternate = false)
+    {
+        var (original, pairClaim, grants) = alternate ? SecondaryStockPair(ingress) : EnrolledPairTopologyFixture(ingress);
         var document = ReadDeepSeekQwenDocument(original);
         document["auto_switch"] = true;
         foreach (var member in pairClaim.Members)
@@ -38,10 +76,12 @@ public sealed partial class HostClosedRouteStagingTests
 
         var toml = WriteDeepSeekQwenDocument(document);
         var pair = RouterConfigLoader.PrepareEnrolledPair(toml, pairClaim.Head.Slot, pairClaim, _ => grants);
-        var approvals = FixtureCommissionApprovals(pair);
+        var approvals = alternate ? pair.Members.Select(member => new SupervisedLaunchApproval(
+            HostInitialLaunchIntent.Freeze(member.Plan, System.Text.Encoding.UTF8.GetBytes(member.CreateJson)),
+            member.Image, SupervisedApiVersion)).ToImmutableArray() : FixtureCommissionApprovals(pair);
         var scope = HostReservation.ProvisionEnrolled(ReservationPath, new(grants.Head.Partition, grants.Head.Generation));
         var commission = new SupervisedLaunchCommission(scope, grants, approvals);
-        var first = Assert.Single(pair.Members, member => member.Plan.Engine == DeepSeekEngineName);
+        var first = Assert.Single(pair.Members, member => member.Plan.Model == DeepSeekPairModel);
         var frozen = Assert.IsType<SupervisedLaunchApproval>(commission.Approval(first.Plan.Engine));
         var raw = Convert.FromBase64String(frozen.Intent.CreateBytes);
         var create = Assert.IsType<DockerCreateRequest>(JsonSerializer.Deserialize(raw, DockerJsonContext.Default.DockerCreateRequest));
@@ -80,6 +120,46 @@ public sealed partial class HostClosedRouteStagingTests
         var snapshot = new CatalogAuthoritySnapshot(new(scope, catalog.Head.Slot), catalog);
         return new(toml, new(scope, catalog), snapshot, claim, checkedConfiguration, checkpointLock,
             HostEffectCheckpoint.ReadInstalledCommitment(checkpointLock), initial, operationHead);
+    }
+
+    private static (string Text, EnrolledPairClaim Claim, EnrolledPairAuthority Authority) SecondaryStockPair(string ingress)
+    {
+        var (original, claim, authority) = EnrolledPairTopologyFixture(ingress,
+            new Uri("http://127.0.0.1:29195/v1"), new Uri("http://127.0.0.1:29196/v1"));
+        var document = ReadDeepSeekQwenDocument(original);
+        var tables = Assert.IsType<TomlTable>(document["engine"]);
+        foreach (var member in claim.Members)
+        {
+            var table = tables[member.Engine];
+            Assert.True(tables.Remove(member.Engine));
+            tables.Add("secondary-" + member.Engine, table);
+        }
+        var text = WriteDeepSeekQwenDocument(document);
+        using var stream = OpenPairResource("selector-reference.json");
+        using var oracle = JsonDocument.Parse(stream);
+        var grants = authority.Members.Select(grant =>
+        {
+            var originalMember = grant.Member;
+            var name = "secondary-" + originalMember.Engine;
+            var individual = ReadDeepSeekQwenDocument(text);
+            individual["engine"] = new TomlTable { [name] = DeepSeekQwenEngineTable(individual, name) };
+            var engine = LoadDeepSeekQwenEngine(WriteDeepSeekQwenDocument(individual), name);
+            var model = engine.Catalog[originalMember.Model];
+            var profile = Assert.Single(model.ServingProfiles, tier => tier.Name == originalMember.Tier);
+            var launch = new LifecycleTarget(engine.Name, originalMember.Model, profile, model);
+            var archived = Assert.Single(oracle.RootElement.EnumerateArray(), row =>
+                row.GetProperty("engine").ValueEquals(originalMember.Engine) &&
+                row.GetProperty("model").ValueEquals(originalMember.Model) &&
+                row.GetProperty("tier").ValueEquals(originalMember.Tier));
+            var create = ReadPairCreate(archived.GetProperty("create"));
+            Assert.IsType<Dictionary<string, string>>(create.Labels)[DockerLifecycleProvider.LabelEngine] = engine.Name;
+            var plan = DeepSeekQwenCheckpoint(engine, launch, Assert.IsType<DockerImageIdentity>(engine.Docker?.ImageIdentity), create);
+            return new EnrolledPairMemberGrant(new(engine.Name, plan.Model, profile.Name, plan.Configuration, plan.BackendRoute),
+                grant.SocketPath, engine.Endpoint, plan.Digest());
+        }).ToImmutableArray();
+        var head = authority.Head with { Slot = "fixture-slot-secondary", Partition = "fixture-partition-secondary", Daemon = "fixture-daemon-secondary" };
+        ImmutableArray<string> devices = ["fixture-device-c", "fixture-device-d"];
+        return (text, new(head, [.. grants.Select(grant => grant.Member)], devices), new(head, grants, devices));
     }
 
     private sealed record StockSeed(string Toml, EnrolledSuccessorScope Scope, CatalogAuthoritySnapshot Catalog,

@@ -5,7 +5,7 @@ namespace Arboreal.InferenceRouter.Lifecycle;
 
 // The store is the broker's independently anchored CAS. No local admission or issuer lock is held
 // across these calls. A disputed write leaves the durable record untouched by this caller.
-internal sealed class ServingBrokerLedger(HostReservationScope scope, Guid issuerEpoch, IServingBrokerStore store)
+internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Guid issuerEpoch, IServingBrokerStore store)
 {
     private readonly Lock _mutate = new();
 
@@ -221,7 +221,8 @@ internal sealed class ServingBrokerLedger(HostReservationScope scope, Guid issue
         using var mutation = _mutate.EnterScope();
         if (expected.Retirement.SealedRoute != localZeroRoute || ReadCurrent() is not { } current ||
             current.Record.IssuerEpoch != issuerEpoch || current.Record.Open || current.Record.Close is not { } close ||
-            close != (expected with { Conclusive = close.Conclusive }) || HasOutstandingUses(current.Record))
+            close != (expected with { Conclusive = close.Conclusive }) || HasOutstandingUses(current.Record) ||
+            HasUnretiredManagerUses(current.Record, localZeroRoute))
             return null;
 
         if (!close.Conclusive && !Write(current, current.Record with { Close = close with { Conclusive = true } }))
@@ -249,6 +250,7 @@ internal sealed class ServingBrokerLedger(HostReservationScope scope, Guid issue
             current.Record.Scope == scope && current.Record.Binding.Scope == scope &&
             current.Record.Revision >= 0 && current.Record.IssuerEpoch != Guid.Empty && current.Record.Binding.IsValid() &&
             !current.Record.Uses.IsDefault && current.Record.ApplicationReplay?.IsValid() != false &&
+            current.Record.ManagerOperations?.IsValidFor(scope) != false &&
             HostMutation.IsPlanDigest(current.Digest) ? current : null;
     }
 
@@ -258,7 +260,8 @@ internal sealed class ServingBrokerLedger(HostReservationScope scope, Guid issue
         if (index < 0) return false;
         var uses = next.Phase == ServingBrokerUsePhase.Retired
             ? current.Record.Uses.RemoveAt(index) : current.Record.Uses.SetItem(index, next);
-        return Write(current, current.Record with { Uses = uses });
+        var record = current.Record with { Uses = uses };
+        return Write(current, next.Phase == ServingBrokerUsePhase.Retired ? SettleManagerSocket(record, next) : record);
     }
 
     private bool Write(ServingBrokerSnapshot prior, ServingBrokerRecord proposed)

@@ -29,7 +29,7 @@ public sealed partial class RouterCore
         if (!policy.Scope.Permits(OwnedInferencePermission.Inference) || policy.Scope.Owner != policy.Group.Owner ||
             (policy.Scope.ExistingGroup is { } group ? group != policy.Group.Group : policy.Scope.NewRootIntent != policy.Group.RootIntent))
             throw ScopeRequired();
-        return EnqueueAsync(threadId, request, request.Stream, cancellationToken, policy);
+        return EnqueueAsync(threadId, request, httpRequest: true, cancellationToken, policy);
     }
 
     internal static RouterRequestException ScopeRequired() => new("verified_scope_required", "a verified owned inference scope is required");

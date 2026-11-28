@@ -1,0 +1,340 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text.Json.Serialization.Metadata;
+using Arboreal.InferenceRouter.Lifecycle;
+
+namespace Arboreal.InferenceRouter.Server;
+
+internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDisposable
+{
+    private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan OperationTimeout = TimeSpan.FromMinutes(2);
+    private readonly HttpClient _http;
+    private readonly HttpClient _dispatch;
+    private readonly ManagerAuthorityBinding _authority;
+    private readonly CancellationTokenSource _shutdown = new();
+    private readonly CancellationToken _shutdownToken;
+    private long _sequence;
+
+    internal AuthenticatedRemoteHostClient(Uri endpoint, string pinnedLeaf, ManagerAuthorityBinding authority,
+        X509Certificate2 routerCertificate)
+    {
+        _authority = authority;
+        _shutdownToken = _shutdown.Token;
+        _http = CreateClient();
+        // Keep delivery/reconciliation off the connection whose response is waiting
+        // for that delivery report. This also preserves HTTP/1.1 control progress.
+        _dispatch = CreateClient();
+
+        HttpClient CreateClient()
+        {
+#pragma warning disable CA2000 // HttpClient owns the handler on successful construction. The catch handles a refused transfer.
+            var handler = new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                UseCookies = false,
+                ConnectTimeout = IoTimeout,
+                MaxConnectionsPerServer = 32,
+                SslOptions = new()
+                {
+                    ClientCertificates = [routerCertificate],
+                    RemoteCertificateValidationCallback = (_, cert, _, _) => cert is not null &&
+                        cert.GetCertHashString(HashAlgorithmName.SHA256) == pinnedLeaf,
+                },
+            };
+#pragma warning restore CA2000
+            HttpClient client;
+            try { client = new HttpClient(handler, disposeHandler: true); }
+            catch
+            {
+                handler.Dispose();
+                throw;
+            }
+            try
+            {
+                client.BaseAddress = endpoint;
+                client.Timeout = Timeout.InfiniteTimeSpan;
+                return client;
+            }
+            catch
+            {
+                client.Dispose();
+                throw;
+            }
+        }
+    }
+
+    public async ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken ct)
+    {
+        using var budget = StartBudget(IoTimeout, ct);
+        try
+        {
+            using var reply = await _http.GetAsync(ManagerTransportServer.Prefix + "/inventory", HttpCompletionOption.ResponseHeadersRead,
+                budget.Token).ConfigureAwait(false);
+            if (!reply.IsSuccessStatusCode) return null;
+            var result = await ReadFramedAsync(reply, RemoteManagerJson.Default.ManagerRouteInventory, budget.Token).ConfigureAwait(false);
+            if (result.Authority != _authority || result.SequenceFloor < 0 || result.HighestSequence < result.SequenceFloor ||
+                result.HighestSequence == long.MaxValue) return null;
+            RaiseSequence(result.HighestSequence);
+            return result;
+        }
+        catch (Exception error) when (Unavailable(error)) { return null; }
+    }
+
+    public async ValueTask<ManagerRouteInventory?> ActivateAsync(VerifiedDispatchTarget recipe, RouterTicket? ticket,
+        InferenceRequest? request, CancellationToken ct)
+    {
+        using var budget = StartBudget(OperationTimeout, ct);
+        if (await ReadInventoryAsync(budget.Token).ConfigureAwait(false) is not { AcceptingOperations: true } initial) return null;
+        if (initial.ResidentRecipe == recipe && initial.Route is not null) return initial;
+        var bytes = request is null ? "{}"u8.ToArray() : ModelRewriter.Rewrite(request.Body, recipe.Model);
+        var offer = BuildOffer(recipe, null, ManagerOfferKind.Activate, ticket?.Id ?? "operator", credential: 1, bytes);
+        if (!offer.IsValid()) return null;
+        var ready = false;
+        try
+        {
+            var reply = await OfferActivationAsync(offer, budget.Token).ConfigureAwait(false);
+            while (!budget.IsCancellationRequested)
+            {
+                if (reply is { Disposition: { Effect: ManagerEffect.Ready, ReadyRoute: { } route } })
+                {
+                    var current = await ReadInventoryAsync(budget.Token).ConfigureAwait(false);
+                    ready = current?.Route == route && current.ResidentRecipe == recipe;
+                    return ready ? current : null;
+                }
+                if (reply is { Outcome: ManagerReplyKind.Refused or ManagerReplyKind.Conflict or ManagerReplyKind.Fenced } ||
+                    reply?.Disposition?.IsSettled == true) return null;
+                await Task.Delay(TimeSpan.FromMilliseconds(75), budget.Token).ConfigureAwait(false);
+                reply = await SendOfferAsync("/reconcile", offer, budget.Token).ConfigureAwait(false);
+            }
+            return null;
+        }
+        catch (OperationCanceledException) { return null; }
+        finally
+        {
+            if (!ready) await ReportAsync(offer, delivery: null).ConfigureAwait(false);
+        }
+    }
+
+    public VerifiedTransportOperation Dispatch(VerifiedDispatchTarget recipe, VerifiedDispatchEnvelope envelope,
+        RouterTicket ticket, CancellationToken ct)
+    {
+        var operation = new VerifiedTransportOperation();
+        _ = DispatchAsync(operation, recipe, envelope, ticket, ct);
+        return operation;
+    }
+
+    private async Task DispatchAsync(VerifiedTransportOperation operation, VerifiedDispatchTarget recipe,
+        VerifiedDispatchEnvelope envelope, RouterTicket ticket, CancellationToken ct)
+    {
+        var bytes = envelope.Body.AsMemory();
+        var offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket.Id, envelope.Credential.Epoch, bytes);
+        var retirement = VerifiedRetirement.Unconfirmed;
+        var delivery = ManagerDelivery.Departed;
+        HttpResponseMessage? response = null;
+        try
+        {
+            if (!offer.IsValid())
+            {
+                retirement = VerifiedRetirement.NoUse;
+                throw new HttpRequestException("The selected manager request exceeds its admitted bounds.");
+            }
+            using var budget = StartBudget(offer.Deadline - DateTimeOffset.UtcNow, ct);
+            using var request = await CreateRequestAsync("/dispatch", offer, RemoteManagerJson.Default.ManagerOffer,
+                bytes, budget.Token).ConfigureAwait(false);
+            // The content writer and connector have short I/O ceilings. Once uploaded,
+            // inference can spend the remainder of the original operation/caller budget.
+            response = await _dispatch.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+            var marker = ResponseMarker(response);
+            if (marker != "upstream")
+            {
+                if (marker == "disposition" && await ReadDispatchDispositionAsync(response, offer, budget.Token).ConfigureAwait(false) is { } reply)
+                    retirement = ReadRetirement(reply, definitiveOfferRefusal: true);
+                throw new HttpRequestException("The manager did not transfer an upstream response.");
+            }
+
+            operation.PublishResponse(response);
+            await operation.EndOfUse.WaitAsync(budget.Token).ConfigureAwait(false);
+            if (ticket.RemoteBufferedDelivery is { } buffered)
+                delivery = await buffered.Task.WaitAsync(budget.Token).ConfigureAwait(false) ? ManagerDelivery.Delivered : ManagerDelivery.Departed;
+            else if (ticket.HttpDelivery is { } sink && sink.Outcome.IsCompletedSuccessfully)
+                delivery = (await sink.Outcome.ConfigureAwait(false)) is { Code: null } or { SuppressTerminalFrame: true }
+                    ? ManagerDelivery.Delivered : ManagerDelivery.Departed;
+            else if (ticket.CompletionTask.IsCompletedSuccessfully) delivery = ManagerDelivery.Delivered;
+        }
+        catch (Exception error) when (Unavailable(error))
+        {
+            operation.PublishFailure(error);
+        }
+        finally
+        {
+            response?.Dispose();
+            try
+            {
+                if (retirement == VerifiedRetirement.Unconfirmed)
+                    retirement = await ConfirmRetirementAsync(offer, delivery).ConfigureAwait(false);
+            }
+            finally { operation.Complete(new(retirement)); }
+        }
+    }
+
+    private static async Task<ManagerOfferReply?> ReadDispatchDispositionAsync(HttpResponseMessage response, ManagerOffer offer,
+        CancellationToken ct)
+    {
+        using var budget = StartBudget(IoTimeout, ct);
+        var reply = await ReadFramedAsync(response, RemoteManagerJson.Default.ManagerOfferReply, budget.Token).ConfigureAwait(false);
+        return MatchesReply(reply, offer) ? reply : null;
+    }
+
+    private async Task<VerifiedRetirement> ConfirmRetirementAsync(ManagerOffer offer, ManagerDelivery delivery)
+    {
+        // Reads following departure can learn terminal facts. They cannot extend the
+        // operation deadline, reoffer, or reopen the sealed route.
+        try
+        {
+            var signalled = false;
+            while (!_shutdownToken.IsCancellationRequested)
+            {
+                var signal = signalled ? await SendOfferAsync("/reconcile", offer, _shutdownToken).ConfigureAwait(false)
+                    : await ReportAsync(offer, delivery).ConfigureAwait(false);
+                if (signal is not null && ReadRetirement(signal) is { } known && known != VerifiedRetirement.Unconfirmed)
+                    return known;
+                if (signal?.Outcome == ManagerReplyKind.Fenced &&
+                    await ReadInventoryAsync(_shutdownToken).ConfigureAwait(false) is { } inventory &&
+                    offer.Sequence <= inventory.SequenceFloor) return VerifiedRetirement.Confirmed;
+                signalled |= signal?.Disposition is { Delivery: not ManagerDelivery.Pending };
+                await Task.Delay(TimeSpan.FromMilliseconds(250), _shutdownToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) { }
+        return VerifiedRetirement.Unconfirmed;
+    }
+
+    private Task<ManagerOfferReply?> ReportAsync(ManagerOffer offer, ManagerDelivery? delivery) =>
+        SignalAsync(new(offer, delivery), _shutdownToken);
+
+    internal Task<ManagerOfferReply?> SignalAsync(ManagerSignal signal, CancellationToken ct) =>
+        SendMetadataAsync("/signal", signal, RemoteManagerJson.Default.ManagerSignal, signal.Offer, ct);
+
+    private Task<ManagerOfferReply?> SendOfferAsync(string path, ManagerOffer offer, CancellationToken ct) =>
+        SendMetadataAsync(path, offer, RemoteManagerJson.Default.ManagerOffer, offer, ct);
+
+    internal Task<ManagerOfferReply?> ReconcileAsync(ManagerOffer offer, CancellationToken ct) =>
+        SendOfferAsync("/reconcile", offer, ct);
+
+    internal Task<ManagerOfferReply?> OfferActivationAsync(ManagerOffer offer, CancellationToken ct) =>
+        SendOfferAsync("/activate", offer, ct);
+
+    private async Task<ManagerOfferReply?> SendMetadataAsync<T>(string path, T message, JsonTypeInfo<T> type,
+        ManagerOffer offer, CancellationToken ct)
+    {
+        using var budget = StartBudget(IoTimeout, ct);
+        try
+        {
+            using var request = await CreateRequestAsync(path, message, type, ReadOnlyMemory<byte>.Empty, budget.Token).ConfigureAwait(false);
+            using var reply = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+            if (!reply.IsSuccessStatusCode || ResponseMarker(reply) != "disposition") return null;
+            var result = await ReadFramedAsync(reply, RemoteManagerJson.Default.ManagerOfferReply, budget.Token).ConfigureAwait(false);
+            return MatchesReply(result, offer) ? result : null;
+        }
+        catch (Exception error) when (Unavailable(error)) { return null; }
+    }
+
+    private static bool MatchesReply(ManagerOfferReply reply, ManagerOffer offer) => Enum.IsDefined(reply.Outcome) &&
+        (reply.Disposition is { } state ? state.Offer == offer : reply.Outcome is not (ManagerReplyKind.Accepted or ManagerReplyKind.Known));
+
+    private static VerifiedRetirement ReadRetirement(ManagerOfferReply reply, bool definitiveOfferRefusal = false) => reply switch
+    {
+        { Disposition.Retirement: ManagerRetirement.Retired, Disposition.IsSettled: true } => VerifiedRetirement.Confirmed,
+        { Disposition.Retirement: ManagerRetirement.NoUse, Disposition.IsSettled: true } => VerifiedRetirement.NoUse,
+        { Outcome: ManagerReplyKind.Refused, Disposition: null } when definitiveOfferRefusal => VerifiedRetirement.NoUse,
+        _ => VerifiedRetirement.Unconfirmed,
+    };
+
+    private ManagerOffer BuildOffer(VerifiedDispatchTarget recipe, VerifiedInstanceRoute? route, ManagerOfferKind kind,
+        string ticket, long credential, ReadOnlyMemory<byte> bytes)
+    {
+        var sequence = Interlocked.Increment(ref _sequence);
+        return new(_authority, RemoteManagerProtocol.OperationFor(_authority, sequence), sequence, ticket, kind, recipe, route,
+            credential, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes.Span)), DateTimeOffset.UtcNow + OperationTimeout);
+    }
+
+    private void RaiseSequence(long observed)
+    {
+        long previous;
+        do
+        {
+            previous = Interlocked.Read(ref _sequence);
+            if (previous >= observed) return;
+        } while (Interlocked.CompareExchange(ref _sequence, observed, previous) != previous);
+    }
+
+    private static async Task<HttpRequestMessage> CreateRequestAsync<T>(string path, T message, JsonTypeInfo<T> type,
+        ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
+        using var metadata = new MemoryStream();
+        await BoundedJsonFrame.WriteAsync(metadata, message, type, RemoteManagerProtocol.MaximumMetadata, ct).ConfigureAwait(false);
+        return new(HttpMethod.Post, ManagerTransportServer.Prefix + path) { Content = new BoundContent(metadata.ToArray(), body) };
+    }
+
+    private static async Task<T> ReadFramedAsync<T>(HttpResponseMessage response, JsonTypeInfo<T> type, CancellationToken ct)
+        where T : class
+    {
+        using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        var message = await BoundedJsonFrame.ReadAsync(stream, type, RemoteManagerProtocol.MaximumMetadata, ct).ConfigureAwait(false);
+        if (await stream.ReadAsync(new byte[1], ct).ConfigureAwait(false) != 0) throw new IOException();
+        return message;
+    }
+
+    private static string? ResponseMarker(HttpResponseMessage response) =>
+        response.Headers.TryGetValues(ManagerTransportServer.ResponseMarker, out var values) && values.Count() == 1 ? values.First() : null;
+
+    private static bool Unavailable(Exception error) => OperationHeadTransport.IsUnavailable(error) ||
+        error is HttpRequestException or ObjectDisposedException;
+
+    private static CancellationTokenSource StartBudget(TimeSpan ceiling, CancellationToken ct)
+    {
+        var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        budget.CancelAfter(ceiling > TimeSpan.Zero ? ceiling : TimeSpan.Zero);
+        return budget;
+    }
+
+    public ValueTask<VerifiedInstanceGrant?> CheckoutAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
+        ValueTask.FromResult<VerifiedInstanceGrant?>(null);
+
+    public ValueTask<VerifiedCheckout> CheckoutVerifiedAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
+        ValueTask.FromResult(new VerifiedCheckout(VerifiedCheckoutDisposition.NoTransfer));
+
+    public ValueTask<bool> CheckBeforeFirstWriteAsync(VerifiedInstanceGrant grant, CancellationToken ct) => ValueTask.FromResult(false);
+    public IAsyncDisposable? TryAuthorizeFirstWrite(VerifiedInstanceGrant grant) => null;
+    internal void Stop() => _shutdown.Cancel();
+
+    public void Dispose()
+    {
+        Stop();
+        _dispatch.Dispose();
+        _http.Dispose();
+        _shutdown.Dispose();
+    }
+
+    private sealed class BoundContent(ReadOnlyMemory<byte> metadata, ReadOnlyMemory<byte> body) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+            SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+        {
+            using var upload = StartBudget(IoTimeout, cancellationToken);
+            await stream.WriteAsync(metadata, upload.Token).ConfigureAwait(false);
+            await stream.WriteAsync(body, upload.Token).ConfigureAwait(false);
+        }
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = metadata.Length + body.Length;
+            return true;
+        }
+    }
+}

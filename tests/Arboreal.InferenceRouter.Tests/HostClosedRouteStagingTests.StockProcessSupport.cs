@@ -187,9 +187,13 @@ public sealed partial class HostClosedRouteStagingTests
             var record = fence?.ReadHead();
             return record is null ? null : FormattableString.Invariant($"{record.Revision}/{record.Current?.Phase}");
         });
-        var broker = ReadStockDiagnostic(() => readBroker()?.Record is { } record
-            ? FormattableString.Invariant($"{record.Revision}/open={record.Open}/conclusive={record.Close?.Conclusive}/uses={record.Uses.Length}")
-            : null);
+        var broker = ReadStockDiagnostic(() =>
+        {
+            if (readBroker()?.Record is not { } record) return null;
+            var operations = record.ManagerOperations?.Records.Where(state => state.Offer.Ticket == ticket).Take(4)
+                .Select(state => $"{state.Offer.Kind}/{state.Effect}/{state.Delivery}/{state.Retirement}");
+            return FormattableString.Invariant($"{record.Revision}/open={record.Open}/conclusive={record.Close?.Conclusive}/uses={record.Uses.Length}/manager={string.Join(',', operations ?? [])}");
+        });
         return $"{status} checkpoint={checkpoint} operation_head={head} journal={issue} broker={broker} {daemon.Describe()}";
     }
 
@@ -232,7 +236,7 @@ public sealed partial class HostClosedRouteStagingTests
     private static async Task<long> AssertRequestDispositionsAsync(HttpClient http, string incumbent, string successor,
         CancellationToken ct)
     {
-        const string marker = "stock-proof-cutoff";
+        var marker = "stock-proof-cutoff-" + Guid.NewGuid().ToString("N");
         using var replay = await http.GetAsync("/admin/events?since=0", HttpCompletionOption.ResponseHeadersRead, ct);
         replay.EnsureSuccessStatusCode();
         using var events = new StreamReader(await replay.Content.ReadAsStreamAsync(ct));
@@ -260,7 +264,7 @@ public sealed partial class HostClosedRouteStagingTests
             }
             if (markerSent || a.Terminals.Count == 0 || b.Terminals.Count == 0) continue;
             markerSent = true;
-            using var body = new StringContent("""{"threadId":"stock-proof-cutoff"}""", Encoding.UTF8, "application/json");
+            using var body = new StringContent($$"""{"threadId":"{{marker}}"}""", Encoding.UTF8, "application/json");
             using var sentinel = await http.PostAsync("/admin/threads", body, ct);
             sentinel.EnsureSuccessStatusCode();
         }
@@ -537,8 +541,7 @@ public sealed partial class HostClosedRouteStagingTests
         }
 
         internal HeldServingGeneration Serving(ServingBrokerBinding binding) =>
-            new(new(ServingBrokerIssuer.ServingIdentity(binding), Identity.Namespace, Identity.Handler, Identity.Worker,
-                Identity.Listener.Bound, Identity.Listener, binding.Applied.State.Revision, binding.Route.ServingIncarnation), Profile);
+            new(StockExclusion(binding, Identity), Profile);
 
         internal async Task StopAsync()
         {

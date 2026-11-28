@@ -4,7 +4,7 @@ using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Server;
 
-internal sealed class CommissionedNativeProgram(CommissionedServerBootstrap bootstrap, Socket listener, CancellationToken ct)
+internal sealed partial class CommissionedNativeProgram(CommissionedServerBootstrap bootstrap, Socket listener, CancellationToken ct)
     : IAsyncDisposable, ICommissionedServingAuthority, ICommissionedSwitchDriver
 {
     private readonly CancellationTokenSource _stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -36,6 +36,28 @@ internal sealed class CommissionedNativeProgram(CommissionedServerBootstrap boot
     public bool IsKnownVacant(long resourceEpoch) => false; // The transition worker establishes vacancy independently of retirement.
 
     internal async ValueTask<WebApplication> ConnectAsync(string[] args, CommissionedServerAuthority authority,
+        Func<CancellationToken, Task<bool>> checkCatalog, CancellationToken token)
+    {
+        var connection = await PrepareManagerAsync(authority, checkCatalog, token).ConfigureAwait(false);
+        var app = ServerApp.Build(args, null, authority.Configured.Configuration, TimeProvider.System,
+            hostManager: connection.Manager, startDispatcher: false);
+        try
+        {
+            // Resolving the router creates and attaches the engine runtimes. The verified
+            // resident can publish only against that attached admission owner.
+            var router = app.Services.GetRequiredService<RouterCore>();
+            await connection.AttachAsync(token).ConfigureAwait(false);
+            router.Start();
+            return app;
+        }
+        catch
+        {
+            await app.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async ValueTask<ManagerConnection> PrepareManagerAsync(CommissionedServerAuthority authority,
         Func<CancellationToken, Task<bool>> checkCatalog, CancellationToken token)
     {
         if (Interlocked.CompareExchange(ref _authority, authority, null) is not null) throw Unavailable();
@@ -82,23 +104,16 @@ internal sealed class CommissionedNativeProgram(CommissionedServerBootstrap boot
             binding => broker.Issuer.ReadResident(binding.Route) is { } resident ? resident with { Issuer = this } : null,
             (_, target) => Resolve(target)?.Target);
         var manager = new InProcessHostManager([enrollment], drain);
-        var app = ServerApp.Build(args, null, config, TimeProvider.System, hostManager: manager, startDispatcher: false);
-        try
+        return new(manager, AttachAsync);
+
+        async Task AttachAsync(CancellationToken cancellation)
         {
-            var router = app.Services.GetRequiredService<RouterCore>();
             var resident = broker.Startup.Resident with { Issuer = this };
             var attached = await runtime.Controller.VerifyInitialResidentAsync(resident, ReadStartupAsync,
                 observed => manager.TryAttachInitial(resident, observed,
-                    () => broker.Startup.CanPublishInitial(resident.Route), token),
-                worker.MatchesInitialAnchor, token).ConfigureAwait(false);
+                    () => broker.Startup.CanPublishInitial(resident.Route), cancellation),
+                worker.MatchesInitialAnchor, cancellation).ConfigureAwait(false);
             if (!attached) throw Unavailable();
-            router.Start();
-            return app;
-        }
-        catch
-        {
-            await app.DisposeAsync().ConfigureAwait(false);
-            throw;
         }
 
         async Task<EnrolledInitialReadiness?> ReadStartupAsync(VerifiedInstanceRoute route, CancellationToken cancellation)
@@ -107,6 +122,8 @@ internal sealed class CommissionedNativeProgram(CommissionedServerBootstrap boot
             return observed is not null && await CheckServingAsync(generation, cancellation).ConfigureAwait(false) ? observed : null;
         }
     }
+
+    private sealed record ManagerConnection(InProcessHostManager Manager, Func<CancellationToken, Task> AttachAsync);
 
     internal static bool TryBind(SuccessorHeldPartition held, ServingBrokerBinding binding, CheckedEnrolledTarget target,
         HeldServingGeneration serving, out CommissionedGeneration generation)

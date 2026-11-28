@@ -175,7 +175,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var enrollment = _hostManager?.Bind(definition);
         return new(definition, settings, _events, _config.HttpHandlerFactory?.Invoke(definition),
             enrollment is null ? _lifecycleFactory?.Invoke(definition) : null, SignalDispatch, enrollment, _clock, source,
-            localManaged: definition.LifecycleGroup is not null || enrollment?.Manager?.OwnsCommissioned(definition.Name) == true,
+            localManaged: definition.LifecycleGroup is not null,
             ownedPolicy: _ownedPolicy);
     }
 
@@ -196,6 +196,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _events.Append(new RouterEvent { Kind = "engine.registered", Engine = e.Name });
         }
         _events.Subscribe(_wakeOnEngineState);
+        _hostManager?.StartRemoteObservations(SignalDispatch, shutdownToken);
         _ = Task.Run(DispatchLoop, shutdownToken);
     }
 
@@ -811,7 +812,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (queue.FindExactTakeIndexUnderGate(candidate,
                         earlier => ExactPredecessorCompetes(earlier, candidate, offer.Engine, generation)) < 0) return false;
                 accepted = manager.TryAccept(offer.Engine.Name, candidate.Ticket.Model, offer.Recipe.Tier, candidate.Ticket,
-                    execution.Token, offer.Recipe);
+                    execution.Token, offer.Recipe, candidate.Request);
             }
         }
         if (accepted is null) return false;
@@ -1076,7 +1077,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal LocalLifecycleGroup? LocalGroup(string engine) => _localGroups.GetValueOrDefault(engine);
 
     private bool HasLifecycleRoute(QueuedRequest request, EngineRuntime engine) =>
-        _localGroups.ContainsKey(engine.Name) || engine.CanSwitchTo(request.Ticket.Model);
+        _localGroups.ContainsKey(engine.Name) || CanSwitchEngine(engine, request.Ticket.Model);
 
     private LocalLifecycleGroup? TryStartLocalDrain(QueueRound[] round, int prefix, Selection selection, EngineRuntime engine,
                                                    RouteProbe probe, ConfigurationGeneration generation, DispatchEvaluation evaluation)
@@ -1189,6 +1190,8 @@ public sealed partial class RouterCore : IInferenceRouter
             if (ticket.IsHttpStream && ticket.HttpDelivery is null && (invocation?.IsCommissioned == true || engine.DirectChat is not null))
                 ticket.HttpDelivery = new HttpStreamDelivery(engine.DirectChat is null ? HttpStreamDelivery.CommissionedDefaultLimit :
                     DirectChatDefaultStreamLimitBytes, candidate.CallerToken, _shutdownToken);
+            if (invocation?.IsRemote == true && ticket.IsHttpRequest && !candidate.Request.Stream)
+                ticket.RemoteBufferedDelivery = new(TaskCreationOptions.RunContinuationsAsynchronously);
             if (candidate.Request.Stream && ticket.StreamChannel is null)
             {
                 // Publish the channel with the state change: a listener that sees Executing must be
@@ -1428,7 +1431,7 @@ public sealed partial class RouterCore : IInferenceRouter
         if (request.Request.Options?.Profile is { } spelling)
         {
             var profile = engine.GetProfile(model, spelling);
-            if (profile is not null && engine.SupportsNamedProfile(model, profile))
+            if (profile is not null && SupportsNamedEngineProfile(engine, model, profile))
                 named = new(profile, managed
                     ? resident is not null && resident.Target == _hostManager!.Recipe(engine.Name, model, profile.Name) &&
                         capability.Serving.Matches(model, profile)
@@ -1436,13 +1439,20 @@ public sealed partial class RouterCore : IInferenceRouter
             else named = new(null, false);
         }
         return new(capability.Healthy, capability.SwitchingToward is not null, engine.CanServeModel(model, capability),
-            group is not null || managed && engine.CanSwitchTo(model),
-            request.Request.Options?.Profile is not null && engine.CanSwitchTo(model),
+            group is not null || managed && CanSwitchEngine(engine, model),
+            request.Request.Options?.Profile is not null && CanSwitchEngine(engine, model),
             (group is null || group.IsResident(engine.Name, model)) && (!managed || resident is not null)
                 ? capability.ModelRoster : [],
             capability.Serving.WindowFor(model), engine.ProfilesForModel(model), observation, named, resident,
             managed ? _hostManager!.SupportedProfiles(engine.Name, model) : null, engine.DefaultServingTier(model));
     }
+
+    private bool CanSwitchEngine(EngineRuntime engine, string model) => engine.CanSwitchTo(model) ||
+        _hostManager?.CanReachRemote(engine.Name) == true && _hostManager.SupportedProfiles(engine.Name, model).Count > 0;
+
+    private bool SupportsNamedEngineProfile(EngineRuntime engine, string model, ServingProfile profile) =>
+        _hostManager?.OwnsRemote(engine.Name) == true ? _hostManager.Recipe(engine.Name, model, profile.Name) is not null
+            : engine.SupportsNamedProfile(model, profile);
 
     private EngineRuntimeInfo[] BuildEngineInfos(QueuedRequest request, ConfigurationGeneration generation,
         SwitchComparison? comparison, bool includeAffinity = true)
