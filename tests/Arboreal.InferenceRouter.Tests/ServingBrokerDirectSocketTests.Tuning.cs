@@ -134,8 +134,10 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(TuningOriginalPhase.Retired, fixture.Ledger().ReadTuningOriginal(acquire, id)?.Phase);
     }
 
-    [Fact(Timeout = 15_000)]
-    public async Task WriterTuningUsesTheHeldLeaseWhenAnInventoryReadWithdrawsTheResident()
+    [Theory(Timeout = 15_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriterTuningUsesTheHeldLeaseWhenAnInventoryReadWithdrawsTheResident(bool knownDrift)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -216,22 +218,30 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(2, Volatile.Read(ref nativeCounts));
         Assert.False(host.Admission.AllowsTuning(target.Engine, sample: null));
 
-        var different = resident with { Credential = VerifiedDispatchCredential.Capture(engine, resolvedKey: null, epoch: 2) };
-        Assert.True(host.Admission.PublishRemoteVerified(different, () => true, duringTransition: false, null));
-        var changed = await SubmitCountAsync(930);
-        Assert.Equal(TuningRefusalStage.WriterResidentChanged, changed.RefusalStage);
-        Assert.True(host.Admission.CloseVerified(different));
-        var stalePolicy = authorized with { Group = group with { Revision = group.Revision + 1 } };
-        Assert.Equal(TuningRefusalStage.WriterPolicy, (await SubmitCountAsync(930, stalePolicy)).RefusalStage);
-        Assert.Equal(2, Volatile.Read(ref forwarded));
+        if (knownDrift)
+        {
+            var different = resident with { Credential = VerifiedDispatchCredential.Capture(engine, resolvedKey: null, epoch: 2) };
+            Assert.True(host.Admission.PublishRemoteVerified(different, () => true, duringTransition: false, null));
+            Assert.Equal(TuningRefusalStage.WriterResidentChanged, (await SubmitCountAsync(930)).RefusalStage);
+            Assert.True(host.Admission.CloseVerified(different));
+            Assert.Equal(TuningRefusalStage.WriterResidentChanged, (await SubmitCountAsync(930)).RefusalStage);
+            Assert.Equal(2, Volatile.Read(ref forwarded));
+            Assert.Equal(2, Volatile.Read(ref nativeCounts));
+        }
+        else
+        {
+            var stalePolicy = authorized with { Group = group with { Revision = group.Revision + 1 } };
+            Assert.Equal(TuningRefusalStage.WriterPolicy, (await SubmitCountAsync(930, stalePolicy)).RefusalStage);
+            Assert.Equal(2, Volatile.Read(ref forwarded));
 
-        Assert.Equal(TuningBrokerOutcome.Draining, ledger.DrainTuning(acquire).Outcome);
-        Assert.Null((await SubmitCountAsync(930)).Count);
-        Assert.Equal(3, Volatile.Read(ref forwarded));
-        Assert.Equal(2, Volatile.Read(ref nativeCounts));
-        router.EndTuningFence(acquire, released: false);
-        Assert.Equal(TuningBrokerOutcome.Refused, (await SubmitCountAsync(929)).Outcome);
-        Assert.Equal(3, Volatile.Read(ref forwarded));
+            Assert.Equal(TuningBrokerOutcome.Draining, ledger.DrainTuning(acquire).Outcome);
+            Assert.Null((await SubmitCountAsync(930)).Count);
+            Assert.Equal(3, Volatile.Read(ref forwarded));
+            Assert.Equal(2, Volatile.Read(ref nativeCounts));
+            router.EndTuningFence(acquire, released: false);
+            Assert.Equal(TuningBrokerOutcome.Refused, (await SubmitCountAsync(929)).Outcome);
+            Assert.Equal(3, Volatile.Read(ref forwarded));
+        }
 
         Task<ManagerTuningReply> SubmitCountAsync(int records, OwnedTicketPolicy? callerPolicy = null)
         {

@@ -4977,8 +4977,9 @@ anchored record. An active physical use, unfinished preparation or conflicting q
 refuses acquisition. Ordinary work can proceed in independent domains. After acquisition,
 the writer checks its exact held fence, durable lease and current private route policy before
 forwarding a count, observation or claim to the enrolled manager. A missed writer inventory poll
-can withdraw the ordinary route without ending the lease. A known cached resident change
-still refuses the request. The manager independently verifies the exact current lease and
+can withdraw the ordinary route without ending the lease. A verified resident or credential
+change fences further work for the held lease even if later inventory is unavailable. The
+manager independently verifies the exact current lease and
 generation before effects. The normal inference queue requires a verified exact resident
 for generation.
 
