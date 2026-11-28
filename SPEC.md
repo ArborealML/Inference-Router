@@ -4800,6 +4800,9 @@ distinct configured profiles and their `recipe_sha256` values, and `floors` with
 positive `minimum_output_tokens_per_second` and `maximum_p95_ttft_ms`. The record
 declares the exact candidates and service floors. The stock CLI has no production
 tuning authority and writes `admission_unavailable` before any count or generation.
+The evidence also lists configured profiles at other nominal contexts as `unsupported`
+with `context_outside_ladder` and their declared recipe digests where available. Those
+profiles consume no leases, counts or generation and carry no cap to the next tier.
 
 An enrolled authority verifies the exclusive resident, redacted host identity, exact
 recipe, context, physical lanes, hardware and effective limits through the existing private lease.

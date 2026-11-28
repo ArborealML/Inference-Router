@@ -89,7 +89,8 @@ waves. A complete wave can miss a floor, and higher occupancies can still pass. 
 available acquisition, load, cache and resource data alongside the samples.
 
 Search ascending binary tiers from 64K to 1,024K. Carry each supported tier's winning
-occupancy to the next supported tier. For example, a measured optimum of two with four
+occupancy to the next supported tier. The output lists other configured nominal contexts
+as unsupported, with their enrolled recipe digests where available. For example, a measured optimum of two with four
 stable lanes sets the next cap to two. A recipe with four physical lanes at that next tier
 requires the explicit `--exhaustive` override. The override permits the original operator
 ceiling and keeps all verified capacity and budget bounds. Lower occupancy wins ties,
