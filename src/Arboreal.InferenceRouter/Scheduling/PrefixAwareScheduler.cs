@@ -38,6 +38,7 @@ public sealed class EngineRuntimeInfo
     internal VerifiedDispatchResident? ManagedResident { get; init; }
     internal IReadOnlyList<ServingProfile>? ManagedColdProfiles { get; init; }
     internal string? DefaultProfile { get; init; }
+    internal CommercialRouteRank? CommercialRank { get; init; }
 }
 
 /// <summary>Decision: engine name (null = wait) or rejection.</summary>
@@ -109,6 +110,14 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         {
             var order = a.Target.SwitchRequired.CompareTo(b.Target.SwitchRequired);
             if (order != 0) return order;
+            if (a.Engine.CommercialRank is { } first && b.Engine.CommercialRank is { } second)
+            {
+                order = first.Preference.CompareTo(second.Preference);
+                if (order != 0) return order;
+                if ((first.ExpectedCost is null) != (second.ExpectedCost is null)) return first.ExpectedCost is null ? 1 : -1;
+                order = Nullable.Compare(first.ExpectedCost, second.ExpectedCost);
+                if (order != 0) return order;
+            }
             order = b.Score.CompareTo(a.Score);
             return order != 0 ? order : string.CompareOrdinal(a.Engine.Name, b.Engine.Name);
         });
@@ -183,3 +192,5 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
     internal const int AffinityThresholdChars = 512;
     internal const double AffinityWeight = 1.5;
 }
+
+internal readonly record struct CommercialRouteRank(int Preference, decimal? ExpectedCost);

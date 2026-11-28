@@ -97,6 +97,12 @@ internal static class CliOutput
             Console.WriteLine($"  {Text(thread, "ThreadId")}  priority: {Priority(Field(thread, "Priority"))}  weight: {Text(thread, "Weight")}" +
                 $"  enqueued: {Text(thread, "Enqueued")}  completed: {Text(thread, "Completed")}");
         Console.WriteLine($"Feed subscriber faults: {Text(root, "FeedSubscriberFaults")}");
+        if (Field(root, "CommercialCapacity") is { ValueKind: JsonValueKind.Object } commercial)
+        {
+            Console.WriteLine($"Commercial capacity  reserved {Text(commercial, "ReservedAttempts")}  possible {Text(commercial, "PossibleAttempts")}  unknown {Text(commercial, "UnknownAttempts")}");
+            Console.WriteLine($"  Provider limits {Text(commercial, "ProviderAttemptLimit")}  account {Text(commercial, "AccountAttemptLimit")}  model {Text(commercial, "ModelAttemptLimit")}  key {Text(commercial, "KeyAttemptLimit")}");
+            Console.WriteLine($"  Cooling scopes {Text(commercial, "CoolingScopes")}  observed rate scopes {Text(commercial, "ObservedRateScopes")}  next check ms {Text(commercial, "NextRecheckMilliseconds")}");
+        }
     }
 
     private static string Gauge(JsonElement engine, string key, string unit, string fallback)

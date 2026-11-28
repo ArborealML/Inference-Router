@@ -220,6 +220,10 @@ public sealed partial class RouterCore
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
             var required = opts?.Profile is not null ? Math.Max(estimated, explicitContext)
                 : explicitContext > 0 ? explicitContext : estimated;
+            var commercialService = ReadCommercialService(generation, model, request, estimated);
+            var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
+                generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model)) &&
+                !generation.Engines.Values.Any(e => e.DirectChat is null && e.CanServeModel(model));
             var profileFits = opts?.Profile is not { } profile || generation.Engines.Values.Any(engine =>
                 (policy is null || AllowsOwnedRoute(policy, engine.Name)) &&
                 engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
@@ -278,9 +282,15 @@ public sealed partial class RouterCore
                     CallerToken = ct,
                     PromptChars = promptChars,
                     RequiredContextTokens = required,
+                    CommercialService = commercialService,
                 };
 
-                if (hopeless)
+                if (commercialOnlyUnsupported)
+                {
+                    var unsupported = DirectChatProtocol.Unsupported();
+                    IndexRejected(queued, unsupported.Code, unsupported.Message);
+                }
+                else if (hopeless)
                 {
                     IndexRejected(queued, "model_unavailable",
                         $"no engine in this configuration declares or currently reports model '{WireText.Ident(model)}'");

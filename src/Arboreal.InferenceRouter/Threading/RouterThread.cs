@@ -99,6 +99,7 @@ public sealed class RouterTicket
     internal OwnedTicketPolicy? OwnedPolicy { get; init; }
     internal OwnedPrivateAttempt? PrivateAttempt;
     internal OwnedPrivatePreparation? PrivatePreparation;
+    internal string? CommercialAttemptState;
     internal volatile bool CommercialMayHaveSent;
     internal volatile DirectChatEvidence? CommercialEvidence;
     internal int PrivateAttemptDisposition;
