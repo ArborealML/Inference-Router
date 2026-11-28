@@ -17,6 +17,7 @@ dependencies:
   - TASK-228
   - TASK-229
   - TASK-231
+  - TASK-232
 ordinal: 122000
 ---
 
@@ -52,7 +53,7 @@ During re-enrollment, supply the previously valid retained partition observation
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The peer served text on both measured 8,192-token singleton recipes. The Vulkan 27B recipe uses a text-only Q8 export. Flash Next IQ3_S reached readiness on rotational storage but timed out before its first token. The same n-gram shard on SSD produced an answer and normal terminal. Both original requests reached their respective backends with observed GPU residency. Cold latency remains high.
+The peer served text on both measured 8,192-token singleton recipes. The Vulkan 27B recipe uses a text-only Q8 export. Flash Next IQ3_S reached readiness on rotational storage but timed out before its first token. The same n-gram shard on SSD produced an answer and normal terminal. Both original requests reached their respective backends with observed GPU residency. Record offer, readiness, first output and retirement against the original ingress deadline.
 
 The shipped native projector reproduced both frozen Docker requests byte-for-byte from the peer TOML and selected the exact Vulkan tier for initial launch. TASK-229 owns commissioned startup. TASK-231 owns native retirement on HIP and Vulkan. Before exclusive activation, drain the incumbent and preserve rollback. Simultaneous routing, fallback and rollback remain open.
 <!-- SECTION:NOTES:END -->

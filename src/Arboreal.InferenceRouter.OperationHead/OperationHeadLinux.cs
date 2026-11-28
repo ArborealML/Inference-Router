@@ -150,6 +150,26 @@ internal static partial class OperationHeadLinux
     internal static SafeFileHandle CreateTemporary(SafeFileHandle root, string name) =>
         OpenPath(root.DangerousGetHandle().ToInt32(), name, CreateExclusive | WriteOnly, FixedChild, PrivateFile);
 
+    internal static SafeFileHandle CreateSharedRecord(SafeFileHandle root, string name) =>
+        OpenPath(root.DangerousGetHandle().ToInt32(), name, CreateExclusive | WriteOnly, FixedChild, 0x1a0); // 0640
+
+    internal static SafeFileHandle OpenCommissioningDirectory(SafeFileHandle parent, string name, bool requireNew)
+    {
+        const int exists = 17;
+        if (MakeDirectory(parent, name, 0x1e8) != 0 && (requireNew || Marshal.GetLastPInvokeError() != exists)) // 0750
+            throw InvalidObject();
+
+        return OpenPath(parent.DangerousGetHandle().ToInt32(), name, DirectoryOnly, FixedChild);
+    }
+
+    internal static Entry CheckCommissioningDirectory(SafeFileHandle handle, uint owner, Entry? parent = null)
+    {
+        var entry = Inspect(handle);
+        if ((entry.Mode & TypeMask) != Directory || (entry.Mode & OtherWriters) != 0 || entry.Uid != owner ||
+            parent is { } root && !entry.SameMount(root)) throw InvalidObject();
+        return entry;
+    }
+
     internal static void Replace(SafeFileHandle root, string temporary, string name)
     {
         if (RenameAt(root, temporary, root, name) != 0) throw InvalidObject();
@@ -282,6 +302,9 @@ internal static partial class OperationHeadLinux
 
     [LibraryImport(Libc, EntryPoint = "openat", StringMarshalling = StringMarshalling.Utf8)]
     private static partial int OpenAt(SafeFileHandle fd, string path, int flags, uint mode);
+
+    [LibraryImport(Libc, EntryPoint = "mkdirat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MakeDirectory(SafeFileHandle fd, string name, uint mode);
 
     [LibraryImport(Libc, EntryPoint = "flock")]
     private static partial int Flock(SafeFileHandle fd, int operation);

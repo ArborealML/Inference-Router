@@ -17,7 +17,17 @@ internal interface ISupervisedLaunchHead
 internal sealed record SupervisedLaunchFrame(string? Predecessor, [property: JsonRequired] HostInitialHistory History,
     SupervisedLaunchCommission? Commission,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int FormatVersion = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SupervisedStartIssue? StartIssue = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SupervisedStartIssue? StartIssue = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CatalogInitialJournalState? CatalogInitial = null)
+{
+    internal HostInitialReceipt? InitialReceipt(EnrolledPairHead catalog) => FormatVersion switch
+    {
+        SupervisedLaunchJournal.CurrentFormat => History.Applied?.Receipt,
+        SupervisedLaunchJournal.CatalogFormat when CatalogInitial is { AppliedInstance: { } instance, Genesis: var genesis } &&
+            genesis.Approval.Head == catalog => new(History.Scope, genesis.Operation, genesis.Intent, instance),
+        _ => null,
+    };
+}
 
 internal sealed record SupervisedLaunchSnapshot(SupervisedLaunchJournalHead Head, SupervisedLaunchFrame Frame);
 
@@ -27,6 +37,7 @@ internal sealed partial class SupervisedLaunchJsonContext : JsonSerializerContex
 internal sealed class SupervisedLaunchJournal(HostReservationScope scope, ISupervisedLaunchHead head)
 {
     internal const int CurrentFormat = 1;
+    internal const int CatalogFormat = 2;
     internal const int LastRevision = 5;
     private const int MaxFrameLength = 512 * 1024;
     private string FencePath => Path.Combine(scope.AuthorityDirectory, "supervised-launch.lock");
@@ -42,6 +53,31 @@ internal sealed class SupervisedLaunchJournal(HostReservationScope scope, ISuper
         using var fence = new FileStream(FencePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
         using (var journal = new FileStream(JournalPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
         Append(null, new(null, new HostInitialHistory(scope, installed.Digest), null, CurrentFormat));
+    }
+
+    // The caller holds the enrolled reservation and has already read the independent
+    // pristine-host approval and authoritative absent head. Never repair an existing split.
+    internal void ProvisionCatalog(HostEnrolledSnapshot installed, CatalogInitialGenesis genesis)
+    {
+        if (installed != HostReservation.ReadEnrolled(scope) || installed.Record.Revision != 0 ||
+            installed.Record.State.Epoch != 0 || !genesis.IsValid(scope) || head.Read(scope) is not null)
+            throw new IOException("The catalog launch slot is not pristine.");
+
+        Directory.CreateDirectory(scope.AuthorityDirectory);
+        using var fence = new FileStream(FencePath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        using (var journal = new FileStream(JournalPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        AnchoredSnapshotDisk.SyncDirectory(scope.AuthorityDirectory);
+        Append(null, new(null, new HostInitialHistory(scope, installed.Digest), null, CatalogFormat,
+            CatalogInitial: new(genesis)));
+    }
+
+    internal void AdvanceCatalog(SupervisedLaunchSnapshot previous, CatalogInitialJournalState state,
+        SupervisedStartIssue? startIssue = null)
+    {
+        if (previous.Frame.FormatVersion != CatalogFormat)
+            throw new IOException("The catalog launch journal format was not selected.");
+        Append(previous, previous.Frame with { Predecessor = previous.Head.Digest, CatalogInitial = state,
+            StartIssue = startIssue ?? previous.Frame.StartIssue });
     }
 
     internal IDisposable EnterFence() => new FileStream(FencePath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
@@ -73,6 +109,8 @@ internal sealed class SupervisedLaunchJournal(HostReservationScope scope, ISuper
             var bytes = new byte[size];
             journal.ReadExactly(bytes);
             var frame = JsonSerializer.Deserialize(bytes, SupervisedLaunchJsonContext.Default.SupervisedLaunchFrame);
+            if (frame?.FormatVersion == CatalogFormat)
+                frame = JsonSerializer.Deserialize(bytes, CatalogInitialLaunchJsonContext.Default.SupervisedLaunchFrame);
             if (frame?.History is not { } history || history.Scope != scope || frame.Predecessor != digest ||
                 !Extends(previous, frame, revision)) return null;
             digest = Convert.ToHexString(SHA256.HashData(bytes));
@@ -100,7 +138,8 @@ internal sealed class SupervisedLaunchJournal(HostReservationScope scope, ISuper
         if (head.Read(scope) != previous?.Head || !Extends(previous?.Frame, next, revision))
             throw new IOException("The supervised launch journal predecessor changed.");
 
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(next, SupervisedLaunchJsonContext.Default.SupervisedLaunchFrame);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(next, next.FormatVersion == CatalogFormat
+            ? CatalogInitialLaunchJsonContext.Default.SupervisedLaunchFrame : SupervisedLaunchJsonContext.Default.SupervisedLaunchFrame);
         if (bytes.Length > MaxFrameLength) throw new IOException("The supervised launch journal frame is oversized.");
         using (var journal = new FileStream(JournalPath, FileMode.Open, FileAccess.Write, FileShare.None))
         {
@@ -121,6 +160,8 @@ internal sealed class SupervisedLaunchJournal(HostReservationScope scope, ISuper
 
     private static bool Extends(SupervisedLaunchFrame? previous, SupervisedLaunchFrame frame, int revision)
     {
+        if (frame.FormatVersion == CatalogFormat) return ExtendsCatalog(previous, frame, revision);
+        if (frame.CatalogInitial is not null) return false;
         var history = frame.History;
         var legacy = frame.FormatVersion == 0;
         if (revision == 0)
@@ -149,6 +190,33 @@ internal sealed class SupervisedLaunchJournal(HostReservationScope scope, ISuper
             5 when !legacy => previous.StartIssue is { } issued && frame.StartIssue == issued &&
                 history.Applied is { } completed && history == (prior with { Applied = completed }) &&
                 MatchesApplied(issued, dispatch, completed),
+            _ => false,
+        };
+    }
+
+    private static bool ExtendsCatalog(SupervisedLaunchFrame? previous, SupervisedLaunchFrame frame, int revision)
+    {
+        var history = frame.History;
+        if (frame.Commission is not null || frame.CatalogInitial is not { Genesis: { } genesis } state ||
+            !genesis.IsValid(history.Scope) || !OperationHeadProtocol.IsCanonicalDigest(history.GenesisDigest) ||
+            history != new HostInitialHistory(history.Scope, history.GenesisDigest))
+            return false;
+
+        if (revision == 0) return state is { Dispatch: null, CreateIssueDigest: null, AppliedInstance: null } && frame.StartIssue is null;
+        if (previous is not { FormatVersion: CatalogFormat, CatalogInitial: { } prior } ||
+            previous.History != history || !genesis.Matches(prior.Genesis)) return false;
+        return revision switch
+        {
+            1 => state is { Dispatch: { } dispatch, CreateIssueDigest: null, AppliedInstance: null } &&
+                dispatch.IsValid() && frame.StartIssue is null,
+            2 or 3 => state.Dispatch == prior.Dispatch && state.CreateIssueDigest is null &&
+                state.AppliedInstance is null && frame.StartIssue is null,
+            4 => state.Dispatch == prior.Dispatch && state.CreateIssueDigest == frame.Predecessor &&
+                state.AppliedInstance is null && frame.StartIssue is { } start &&
+                start.Command == genesis.Command && start.CreateDigest == genesis.Intent.CreateDigest &&
+                SupervisedLaunchEvidence.IsFullContainerId(start.InstanceId),
+            5 => state.Dispatch == prior.Dispatch && previous.StartIssue is { } issue && frame.StartIssue == issue &&
+                state.CreateIssueDigest == prior.CreateIssueDigest && state.AppliedInstance == issue.InstanceId,
             _ => false,
         };
     }

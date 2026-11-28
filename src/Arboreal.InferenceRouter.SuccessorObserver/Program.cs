@@ -40,7 +40,8 @@ internal sealed record ObserverBootstrap(EnrolledSuccessorScope Scope, uint Rout
 internal sealed record IngressBootstrap(EnrolledSuccessorScope Scope, uint WriterUid, string WriterSocket,
     string DockerSocket, string CheckpointLock, SuccessorAuthorityPeer OperationHead, int RequestTimeoutMs,
     string AuditDirectory, uint ObserverUid, string PartitionSocket, SuccessorAuthorityPeer HeldPartition,
-    bool InitialLaunch = false)
+    bool InitialLaunch = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FirstResident = false)
 {
     internal bool IsValid(uint ownerUid) => Scope is { Commission.Head: { } head, Reservation.Enrollment: { } enrollment } &&
         OperationHeadProtocol.IsScopeValid(Scope.Reservation) && head.Partition == enrollment.Group &&
@@ -61,6 +62,9 @@ internal sealed record IngressBootstrap(EnrolledSuccessorScope Scope, uint Write
 
     internal ValueTask<SuccessorHeldPartition?> ReadHeldPartitionAsync(CancellationToken ct) =>
         SuccessorPhysicalWitnessClient.ReadHeldPartitionAsync(Scope, HeldPartition, ct);
+
+    internal ValueTask<CatalogInitialHostEvidence?> ReadInitialHeldAsync(CancellationToken ct) =>
+        SuccessorPhysicalWitnessClient.ReadInitialHeldAsync(Scope, HeldPartition, ct);
 }
 
 internal sealed record RetirementBootstrap(EnrolledSuccessorScope Scope, uint ObserverUid, SuccessorAuthorityPeer BrokerHead)
@@ -72,7 +76,9 @@ internal sealed record RetirementBootstrap(EnrolledSuccessorScope Scope, uint Ob
 
 internal sealed record HeldPartitionBootstrap(EnrolledSuccessorScope Scope, uint IngressUid, uint ServingUid,
     string CheckpointLock, string DockerGetSocket, string DockerApiVersion, SuccessorAuthorityPeer BrokerHead,
-    bool InitialLaunch = false)
+    bool InitialLaunch = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool FirstResident = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CatalogAuthorityPeer? FirstCatalogHead = null)
 {
     internal bool IsValid(uint ownerUid) => Scope is { Commission.Head: { } head } &&
         OperationHeadProtocol.IsScopeValid(Scope.Reservation) &&
@@ -81,14 +87,19 @@ internal sealed record HeldPartitionBootstrap(EnrolledSuccessorScope Scope, uint
         ObserverBootstrap.IsCanonicalPath(CheckpointLock) && ObserverBootstrap.IsCanonicalPath(DockerGetSocket) &&
         SupervisedLaunchApproval.IsPinnedApiVersion(DockerApiVersion) && BrokerHead is not null && BrokerHead.IsValid() &&
         BrokerHead.SocketPath != DockerGetSocket &&
-        Scope.Commission.Engines.All(grant => grant.SocketPath != DockerGetSocket && grant.SocketPath != BrokerHead.SocketPath);
+        Scope.Commission.Engines.All(grant => grant.SocketPath != DockerGetSocket && grant.SocketPath != BrokerHead.SocketPath) &&
+        (FirstResident ? FirstCatalogHead is { } catalogHead && catalogHead.IsValid() &&
+            catalogHead.SocketPath != DockerGetSocket && catalogHead.SocketPath != BrokerHead.SocketPath &&
+            catalogHead.LeafSha256 != BrokerHead.LeafSha256 : FirstCatalogHead is null);
 }
 
 internal sealed record CatalogReaderBootstrap(CatalogAuthorityScope Scope, uint RouterUid, string SocketPath,
-    string? Records = null, string? Floor = null)
+    string? Records = null, string? Floor = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] uint? FirstResidentReaderUid = null)
 {
     internal bool IsValid(uint ownerUid, bool topology) => Scope is not null && Scope.IsValid() &&
         RouterUid != ownerUid && ObserverBootstrap.IsCanonicalPath(SocketPath) &&
+        (FirstResidentReaderUid is not { } reader || topology && reader != ownerUid && reader != RouterUid) &&
         (topology
             ? Records is not null && Floor is not null && Records != Floor &&
                 ObserverBootstrap.IsCanonicalPath(Records) && ObserverBootstrap.IsCanonicalPath(Floor)
@@ -105,6 +116,9 @@ internal sealed record CatalogReaderBootstrap(CatalogAuthorityScope Scope, uint 
 [JsonSerializable(typeof(CatalogReaderBootstrap))]
 [JsonSerializable(typeof(CatalogAuthoritySnapshot))]
 [JsonSerializable(typeof(HeldServingGeneration))]
+[JsonSerializable(typeof(CatalogFirstLocalSettings))]
+[JsonSerializable(typeof(CatalogFirstProjectionInput))]
+[JsonSerializable(typeof(CatalogFirstProjection))]
 internal sealed partial class ObserverBootstrapJson : JsonSerializerContext;
 
 internal static class Program
@@ -116,12 +130,14 @@ internal static class Program
     private static async Task<int> Main(string[] args)
     {
         var mode = args.Length == 1 ? "observe" : args.Length == 2 ? args[0] : "";
+        var offline = mode is "prepare-catalog-first" or "project-catalog-first";
         if (!OperationHeadLinux.Supported || mode is not ("observe" or "ingress" or "retirement" or "held" or
-                "catalog-topology" or "catalog-commission") || !ObserverBootstrap.IsCanonicalPath(args[^1]) ||
-            Environment.GetEnvironmentVariable("LISTEN_FDS") != (mode == "ingress" ? "2" : "1") ||
-            Environment.GetEnvironmentVariable("LISTEN_PID") != Environment.ProcessId.ToString(CultureInfo.InvariantCulture))
+                "catalog-topology" or "catalog-commission" or "prepare-catalog-first" or "project-catalog-first") ||
+            !ObserverBootstrap.IsCanonicalPath(args[^1]) || !offline &&
+            (Environment.GetEnvironmentVariable("LISTEN_FDS") != (mode == "ingress" ? "2" : "1") ||
+             Environment.GetEnvironmentVariable("LISTEN_PID") != Environment.ProcessId.ToString(CultureInfo.InvariantCulture)))
         {
-            Console.Error.WriteLine("Usage: air-successor-observer [observe|ingress|retirement|held|catalog-topology|catalog-commission] <private-authority-directory>.");
+            Console.Error.WriteLine("Usage: air-successor-observer [observe|ingress|retirement|held|catalog-topology|catalog-commission|prepare-catalog-first|project-catalog-first] <private-authority-directory>.");
             return 2;
         }
 
@@ -157,6 +173,26 @@ internal static class Program
         using var directory = OperationHeadLinux.OpenDirectory(authorityPath);
         var identity = OperationHeadLinux.DirectoryEntry(directory, OperationHeadLinux.EffectiveUid(), runtime: false);
         using var descriptors = OperationHeadLinux.OpenDescriptors();
+        if (mode == "prepare-catalog-first")
+        {
+            var input = JsonSerializer.Deserialize(ReadFixed("first-local.json", BootstrapLimit),
+                ObserverBootstrapJson.Default.CatalogFirstLocalSettings) ?? throw OperationHeadLinux.InvalidObject();
+            ct.ThrowIfCancellationRequested();
+            Console.WriteLine(JsonSerializer.Serialize(input.Provision(), HostReservationJsonContext.Default.HostReservationScope));
+            return;
+        }
+
+        if (mode == "project-catalog-first")
+        {
+            var input = JsonSerializer.Deserialize(ReadFixed("first-projection.json", BootstrapLimit),
+                ObserverBootstrapJson.Default.CatalogFirstProjectionInput) ?? throw OperationHeadLinux.InvalidObject();
+            var toml = new UTF8Encoding(false, true).GetString(ReadFixed("router.toml", BootstrapLimit));
+            ct.ThrowIfCancellationRequested();
+            var projection = CatalogFirstProjection.Create(input, toml);
+            Console.WriteLine(JsonSerializer.Serialize(projection, ObserverBootstrapJson.Default.CatalogFirstProjection));
+            return;
+        }
+
         var settings = ReadFixed("bootstrap.json", BootstrapLimit);
         using var listener = AdoptListener(ActivationDescriptor);
         if (mode is "catalog-topology" or "catalog-commission")
@@ -172,7 +208,7 @@ internal static class Program
             {
                 var store = new CatalogAuthorityStore(catalog.Scope, catalog.Records!, catalog.Floor!);
                 await ListenAsync(listener, (accepted, token) => CatalogAuthorityEndpoint.ServeTopologyAsync(
-                    accepted, catalog.RouterUid, catalogCertificate, catalog.Scope, store, token), ct).ConfigureAwait(false);
+                    accepted, catalog.RouterUid, catalogCertificate, catalog.Scope, store, token, catalog.FirstResidentReaderUid), ct).ConfigureAwait(false);
             }
             else
             {
@@ -209,11 +245,15 @@ internal static class Program
                 ingressSettings.OperationHead.LeafSha256, ingressSettings.Scope.Reservation, OperationHeadProtocol.SuccessorVersion);
             var journal = new EnrolledSuccessorFileJournal(ingressSettings.Scope.Reservation,
                 ingressSettings.Scope.Commission.Head, anchor);
+            var initial = ingressSettings.FirstResident ? new SupervisedLaunchJournal(ingressSettings.Scope.Reservation,
+                new OperationHeadClient(new UnixDomainSocketEndPoint(ingressSettings.OperationHead.SocketPath),
+                    ingressSettings.OperationHead.LeafSha256, ingressSettings.Scope.Reservation)) : null;
             var audit = new ProtectedSuccessorDaemonAudit(ingressSettings.Scope.Reservation,
                 Path.Combine(ingressSettings.AuditDirectory, auditName));
             using var ingress = new DockerLifecycleProvider.SuccessorIngress(ingressSettings.Scope, ingressSettings.WriterSocket,
                 ingressSettings.DockerSocket, ingressSettings.CheckpointLock, journal.ReadIssuedForIngress, audit,
-                ingressSettings.ReadHeldPartitionAsync);
+                ingressSettings.ReadHeldPartitionAsync, readCatalogInitial: initial is null ? null : ReadFirst,
+                readInitialHost: initial is null ? null : ingressSettings.ReadInitialHeldAsync);
             var allowance = TimeSpan.FromMilliseconds(ingressSettings.RequestTimeoutMs);
             var physical = new ProtectedSuccessorPhysicalPublisher(ingressSettings.Scope, ingressSettings.CheckpointLock,
                 audit, ingressSettings.ReadHeldPartitionAsync);
@@ -225,11 +265,24 @@ internal static class Program
             var publish = ListenAsync(partitionListener, (accepted, requestToken) =>
                 SuccessorPhysicalWitnessEndpoint.ServePartitionAsync(accepted,
                     ingressSettings.ObserverUid, partitionCertificate,
-                    ingressSettings.Scope, physical.ReadAsync, requestToken), token);
+                    ingressSettings.Scope, physical.ReadAsync, requestToken,
+                    initialReader: initial is null ? null : ingressSettings.WriterUid,
+                    readEffects: initial is null ? null : ReadFirstEffects), token);
             await Task.WhenAny(receive, publish).ConfigureAwait(false);
             await listeners.CancelAsync().ConfigureAwait(false);
             await Task.WhenAll(receive, publish).ConfigureAwait(false);
             return;
+
+            SupervisedLaunchSnapshot? ReadFirst()
+            {
+                try { return initial?.Read(); }
+                catch (Exception error) when (OperationHeadTransport.IsUnavailable(error)) { return null; }
+            }
+
+            CatalogInitialEffects? ReadFirstEffects(HostMutation operation) =>
+                ReadFirst()?.Frame.CatalogInitial?.Genesis.Operation == operation &&
+                audit.ReadOutcome(operation, SuccessorDaemonIngressKind.Create) is { } create &&
+                audit.ReadOutcome(operation, SuccessorDaemonIngressKind.Start) is { } start ? new(create, start) : null;
         }
 
         using var certificate = ReadCertificate();
@@ -254,14 +307,21 @@ internal static class Program
             var register = new CommissionedServingRegistration(held.Scope, daemon, journal, kernel);
             var producer = new CommissionedHeldPartitionProducer(held.Scope, held.CheckpointLock, daemon, readBroker,
                 ReadGuardedPolicy, kernel.IsServingCurrent, register.CaptureAsync);
+            var first = held.FirstResident ? new CatalogInitialPhysicalObserver(held.Scope, held.CheckpointLock, daemon,
+                new OperationHeadClient(headEndpoint, held.BrokerHead.LeafSha256, held.Scope.Reservation), anchor,
+                kernel, register, held.FirstCatalogHead!, ReadGuardedPolicy, ReadInitialApproval) : null;
 
             CommissionedPartitionPolicyRead ReadGuardedPolicy()
             {
                 var policy = ReadPartitionPolicy();
                 return kernel.IsCurrent(policy.Policy) ? policy : throw OperationHeadLinux.InvalidObject();
             }
-            await ListenHeldAsync(listener, held, certificate, producer.ReadAsync, ct).ConfigureAwait(false);
+            await ListenHeldAsync(listener, held, certificate, producer.ReadAsync, ct,
+                first is null ? null : first.ReadAsync).ConfigureAwait(false);
             return;
+
+            CatalogInitialApproval ReadInitialApproval() => JsonSerializer.Deserialize(ReadFixed("first-resident.json", BootstrapLimit),
+                CatalogInitialLaunchJsonContext.Default.CatalogInitialApproval) ?? throw OperationHeadLinux.InvalidObject();
         }
 
         if (mode == "retirement")
@@ -316,10 +376,10 @@ internal static class Program
     }
 
     private static Task ListenHeldAsync(Socket listener, HeldPartitionBootstrap bootstrap, X509Certificate2 certificate,
-
-        Func<CancellationToken, ValueTask<SuccessorHeldPartition?>> read, CancellationToken ct) =>
+        Func<CancellationToken, ValueTask<SuccessorHeldPartition?>> read, CancellationToken ct,
+        Func<CancellationToken, ValueTask<CatalogInitialHostEvidence?>>? first = null) =>
         ListenAsync(listener, (accepted, token) => SuccessorPhysicalWitnessEndpoint.ServeHeldPartitionAsync(
-            accepted, bootstrap.IngressUid, certificate, bootstrap.Scope, read, token, bootstrap.ServingUid), ct);
+            accepted, bootstrap.IngressUid, certificate, bootstrap.Scope, read, token, bootstrap.ServingUid, first), ct);
 
     private static async Task ListenAsync(Socket listener, Func<Socket, CancellationToken, Task> handle, CancellationToken ct)
     {

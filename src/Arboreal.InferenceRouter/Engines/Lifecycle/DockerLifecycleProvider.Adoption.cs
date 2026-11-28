@@ -41,6 +41,20 @@ public sealed partial class DockerLifecycleProvider
     }
 
     internal static bool MatchesResidentCreate(DockerCreateRequest plan, JsonElement inspect, JsonElement image)
+        => MatchesEffectiveCreate(plan, inspect, image, firstResident: false);
+
+    internal static bool MatchesFirstResidentCreate(DockerCreateRequest plan, JsonElement inspect, JsonElement image) =>
+        inspect.ValueKind == JsonValueKind.Object && image.ValueKind == JsonValueKind.Object &&
+        inspect.TryGetProperty("Config", out var config) && config.ValueKind == JsonValueKind.Object &&
+        inspect.TryGetProperty("HostConfig", out var host) && host.ValueKind == JsonValueKind.Object &&
+        host.TryGetProperty("Privileged", out var privileged) && privileged.ValueKind == JsonValueKind.False &&
+        EmptyArray(host, "DeviceCgroupRules") && EmptyArray(host, "CapAdd") &&
+        MatchesEffectiveCreate(plan, inspect, image, firstResident: true);
+
+    private static bool EmptyArray(JsonElement host, string property) => !host.TryGetProperty(property, out var value) ||
+        value.ValueKind == JsonValueKind.Null || value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 0;
+
+    private static bool MatchesEffectiveCreate(DockerCreateRequest plan, JsonElement inspect, JsonElement image, bool firstResident)
     {
         var config = inspect.GetProperty("Config");
         var actual = config.Deserialize(DockerJsonContext.Default.DockerCreateRequest)!;
@@ -77,12 +91,28 @@ public sealed partial class DockerLifecycleProvider
         wanted.LogConfig ??= new("", new(StringComparer.Ordinal));
         if (wanted.LogConfig.Type.Length == 0 && host.LogConfig?.Type == "json-file")
             wanted.LogConfig = wanted.LogConfig with { Type = "json-file" };
+        if (firstResident) NormalizeInitialDefaults(host, wanted);
         if (host.Devices is []) host.Devices = null;
         if (host.DeviceRequests is []) host.DeviceRequests = null;
         if (host.Mounts is []) host.Mounts = null;
         if (host.Ulimits is []) host.Ulimits = null;
         if (host.PortBindings is { Count: 0 }) host.PortBindings = null;
         return SupervisedLaunchEvidence.EffectiveSettingsMatch(expected, actual);
+    }
+
+    private static void NormalizeInitialDefaults(DockerHostConfig observed, DockerHostConfig expected)
+    {
+        // Moby may leave default numeric limits unset or round-trip them as zero. A
+        // nondefault explicit limit, mode or driver must still appear in effective Inspect.
+        observed.IpcMode ??= "private";
+        observed.ShmSize ??= 67108864;
+        observed.Memory ??= 0;
+        observed.MemorySwap ??= 0;
+        observed.NanoCpus ??= 0;
+        observed.RestartPolicy ??= new("no", 0);
+        observed.LogConfig ??= new("json-file", new(StringComparer.Ordinal));
+        if (expected.LogConfig is { Type.Length: 0, Config.Count: 0 })
+            expected.LogConfig = expected.LogConfig with { Type = "json-file" };
     }
 
     private static string[]? Strings(JsonElement value) => value.ValueKind == JsonValueKind.Null ? null :

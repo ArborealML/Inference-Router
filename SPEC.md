@@ -8,6 +8,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 ## 0. Revision log
 
 - v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
+- v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
 - v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget. Include the current local Tune fence in scoped queue advice. Let the read-only serving broker observer confirm one newly observed anchored head when publication overlaps a read (§§10, 11.3, 12.1).
@@ -5159,6 +5160,53 @@ native terminal evidence. Catalog, operation head, broker head and the held part
 corroborate the approved initial resident, handler and worker, serving profile, actual listener
 and exact issuer epoch before HTTP starts. The runtime serves through the same queue and
 verified application transport. Direct engine health polls do not supply enrolled readiness.
+
+An explicitly configured `FirstResident` version 1 selects one canonical `EnrolledPlanKey`
+from the authenticated catalog. The exact engine, model and tier are required even when the
+catalog has one target. Enrollment by itself grants no launch. The independently installed
+first-resident approval binds the selected plan and frozen create bytes, image, daemon and API,
+backend endpoint, catalog head, reservation, boot, owner, coverage and ingress generations.
+The held authority checks current exclusion, native character-device identities, the KFD
+topology for covered KFD reach, and independent vacancy alongside an unfiltered Docker census.
+The installed held reader requires an unmasked host procfs in the initial PID and user
+namespaces, effective `CAP_SYS_PTRACE` and permission to read other users' descriptor tables.
+It checks every thread descriptor table and
+refuses an unreadable live process. Transient daemon unavailability supplies no evidence.
+A render-only recipe can run in a partition whose protection also covers KFD. The launch uses
+only the selected recipe's approved mappings. Other catalog recipes retain their own bytes.
+
+`air-successor-observer prepare-catalog-first DIRECTORY` creates the local empty reservation,
+checkpoint and broker files from `first-local.json`. `project-catalog-first DIRECTORY` checks
+`first-projection.json` and `router.toml` and prints the generic enrollment and proposed selection
+for independent review. Preparation refuses aliased paths and unsafe derived directories and
+creates output relative to pinned directory descriptors. Neither command interacts with Docker or grants host authority. The
+operation-head bootstrap and the held and mutation-ingress bootstraps must explicitly enable
+`FirstResident`. The independent operation head starts with authoritative `Absent` and a
+version-2 broker `NeverProvisioned` marker committing the exact independent `first-resident.json`
+approval. The held reader authenticates that protected approval and observes the live physical
+boundary. Its approved Linux x64 kernel enforcer, namespace, cgroup and effective exclusion
+programs are external commissioning requirements.
+
+Format 2 in the existing launch journal commits one epoch-1 operation at revision 0. The same
+operation is installed in the original reservation and checkpoint. Revisions 1 and 2 record
+dispatch and acceptance. Revision 3 allows only the exact Create, revision 4 anchors its full
+container identity before Start, and revision 5 records Applied. The daemon ingress durably
+reserves each effect before forwarding exact bytes. Effective Inspect matches approved settings
+with independently pinned image inheritance and only known Docker defaults. A verified empty audit allows an unsent
+effect to proceed. An issued effect requires the matching durable daemon acceptance and current
+physical readback. A crossed or ambiguous observation leaves admission closed and can require
+reconciliation by the independent authority. The old pair approval and format 0/1 journal paths
+retain their existing behavior.
+
+Revision 5 is also the successor head's initial floor. The applied checkpoint and the actual
+held handler, worker and bound listener determine the candidate closed broker record. Its
+create-once compare-and-set uses the same operation authority and the separately pinned broker
+marker. Before broker installation, startup can wait within the selected recipe's readiness
+window for read-only evidence of the exact applied resident. Expiry leaves the launch committed
+and admission closed. A restart can finish only the identical candidate or reopen an already anchored broker.
+The normal manager attach still requires both exact protected probes to retire and verifies the
+held generation before opening checkout. Native terminal instrumentation for each installed
+backend and independent on-host proof of exclusion remain deployment qualifications.
 
 The accepted successor uses one protected checkpoint and worker history. The broker records
 its closed cutoff against the installed incumbent, the proposed stop ID, and the approved

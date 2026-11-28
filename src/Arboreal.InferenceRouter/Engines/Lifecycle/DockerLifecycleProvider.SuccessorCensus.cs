@@ -115,7 +115,12 @@ public sealed partial class DockerLifecycleProvider
         {
             var (status, image) = await GetAsync($"{_api}/images/{expected.Id}/json", InspectCeiling,
                 DockerJsonContext.Default.DockerImageInspectResponse, ct).ConfigureAwait(false);
-            if (status != HttpStatusCode.OK || image is null || image.Id != expected.Id ||
+            return status == HttpStatusCode.OK && MatchesImage(expected, image);
+        }
+
+        private static bool MatchesImage(DockerImageIdentity expected, DockerImageInspectResponse? image)
+        {
+            if (image is null || image.Id != expected.Id ||
                 image.RepoDigests?.Contains(expected.RepoDigest, StringComparer.Ordinal) != true ||
                 !DockerImageIdentity.IsPlatformSegment(image.Os) || !DockerImageIdentity.IsPlatformSegment(image.Architecture) ||
                 (!string.IsNullOrEmpty(image.Variant) && !DockerImageIdentity.IsPlatformSegment(image.Variant)))
@@ -141,6 +146,33 @@ public sealed partial class DockerLifecycleProvider
             return config;
         }
 
+        internal async ValueTask<bool> MatchesFirstCreateAsync(string id, DockerImageIdentity image,
+            HostInitialLaunchIntent frozen, CancellationToken ct)
+        {
+            if (!SupervisedLaunchEvidence.IsFullContainerId(id)) return false;
+            var imageReply = await GetBodyAsync($"{_api}/images/{image.Id}/json", InspectCeiling, ct)
+                .ConfigureAwait(false);
+            if (imageReply.Body is not { } imageBytes) return false;
+            using var imageInspect = JsonDocument.Parse(imageBytes);
+            if (imageInspect.RootElement.ValueKind != JsonValueKind.Object ||
+                !MatchesImage(image, imageInspect.RootElement.Deserialize(DockerJsonContext.Default.DockerImageInspectResponse)) ||
+                !imageInspect.RootElement.TryGetProperty("Config", out var defaults) || defaults.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var containerReply = await GetBodyAsync($"{_api}/containers/{id}/json", InspectCeiling, ct)
+                .ConfigureAwait(false);
+            if (containerReply.Body is not { } containerBytes) return false;
+            using var container = JsonDocument.Parse(containerBytes);
+            if (container.RootElement.ValueKind != JsonValueKind.Object ||
+                !container.RootElement.TryGetProperty("Id", out var observedId) || observedId.ValueKind != JsonValueKind.String ||
+                !observedId.ValueEquals(id) || !container.RootElement.TryGetProperty("Image", out var observedImage) ||
+                observedImage.ValueKind != JsonValueKind.String || !observedImage.ValueEquals(image.Id) ||
+                JsonSerializer.Deserialize(Convert.FromBase64String(frozen.CreateBytes), DockerJsonContext.Default.DockerCreateRequest)
+                    is not { } expected) return false;
+
+            return MatchesFirstResidentCreate(expected, container.RootElement, defaults);
+        }
+
         private ValueTask<(HttpStatusCode Status, DockerObservationResponse? Value)> InspectAsync(string id, CancellationToken ct)
         {
             if (!SupervisedLaunchEvidence.IsFullContainerId(id))
@@ -151,11 +183,17 @@ public sealed partial class DockerLifecycleProvider
         private async ValueTask<(HttpStatusCode Status, T? Value)> GetAsync<T>(
             string path, int ceiling, JsonTypeInfo<T> type, CancellationToken ct) where T : class
         {
+            var reply = await GetBodyAsync(path, ceiling, ct).ConfigureAwait(false);
+            return (reply.Status, reply.Body is { } body ? JsonSerializer.Deserialize(body.AsSpan(), type) : null);
+        }
+
+        private async ValueTask<(HttpStatusCode Status, byte[]? Body)> GetBodyAsync(string path, int ceiling, CancellationToken ct)
+        {
             using var request = new HttpRequestMessage(HttpMethod.Get, path);
             using var response = await _client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (response.StatusCode != HttpStatusCode.OK) return (response.StatusCode, null);
             var body = await ReadDiagnosticsBodyAsync(response.Content, ceiling, ct).ConfigureAwait(false);
-            return (response.StatusCode, JsonSerializer.Deserialize(body.AsSpan(), type));
+            return (response.StatusCode, body);
         }
 
         private static bool Owns(Dictionary<string, string>? labels, string routerId, string engine) => labels is not null &&

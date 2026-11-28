@@ -20,9 +20,9 @@ internal sealed record CatalogAuthorityBootstrap(CatalogAuthorityScope Scope, Ca
 internal static class CatalogAuthorityEndpoint
 {
     internal static Task ServeTopologyAsync(Socket accepted, uint requesterUid, X509Certificate2 certificate,
-        CatalogAuthorityScope scope, CatalogAuthorityStore store, CancellationToken ct) =>
+        CatalogAuthorityScope scope, CatalogAuthorityStore store, CancellationToken ct, uint? firstResidentReaderUid = null) =>
         ServeAsync(accepted, requesterUid, certificate, scope, CatalogAuthorityV2.ReadTopology,
-            CatalogAuthorityV2.TopologyVersion, store.ReadAsync, ct);
+            CatalogAuthorityV2.TopologyVersion, store.ReadAsync, ct, firstResidentReaderUid);
 
     internal static Task ServeCommissionAsync(Socket accepted, uint requesterUid, X509Certificate2 certificate,
         CatalogAuthorityScope scope, Func<CancellationToken, ValueTask<CatalogAuthoritySnapshot?>> read, CancellationToken ct) =>
@@ -31,14 +31,15 @@ internal static class CatalogAuthorityEndpoint
 
     private static async Task ServeAsync(Socket accepted, uint requesterUid, X509Certificate2 certificate,
         CatalogAuthorityScope scope, string operation, int version, Func<CancellationToken, ValueTask<CatalogAuthoritySnapshot?>> read,
-        CancellationToken ct)
+        CancellationToken ct, uint? firstResidentReaderUid = null)
     {
         using var timeout = new CancellationTokenSource(CatalogAuthorityV2.Timeout);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         var token = lifetime.Token;
         try
         {
-            if (!scope.IsValid() || !HeadReadV1Endpoint.IsAuthorizedRequester(accepted, requesterUid)) return;
+            if (!scope.IsValid() || !HeadReadV1Endpoint.IsAuthorizedRequester(accepted, requesterUid) &&
+                (firstResidentReaderUid is not { } reader || !HeadReadV1Endpoint.IsAuthorizedRequester(accepted, reader))) return;
 
             using var network = new NetworkStream(accepted, ownsSocket: false);
             using var tls = new SslStream(network, leaveInnerStreamOpen: true);

@@ -55,6 +55,8 @@ public static class RouterConfigLoader
         EnrolledCatalogClaim claim, EnrolledCatalogAuthority current) =>
         PrepareEnrolledConfiguration(toml, commissionedSlot, claim, current).Catalog;
 
+    internal static RouterConfig ReadCommissioningConfiguration(string toml) => ParseAndMap(toml, source: null, isJson: false);
+
     internal static CheckedEnrolledConfiguration PrepareEnrolledConfiguration(string toml, string commissionedSlot,
         EnrolledCatalogClaim claim, EnrolledCatalogAuthority current)
     {

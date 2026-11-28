@@ -21,7 +21,8 @@ internal sealed class EnrolledSuccessorFileJournal(HostReservationScope scope, E
     private const int MaxFrameLength = 512 * 1024;
     private readonly SupervisedLaunchJournal _initial = new(scope, head);
 
-    internal string TailPath => Path.Combine(scope.AuthorityDirectory, "supervised-launch.successors");
+    internal const string FileName = "supervised-launch.successors";
+    internal string TailPath => Path.Combine(scope.AuthorityDirectory, FileName);
 
     public IEnrolledSuccessorIssueFence? TryEnter(HostReservationScope requestedScope)
     {
@@ -74,8 +75,7 @@ internal sealed class EnrolledSuccessorFileJournal(HostReservationScope scope, E
     {
         if (head.Read(scope) is not { } committed || committed.Scope != scope ||
             committed.Revision < LastInitialRevision || !HostMutation.IsPlanDigest(committed.Digest) ||
-            _initial.ReadInitialTerminalPrefix() is not
-                { Frame: { FormatVersion: SupervisedLaunchJournal.CurrentFormat, History.Applied.Receipt: var receipt } } baseline ||
+            _initial.ReadInitialTerminalPrefix() is not { } baseline || baseline.Frame.InitialReceipt(commission) is not { } receipt ||
             receipt.Scope != scope || !SupervisedLaunchEvidence.IsFullContainerId(receipt.InstanceId)) return null;
 
         var resident = new HostCheckpointLaunchEffect(receipt.Operation, receipt.Intent.Plan, receipt.InstanceId);
