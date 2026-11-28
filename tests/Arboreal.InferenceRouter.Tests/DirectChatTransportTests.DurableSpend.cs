@@ -1060,7 +1060,8 @@ public sealed partial class DirectChatTransportTests
         new(record.Attempt, "example", record.BindingStamp, "fixture-receipt", Final: true, neverSent, UpstreamRetired: true,
             new(amount, 0, 0, 0));
 
-    private sealed class SpendProof(DirectoryInfo directory, OwnedPolicyStore policy, CommercialSpendEnrollment enrollment) : IDisposable
+    private sealed class SpendProof(DirectoryInfo directory, OwnedPolicyStore policy,
+        Func<SubscriptionPlan[]?, CommercialSpendEnrollment> enroll, CommercialSpendEnrollment enrollment) : IDisposable
     {
         private readonly Guid _domain = Guid.NewGuid();
         internal OwnedPolicyStore Policy { get; } = policy;
@@ -1084,9 +1085,10 @@ public sealed partial class DirectChatTransportTests
                     .Select(account => new CommercialBudget(account, new(CommercialScopeKind.Account, account),
                         account == "example" ? accountLimit : otherLimit ?? accountLimit));
                 if (globalLimit is { } shared) budgets = budgets.Append(new("group-cap", null, shared));
-                var enrollment = new CommercialSpendEnrollment(store, group, "fixture-period", RandomNumberGenerator.GetBytes(32), tariffs, budgets,
-                    config.CommercialProviders.Values, subscriptions: subscriptions);
-                return new(directory, store, enrollment);
+                var bindingKey = RandomNumberGenerator.GetBytes(32);
+                CommercialSpendEnrollment Enroll(SubscriptionPlan[]? plans) => new(store, group, "fixture-period", bindingKey,
+                    tariffs, budgets, config.CommercialProviders.Values, subscriptions: plans);
+                return new(directory, store, Enroll, Enroll(subscriptions));
             }
             catch
             {
@@ -1099,8 +1101,10 @@ public sealed partial class DirectChatTransportTests
         internal Task<CommercialSpendStore> OpenAsync(bool initialize, CancellationToken cancellationToken) =>
             CommercialSpendStore.OpenAsync(directory.FullName, _domain, Enrollment, Authority, initialize, cancellationToken);
 
-        internal Task<CommercialSpendStore> OpenSubscriptionAsync(bool initialize, TimeProvider clock, CancellationToken cancellationToken) =>
-            CommercialSpendStore.OpenAsync(directory.FullName, _domain, Enrollment, Authority, initialize, clock, cancellationToken);
+        internal Task<CommercialSpendStore> OpenSubscriptionAsync(bool initialize, TimeProvider clock, CancellationToken cancellationToken,
+            SubscriptionPlan[]? replacement = null) =>
+            CommercialSpendStore.OpenAsync(directory.FullName, _domain, replacement is null ? Enrollment : enroll(replacement), Authority,
+                initialize, clock, cancellationToken);
 
         internal string AccountPath(string account) => System.IO.Path.Combine(directory.FullName,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(account))));

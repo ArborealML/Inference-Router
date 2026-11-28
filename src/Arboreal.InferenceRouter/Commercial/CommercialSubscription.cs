@@ -1,5 +1,6 @@
 using System.Collections.Frozen;
 using System.Security.Cryptography;
+using System.Text.Json.Serialization;
 
 namespace Arboreal.InferenceRouter;
 
@@ -45,7 +46,10 @@ internal sealed record SubscriptionObservation(long Revision, SubscriptionWindow
     internal bool Covers(Guid attempt) => _coverage.Contains(attempt);
 }
 
-internal sealed record SubscriptionUsage(SubscriptionMeter Meter, string Epoch, long Consumed)
+// A partial observation is evidence of a component. Only complete attribution can
+// narrow the total charged to its epoch or exclude every other epoch for this meter.
+internal sealed record SubscriptionUsage(SubscriptionMeter Meter, string Epoch, long Consumed,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool CompleteExclusive = false)
 {
     internal bool Valid => Enum.IsDefined(Meter) && OwnedPrivatePolicy.IsIdentifier(Epoch) && Consumed >= 0;
 }
