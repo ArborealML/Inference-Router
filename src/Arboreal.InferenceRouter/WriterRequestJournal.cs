@@ -58,13 +58,23 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
     long AcceptedEvent, long? SelectedEvent = null, DateTimeOffset? SelectedAt = null, string? Engine = null, WriterTicketTerminal? Terminal = null,
     WriterManagerUse? Activation = null, WriterManagerUse? Dispatch = null, WriterDirectUse? Direct = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriterCommercialUse? Commercial = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SelectedCommercial = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SelectedCommercial = null)
 {
     private static readonly SearchValues<char> CanonicalHex = SearchValues.Create("0123456789abcdef");
 
     internal bool CanForget => Terminal is not null &&
         (Activation?.Acknowledged ?? true) && (Dispatch?.Acknowledged ?? true) && (Direct?.Ended ?? true) &&
         Commercial?.Disposition != WriterCommercialDisposition.Pending;
+
+    internal bool? BoundDestinationIsCommercial(bool privateOnly)
+    {
+        if (SelectedEvent is null || Engine is not { } engine) return null;
+        if (SelectedCommercial is { } selected) return selected;
+        if (Commercial?.Provider == engine) return true;
+        if (privateOnly || Direct?.Engine == engine || Dispatch?.Offer.Recipe.Engine == engine || Activation?.Offer.Recipe.Engine == engine)
+            return false;
+        return null;
+    }
 
     internal bool IsValid(WriterJournalSnapshot state)
     {
@@ -77,8 +87,9 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
             Created.Offset == TimeSpan.Zero && Deadline.Offset == TimeSpan.Zero && AcceptedEvent > 0 && AcceptedEvent <= state.EventHead &&
             (SelectedEvent is { } selected
                 ? selected > AcceptedEvent && selected <= state.EventHead && SelectedAt is { Offset.Ticks: 0 } && OwnedPrivatePolicy.IsIdentifier(Engine)
-                : Engine is null && SelectedAt is null && Dispatch is null && Direct is null && !SelectedCommercial) &&
-            (!SelectedCommercial || state.CommercialDomain != Guid.Empty && Activation is null && Dispatch is null && Direct is null) &&
+                : Engine is null && SelectedAt is null && Dispatch is null && Direct is null && SelectedCommercial is null) &&
+            (SelectedCommercial != true || state.CommercialDomain != Guid.Empty && Activation is null && Dispatch is null && Direct is null) &&
+            (SelectedCommercial != false || Commercial is null) &&
             (Terminal is null || Terminal.IsValid(SelectedEvent ?? AcceptedEvent, state.EventHead)) &&
             (Activation is null || IsValidUse(Activation, ManagerOfferKind.Activate, state)) &&
             (Dispatch is null || IsValidUse(Dispatch, ManagerOfferKind.Dispatch, state)) &&
@@ -188,6 +199,9 @@ internal sealed class WriterRequestJournal
         for (var index = 0; index < tickets.Count; index++)
         {
             var ticket = tickets[index];
+            var selected = ticket.BoundDestinationIsCommercial(privateOnly: state.CommercialDomain == Guid.Empty);
+            if (ticket.SelectedCommercial != selected)
+                tickets[index] = ticket = ticket with { SelectedCommercial = selected };
             if (ticket.Commercial is { } commercial)
             {
                 var reconciled = commercialRecovery!(commercial);
@@ -259,7 +273,8 @@ internal sealed class WriterRequestJournal
         var index = IndexOf(state, ticket);
         if (!Available || index < 0 || state.EventHead == long.MaxValue || state.Tickets[index].Terminal is not null) return false;
         var row = state.Tickets[index];
-        if (row.SelectedEvent is not null) return row.Engine == engine && row.SelectedCommercial == commercial;
+        if (row.SelectedEvent is not null) return row.Engine == engine &&
+            row.BoundDestinationIsCommercial(privateOnly: state.CommercialDomain == Guid.Empty) == commercial;
         if (commercial ? row.Commercial?.Provider != engine : row.Commercial is not null) return false;
         return Update(state with { EventHead = state.EventHead + 1 }, index,
             row with { SelectedEvent = state.EventHead + 1, SelectedAt = now, Engine = engine, SelectedCommercial = commercial },
@@ -356,7 +371,9 @@ internal sealed class WriterRequestJournal
             prior != (use with { Disposition = prior.Disposition }) ||
             prior.Disposition == WriterCommercialDisposition.AccountRetired && disposition == WriterCommercialDisposition.AccountOwns) return;
         var resolved = Resolve(prior, disposition);
-        if (resolved != prior) _ = Update(state, index, row with { Commercial = resolved });
+        if (resolved != prior)
+            _ = Update(state, index, row with { Commercial = resolved,
+                SelectedCommercial = row.BoundDestinationIsCommercial(privateOnly: state.CommercialDomain == Guid.Empty) });
     }
 
     private static WriterCommercialUse? Resolve(WriterCommercialUse use, WriterCommercialDisposition disposition) =>

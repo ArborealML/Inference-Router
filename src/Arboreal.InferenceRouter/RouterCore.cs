@@ -1225,11 +1225,46 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         var ticket = candidate.Ticket;
         var publishedSelection = false;
+        var commercial = engine.DirectChat is not null;
+        var switchRequired = invocation is null && requiresSwitch;
         try
         {
             ticket.EndQueueWait();
             var selectedAt = _clock.GetTimestamp();
-            var switchRequired = invocation is null && requiresSwitch;
+            if (!ticket.WriterDurable) ApplySelection();
+            // No cancellation token on Task.Run here: with an already-cancelled token Task.Run hands
+            // back a task that never runs the delegate, which would strand the thread slot and the
+            // engine slot reserved at pop. ExecuteAsync links its own CTS to _shutdown.
+            _ = Task.Run(async () =>
+            {
+                if (ticket.WriterDurable)
+                {
+                    // The scoped ticket and response relay can only see this selection after the
+                    // separately anchored head confirms the same destination.
+                    if (_writerJournal?.Select(ticket.Id, engine.Name, _clock.GetUtcNow(), commercial) != true)
+                    {
+                        await AbortBeforeExecutionAsync(candidate, engine, invocation, writerUnavailable: true).ConfigureAwait(false);
+                        return;
+                    }
+                    try { ApplySelection(); }
+                    catch (Exception)
+                    {
+                        await AbortBeforeExecutionAsync(candidate, engine, invocation).ConfigureAwait(false);
+                        return;
+                    }
+                }
+                await ExecuteAsync(candidate, engine, settings, switchRequired, targetProfile, servingProof, selectedAt, invocation)
+                    .ConfigureAwait(false);
+            });
+        }
+        catch (Exception)
+        {
+            if (!ticket.WriterDurable && !publishedSelection) PublishSelection();
+            _ = AbortBeforeExecutionAsync(candidate, engine, invocation);
+        }
+
+        void ApplySelection()
+        {
             if (ticket.IsHttpStream && ticket.HttpDelivery is null && (invocation?.IsCommissioned == true || engine.DirectChat is not null))
                 ticket.HttpDelivery = new HttpStreamDelivery(engine.DirectChat is null ? HttpStreamDelivery.CommissionedDefaultLimit :
                     DirectChatDefaultStreamLimitBytes, candidate.CallerToken, _shutdownToken);
@@ -1243,7 +1278,6 @@ public sealed partial class RouterCore : IInferenceRouter
                     new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
             }
 
-            var commercial = engine.DirectChat is not null;
             lock (_ticketGate)
             {
                 ticket.State = switchRequired ? TicketState.WaitingForModel : TicketState.Executing;
@@ -1252,24 +1286,6 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             PublishSelection();
             BeforeSelectedExecutionForTests?.Invoke(ticket);
-            // No cancellation token on Task.Run here: with an already-cancelled token Task.Run hands
-            // back a task that never runs the delegate, which would strand the thread slot and the
-            // engine slot reserved at pop. ExecuteAsync links its own CTS to _shutdown.
-            _ = Task.Run(async () =>
-            {
-                if (ticket.WriterDurable && _writerJournal?.Select(ticket.Id, engine.Name, _clock.GetUtcNow(), commercial) != true)
-                {
-                    await AbortBeforeExecutionAsync(candidate, engine, invocation, writerUnavailable: true).ConfigureAwait(false);
-                    return;
-                }
-                await ExecuteAsync(candidate, engine, settings, switchRequired, targetProfile, servingProof, selectedAt, invocation)
-                    .ConfigureAwait(false);
-            });
-        }
-        catch (Exception)
-        {
-            if (!publishedSelection) PublishSelection();
-            _ = AbortBeforeExecutionAsync(candidate, engine, invocation);
         }
 
         void PublishSelection()
