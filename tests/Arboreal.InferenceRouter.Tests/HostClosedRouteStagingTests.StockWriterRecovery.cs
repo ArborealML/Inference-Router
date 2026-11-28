@@ -91,9 +91,37 @@ public sealed partial class HostClosedRouteStagingTests
                     firstProfile.Profile, sharedThread);
                 await RequireRecoveryOkAsync(queued, "original queued request", ct);
                 var queuedId = Assert.Single(queued.Headers.GetValues(ProtectedIngressProtocol.Ticket));
-                var queuedStatus = await TicketAsync(direct, caller, queuedId);
-                Assert.Equal("Queued", queuedStatus.State);
-                Assert.Equal(sharedThread, queuedStatus.ThreadId);
+                var queuedRead = await ReadTicketAsync(direct, caller, queuedId, ct);
+                Assert.Equal("Queued", queuedRead.Status.State);
+                Assert.Equal(sharedThread, queuedRead.Status.ThreadId);
+                using (var adviceDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    adviceDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+                    while (queuedRead.Advice is null)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(20), adviceDeadline.Token);
+                        queuedRead = await ReadTicketAsync(direct, caller, queuedId, adviceDeadline.Token);
+                    }
+                }
+                Assert.Equal("Queued", queuedRead.Status.State);
+                var advice = Assert.IsType<QueueDispatchObservation>(queuedRead.Status.QueueDispatch);
+                Assert.Equal("thread_concurrency_limit", advice.Reason);
+                Assert.Equal(sharedThread, advice.Scope);
+                var candidate = Assert.Single(advice.Alternatives);
+                Assert.Equal(first.A.Target.Engine, candidate.Engine);
+                Assert.Equal("not_evaluated", candidate.State);
+                var mirrored = await ReadTicketAsync(forwarded, caller, queuedId, ct);
+                Assert.Equal("Queued", mirrored.Status.State);
+                Assert.Equal(queuedRead.Advice, mirrored.Advice);
+                Assert.Equal(caller.Enrollment.Owner, other.Enrollment.Owner);
+                Assert.NotEqual(caller.Group, other.Group);
+                foreach (var ingress in new[] { direct, forwarded })
+                {
+                    using var sameOwnerStatus = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/status", other, ct);
+                    Assert.Equal(HttpStatusCode.OK, sameOwnerStatus.StatusCode);
+                    using var hiddenQueued = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/tickets/" + queuedId, other, ct);
+                    Assert.Equal(HttpStatusCode.NotFound, hiddenQueued.StatusCode);
+                }
                 await WaitAsync(() => journal()?.Tickets.Single(row => row.Id == queuedId) is
                     { SelectedEvent: null, Activation: null, Dispatch: null, Terminal: null },
                     "the accepted original behind the held thread with no possible effect", ct, roles.Writer, head);
@@ -105,11 +133,18 @@ public sealed partial class HostClosedRouteStagingTests
                 await ValidateStockStreamAsync(completed, second.A.Key.Model, new(), ct);
                 var before = await ReadIngressEventsAsync(direct, caller, completedId, ct);
                 var committedTerminal = Assert.Single(before, row => row.Ticket == completedId && row.Kind == "request.completed");
+                var queuedEnqueue = Assert.Single(before, row => row.Ticket == queuedId);
+                Assert.Equal("request.enqueued", queuedEnqueue.Kind);
                 await WaitAsync(() => journal()?.Tickets.Single(row => row.Id == completedId).Terminal?.Event == committedTerminal.Sequence,
                     "the original writer's committed logical terminal", ct, roles.Writer, head);
+                ValidateReceipt(second.ReceiptsA, completedBody, second.Initial);
+                Assert.False(File.Exists(first.Release));
+                await ReadStockBrokerAsync(first, StillHeld,
+                    "the exact first socket still held after independent completion", ct, firstManager, roles.Writer, head);
                 Assert.Single(File.ReadAllLines(first.ReceiptsA));
-                Assert.Single(File.ReadAllLines(second.ReceiptsA));
 
+                var savedCursor = before[^1].Sequence;
+                Assert.True(savedCursor > queuedEnqueue.Sequence);
                 var oldWriter = roles.Writer.Identity(0);
                 var oldForwarder = roles.Forwarder.Identity(0);
                 await roles.Writer.StopAsync();
@@ -139,7 +174,9 @@ public sealed partial class HostClosedRouteStagingTests
                 var unresolved = await TicketAsync(direct, caller, heldId);
                 Assert.Equal("writer_outcome_indeterminate", unresolved.ErrorCode);
                 Assert.Equal("pending", unresolved.WriterPhysicalState);
-                Assert.Equal("Cancelled", (await TicketAsync(direct, caller, queuedId)).State);
+                var cancelled = await TicketAsync(direct, caller, queuedId);
+                Assert.Equal("Cancelled", cancelled.State);
+                Assert.Null(cancelled.QueueDispatch);
                 Assert.Equal("Completed", (await TicketAsync(direct, caller, completedId)).State);
                 using var hidden = await IngressSendAsync(direct, HttpMethod.Get, "/admin/tickets/" + heldId, other, ct);
                 Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
@@ -148,21 +185,26 @@ public sealed partial class HostClosedRouteStagingTests
                 using var cancel = await IngressSendAsync(direct, HttpMethod.Delete, "/admin/tickets/" + heldId, caller, ct);
                 Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
 
+                var freshBody = StockBody(first.A, "new-after-recovery", stream: true);
                 using var replacementA = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct,
-                    StockBody(first.A, "new-after-recovery", stream: true), firstProfile.Profile);
+                    freshBody, firstProfile.Profile);
                 await RequireRecoveryOkAsync(replacementA, "fresh request on unresolved manager", ct);
                 var freshA = Assert.Single(replacementA.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 Assert.Equal("Queued", (await TicketAsync(direct, caller, freshA)).State);
+                var independentBody = StockBody(second.A, "independent-before-release");
                 using var independent = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct,
-                    StockBody(second.A, "independent-before-release"), secondProfile.Profile);
+                    independentBody, secondProfile.Profile);
                 await RequireRecoveryOkAsync(independent, "independent request before old use release", ct);
                 await ValidateStockBufferedAsync(independent, second.A.Key.Model, ct);
                 var independentId = Assert.Single(independent.Headers.GetValues(ProtectedIngressProtocol.Ticket));
                 Assert.False(File.Exists(first.Release));
                 Assert.Single(File.ReadAllLines(first.ReceiptsA));
-                Assert.Equal(2, File.ReadAllLines(second.ReceiptsA).Length);
-                await WaitAsync(() => journal()?.Tickets.Single(row => row.Id == heldId).Dispatch is { Proof: null },
-                    "the original held use still pending in the writer journal", ct, replacement, head);
+                var independentReceipts = File.ReadAllLines(second.ReceiptsA);
+                Assert.Equal(2, independentReceipts.Length);
+                ValidateReceiptLine(independentReceipts[^1], independentBody, second.Initial, expected: null);
+                await ReadStockBrokerAsync(first, record => StillHeld(record) &&
+                    journal()?.Tickets.Single(row => row.Id == heldId).Dispatch is { Proof: null },
+                    "the exact first socket still held after independent recovery traffic", ct, replacement, firstManager, head);
 
                 await File.WriteAllBytesAsync(first.Release, [], ct);
                 await ValidateStockStreamAsync(replacementA, first.A.Key.Model, new(), ct);
@@ -172,8 +214,6 @@ public sealed partial class HostClosedRouteStagingTests
                 var retired = await TicketAsync(direct, caller, heldId);
                 Assert.Equal("writer_outcome_indeterminate", retired.ErrorCode);
                 Assert.Equal("retired", retired.WriterPhysicalState);
-                Assert.Equal(2, File.ReadAllLines(first.ReceiptsA).Length);
-                Assert.Empty(File.ReadAllLines(first.ReceiptsB));
                 Assert.Empty(first.Daemon.Effects);
                 Assert.Empty(second.Daemon.Effects);
 
@@ -190,8 +230,9 @@ public sealed partial class HostClosedRouteStagingTests
                 using var renewedHttp = IngressClient(roles.ForwarderKey.Pin, newForwarderPort);
                 await WaitForRouterAsync(renewedHttp, renewed, ct);
                 Assert.Equal(retired, await TicketAsync(renewedHttp, caller, heldId));
+                var sentinelBody = StockBody(second.A, "renewed-ingress");
                 using var sentinel = await IngressSendAsync(renewedHttp, HttpMethod.Post, "/v1/chat/completions", caller, ct,
-                    StockBody(second.A, "renewed-ingress"), secondProfile.Profile);
+                    sentinelBody, secondProfile.Profile);
                 await RequireRecoveryOkAsync(sentinel, "renewed forwarded ingress", ct);
                 await ValidateStockBufferedAsync(sentinel, second.A.Key.Model, ct);
                 var sentinelId = Assert.Single(sentinel.Headers.GetValues(ProtectedIngressProtocol.Ticket));
@@ -202,21 +243,54 @@ public sealed partial class HostClosedRouteStagingTests
                 RequireIngressTicket(after, independentId, "request.completed", 1);
                 RequireIngressTicket(after, freshA, "request.completed", 1);
                 Assert.Contains(committedTerminal, after);
+                Assert.Contains(queuedEnqueue, after);
+                Assert.DoesNotContain(after, row => row.Kind == "request.waiting");
                 Assert.Equal(after.Length, after.Select(row => row.Sequence).Distinct().Count());
-                Assert.Equal(3, File.ReadAllLines(second.ReceiptsA).Length);
+                var resumed = await ReadIngressEventsAsync(renewedHttp, caller,
+                    row => row.Ticket == sentinelId && row.Kind == "request.completed", savedCursor, ct);
+                Assert.Equal(after.Where(row => row.Sequence > savedCursor).ToArray(), resumed);
+                Assert.Single(resumed, row => row.Ticket == queuedId && row.Kind == "request.cancelled");
+
+                var firstReceipts = File.ReadAllLines(first.ReceiptsA);
+                var secondReceipts = File.ReadAllLines(second.ReceiptsA);
+                Assert.Equal(2, firstReceipts.Length);
+                Assert.Equal(3, secondReceipts.Length);
+                Assert.Empty(File.ReadAllLines(first.ReceiptsB));
+                Assert.Empty(File.ReadAllLines(second.ReceiptsB));
+                ValidateReceiptLine(firstReceipts[0], heldBody, first.Initial, use);
+                ValidateReceiptLine(firstReceipts[1], freshBody, first.Initial, expected: null);
+                ValidateReceiptLine(secondReceipts[^1], sentinelBody, second.Initial, expected: null);
+                var blockedDigest = Convert.ToHexStringLower(SHA256.HashData(queuedBody));
+                foreach (var line in firstReceipts.Concat(secondReceipts))
+                {
+                    using var post = JsonDocument.Parse(line);
+                    Assert.NotEqual(blockedDigest, post.RootElement.GetProperty("sha256").GetString());
+                }
                 await File.WriteAllLinesAsync(Path.Combine(artifacts, originalsForwarded ? "writer-restart-forwarded.proof" : "writer-restart-direct.proof"),
                     ["old " + oldWriter, "reopened " + replacement.Identity(0), "previous forwarder " + oldForwarder,
                         "renewed forwarder " + renewed.Identity(0), .. managerIdentities, "held=" + heldId, "queued=" + queuedId,
                         "completed=" + completedId, "independent=" + independentId, "original posts=1 queued posts=0",
-                        FormattableString.Invariant($"original logical terminal sequence={committedTerminal.Sequence}"), File.ReadLines(first.ReceiptsA).First()], ct);
+                        FormattableString.Invariant($"original logical terminal sequence={committedTerminal.Sequence}"),
+                        FormattableString.Invariant($"replayed since={savedCursor} suffix={resumed.Length}"), firstReceipts[0]], ct);
+
+                bool StillHeld(ServingBrokerRecord record) =>
+                    FindDispatch(record, heldId) is { Retirement: ManagerRetirement.Pending } disposition && disposition.Offer == offer &&
+                    record.Uses.Any(current => current.Id == use.Id && IsIssuedApplication(current) && current.Terminal is null);
             }
 
-            async Task<TicketSnapshot> TicketAsync(HttpClient ingress, IngressCaller caller, string id)
+            async Task<TicketSnapshot> TicketAsync(HttpClient ingress, IngressCaller caller, string id) =>
+                (await ReadTicketAsync(ingress, caller, id, ct)).Status;
+
+            static async Task<(TicketSnapshot Status, string? Advice)> ReadTicketAsync(
+                HttpClient ingress, IngressCaller caller, string id, CancellationToken ct)
             {
                 using var result = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/tickets/" + id, caller, ct);
                 Assert.Equal(HttpStatusCode.OK, result.StatusCode);
-                return Assert.IsType<TicketSnapshot>(JsonSerializer.Deserialize(await result.Content.ReadAsByteArrayAsync(ct),
-                    AirServerJson.AirServerContext.Default.TicketSnapshot));
+                using var json = JsonDocument.Parse(await result.Content.ReadAsByteArrayAsync(ct));
+                var root = json.RootElement;
+                Assert.Equal(id, root.GetProperty("Id").GetString());
+                return (Assert.IsType<TicketSnapshot>(root.Deserialize(AirServerJson.AirServerContext.Default.TicketSnapshot)),
+                    root.TryGetProperty("QueueDispatch", out var advice) ? advice.GetRawText() : null);
             }
         }
     }

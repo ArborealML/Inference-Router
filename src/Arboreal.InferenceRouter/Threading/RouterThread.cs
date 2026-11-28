@@ -50,8 +50,19 @@ public sealed class RouterThread
 
     internal int Inflight => Volatile.Read(ref _inflight);
     private int _inflight;
-    internal void IncrementInflight() => Interlocked.Increment(ref _inflight);
-    internal void DecrementInflight() => Interlocked.Decrement(ref _inflight);
+    private long _adviceRevision;
+    internal long AdviceRevision => Volatile.Read(ref _adviceRevision);
+    internal void IncrementInflight()
+    {
+        Interlocked.Increment(ref _inflight);
+        Interlocked.Increment(ref _adviceRevision);
+    }
+
+    internal void DecrementInflight()
+    {
+        Interlocked.Decrement(ref _inflight);
+        Interlocked.Increment(ref _adviceRevision);
+    }
     internal long Enqueued, Completed;
     internal long Rejected;
 }
@@ -183,7 +194,7 @@ public sealed class RouterTicket
     internal bool PendingEnqueuePublication;
     internal string? DeferredQueueEnd;
     internal LocalLifecycleGroup? LocalDrain; // router gate
-    internal QueueDispatchObservation? DispatchWait;
+    internal RouterCore.DispatchAdvice? DispatchWait;
     private int _terminal;
     private int _admissionRevoked;
     internal bool CanPrepareAdmission => Volatile.Read(ref _terminal) == 0 &&

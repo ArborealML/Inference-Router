@@ -102,7 +102,8 @@ internal sealed partial class CommercialSpendStore
                 throw InvalidReceipt();
             lock (_gate)
             {
-                _pendingSubscriptions.UnionWith(announced);
+                foreach (var pending in announced)
+                    if (_pendingSubscriptions.Add(pending)) _accounts[pending.Account].SubscriptionIngressRevision++;
                 if (_pendingSubscriptions.Count > MaxRecords) throw Unavailable();
             }
             _wake?.Invoke();
@@ -127,7 +128,8 @@ internal sealed partial class CommercialSpendStore
                     }
                 }
                 if (!await authority.AcknowledgeSubscriptionAsync(ingress, account.Head, cancellationToken).ConfigureAwait(false)) throw Unavailable();
-                lock (_gate) _pendingSubscriptions.Remove(ingress);
+                lock (_gate)
+                    if (_pendingSubscriptions.Remove(ingress)) account.SubscriptionIngressRevision++;
                 _wake?.Invoke();
             }
             finally { account.Serial.Release(); }
