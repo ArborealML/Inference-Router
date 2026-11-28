@@ -44,6 +44,12 @@ public sealed partial class RouterCore
     private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine) => _ownedPolicy is null ||
         ticket.OwnedPolicy is { } policy && AllowsOwnedRoute(policy, engine);
 
+    private void RequireOwnedDispatchRoute(QueuedRequest request, EngineRuntime engine)
+    {
+        if (!AllowsOwnedRoute(request.Ticket, engine))
+            throw new RouterRequestException("policy_route_denied", "the owned private route is no longer eligible");
+    }
+
     private string ResolveOwnedModel(string requested, ConfigurationGeneration generation, OwnedTicketPolicy policy)
     {
         string? canonical = null;

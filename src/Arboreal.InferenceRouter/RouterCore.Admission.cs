@@ -311,6 +311,7 @@ public sealed partial class RouterCore
                         ticket.PendingEnqueuePublication = true;
                         if (queue.TryInsert(queued))
                         {
+                            ticket.AcceptedByQueue = true;
                             ticket.ExecCts = new CancellationTokenSource();
                             lock (_ticketGate) _tickets.Add(ticket.Id, ticket);
                         }
