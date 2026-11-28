@@ -21,17 +21,17 @@ internal sealed class HttpStreamDelivery(int limit, CancellationToken caller = d
 
     // Called only after the writer observes the producer's seal and acknowledges all bytes.
     internal void AcknowledgeFlush(CancellationTokenSource? execution, CancellationToken caller) =>
-        Decide(_sealed.Task.Result, execution, caller);
+        Decide(_sealed.Task.Result, execution, observedCaller: caller);
 
     internal HttpStreamOutcome Decide(HttpStreamOutcome proposal, CancellationTokenSource? execution = null,
-        CancellationToken observedCaller = default)
+        bool queueEndClaimed = false, CancellationToken observedCaller = default)
     {
         lock (_outcomeGate)
         {
             if (_outcome.Task.IsCompletedSuccessfully) return _outcome.Task.Result;
             // Observe cancellation at the same decision point used by flush acknowledgment and the
             // watchdog. A later callback cannot reinterpret an already selected outcome.
-            if (proposal.Code != "cancelled" && (caller.IsCancellationRequested ||
+            if (!queueEndClaimed && proposal.Code != "cancelled" && (caller.IsCancellationRequested ||
                 observedCaller.IsCancellationRequested || shutdown.IsCancellationRequested ||
                 execution?.IsCancellationRequested == true))
                 proposal = HttpStreamOutcome.Cancelled;

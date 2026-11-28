@@ -68,7 +68,7 @@ public static partial class ServerApp
         Func<string?>? readTargetResetOptInForTests = null, TimeProvider? adminSwitchClockForTests = null,
         OwnedPrivateServerComposition? ownedComposition = null, InProcessHostManager? hostManager = null,
         bool startDispatcher = true,
-        DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null)
+        DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null, TimeProvider? routerClock = null)
     {
         configPath = RouterConfigLoader.ResolveFilePath(configPath);
         var credential = configOverride is null && hostManager is null
@@ -101,7 +101,7 @@ public static partial class ServerApp
                 options.Configure(new ConfigurationBuilder().Build());
                 options.Listen(protectedListen.Address, protectedListen.Port);
             });
-        builder.Services.AddSingleton(_ => new RouterCore(config, null, null, TimeProvider.System,
+        builder.Services.AddSingleton(_ => new RouterCore(config, null, null, routerClock ?? TimeProvider.System,
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat));
         builder.Services.AddSingleton(streamClock);

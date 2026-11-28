@@ -429,7 +429,7 @@ public sealed partial class ReadinessDeadlineTests
         }
     }
 
-    internal sealed class ManualClock : TimeProvider
+    internal class ManualClock : TimeProvider
     {
         private readonly object _gate = new();
         private readonly List<ScheduledTimer> _timers = [];
@@ -442,54 +442,74 @@ public sealed partial class ReadinessDeadlineTests
             get { lock (_gate) return _timers.Count; }
         }
 
-        public void AdvanceTo(int milliseconds, bool fireTimers = true)
+        internal long? NextDue
+        {
+            get { lock (_gate) return _timers.Min(static timer => (long?)timer.Deadline); }
+        }
+
+        internal Action CaptureCallback()
+        {
+            lock (_gate) return Assert.Single(_timers).Invoke;
+        }
+
+        public void AdvanceTo(int milliseconds, bool fireTimers = true) => AdvanceToTicks(Ms(milliseconds).Ticks, fireTimers);
+
+        internal void AdvanceToTicks(long target, bool fireTimers = true)
         {
             ScheduledTimer[] due;
             lock (_gate)
             {
-                var target = Ms(milliseconds).Ticks;
                 Assert.True(target >= _timestamp);
                 Interlocked.Exchange(ref _timestamp, target);
                 if (!fireTimers) return;
                 due = _timers.Where(timer => timer.Deadline <= target).ToArray();
+                foreach (var timer in due) _timers.Remove(timer);
             }
             foreach (var timer in due) timer.Fire();
         }
 
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
-            Assert.Equal(Timeout.InfiniteTimeSpan, period);
-            lock (_gate)
-            {
-                var timer = new ScheduledTimer(this, _timestamp + dueTime.Ticks, callback, state);
-                _timers.Add(timer);
-                return timer;
-            }
+            var timer = new ScheduledTimer(this, callback, state);
+            timer.Change(dueTime, period);
+            return timer;
         }
 
-        private void Remove(ScheduledTimer timer)
-        {
-            lock (_gate) _timers.Remove(timer);
-        }
-
-        private sealed class ScheduledTimer(
-            ManualClock owner, long deadline, TimerCallback callback, object? state) : ITimer
+        private sealed class ScheduledTimer(ManualClock owner, TimerCallback callback, object? state) : ITimer
         {
             private int _disposed;
-            public long Deadline { get; } = deadline;
+            public long Deadline { get; private set; }
 
             public void Fire()
             {
-                if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-                owner.Remove(this);
-                callback(state);
+                if (Volatile.Read(ref _disposed) == 0) Invoke();
             }
 
-            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
+            internal void Invoke() => callback(state);
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Assert.Equal(Timeout.InfiniteTimeSpan, period);
+                lock (owner._gate)
+                {
+                    if (_disposed != 0) return false;
+                    owner._timers.Remove(this);
+                    if (dueTime != Timeout.InfiniteTimeSpan)
+                    {
+                        Deadline = checked(owner._timestamp + dueTime.Ticks);
+                        owner._timers.Add(this);
+                    }
+                    return true;
+                }
+            }
 
             public void Dispose()
             {
-                if (Interlocked.Exchange(ref _disposed, 1) == 0) owner.Remove(this);
+                lock (owner._gate)
+                {
+                    Volatile.Write(ref _disposed, 1);
+                    owner._timers.Remove(this);
+                }
             }
 
             public ValueTask DisposeAsync()
