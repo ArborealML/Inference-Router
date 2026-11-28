@@ -1,9 +1,9 @@
 ---
 id: TASK-213
 title: "Predict weighted shared subscription fit and paid overflow"
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
 updated_date: '2026-11-28T11:08:00Z'
 labels: []
@@ -47,5 +47,5 @@ Exercise concurrent aliases at the last allowance, held publication, independent
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at dfe48c3 identified the difference between pre-request quota and post-request rate headers, independent calendar windows, and fee liability after token settlement. The plan includes each boundary. Metered delivery can qualify independently.
+Review at b71f08c accepted fixture implementation against the integrated spend store. Preserve literal legacy journals, subsequent writes and existing enrollment signatures. Persist window exposure independently of monetary settlement and worker retirement. Scope fit refusals to the evidence revision so new authority can wake a request. Verify original sends, every component after reopen, and bounds at the last HTTP write through the shipped HTTPS path. Real entitlement and billing qualify separately.
 <!-- SECTION:NOTES:END -->
