@@ -19,7 +19,7 @@ ordinal: 212000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-TASK-210 wakes this task when the shipping executable can exercise guarded egress and scoped operator readback. Own integrated commercial send safety: one attempt and durable maximum exposure before any possible upstream send; then consume TASK-208's final authorization. Reuse existing transport and scoped admission. No general financial service; existing legacy commercial routes must migrate to this path before hybrid enablement.
+A scoped operator readback through the ordinary CLI or monitor wakes the remaining local qualification. Own integrated commercial send safety: one attempt and durable maximum exposure before any possible upstream send; then consume TASK-208's final authorization. Reuse existing transport and scoped admission. No general financial service; existing legacy commercial routes must migrate to this path before hybrid enablement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -50,5 +50,5 @@ Exercise the existing dispatcher, protected HTTP writer and scoped read models w
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Durable accounting](https://github.com/ArborealML/Inference-Router/pull/108) merged after 170 integrated checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164690178). Under a controlled writer grant, tests show atomic shared reservations, revocation at first write, independent progress, retained exposure and no replay after restart. Review at e172877 led to idempotent historical receipts, independent physical retirement during billing disputes and durable stricter rate holds across aliases after lost acknowledgments. Real singleton and account authority still need deployment qualification.
+[Durable accounting](https://github.com/ArborealML/Inference-Router/pull/108) merged after 170 integrated checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164690178). Under a controlled writer grant, tests show atomic shared reservations, revocation at first write, independent progress, retained exposure and no replay after restart. Review at e172877 led to idempotent historical receipts, independent physical retirement during billing disputes and durable stricter rate holds across aliases after lost acknowledgments. PR 110 exposed scoped account totals on the wire. The CLI renderers consume them, but ordinary status and monitor clients still need a verified scope transport. Deployment must establish real singleton and account authority.
 <!-- SECTION:NOTES:END -->

@@ -1,7 +1,7 @@
 ---
 id: TASK-210
 title: Configure commercial chat providers in the existing AOT transport
-status: Ready for Review
+status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
@@ -17,7 +17,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement configuration-defined direct OpenAI Chat Completions providers using the existing HTTP relay and semantic observer. Start with Isoquant and DeepRelay. Use controlled direct transport to qualify identity and usage. Live metered inference requires the separately verified spend guard.
+The combined managed and metered writer review wakes the remaining work. Implement configuration-defined direct OpenAI Chat Completions providers using the existing HTTP relay and semantic observer. Qualify Isoquant and DeepRelay through the durable spend guard.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -47,5 +47,5 @@ Run the published Native AOT executable as a fresh process with an independent H
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [protected serving candidate](https://github.com/ArborealML/Inference-Router/pull/110) passed 174 source checks, 164 integrated checks and the HTTPS witness against the exact integrated Native AOT binary. An acknowledged revoke during TLS prevented the first HTTP write. Independent source review is pending. A combined managed and metered writer requires one manager incarnation and mutable policy authority at its first application write. Its plan is under independent review. TASK-214/215 own live qualification.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [merged protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) passed 174 source checks, 164 integrated checks and the HTTPS witness against the exact integrated Native AOT binary. An acknowledged revoke during TLS prevented the first HTTP write. Review accepted 01a94fc. TASK-214 owns recovery and TLS qualification. A combined managed and metered writer requires one manager incarnation and mutable policy authority at its first application write. Its plan is under independent review.
 <!-- SECTION:NOTES:END -->
