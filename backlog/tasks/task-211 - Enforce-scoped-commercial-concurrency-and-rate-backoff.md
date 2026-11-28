@@ -48,5 +48,5 @@ TASK-212 owns the shared durable attempt journal. Exercise closed startup, recov
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review of the dispatcher and direct transport at d045d69 separated socket cleanup from upstream retirement and identified header-time backoff, exact shared-scope admission and recovery as required checks.
+Review at d045d69 separated socket cleanup from upstream retirement. Source 9e8ee3f passed 242 focused tests and a Native AOT run with two aliases sharing account capacity. Tests cover pre-dequeue scoped refusal and alternate progress, header-time backoff and unknown occupancy. A connector refusal after dequeue settles the original ticket. Integrated checks passed 155. Review at 8bff3fb confirmed scoped admission and identified incorrect cooldown for a valid zero or elapsed retry date. The author is correcting that case and qualifying startup-grant failure and uncertain service errors. TASK-212 owns durable rate and spend recovery.
 <!-- SECTION:NOTES:END -->
