@@ -455,7 +455,7 @@ public sealed partial class HostClosedRouteStagingTests
     {
         var manager = Assert.IsType<ManagerServingSettings>(host.Manager);
         return new(manager.Authority, new UriBuilder("https", manager.BindAddress, manager.Port).Uri, key.Pin,
-            [.. targets.Select(target => target.Target)]);
+            [.. targets.Select(target => target.Target)], manager.AdoptionSignerSha256);
     }
 
     private static string RouterToml(IEnumerable<(CheckedEnrolledTarget Target, ServingBackendProfile Profile)> targets)

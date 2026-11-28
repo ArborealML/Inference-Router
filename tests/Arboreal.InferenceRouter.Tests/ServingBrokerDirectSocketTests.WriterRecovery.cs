@@ -81,7 +81,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         var rotatedEndpoint = ManagerAddress(rotated.Services);
         using var oldTls = new AuthenticatedRemoteHostClient(rotatedEndpoint, managerPin, authority, writerKey);
         Assert.Null(await oldTls.ReconcileAsync(offer, ct));
-        using var current = new AuthenticatedRemoteHostClient(rotatedEndpoint, renewedManagerPin, authority, writerKey);
+        using var current = new AuthenticatedRemoteHostClient(rotatedEndpoint, renewedManagerPin, authority, writerKey, signerPin);
         Assert.Equal(ManagerReplyKind.Fenced, (await current.ReconcileAsync(offer, ct))?.Outcome);
         Assert.Equal(ManagerReplyKind.Fenced, (await current.SignalAsync(new(offer, null, proof with { Seal = null }), ct))?.Outcome);
         var hole = ManagerUse(broker.Binding, authority, 2, now) with { RetainProofUntilAdopted = true };
@@ -119,6 +119,157 @@ public sealed partial class ServingBrokerDirectSocketTests
     {
         var addresses = services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
         return new(Assert.Single(Assert.IsAssignableFrom<IServerAddressesFeature>(addresses).Addresses));
+    }
+
+    [Theory]
+    [InlineData("absent")]
+    [InlineData("expired")]
+    [InlineData("another-key")]
+    public async Task WriterJournalLeavesNoUseForUnavailableManagerSigner(string unavailable)
+    {
+        using var storage = new WriterJournalDisk();
+        using var broker = new BrokerDiskFixture();
+        using var managerKey = ManagerCertificate("manager-inventory");
+        using var writerKey = ManagerCertificate("writer-inventory");
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var enrollment = new CertificateRequest("CN=inventory-adoption", ec, HashAlgorithmName.SHA256);
+        var now = DateTimeOffset.UtcNow;
+        using var signerKey = enrollment.CreateSelfSigned(now.AddHours(-2), unavailable == "expired" ? now.AddHours(-1) : now.AddHours(1));
+        var signerPin = ManagerProofAuthentication.KeyDigest(signerKey);
+        var signer = unavailable == "absent" ? null : ManagerProofAuthentication.Open(signerKey, broker.Epoch, signerPin);
+        var route = broker.Binding.Route;
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, storage.Writer);
+        var ledger = broker.Ledger();
+        Assert.True(ledger.BindManager(authority, signer?.KeySha256));
+        var recipe = ManagerUse(broker.Binding, authority, 1, now).Recipe;
+        var service = new AdoptionManager(ledger, new(authority, 0, 0, route, recipe, 1, 1, 4096, 1));
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256),
+            signer?.KeySha256);
+        using var cutoff = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = cutoff.Token;
+        await using var app = ManagerTransportServer.Build(settings, managerKey, service, signer);
+        await app.StartAsync(ct);
+        var endpoint = ManagerAddress(app.Services);
+        var leafPin = managerKey.GetCertHashString(HashAlgorithmName.SHA256);
+        using var protectedClient = new AuthenticatedRemoteHostClient(endpoint, leafPin, authority, writerKey,
+            unavailable == "another-key" ? new string('A', 64) : signerPin);
+        var journal = storage.Open(1);
+        protectedClient.AttachWriterJournal(journal);
+        var body = System.Text.Encoding.UTF8.GetBytes($$"""{"model":"{{recipe.Model}}","messages":[]}""");
+        var credential = VerifiedDispatchCredential.Capture(new EngineDefinition { Name = recipe.Engine, Endpoint = recipe.Endpoint }, null, 1);
+        var envelope = VerifiedDispatchEnvelope.Freeze(recipe, route, Guid.NewGuid(), recipe.Endpoint, recipe.Model, body, credential);
+        for (var number = 1; number <= WriterRequestJournal.RecordLimit + 1; number++)
+        {
+            var ticket = Accept(journal, number);
+            Assert.Null(await protectedClient.ActivateAsync(recipe with { Tier = "another-tier" }, ticket, request: null, ct));
+            Assert.True(journal.Select(ticket.Id, recipe.Engine, now));
+            var operation = protectedClient.Dispatch(recipe, envelope, ticket, ct);
+            await Assert.ThrowsAsync<HttpRequestException>(() => operation.Primary.WaitAsync(ct));
+            Assert.Equal(VerifiedRetirement.NoUse, (await operation.Terminal.WaitAsync(ct)).Retirement);
+            Assert.True(journal.Finish(ticket.Id, TicketState.Failed, "manager_unavailable", now));
+            Assert.Contains(journal.Read().Tickets, row => row.Id == ticket.Id && row.Activation is null && row.Dispatch is null);
+        }
+        Assert.Empty(journal.Read().Managers);
+        Assert.Equal(0, service.Effects);
+        var managerRecord = Assert.IsType<ManagerOperationWindow>(broker.Open().Read()?.Record.ManagerOperations);
+        Assert.Empty(managerRecord.Records);
+        using var legacy = new AuthenticatedRemoteHostClient(endpoint, leafPin, authority, writerKey);
+        var inventory = Assert.IsType<ManagerRouteInventory>(await legacy.ActivateAsync(recipe, ticket: null, request: null, ct));
+        Assert.Equal(route, inventory.Route);
+        Assert.True(inventory.AcceptingOperations);
+        Assert.Null(inventory.AvailableAdoptionSignerSha256);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriterJournalAdoptsExactNoUseWhenSignerExpiresAfterCapabilityCheck(bool dispatch)
+    {
+        using var storage = new WriterJournalDisk();
+        using var broker = new BrokerDiskFixture();
+        using var managerKey = ManagerCertificate("manager-expiry-cut");
+        using var writerKey = ManagerCertificate("writer-expiry-cut");
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var enrollment = new CertificateRequest("CN=adoption-expiry-cut", ec, HashAlgorithmName.SHA256);
+        var now = DateTimeOffset.UtcNow;
+        using var signerKey = enrollment.CreateSelfSigned(now.AddHours(-1), now.AddHours(1));
+        var signerPin = ManagerProofAuthentication.KeyDigest(signerKey);
+        var signer = ManagerProofAuthentication.Open(signerKey, broker.Epoch, signerPin);
+        var route = broker.Binding.Route;
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, storage.Writer);
+        var ledger = broker.Ledger();
+        Assert.True(ledger.BindManager(authority, signerPin));
+        var recipe = ManagerUse(broker.Binding, authority, 1, now).Recipe;
+        var cancellationRequested = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCancellation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var service = new AdoptionManager(ledger, new(authority, 0, 0, route, recipe, 1, 1, 4096, 1),
+            cancellationRequested, releaseCancellation.Task);
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256), signerPin);
+        using var cutoff = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = cutoff.Token;
+        await using var app = ManagerTransportServer.Build(settings, managerKey, service, signer, new ExpireAfterInventoryClock(now));
+        await app.StartAsync(ct);
+        using var client = new AuthenticatedRemoteHostClient(ManagerAddress(app.Services), managerKey.GetCertHashString(HashAlgorithmName.SHA256),
+            authority, writerKey, signerPin);
+        var journal = storage.Open(1);
+        client.AttachWriterJournal(journal);
+        var ticket = Accept(journal, 1);
+        VerifiedTransportOperation? operation = null;
+        if (dispatch)
+        {
+            Assert.True(journal.Select(ticket.Id, recipe.Engine, now));
+            var credential = VerifiedDispatchCredential.Capture(new EngineDefinition { Name = recipe.Engine, Endpoint = recipe.Endpoint }, null, 1);
+            var body = System.Text.Encoding.UTF8.GetBytes($$"""{"model":"{{recipe.Model}}","messages":[]}""");
+            var envelope = VerifiedDispatchEnvelope.Freeze(recipe, route, Guid.NewGuid(), recipe.Endpoint, recipe.Model, body, credential);
+            operation = client.Dispatch(recipe, envelope, ticket, ct);
+            await Assert.ThrowsAsync<HttpRequestException>(() => operation.Primary.WaitAsync(ct));
+        }
+        else
+            Assert.Null(await client.ActivateAsync(recipe with { Tier = "another-tier" }, ticket, request: null, ct));
+        await cancellationRequested.Task.WaitAsync(ct);
+        Assert.Equal(0, service.Effects);
+        var row = Assert.Single(journal.Read().Tickets);
+        var use = Assert.IsType<WriterManagerUse>(dispatch ? row.Dispatch : row.Activation);
+        Assert.Null(use.Proof);
+        Assert.False(use.Acknowledged);
+        if (operation is not null) Assert.False(operation.Terminal.IsCompleted);
+        Assert.Equal(ManagerReplyKind.Unknown, broker.Ledger().ReconcileManager(use.Offer).Outcome);
+        Assert.Null(await client.ReadInventoryAsync(ct));
+
+        releaseCancellation.SetResult();
+        var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reconcile = client.ReconcileWriterAsync(() =>
+        {
+            var latest = Assert.Single(journal.Read().Tickets);
+            if ((dispatch ? latest.Dispatch : latest.Activation)?.Acknowledged == true) wake.TrySetResult();
+        });
+        try
+        {
+            if (operation is not null) Assert.Equal(VerifiedRetirement.NoUse, (await operation.Terminal.WaitAsync(ct)).Retirement);
+            await wake.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            client.Stop();
+            await reconcile;
+        }
+        row = Assert.Single(journal.Read().Tickets);
+        var adopted = Assert.IsType<WriterManagerUse>(dispatch ? row.Dispatch : row.Activation);
+        Assert.True(adopted.Acknowledged);
+        var proof = Assert.IsType<ManagerDisposition>(adopted.Proof);
+        Assert.Equal(ManagerRetirement.NoUse, proof.Retirement);
+        Assert.Equal(ManagerEffect.NoEffect, proof.Effect);
+        Assert.Equal(use.Offer, proof.Offer);
+        Assert.True(signer.Verifies(proof));
+        Assert.True(proof.ProofAdopted);
+        Assert.Equal(proof with { Seal = null }, broker.Ledger().ReconcileManager(use.Offer).Disposition);
+    }
+
+    private sealed class ExpireAfterInventoryClock(DateTimeOffset now) : TimeProvider
+    {
+        private int _read;
+
+        public override DateTimeOffset GetUtcNow() => Interlocked.Increment(ref _read) == 1 ? now : now.AddHours(2);
     }
 
     [Theory]
@@ -190,15 +341,23 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Throws<InvalidOperationException>(() => ManagerProofAuthentication.Open(rsaCertificate, epoch, new string('A', 64)));
     }
 
-    private sealed class AdoptionManager(ServingBrokerLedger ledger) : IManagerOperationService
+    private sealed class AdoptionManager(ServingBrokerLedger ledger, ManagerRouteInventory? inventory = null,
+        TaskCompletionSource? cancellationRequested = null, Task? releaseCancellation = null) : IManagerOperationService
     {
         private int _effects;
         internal int Effects => Volatile.Read(ref _effects);
 
-        public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult<ManagerRouteInventory?>(null);
+        public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult(inventory);
         public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
-        public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false) =>
-            ledger.SignalManager(signal, DateTimeOffset.UtcNow, authenticatedProof);
+        public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false)
+        {
+            if (signal is { Delivery: null, AdoptedProof: null } && releaseCancellation?.IsCompleted == false)
+            {
+                cancellationRequested?.TrySetResult();
+                return new(ManagerReplyKind.Unknown);
+            }
+            return ledger.SignalManager(signal, DateTimeOffset.UtcNow, authenticatedProof);
+        }
         public ManagerOfferReply AcceptActivation(ManagerOffer offer)
         {
             Interlocked.Increment(ref _effects);
