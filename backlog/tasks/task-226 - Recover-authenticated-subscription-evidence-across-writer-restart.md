@@ -1,11 +1,11 @@
 ---
 id: TASK-226
 title: Recover authenticated subscription evidence across writer restart
-status: To Do
+status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-28T19:03:00Z'
-updated_date: '2026-11-28T19:20:00Z'
+updated_date: '2026-11-28T19:52:00Z'
 labels: []
 milestone: m-21
 dependencies:
@@ -30,8 +30,20 @@ Qualify progressive and conflicting meter evidence across restart of the shipped
 - [ ] #6 On one authenticated authority session, hold a subscription update while renewing a manager grant. Private work progresses, paid first-write stays fenced, and a writer restart preserves the outcome and both original identities.
 <!-- AC:END -->
 
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Fence the ingress before the stream acknowledgment. Retain authority payloads through application disposition. Give control traffic its own capacity. Coalesce application work by account; cap bytes, jobs, RPCs, retries and retained proofs. Exhaustion parks that account durably and retains payload custody across reconnects.
+
+Merge only that account’s pending observations under its serialization. Validate every unseen report, retain provider-start facts even from older windows and refuse NeverSent reporters. Apply meter/period coverage to the correct window. Commit the reduction and pending acknowledgment together, including no-ops. Retain one immutable proposal with base, proposed bytes, ingress and application identity. A confirmed base cannot release an uncertain proposal. Reconcile or retry that exact proposal before any different publication.
+
+An idempotent authenticated acknowledgment binds domain, account, ingress digest, original application and applying head. Recover by proving that tuple, then clean up while retaining resolved linkage. Unsupported authorities remain fenced. Refuse contradictions before commit and park with a separate sanitized disposition. Independent authenticated resolution must retain prior obligations.
+
+Reopen the shipped process at transport receipt, CAS, application acknowledgment and cleanup. Release late CAS after cleanup, repeat stale pending snapshots, no-ops, older reporter facts and changed transport epochs. Verify exact physical and paid identities, bounded parking, independent manager renewals and zero inference replay.
+<!-- SECTION:PLAN:END -->
+
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The combined writer review at 4c96ebc identified two cases outside the existing stock witness. ReceiveSubscriptionsAsync consumes an update after a recoverable application error while the external fence remains pending. The mixed manager and metered scenario enrolls no subscription. Exercise both boundaries in the shipped process.
+Review of 267b585 confirmed that a recoverable application error consumes the update, no-op receipts lack durable acknowledgment linkage and a stale pending-set union can restore a resolved fence. Further review traced the older-window early return before reporter validation. The plan retains attempt facts across window changes, serializes pending merges by account and binds each acknowledgment to the applying proposal. Controlled qualification uses retained payload and acknowledgment replay.
 <!-- SECTION:NOTES:END -->

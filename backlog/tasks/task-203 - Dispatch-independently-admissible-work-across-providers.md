@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T19:50:00Z'
+updated_date: '2026-11-28T20:16:00Z'
 labels: []
 milestone: m-17
 dependencies: []
@@ -49,5 +49,5 @@ The [independent dispatch implementation](https://github.com/ArborealML/Inferenc
 
 Plan review at 507746d found the global revision check and all-route validity suppress advice on unrelated wakes, while profile switching and completed private preparation can go untracked. Existing snapshots can outlive their evidence. The revised plan addresses those cases and preserves actual final refusals and plugin outcomes.
 
-Implementation has started on the scoped readout in a separate checkout from the physical and commercial qualification runs.
+The [operator readout](https://github.com/ArborealML/Inference-Router/pull/126) passed 115 focused Release cases at 39ede4e. Protected ticket reads expose current advice. The protected event feed retains committed transitions across restart. The [hosted run](https://github.com/ArborealML/Inference-Router/actions/runs/46185391271) passed nine isolated cases. Review found an undersized loaded model could appear as eligible without a fitting tier. The correction at cd51840 passed 114 focused checks; both no-tier controls failed on 39ede4e. The follow-up at 94b9bb0 checks both ingresses, a nonzero restart cursor and exact blocked-body counts. Criterion 9 still requires protected wait events. The planned exact-ticket stream keeps its scoped cursor separate from anchored lifecycle replay and shares bounded relay capacity.
 <!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-124
 title: Qualify two-ingress activation and recovery on managed cluster peers
-status: Preparing
+status: Testing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T19:33:00Z'
+updated_date: '2026-11-28T20:24:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -20,7 +20,7 @@ ordinal: 122000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The coordinator is staging the configured peer weights and checking the peer GPU runtime under the owner’s authorization. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
+The coordinator is testing the staged peer recipes on the authorized physical GPU. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -47,7 +47,7 @@ Use synthetic prompts with separate credentials. Capture X-Inference-Ticket at e
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-On the primary, the installed catalog lists all three targets on local engines. The primary 27B recipe asks for two NVIDIA devices. On the peer, the setup mounts its benchmark model directory and links archived quants on a second volume. The coordinator verified complete Qwen3.6 35B Q2_K_XL, IQ3_XXS and Q4_K_XL. Only shard two of each older Flash Next variant was present. The 27B GGUF was Ternary Bonsai. Neither exact target was present before staging.
+The peer’s previous model directory held incomplete Flash Next shards and a different 27B. The two target Flash shards and model pack now match source digests. All 20 files of the configured 27B checkpoint match; the primary CUDA recipe requires two NVIDIA GPUs. The peer has 30 GiB system RAM and one 16 GiB AMD card plus an 8 GiB NVIDIA card.
 
-Peer hardware includes approximately 30 GiB system RAM, 8 GiB NVIDIA and 16 GiB AMD GPUs. The HIP image and parser are installed. The configured 27B and Flash Next payloads are staging. Fit, manager enrollment, simultaneous serving progress and rollback are open. The installed-router dispatch control is recorded in TASK-219.
+The 27B Vulkan text-only Q8 export passed 1,024 sample comparisons covering both source bit widths. At 8,192 tokens and one lane, the native Vulkan worker streamed 16 reasoning deltas. A separate nonthinking request returned the visible word “ready” with a normal stop. Per-process GPU telemetry recorded 6.06 GiB resident. The first run measured prefill at 1.30 tokens/s and decode at 0.65. The HIP worker loaded exact Flash Next IQ3_S with an 8,192-token lane. Its first request returned zero tokens. Strata measured 370 random n-gram rows per second on the rotational archive and stopped after 601 seconds of silence. The repeat uses an existing identical n-gram shard on the system SSD. Manager enrollment, simultaneous routing, fallback and rollback remain open.
 <!-- SECTION:NOTES:END -->
