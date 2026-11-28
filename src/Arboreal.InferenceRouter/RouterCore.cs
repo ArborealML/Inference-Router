@@ -506,7 +506,7 @@ public sealed partial class RouterCore : IInferenceRouter
             foreach (var request in round[index].Snapshot.Requests)
             {
                 if (_shutdownToken.IsCancellationRequested) return result;
-                if (request.Ticket.IsTerminal) continue;
+                if (request.Ticket.IsTerminal || _combinedCommercial && request.Ticket.PendingEnqueuePublication) continue;
                 if (request.Ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
                 {
                     if (ClaimQueuedEnd(request.Ticket, "policy_group_unavailable") == QueueEndClaim.Removed)
@@ -528,7 +528,9 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 if (request.Ticket.CommercialPreparation is not null) WithdrawRevokedCommercialPreparation(request);
                 if (_directChat is EnrolledDirectChat && request.CommercialService is { Count: > 0 } &&
-                    !generation.Engines.Values.Any(engine => engine.CanServeModel(request.Ticket.Model) && AllowsOwnedRoute(request.Ticket, engine)))
+                    !generation.Engines.Values.Any(engine => engine.CanServeModel(request.Ticket.Model) &&
+                        (_combinedCommercial && request.Ticket.OwnedPolicy is { } enrolled
+                            ? AllowsOwnedRoute(enrolled, engine) : AllowsOwnedRoute(request.Ticket, engine))))
                 {
                     if (ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
                         SettleQueueEnd(request.Ticket, "policy_route_denied", null);

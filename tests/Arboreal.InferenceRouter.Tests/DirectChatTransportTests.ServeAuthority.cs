@@ -107,6 +107,13 @@ public sealed partial class DirectChatTransportTests
 
         internal void Redeliver(CommercialSpendReceipt receipt) => _reconciliation.Enqueue(receipt);
 
+        internal void ConfirmNoPaidWrite(CommercialSpendReceipt receipt)
+        {
+            Assert.True(receipt is { NeverSent: true, UpstreamRetired: true });
+            lock (_gate) Assert.True(_verified.Add(receipt));
+            Redeliver(receipt);
+        }
+
         internal void SendSensitivity(Guid store, CommercialSensitivityGrant grant, string operation, long revision)
         {
             lock (_gate)
