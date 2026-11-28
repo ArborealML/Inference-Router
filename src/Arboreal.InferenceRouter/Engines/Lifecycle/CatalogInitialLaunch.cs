@@ -192,9 +192,12 @@ internal sealed class CatalogInitialLaunch(HostReservation reservation, HostEffe
         var step = await deadline.ObserveAsync(PollAsync).ConfigureAwait(false);
         return step.Outcome == ReadinessStepOutcome.Completed ? step.Observation : null;
 
+        bool WithinDeadline(CancellationToken token) =>
+            !token.IsCancellationRequested && deadline.OutcomeForSettlement == ReadinessStepOutcome.Completed;
+
         async Task<CatalogInitialHostEvidence?> PollAsync(CancellationToken token)
         {
-            while (await isCurrent(token).ConfigureAwait(false))
+            while (WithinDeadline(token) && await isCurrent(token).ConfigureAwait(false) && WithinDeadline(token))
             {
                 var host = await read(token).ConfigureAwait(false);
                 if (host is not null)
@@ -202,9 +205,10 @@ internal sealed class CatalogInitialLaunch(HostReservation reservation, HostEffe
                     if (host.Pristine || !host.Running || host.ExactInstance != instance || !genesis.Approval.Matches(host.Approval))
                         return null;
                     if (host.Serving is not null)
-                        return await isCurrent(token).ConfigureAwait(false) ? host : null;
+                        return WithinDeadline(token) && await isCurrent(token).ConfigureAwait(false) ? host : null;
                 }
-                await Task.Delay(TimeSpan.FromMilliseconds(75), deadline.Clock, token).ConfigureAwait(false);
+                if (await deadline.DelayAsync(TimeSpan.FromMilliseconds(75)).ConfigureAwait(false) != ReadinessStepOutcome.Completed)
+                    return null;
             }
             return null;
         }

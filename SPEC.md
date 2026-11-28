@@ -5205,8 +5205,9 @@ Revision 5 is also the successor head's initial floor. The applied checkpoint an
 held handler, worker and bound listener determine the candidate closed broker record. Its
 create-once compare-and-set uses the same operation authority and the separately pinned broker
 marker. Before broker installation, startup can wait within the selected recipe's readiness
-window for read-only evidence of the exact applied resident. Expiry leaves the launch committed
-and admission closed. A restart can finish only the identical candidate or reopen an already anchored broker.
+window for read-only evidence of the exact applied resident. Each retry uses the original deadline.
+Startup checks it again after confirming the authority and before reading the listener. Expiry leaves
+the launch committed and admission closed. A restart can finish only the identical candidate or reopen an already anchored broker.
 The normal manager attach still requires both exact protected probes to retire and verifies the
 held generation before opening checkout. Native terminal instrumentation for each installed
 backend and independent on-host proof of exclusion remain deployment qualifications.
