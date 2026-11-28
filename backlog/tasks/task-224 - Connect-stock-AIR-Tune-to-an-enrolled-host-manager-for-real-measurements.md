@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-28T17:47:00Z'
-updated_date: '2026-11-28T18:36:00Z'
+updated_date: '2026-11-28T19:15:40Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -42,5 +42,5 @@ Qualify the shipped singleton CLI, writer and manager with an instrumented dispo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Plan review against fd4d526 accepted the one-lane Maya design. Singleton signal handling, final-token parity and native attempt accounting still need executable evidence. Strata counting via the Anthropic prompt path cannot establish OpenAI request parity.
+The [enrolled adapter](https://github.com/ArborealML/Inference-Router/commit/850329b947d0b44832f8479c193afdda54a6a23d) passed 197 runnable source tests and one published client check with four captured requests and interruption. The privileged process test remains pending. Source review found possible orphaned auxiliary connections and a reused release challenge. The implementer is correcting those defects, missing or inconsistent count evidence and composing both authorization checks with the mixed writer. Physical hardware measurements remain open.
 <!-- SECTION:NOTES:END -->

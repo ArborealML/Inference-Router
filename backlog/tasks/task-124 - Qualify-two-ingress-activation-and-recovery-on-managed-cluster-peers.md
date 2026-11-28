@@ -5,7 +5,7 @@ status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T19:04:45Z'
+updated_date: '2026-11-28T19:33:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -13,13 +13,14 @@ dependencies:
   - TASK-114
   - TASK-118
   - TASK-51
+  - TASK-227
 ordinal: 122000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Qualify the first fixed-placement pair of managed hosts. The coordinator is checking the installed catalog, peer runtime and model fit against the deployment requirements. Either ingress must reach one queue while each manager retains exclusive execution on its host.
+The coordinator is staging the configured peer weights and checking the peer GPU runtime under the owner’s authorization. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -36,19 +37,17 @@ Qualify the first fixed-placement pair of managed hosts. The coordinator is chec
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Pin the installed router and manager binaries, applied catalog, writer grant and both physical domains. Select each peer recipe from measured context and slots. Capture the initial manager inventories and the primary DeepSeek worker identity. Use ordinary streaming POST /v1/chat/completions, recording ingress, X-Inference-Ticket, stream deltas and terminal for each original. Keep prompts and credentials out of the shared evidence.
+Pin both managers, router, authorized scope and applied recipes. Record initial inventories and the primary worker identity. Keep DeepSeek streaming. Submit the two peer Qwen models in succession through opposite ingresses. Correlate original ticket, manager operation, physical worker, first delta and terminal. Observe primary deltas before and after the peer switch, then reverse the held domain.
 
-Keep the DeepSeek stream open. Submit Qwen 27B through one ingress and Flash Next through the other after the first has started. Correlate each original with the authoritative queue, manager operation, broker use and responding peer worker. Observe DeepSeek deltas on both sides of the peer switch and the same primary worker throughout. Reverse which domain has a held request. Read the original ticket from either ingress. Count backend requests to distinguish independent progress from replay.
+Within the authorized maintenance window, exercise partition, failed activation, unknown occupancy and restart with an outstanding use. Count actual backend requests and compare physical uses, fallback and terminal records. Recheck both managers and restore recorded placement before releasing the hosts. Keep host results separate from controlled-process qualification.
 
-During the authorized maintenance window exercise unavailable peer, unknown occupancy, failed activation and restart with an outstanding use. Record the configured fallback result and whether any launch occurred. Compare original ticket and terminal counts against physical uses and backend receipts. Verify other eligible work finishes before lifting the fault. Restore the recorded placement and recheck both managers before releasing the hosts. Retain controlled-process results separately from measurements on the installed pair.
+Use synthetic prompts with separate credentials. Capture X-Inference-Ticket at each ingress, including readback through the opposite ingress. Match the original ticket to its manager operation, backend POST, SSE deltas and terminal. Share only redacted identifiers, timing and counts.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The primary answered its health and catalog endpoints. Its installed generation listed all three targets on primary engines. The saved configuration projects thirteen tiers. One tier labeled 256k declares 256000 tokens. Others declare 262144.
+On the primary, the installed catalog lists all three targets on local engines. The primary 27B recipe asks for two NVIDIA devices. On the peer, the setup mounts its benchmark model directory and links archived quants on a second volume. The coordinator verified complete Qwen3.6 35B Q2_K_XL, IQ3_XXS and Q4_K_XL. Only shard two of each older Flash Next variant was present. The 27B GGUF was Ternary Bonsai. Neither exact target was present before staging.
 
-Read-only inspection on the peer found Linux, about 30 GiB system memory, an 8 GiB NVIDIA device and a 16 GiB AMD device with a local HIP image. The primary 27B recipe requests two NVIDIA devices. Copying it unchanged cannot qualify that allocation. The peer’s older HIP and Flash measurements concern different weights or settings. The two exact payloads, peer recipe, manager enrollment and simultaneous residency remain unverified. Standard manager service and executable locations checked on the peer held no installation. No host changes were made.
-
-TASK-219 completed the independent installed-router control. Physical acceptance still requires scoped cutover, rollback, two protected ingresses, verified host inventory and an external singleton writer.
+Peer hardware includes approximately 30 GiB system RAM, 8 GiB NVIDIA and 16 GiB AMD GPUs. The HIP image and parser are installed. The configured 27B and Flash Next payloads are staging. Fit, manager enrollment, simultaneous serving progress and rollback are open. The installed-router dispatch control is recorded in TASK-219.
 <!-- SECTION:NOTES:END -->
