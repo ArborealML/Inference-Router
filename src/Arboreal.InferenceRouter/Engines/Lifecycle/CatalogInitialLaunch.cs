@@ -185,6 +185,31 @@ internal sealed class CatalogInitialLaunch(HostReservation reservation, HostEffe
     private static bool Empty(CatalogInitialHostEvidence host) =>
         host is { ExactInstance: null, Running: false, Serving: null };
 
+    internal static async Task<CatalogInitialHostEvidence?> WaitForServingAsync(ReadinessDeadline deadline,
+        CatalogInitialGenesis genesis, string instance, Func<CancellationToken, ValueTask<CatalogInitialHostEvidence?>> read,
+        Func<CancellationToken, Task<bool>> isCurrent)
+    {
+        var step = await deadline.ObserveAsync(PollAsync).ConfigureAwait(false);
+        return step.Outcome == ReadinessStepOutcome.Completed ? step.Observation : null;
+
+        async Task<CatalogInitialHostEvidence?> PollAsync(CancellationToken token)
+        {
+            while (await isCurrent(token).ConfigureAwait(false))
+            {
+                var host = await read(token).ConfigureAwait(false);
+                if (host is not null)
+                {
+                    if (host.Pristine || !host.Running || host.ExactInstance != instance || !genesis.Approval.Matches(host.Approval))
+                        return null;
+                    if (host.Serving is not null)
+                        return await isCurrent(token).ConfigureAwait(false) ? host : null;
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(75), deadline.Clock, token).ConfigureAwait(false);
+            }
+            return null;
+        }
+    }
+
     private static bool Accepted(SuccessorDaemonAuditFrame? frame, SupervisedLaunchCommand command,
         SuccessorDaemonIngressKind kind, long revision, string digest, string path, string? requestInstance,
         string instance, ReadOnlyMemory<byte> body, HttpStatusCode accepted) =>

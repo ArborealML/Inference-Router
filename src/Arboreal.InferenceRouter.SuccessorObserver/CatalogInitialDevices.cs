@@ -110,6 +110,7 @@ internal static partial class CatalogInitialDevices
     internal static bool HoldsNoForeignDescriptors(ImmutableArray<CatalogInitialDevice> devices,
         Func<int, bool> belongsToResident, CancellationToken ct)
     {
+        if (!HasCompleteProcView()) return false;
         var numbers = devices.Select(device => (device.Major, device.Minor)).ToHashSet();
         // The render-only recipe can still share a physical GPU with a foreign opener
         // of that GPU's primary DRM node. Check sibling character nodes as occupants.
@@ -127,33 +128,127 @@ internal static partial class CatalogInitialDevices
                 numbers.Add((majorNumber, minorNumber));
             }
         }
-        var inspected = 0;
+        var scan = new ProcessDescriptorScan(numbers, belongsToResident, ct);
         foreach (var process in Directory.EnumerateDirectories("/proc"))
         {
             ct.ThrowIfCancellationRequested();
             if (!int.TryParse(Path.GetFileName(process), NumberStyles.None, CultureInfo.InvariantCulture, out var pid))
                 continue;
+            if (!scan.ObserveProcess(process, pid)) return false;
+        }
+        return HasCompleteProcView();
+    }
+
+    internal static bool HasCompleteProcView()
+    {
+        // These Linux nsfs inode numbers designate the initial PID and user namespaces.
+        // A child namespace cannot see all possible host GPU holders even with its own root.
+        const string initialPid = "pid:[4026531836]";
+        const string initialUser = "user:[4026531837]";
+        if (new FileInfo("/proc/self/ns/pid").LinkTarget != initialPid || new FileInfo("/proc/1/ns/pid").LinkTarget != initialPid ||
+            new FileInfo("/proc/self/ns/user").LinkTarget != initialUser ||
+            !File.ReadLines("/proc/self/status").Any(HasGlobalPtrace)) return false;
+
+        var mounts = File.ReadLines("/proc/self/mountinfo").Select(line => line.Split(' ')).ToArray();
+        if (mounts.Any(static fields => fields.Length < 6 || MasksTaskView(fields[4]))) return false;
+        var views = mounts.Where(static fields => fields[4] == "/proc").Take(2).ToArray();
+        return views is [var view] && IsCompleteProcMount(view);
+
+        static bool MasksTaskView(string mount) => mount.StartsWith("/proc/", StringComparison.Ordinal) && mount.Length > 6 &&
+            (char.IsAsciiDigit(mount[6]) || mount.StartsWith("/proc/self", StringComparison.Ordinal) ||
+             mount.StartsWith("/proc/thread-self", StringComparison.Ordinal));
+    }
+
+    internal static bool IsCompleteProcMount(string[] fields)
+    {
+        var separator = Array.IndexOf(fields, "-");
+        return separator >= 6 && separator + 3 < fields.Length && fields[3] == "/" && fields[4] == "/proc" &&
+            fields[separator + 1] == "proc" && FullOptions(fields[5]) && FullOptions(fields[separator + 3]);
+
+        static bool FullOptions(string options) => options.Split(',').All(option =>
+            !option.StartsWith("subset=", StringComparison.Ordinal) &&
+            (!option.StartsWith("hidepid=", StringComparison.Ordinal) || option is "hidepid=0" or "hidepid=off"));
+    }
+
+    private static bool HasGlobalPtrace(string field)
+    {
+        const string effective = "CapEff:";
+        const ulong sysPtrace = 1UL << 19;
+        const ulong readOthers = (1UL << 1) | (1UL << 2); // CAP_DAC_OVERRIDE or CAP_DAC_READ_SEARCH
+        return field.StartsWith(effective, StringComparison.Ordinal) &&
+            ulong.TryParse(field.AsSpan(effective.Length).Trim(), NumberStyles.HexNumber, CultureInfo.InvariantCulture,
+                out var capabilities) && (capabilities & sysPtrace) != 0 && (capabilities & readOthers) != 0;
+    }
+
+    internal sealed class ProcessDescriptorScan(HashSet<(uint Major, uint Minor)> devices, Func<int, bool> belongsToResident,
+        CancellationToken ct)
+    {
+        private int _inspected;
+
+        internal bool ObserveProcess(string process, int pid)
+        {
+            var taskRoot = Path.Combine(process, "task");
             try
             {
-                foreach (var fd in Directory.EnumerateFileSystemEntries(Path.Combine(process, "fd")))
+                var hadThread = false;
+                foreach (var thread in Directory.EnumerateDirectories(taskRoot))
                 {
-                    ct.ThrowIfCancellationRequested();
-                    if (++inspected > ScanLimit) return false;
+                    hadThread = true;
+                    if (!Count() || !ObserveThread(process, thread, pid)) return false;
+                }
+                // Failure to enumerate an existing group is inconclusive even when its
+                // leader has exited. Sibling threads can still own a distinct table.
+                return hadThread || !Directory.Exists(process);
+            }
+            catch (DirectoryNotFoundException) { return !Directory.Exists(process); }
+        }
+
+        private bool ObserveThread(string process, string thread, int pid)
+        {
+            var stat = Path.Combine(thread, "stat");
+            var before = ReadThreadIdentity(stat);
+            if (before is null) return !Directory.Exists(thread);
+            try
+            {
+                foreach (var fd in Directory.EnumerateFileSystemEntries(Path.Combine(thread, "fd")))
+                {
+                    if (!Count()) return false;
                     if (Stat(-100, fd, 0, StatType, out var status) != 0)
                     {
                         if (Marshal.GetLastPInvokeError() is 2 or 3 or 9) continue;
                         return false;
                     }
-                    if ((status.Mask & StatType) == 0 || (status.Mode & TypeMask) == CharacterDevice &&
-                        numbers.Contains((status.Major, status.Minor)) && !belongsToResident(pid)) return false;
+                    if ((status.Mask & StatType) == 0) return false;
+                    if ((status.Mode & TypeMask) != CharacterDevice || !devices.Contains((status.Major, status.Minor))) continue;
+                    if (!belongsToResident(pid) || File.ReadAllText(Path.Combine(thread, "cgroup")) !=
+                        File.ReadAllText(Path.Combine(process, "cgroup"))) return false;
                 }
             }
-            catch (DirectoryNotFoundException)
-            {
-                if (Directory.Exists(process)) return false;
-            }
+            catch (DirectoryNotFoundException) { return !Directory.Exists(thread); }
+            catch (FileNotFoundException) { return !Directory.Exists(thread); }
+
+            return ReadThreadIdentity(stat) is { } after ? before == after : !Directory.Exists(thread);
         }
-        return true;
+
+        private bool Count()
+        {
+            ct.ThrowIfCancellationRequested();
+            return ++_inspected <= ScanLimit;
+        }
+
+        private static string? ReadThreadIdentity(string stat)
+        {
+            try
+            {
+                var line = File.ReadAllText(stat);
+                var end = line.AsSpan().LastIndexOf(')');
+                if (end < 1) return null;
+                var fields = line[(end + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                return fields.Length > 19 ? fields[19] : null;
+            }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+        }
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 256)]

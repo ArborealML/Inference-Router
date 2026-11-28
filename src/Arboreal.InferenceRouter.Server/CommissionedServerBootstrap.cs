@@ -153,16 +153,16 @@ internal static class CommissionedServer
         var launch = new CatalogInitialLaunch(writer, checkpoint, bootstrap.CheckpointLock, head, startup, ReadHeld,
             ReadEffects, Submit, catalogCurrent);
         if (await launch.RunAsync(first.Selected, ct).ConfigureAwait(false) is not
-            { Frame.CatalogInitial.Genesis: { } genesis } initial ||
-            await ReadHeld(ct).ConfigureAwait(false) is not { Approval: { } approval, Serving: { } generation } held ||
-            !approval.Matches(genesis.Approval) || !held.Running ||
-            !await catalogCurrent(ct).ConfigureAwait(false) || head.Read(scope.Reservation) != initial.Head)
-            return false;
+            { Frame.CatalogInitial: { Genesis: { } genesis, AppliedInstance: { } instance } } initial) return false;
 
         var installed = HostEffectCheckpoint.ReadInstalledCommitment(bootstrap.CheckpointLock);
+        using var readiness = ReadinessDeadline.Start(TimeProvider.System, TimeSpan.FromMilliseconds(genesis.Intent.Plan.ReadinessTimeoutMs), ct);
+        if (await CatalogInitialLaunch.WaitForServingAsync(readiness, genesis, instance, ReadHeld, StillApplied)
+            .ConfigureAwait(false) is not { Serving: { } generation }) return false;
+
         var binding = new ServingBrokerBinding(scope.Reservation, scope.Commission.Head, installed,
             generation.Exclusion.Binding.Route, generation.Exclusion.Binding.PolicyDigest, generation.Profile.Slots);
-        if (installed.State.AppliedLaunch is not { } resident || resident.InstanceId != held.ExactInstance ||
+        if (installed.State.AppliedLaunch is not { } resident || resident.InstanceId != instance ||
             resident.Operation != genesis.Operation || !binding.IsValid() ||
             generation.Exclusion.Binding != ServingBrokerIssuer.ServingIdentity(binding) ||
             startup.Configured.Catalog.Targets.Single(target => target.Key == first.Selected) is not { } selected ||
@@ -170,7 +170,12 @@ internal static class CommissionedServer
 
         using var pins = CommissionedServingPins.TryOpen(generation.Exclusion);
         ct.ThrowIfCancellationRequested();
-        return pins is not null && store.InstallFirst(binding, bootstrap.IssuerEpoch, anchor, genesis, initial.Head);
+        return pins is not null && readiness.OutcomeForSettlement == ReadinessStepOutcome.Completed &&
+            store.InstallFirst(binding, bootstrap.IssuerEpoch, anchor, genesis, initial.Head);
+
+        async Task<bool> StillApplied(CancellationToken token) =>
+            await catalogCurrent(token).ConfigureAwait(false) && head.Read(scope.Reservation) == initial.Head &&
+            HostEffectCheckpoint.ReadInstalledCommitment(bootstrap.CheckpointLock) == installed;
     }
 
     private static async Task<int> RunHostAsync(WebApplication app, CancellationToken token)

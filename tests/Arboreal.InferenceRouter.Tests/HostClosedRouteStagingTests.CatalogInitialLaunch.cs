@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using Arboreal.InferenceRouter.Lifecycle;
 using Observer = Arboreal.InferenceRouter.SuccessorObserver;
@@ -101,7 +102,7 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     private CatalogInitialFixture BuildCatalogInitialFixture(string writerSocket, bool hip, bool mixed,
-        HostReservationScope? provisioned = null)
+        HostReservationScope? provisioned = null, bool nativeDevice = false)
     {
         const string image = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const string manifest = "example/first@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
@@ -110,7 +111,7 @@ public sealed partial class HostClosedRouteStagingTests
         const string initialTier = "exact";
         const string slot = "first-slot";
         var toml = new StringBuilder("auto_switch = true\n");
-        AppendEngine(first, 29281, hip ? "device_paths = [\"/dev/kfd\", \"/dev/dri/renderD129\"]" :
+        AppendEngine(first, 29281, nativeDevice ? "nano_cpus = 1000000000" : hip ? "device_paths = [\"/dev/kfd\", \"/dev/dri/renderD129\"]" :
             "device_paths = [\"/dev/dri/renderD129\"]", mixTiers: mixed);
         if (mixed)
         {
@@ -150,7 +151,9 @@ public sealed partial class HostClosedRouteStagingTests
         var selected = Assert.Single(startup.Configured.Catalog.Targets, target => target.Key == new EnrolledPlanKey(first, model, initialTier));
         // The partition covers KFD even when the Vulkan recipe maps only its render node.
         var approval = new CatalogInitialApproval(scope, catalog.Head, selected.Key, selected.PlanDigest, selected.Intent.CreateDigest,
-            selected.Image, SupervisedApiVersion, writerSocket, selected.Endpoint, Guid.NewGuid(), 1, 1, 1,
+            selected.Image, SupervisedApiVersion, writerSocket, selected.Endpoint,
+            nativeDevice ? Guid.Parse(File.ReadAllText("/proc/sys/kernel/random/boot_id")) : Guid.NewGuid(), 1, 1, 1,
+            nativeDevice ? [ReadFixtureCharacterDevice()] :
             [new("amd", "/dev/dri/renderD129", 226, 129, new string('D', 64)), new("amd", "/dev/kfd", 508, 0, new string('E', 64))]);
         return new(text, startup, projection.Claim, selected, approval, checkpoint, projectionInput);
 
@@ -181,6 +184,13 @@ public sealed partial class HostClosedRouteStagingTests
                     (mixTiers ? ", { name = \"wide\", max_context = 16384, max_slots = 1, docker = { command = [\"other-recipe\"] } }" : "")}}]
                 """);
         }
+    }
+
+    private static CatalogInitialDevice ReadFixtureCharacterDevice()
+    {
+        var resolved = Assert.IsAssignableFrom<FileSystemInfo>(Directory.ResolveLinkTarget("/sys/dev/char/1:7", returnFinalTarget: true)).FullName;
+        var identity = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(resolved + "\n" + File.ReadAllText(Path.Combine(resolved, "uevent")))));
+        return new("amd", "/dev/full", 1, 7, identity);
     }
 
     private string FirstCatalogCheckpoint => Path.Combine(_directory.FullName, "first-resident.lock");

@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.SuccessorObserver;
@@ -11,6 +10,16 @@ internal sealed class CatalogInitialPhysicalObserver(EnrolledSuccessorScope scop
     private readonly SupervisedLaunchJournal _journal = new(scope.Reservation, head);
 
     internal async ValueTask<CatalogInitialHostEvidence?> ReadAsync(CancellationToken ct)
+    {
+        try { return await ReadCurrentAsync(ct).ConfigureAwait(false); }
+        catch (Exception error) when (OperationHeadTransport.IsUnavailable(error) || error is HttpRequestException)
+        {
+            ct.ThrowIfCancellationRequested();
+            return null;
+        }
+    }
+
+    private async ValueTask<CatalogInitialHostEvidence?> ReadCurrentAsync(CancellationToken ct)
     {
         var approval = readApproval();
         var policyRead = readPolicy();
@@ -43,10 +52,7 @@ internal sealed class CatalogInitialPhysicalObserver(EnrolledSuccessorScope scop
         {
             if (operation is null || !plan.Matches(operation, 1) ||
                 (checkpoint.State.Transition?.Launch ?? checkpoint.State.AppliedLaunch?.Operation) != operation ||
-                JsonSerializer.Deserialize(Convert.FromBase64String(recipe.Launch.Intent.CreateBytes),
-                    DockerJsonContext.Default.DockerCreateRequest) is not { } expected ||
-                await daemon.ReadEffectiveCreateAsync(instance, approval.Image, ct, requireConfinement: true)
-                    .ConfigureAwait(false) is not { } effective || !SupervisedLaunchEvidence.EffectiveSettingsMatch(expected, effective))
+                !await daemon.MatchesFirstCreateAsync(instance, approval.Image, recipe.Launch.Intent, ct).ConfigureAwait(false))
                 return null;
             resident = new(operation, plan, instance);
             if (candidate.Running &&
@@ -60,7 +66,7 @@ internal sealed class CatalogInitialPhysicalObserver(EnrolledSuccessorScope scop
                     return null;
                 serving = await registration.CaptureBindingAsync(policyRead, checkpoint, resident, approval.Image,
                     routeGeneration: 1, journalDigest: null, expectedRoute: null, ct).ConfigureAwait(false);
-                if (serving is null || !kernel.IsServingCurrent(serving)) return null;
+                if (serving is not null && !kernel.IsServingCurrent(serving)) return null;
             }
         }
         else if (checkpoint.State.Phase == HostCheckpointPhase.Resident) return null;

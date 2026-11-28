@@ -34,8 +34,8 @@ internal sealed record HostReservationScope([property: JsonRequired] string Slot
         return scope;
     }
 
-    private static string CatalogDirectory(string slot) => Path.Combine(Path.GetDirectoryName(slot)!, "reservation-authority");
-    private static string CatalogEntry(string slot) => Path.Combine(CatalogDirectory(slot), Path.GetFileName(slot) + ".scope");
+    internal static string CatalogDirectory(string slot) => Path.Combine(Path.GetDirectoryName(slot)!, "reservation-authority");
+    internal static string CatalogEntry(string slot) => Path.Combine(CatalogDirectory(slot), Path.GetFileName(slot) + ".scope");
 }
 
 internal sealed record HostEnrollmentScope([property: JsonRequired] string Group, [property: JsonRequired] long Generation)
@@ -69,7 +69,7 @@ internal sealed partial class HostReservation
         if (File.Exists(path)) throw new IOException("The reservation already exists.");
         var scope = HostReservationScope.Commission(path, enrollment);
         using var stableLock = new FileStream(LockPath(scope), FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
-        _ = InstallEnrolled(new(scope, 0, null, new(0, null, null)), replace: false);
+        _ = InstallEnrolled(EnrolledGenesis(scope), replace: false);
         return scope;
     }
 
@@ -116,4 +116,9 @@ internal sealed partial class HostReservation
     }
 
     private static string LockPath(HostReservationScope scope) => scope.Slot + ".lock";
+
+    internal static void WriteEnrolledGenesis(FileStream file, HostReservationScope scope) =>
+        WriteFrame(file, EnrolledGenesis(scope), HostReservationJsonContext.Default.HostEnrolledRecord);
+
+    private static HostEnrolledRecord EnrolledGenesis(HostReservationScope scope) => new(scope, 0, null, new(0, null, null));
 }

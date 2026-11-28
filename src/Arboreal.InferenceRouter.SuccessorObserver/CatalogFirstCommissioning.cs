@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.OperationHead;
+using Microsoft.Win32.SafeHandles;
 
 namespace Arboreal.InferenceRouter.SuccessorObserver;
 
@@ -12,31 +13,69 @@ internal sealed record CatalogFirstLocalSettings(int Version, string Reservation
     internal HostReservationScope Provision()
     {
         if (Version != 1 || Enrollment is not { IsValid: true } || !ObserverBootstrap.IsCanonicalPath(Reservation) ||
-            !ObserverBootstrap.IsCanonicalPath(CheckpointLock) || Reservation == CheckpointLock ||
-            Reservation + ".lock" == CheckpointLock || Reservation == CheckpointLock + ".checkpoint" ||
-            !ProtectedParent(Reservation) || !ProtectedParent(CheckpointLock) ||
-            Exists(Reservation) || Exists(Reservation + ".new") || Exists(CheckpointLock) ||
-            Exists(CheckpointLock + ".checkpoint") || Exists(CheckpointLock + ".checkpoint.new"))
+            !ObserverBootstrap.IsCanonicalPath(CheckpointLock))
             throw new IOException("First-resident local state is not pristine.");
 
-        var scope = HostReservation.ProvisionEnrolled(Reservation, Enrollment);
-        HostEffectCheckpoint.ProvisionNew(CheckpointLock);
-        Directory.CreateDirectory(scope.AuthorityDirectory);
+        var catalogPath = HostReservationScope.CatalogDirectory(Reservation);
+        var scopePath = HostReservationScope.CatalogEntry(Reservation);
+        string[] files = [Reservation, Reservation + ".lock", Reservation + ".new", CheckpointLock,
+            CheckpointLock + ".checkpoint", CheckpointLock + ".checkpoint.new"];
+        if (files.Distinct(StringComparer.Ordinal).Count() != files.Length || files.Any(path => path == catalogPath ||
+            path.StartsWith(catalogPath + "/", StringComparison.Ordinal) || Exists(path)) || Exists(scopePath))
+            throw new IOException("First-resident local paths collide with installed state.");
+
+        var owner = OperationHeadLinux.EffectiveUid();
+        var reservationDirectory = Path.GetDirectoryName(Reservation)!;
+        var checkpointDirectory = Path.GetDirectoryName(CheckpointLock)!;
+        using var reservationParent = OperationHeadLinux.OpenDirectory(reservationDirectory);
+        using var checkpointParent = OperationHeadLinux.OpenDirectory(checkpointDirectory);
+        var reservationRoot = OperationHeadLinux.CheckCommissioningDirectory(reservationParent, owner);
+        var checkpointRoot = OperationHeadLinux.CheckCommissioningDirectory(checkpointParent, owner);
+        var catalogName = Path.GetFileName(catalogPath);
+        using var catalog = OperationHeadLinux.OpenCommissioningDirectory(reservationParent, catalogName, requireNew: false);
+        var protectedCatalog = OperationHeadLinux.CheckCommissioningDirectory(catalog, owner, reservationRoot);
+        var scope = new HostReservationScope(Reservation, Guid.NewGuid(), Enrollment);
+        var scopeName = scope.Identity.ToString("N");
+        using var authority = OperationHeadLinux.OpenCommissioningDirectory(catalog, scopeName, requireNew: true);
+        var protectedAuthority = OperationHeadLinux.CheckCommissioningDirectory(authority, owner, protectedCatalog);
         foreach (var name in new[] { EnrolledSuccessorFileJournal.FileName, ServingBrokerFileStore.FenceName, ServingBrokerFileStore.RecordsName })
-        {
-            using var stream = new FileStream(Path.Combine(scope.AuthorityDirectory, name), FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            stream.Flush(flushToDisk: true);
-        }
-        AnchoredSnapshotDisk.SyncDirectory(scope.AuthorityDirectory);
+            WriteFile(authority, name);
+
+        WriteFile(reservationParent, Path.GetFileName(Reservation) + ".lock");
+        WriteFile(reservationParent, Path.GetFileName(Reservation), file => HostReservation.WriteEnrolledGenesis(file, scope));
+        WriteFile(checkpointParent, Path.GetFileName(CheckpointLock));
+        WriteFile(checkpointParent, Path.GetFileName(CheckpointLock) + ".checkpoint", HostEffectCheckpoint.WriteGenesis);
+        WriteFile(catalog, Path.GetFileName(scopePath), file =>
+            JsonSerializer.Serialize(file, scope, HostReservationJsonContext.Default.HostReservationScope));
+
+        OperationHeadLinux.Sync(authority);
+        OperationHeadLinux.Sync(catalog);
+        OperationHeadLinux.Sync(reservationParent);
+        OperationHeadLinux.Sync(checkpointParent);
+        VerifyDirectory(reservationDirectory, reservationRoot);
+        VerifyDirectory(checkpointDirectory, checkpointRoot);
+        VerifyDirectory(catalogPath, protectedCatalog);
+        VerifyDirectory(scope.AuthorityDirectory, protectedAuthority);
+        if (HostReservation.ReadEnrolled(scope).Record.Revision != 0 ||
+            HostEffectCheckpoint.ReadInstalledState(CheckpointLock) != HostEffectCheckpointState.Genesis)
+            throw new IOException("First-resident genesis did not read back under the protected names.");
         return scope;
+
+        void VerifyDirectory(string path, OperationHeadLinux.Entry expected)
+        {
+            using var opened = OperationHeadLinux.OpenDirectory(path);
+            var found = OperationHeadLinux.CheckCommissioningDirectory(opened, owner);
+            if (!found.SameMount(expected) || found.Inode != expected.Inode || found.Mode != expected.Mode || found.Gid != expected.Gid)
+                throw OperationHeadLinux.InvalidObject();
+        }
     }
 
-    private static bool ProtectedParent(string path)
+    private static void WriteFile(SafeFileHandle parent, string name, Action<FileStream>? write = null)
     {
-        using var directory = OperationHeadLinux.OpenDirectory(Path.GetDirectoryName(path)!);
-        var entry = OperationHeadLinux.Inspect(directory);
-        const int otherWriters = 0x12;
-        return (entry.Uid == 0 || entry.Uid == OperationHeadLinux.EffectiveUid()) && (entry.Mode & otherWriters) == 0;
+        using var handle = OperationHeadLinux.CreateSharedRecord(parent, name);
+        using var file = new FileStream(handle, FileAccess.Write);
+        write?.Invoke(file);
+        file.Flush(flushToDisk: true);
     }
 
     private static bool Exists(string path)
@@ -47,6 +86,7 @@ internal sealed record CatalogFirstLocalSettings(int Version, string Reservation
             return true;
         }
         catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
     }
 }
 
