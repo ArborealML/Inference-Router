@@ -5,7 +5,7 @@ status: Blocked
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T19:15:40Z'
+updated_date: '2026-11-28T19:24:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -20,7 +20,7 @@ ordinal: 122000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The physical run waits for Claire to select the permitted peer archive reader and GPU window in TASK-227. Qualify the first fixed-placement pair of managed hosts. Either ingress must reach one queue while each manager retains exclusive execution on its host.
+The physical run waits for Claire’s disposition on the protected peer weight listing and optional idle GPU window in TASK-227. Qualify the first fixed-placement pair of managed hosts. Either ingress reaches one queue and each manager retains exclusive execution on its host.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -40,6 +40,8 @@ The physical run waits for Claire to select the permitted peer archive reader an
 Pin both managers, router, authorized scope and applied recipes. Record initial inventories and the primary worker identity. Keep DeepSeek streaming. Submit the two peer Qwen models in succession through opposite ingresses. Correlate original ticket, manager operation, physical worker, first delta and terminal. Observe primary deltas before and after the peer switch, then reverse the held domain.
 
 Within the authorized maintenance window, exercise partition, failed activation, unknown occupancy and restart with an outstanding use. Count actual backend requests and compare physical uses, fallback and terminal records. Recheck both managers and restore recorded placement before releasing the hosts. Keep host results separate from controlled-process qualification.
+
+Use synthetic prompts with separate credentials. Capture X-Inference-Ticket at each ingress, including readback through the opposite ingress. Match the original ticket to its manager operation, backend POST, SSE deltas and terminal. Share only redacted identifiers, timing and counts.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
