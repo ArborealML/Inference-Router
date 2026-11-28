@@ -73,7 +73,8 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
 }
 
 internal sealed record WriterJournalSnapshot(Guid Writer, long Revision, string? Predecessor, long Epoch, Guid Ingress,
-    long TicketCeiling, long EventHead, ImmutableArray<WriterManagerWatermark> Managers, ImmutableArray<WriterTicketRecord> Tickets)
+    long TicketCeiling, long EventHead, ImmutableArray<WriterManagerWatermark> Managers, ImmutableArray<WriterTicketRecord> Tickets,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriterTuningReservation? Tuning = null)
 {
     internal static WriterJournalSnapshot Genesis(Guid writer) => new(writer, 0, null, 0, Guid.Empty, 0, 0, [], []);
 
@@ -81,14 +82,20 @@ internal sealed record WriterJournalSnapshot(Guid Writer, long Revision, string?
         !Managers.IsDefault && !Tickets.IsDefault && Writer != Guid.Empty &&
         (revision == 0
             ? Predecessor is null && Epoch == 0 && Ingress == Guid.Empty && TicketCeiling == 0 && EventHead == 0 &&
-              Managers.IsEmpty && Tickets.IsEmpty
+              Managers.IsEmpty && Tickets.IsEmpty && Tuning is null
             : OperationHeadProtocol.IsCanonicalDigest(Predecessor) && Epoch > 0 && Ingress != Guid.Empty && Ingress != Writer &&
-              TicketCeiling > 0 && EventHead >= 0 && Managers.Length <= 16 && Tickets.Length <= WriterRequestJournal.RecordLimit &&
+              TicketCeiling > 0 && EventHead >= 0 && (Tuning is null || Tuning.IsValid(writer, Epoch)) && Managers.Length <= 16 && Tickets.Length <= WriterRequestJournal.RecordLimit &&
               Managers.All(row => row is { Sequence: > 0 and < long.MaxValue, Authority: { } authority } &&
                   authority.IsValid() && authority.Writer == writer) &&
               Managers.Select(row => row.Authority).Distinct().Count() == Managers.Length &&
               Tickets.All(ticket => ticket is not null && ticket.IsValid(this)) &&
               Tickets.Select(ticket => ticket.Id).Distinct(StringComparer.Ordinal).Count() == Tickets.Length);
+}
+
+internal sealed record WriterTuningReservation(TuningAcquire Acquire, long Epoch, bool Draining = false, bool Released = false)
+{
+    internal bool IsValid(Guid writer, long current) => Epoch > 0 && Epoch <= current &&
+        Acquire is { } acquire && acquire.IsValid() && acquire.Authority.Writer == writer;
 }
 
 [JsonSourceGenerationOptions(IgnoreReadOnlyProperties = true, UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -161,9 +168,34 @@ internal sealed class WriterRequestJournal
                 : new(TicketState.Cancelled, "cancelled", ++head, now) };
         }
         if (!Save(state with { Epoch = epoch, Ingress = ingress, TicketCeiling = state.TicketCeiling + TicketsPerEpoch,
-                EventHead = head, Tickets = tickets.ToImmutable() })) return false;
+                EventHead = head, Tickets = tickets.ToImmutable(), Tuning = state.Tuning is { Released: false } tuning ? tuning with { Draining = true } : state.Tuning })) return false;
         Events.RestoreRecordedHead(head);
         return true;
+    }
+
+    internal bool RegisterTuning(TuningAcquire acquire)
+    {
+        using var guard = _gate.EnterScope();
+        var state = _current.Record;
+        if (!Available || acquire.Authority.Writer != state.Writer ||
+            state.Tuning is { Released: false } || state.Tuning?.Acquire.Id == acquire.Id) return false;
+        return Save(state with { Tuning = new(acquire, state.Epoch) });
+    }
+
+    internal bool DrainTuning(TuningAcquire acquire)
+    {
+        using var guard = _gate.EnterScope();
+        var state = _current.Record;
+        return Available && state.Tuning is { } current && current.Acquire == acquire &&
+            (current.Draining || Save(state with { Tuning = current with { Draining = true } }));
+    }
+
+    internal bool ClearTuning(TuningAcquire acquire)
+    {
+        using var guard = _gate.EnterScope();
+        var state = _current.Record;
+        return Available && state.Tuning is { } current && current.Acquire == acquire &&
+            (current.Released || Save(state with { Tuning = current with { Draining = true, Released = true } }));
     }
 
     internal bool Accept(RouterTicket ticket)

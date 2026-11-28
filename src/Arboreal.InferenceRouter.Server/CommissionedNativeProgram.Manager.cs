@@ -28,7 +28,7 @@ internal sealed partial class CommissionedNativeProgram
                 static (_, _) => { }, static (_, _) => { });
             manager.Attach(engines);
             await connection.AttachAsync(token).ConfigureAwait(false);
-            var leaf = new CommissionedManagerLeaf(binding, authority.Ledger, manager, engines, this, proofSigner, StopToken);
+            var leaf = new CommissionedManagerLeaf(binding, authority.Ledger, manager, engines, this, proofSigner, StopToken, bootstrap.Manager?.Tuning);
             connected = true;
             return leaf;
         }
@@ -49,4 +49,20 @@ internal sealed partial class CommissionedNativeProgram
             Broker.Issuer.ReadResident(generation.Stamp.Route) is not { } resident) return null;
         return resident with { Issuer = this };
     }
+    internal async ValueTask<CommissionedServingIssuer.PreparedGeneration?> ReadTuningGenerationAsync(
+        TuningAcquire acquire, CancellationToken token)
+    {
+        if (bootstrap.Manager?.Tuning is not { } enrollment || !enrollment.Matches(acquire.Target) ||
+            enrollment.CapabilitySha256 != acquire.CapabilitySha256 || Volatile.Read(ref _current) is not { } current ||
+            current.Stamp.Route != acquire.Route || !Staging.CanMint(acquire.Route) ||
+            !await CheckServingAsync(current, token).ConfigureAwait(false) ||
+            Broker.Issuer.ReadTuningGeneration(acquire.Route) is not { } prepared ||
+            prepared.Binding != current.Binding || prepared.Resident.Target != acquire.Target ||
+            prepared.Resident.Credential.Epoch != acquire.CredentialEpoch || prepared.Resident.TotalSlots != 1)
+            return null;
+        return prepared;
+    }
+
+    internal TimeSpan TuneTerminalTimeout => TimeSpan.FromMilliseconds(bootstrap.TerminalTimeoutMs);
+
 }

@@ -317,6 +317,7 @@ public sealed class RouterTicket
 public sealed class InferenceRequest
 {
     internal bool IsLegacyCompletionHttp { get; init; }
+    internal Lifecycle.TuningAuthorizedSample? Tuning { get; init; }
     /// <summary>Requested model (OpenAI alias or canonical id); null falls back to thread
     /// affinity, then the router default.</summary>
     public string? Model { get; init; }

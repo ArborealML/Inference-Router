@@ -159,10 +159,16 @@ public sealed partial class HostClosedRouteStagingTests
         var releaseSuccessor = StockPath("release-b");
         var receiptsA = await PrepareReceiptAsync("writes-a", ct);
         var receiptsB = await PrepareReceiptAsync("writes-b", ct);
-        await using var initial = await StockBackend.StartAsync(a, seed.ProfileFor(a), terminalSocket, release, receiptsA, ct);
+        var tuningPath = manager?.TuningCapability is null ? null : StockPath("tuning-context");
+        if (tuningPath is not null) _ = await PrepareReceiptAsync("writes-a.tuning", ct);
+        await using var initial = await StockBackend.StartAsync(a, seed.ProfileFor(a), terminalSocket, release, receiptsA, ct, tuningPath);
         initial.RequireKernelWitness(BackendUid);
 
         var opened = initial.Binding(seed.Scope, seed.Checkpoint, a, 1, initial.Profile.Slots, journal: null);
+        if (tuningPath is not null)
+            await WritePrivateAsync(_directory.FullName, Path.GetFileName(tuningPath), Encoding.UTF8.GetBytes(string.Join('\n',
+                a.Key.Profile, a.Target.PlanDigest, manager!.TuningCapability, StockExclusion(opened, initial.Identity).Digest,
+                opened.Route.RouteIncarnation.ToString(CultureInfo.InvariantCulture))), BackendUid, ct);
         await initial.RequireConnectorAsync(opened, ct);
         var genesis = new ServingBrokerRecord(ServingBrokerRecord.CurrentFormat, seed.Scope.Reservation, 0, null, issuer,
             opened, Open: false, Close: null, []);
@@ -265,7 +271,9 @@ public sealed partial class HostClosedRouteStagingTests
             issuer, 15000, terminalSocket, BackendUid, 10000,
             manager is null ? null : new(new(manager.Identity, seed.Scope.Commission.Head.Partition,
                 seed.Scope.Commission.Head.Generation, manager.Writer), "127.0.0.1", manager.Port, manager.RouterLeaf,
-                manager.AdoptionKey is { } key ? ManagerProofAuthentication.KeyDigest(key.Certificate) : null));
+                AdoptionSignerSha256: manager.AdoptionKey is { } key ? ManagerProofAuthentication.KeyDigest(key.Certificate) : null,
+                Tuning: manager.TuningCapability is { } capability ?
+                    new(a.Key.Engine, a.Key.Model, a.Key.Profile, a.Target.PlanDigest, capability) : null));
         await WritePrivateAsync(routerAuthority, "bootstrap.json",
             JsonSerializer.SerializeToUtf8Bytes(startup, CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap), 0, ct);
         await WritePrivateAsync(routerAuthority, "router.toml", Encoding.UTF8.GetBytes(seed.Toml), 0, ct);
@@ -314,7 +322,7 @@ public sealed partial class HostClosedRouteStagingTests
         StockChild Retirement, string HeadPin, ManagerServingSettings? Manager);
 
     private sealed record StockManagerRole(Guid Identity, Guid Writer, int Port, string RouterLeaf, StockPeerKey Key,
-        StockPeerKey? AdoptionKey = null);
+        StockPeerKey? AdoptionKey = null, string? TuningCapability = null);
 
     private string StockPath(string name) => Path.Combine(_directory.FullName, name);
 }

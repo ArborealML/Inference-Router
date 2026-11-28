@@ -17,7 +17,8 @@ internal sealed record ProtectedIngressWriterBootstrap(int Version, HostReservat
     ProtectedIngressListener Direct, ProtectedIngressListener Forwarded, Guid ForwarderIdentity, string ForwarderLeafSha256,
     int DeadlineMs, int ClockSkewMs, string PolicySnapshot, string PolicyHeadDirectory, ProtectedCallerEnrollment[] Callers,
     PrivateDestinationEnrollment[] Destinations, ImmutableArray<RemoteManagerEndpoint> Managers,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterTuningGrant? Tuning = null)
 {
     internal bool IsValid() => Version == 1 && WriterFence is { } fence && OperationHeadProtocol.IsScopeValid(fence) &&
         Direct is { } direct && direct.IsValid() && Forwarded is { } forwarded && forwarded.IsValid() && direct.Port != forwarded.Port &&
@@ -28,7 +29,9 @@ internal sealed record ProtectedIngressWriterBootstrap(int Version, HostReservat
         Path.GetDirectoryName(PolicySnapshot) != PolicyHeadDirectory &&
         Destinations is { Length: > 0 and <= 32 } && Destinations.All(destination => destination is not null) &&
         !Managers.IsDefault && (Managers.IsEmpty || new RemoteRouterBootstrap(1, WriterFence, Managers).IsValid()) &&
-        (Recovery is null || Recovery.IsValid(fence, ForwarderIdentity) && Managers.All(manager => manager.AdoptionSignerSha256 is not null));
+        (Recovery is null || Recovery.IsValid(fence, ForwarderIdentity) && Managers.All(manager => manager.AdoptionSignerSha256 is not null)) &&
+        (Tuning is null || Recovery is not null && Tuning.IsValid() &&
+            Managers.Count(manager => manager.Recipes.Any(Tuning.Target.Matches)) == 1);
 }
 
 internal sealed record ProtectedWriterRecovery(HostReservationScope Scope, string HeadSocket, string HeadLeafSha256,
@@ -97,7 +100,11 @@ internal static class ProtectedIngressStartup
             if (head is null) throw Unavailable();
             using var policy = await OwnedPolicyStore.OpenAsync(bootstrap.PolicySnapshot, new FixedPolicyHead(head), cancellationToken: ct)
                 .ConfigureAwait(false);
-            var verifier = new ProtectedCallerVerifier(bootstrap.Callers);
+            const OwnedInferencePermission allowed = OwnedInferencePermission.Inference | OwnedInferencePermission.Read | OwnedInferencePermission.Cancel;
+            var verifier = new ProtectedCallerVerifier(bootstrap.Callers, bootstrap.Tuning is null ? allowed : allowed | OwnedInferencePermission.Tune);
+            if (bootstrap.Tuning is { } tune && (!verifier.Scopes.Any(tune.Allows) ||
+                verifier.Scopes.Any(scope => scope.Permits(OwnedInferencePermission.Tune) && !tune.Allows(scope))))
+                throw Unavailable();
             var composition = new OwnedPrivateServerComposition(policy, bootstrap.Destinations, verifier.VerifyAsync);
             foreach (var scope in verifier.Scopes)
             {
@@ -119,14 +126,19 @@ internal static class ProtectedIngressStartup
             using var managerIdentity = ProtectedServingFiles.Read(path, read => ReadCertificate(read, "router"));
             var managerPin = managerIdentity.GetCertHashString(HashAlgorithmName.SHA256);
             if (managerPin == ownPin || managerPin == bootstrap.ForwarderLeafSha256) throw Unavailable();
-            return await RemoteRouterProgram.ServeAsync([], config, bootstrap.Managers, managerIdentity, ct, composition, transport)
+            return await RemoteRouterProgram.ServeAsync([], config, bootstrap.Managers, managerIdentity, ct, composition, transport, bootstrap.Tuning)
                 .ConfigureAwait(false);
 
             WriterRequestJournal OpenJournal(ProtectedWriterRecovery recovery) => WriterRequestJournal.Open(recovery.Scope,
                 bootstrap.WriterFence.Identity, OperationHeadServingBrokerAnchor.ForWriter(recovery.Scope,
                     new UnixDomainSocketEndPoint(recovery.HeadSocket), recovery.HeadLeafSha256), recovery.Epoch, recovery.IngressIdentity,
                 TimeProvider.System, config.MaxEventSubscribers, recovered => recovered.Managers.All(mark =>
-                    bootstrap.Managers.Any(manager => manager.Authority == mark.Authority)));
+                    bootstrap.Managers.Any(manager => manager.Authority == mark.Authority)) &&
+                    (recovered.Tuning is not { Released: false } reservation || bootstrap.Tuning is { } tune &&
+                        tune.Target.Matches(reservation.Acquire.Target) && tune.OwnerSha256 == reservation.Acquire.OwnerSha256 &&
+                        tune.Target.CapabilitySha256 == reservation.Acquire.CapabilitySha256 &&
+                        bootstrap.Managers.Any(manager => manager.Authority == reservation.Acquire.Authority &&
+                            manager.Recipes.Contains(reservation.Acquire.Target))));
         }
     }
 

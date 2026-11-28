@@ -65,6 +65,11 @@ internal sealed class CommissionedServingIssuer(EnrolledSuccessorScope scope, Se
             return IsCurrentUnderGate(route) ? this : null;
     }
 
+    internal PreparedGeneration? ReadTuningGeneration(VerifiedInstanceRoute route)
+    {
+        lock (issuerGate) return IsCurrentUnderGate(route) ? _current : null;
+    }
+
     internal VerifiedDispatchResident? ReadResident(VerifiedInstanceRoute route)
     {
         lock (issuerGate) return IsCurrentUnderGate(route) ? _current!.Resident : null;

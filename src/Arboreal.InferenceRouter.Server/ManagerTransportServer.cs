@@ -9,12 +9,30 @@ using HttpProtocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols;
 namespace Arboreal.InferenceRouter.Server;
 
 internal sealed record ManagerServingSettings(ManagerAuthorityBinding Authority, string BindAddress, int Port, string RouterLeafSha256,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerTuningEnrollment? Tuning = null)
 {
     internal bool IsValid() => Authority is { } authority && authority.IsValid() &&
         IPAddress.TryParse(BindAddress, out _) && Port is > 0 and <= 65535 &&
         OperationHeadProtocol.IsCanonicalDigest(RouterLeafSha256) &&
-        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256));
+        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256)) &&
+        (Tuning is null || AdoptionSignerSha256 is not null && Tuning.IsValid());
+}
+
+internal sealed record ManagerTuningEnrollment(string Engine, string Model, string Profile, string RecipeSha256,
+    string CapabilitySha256, string Dialect = "maya-openai-native-v1")
+{
+    internal bool IsValid() => HeadReadScope.IsName(Engine) && HeadReadScope.IsName(Model) &&
+        HeadReadScope.IsName(Profile) && OperationHeadProtocol.IsCanonicalDigest(RecipeSha256) &&
+        OperationHeadProtocol.IsCanonicalDigest(CapabilitySha256) && Dialect == "maya-openai-native-v1";
+
+    internal bool Matches(VerifiedDispatchTarget target) => target.Engine == Engine && target.Model == Model &&
+        target.Tier == Profile && target.PlanDigest == RecipeSha256;
+}
+
+internal interface IManagerTuningService
+{
+    Task<ManagerTuningReply> TuneAsync(ManagerTuningRequest request, ReadOnlyMemory<byte> body, CancellationToken cancellationToken);
 }
 
 internal interface IManagerOperationService
@@ -30,7 +48,8 @@ internal interface IManagerOperationService
 
 // A restarted leaf may still answer exact disposition reads while its exclusive
 // physical boundary is unproved. It advertises no ready generation or offer lane.
-internal sealed class RecoveringManager(ManagerAuthorityBinding authority, ServingBrokerLedger ledger) : IManagerOperationService
+internal sealed class RecoveringManager(ManagerAuthorityBinding authority, ServingBrokerLedger ledger,
+    ManagerTuningEnrollment? tuning = null) : IManagerOperationService, IManagerTuningService
 {
     public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult<ManagerRouteInventory?>(
         ledger.ReadManagerInventory(authority, route: null) is { } current
@@ -47,6 +66,20 @@ internal sealed class RecoveringManager(ManagerAuthorityBinding authority, Servi
         Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
         CancellationToken transportToken) => Task.FromResult(offer.BindsDispatchBody(body.Span)
             ? ReadDisposition(offer) : new(ManagerReplyKind.Refused));
+
+    public Task<ManagerTuningReply> TuneAsync(ManagerTuningRequest request, ReadOnlyMemory<byte> body,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!request.IsValid() || request.Acquire.Authority != authority || tuning?.Matches(request.Acquire.Target) != true ||
+            request.Acquire.CapabilitySha256 != tuning.CapabilitySha256)
+            return Task.FromResult(new ManagerTuningReply(TuningBrokerOutcome.Refused));
+        return Task.FromResult(new ManagerTuningReply(request.Action == ManagerTuningAction.Read
+            ? ledger.ReadTuning(request.Acquire).Outcome : TuningBrokerOutcome.Unknown,
+            Original: request is { Action: ManagerTuningAction.Read, Original: { } original }
+                ? ledger.ReadTuningOriginal(request.Acquire, original) : null));
+    }
+
 }
 
 internal static class ManagerTransportServer
@@ -127,7 +160,34 @@ internal static class ManagerTransportServer
             await ReplyWithSealAsync(ctx, result, budget.Token).ConfigureAwait(false);
         });
         app.MapPost(Prefix + "/dispatch", (RequestDelegate)DispatchAsync);
+        if (settings.Tuning is not null && leaf is IManagerTuningService)
+            app.MapPost(Prefix + "/tuning", (RequestDelegate)TuneAsync);
         return app;
+
+        async Task TuneAsync(HttpContext ctx)
+        {
+            if (Interlocked.Increment(ref liveDispatch) > DispatchLimit)
+            {
+                Interlocked.Decrement(ref liveDispatch);
+                ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                return;
+            }
+            try
+            {
+                using var budget = StartBudget(ctx);
+                CheckLength(ctx, RemoteManagerProtocol.MaximumBody + RemoteManagerProtocol.MaximumMetadata + sizeof(int));
+                var command = await BoundedJsonFrame.ReadAsync(ctx.Request.Body, TuningTransportJson.Default.ManagerTuningRequest,
+                    RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
+                if (!command.IsValid()) throw new BadHttpRequestException("Invalid tuning metadata.");
+                var payload = new byte[command.BodyLength];
+                await ctx.Request.Body.ReadExactlyAsync(payload, budget.Token).ConfigureAwait(false);
+                await EnsureEndAsync(ctx, budget.Token).ConfigureAwait(false);
+                var result = await ((IManagerTuningService)leaf).TuneAsync(command, payload, budget.Token).ConfigureAwait(false);
+                await BoundedJsonFrame.WriteAsync(ctx.Response.Body, result, TuningTransportJson.Default.ManagerTuningReply,
+                    RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
+            }
+            finally { Interlocked.Decrement(ref liveDispatch); }
+        }
 
         async Task DispatchAsync(HttpContext ctx)
         {
@@ -145,7 +205,7 @@ internal static class ManagerTransportServer
                 CheckLength(ctx, RemoteManagerProtocol.MaximumBody + RemoteManagerProtocol.MaximumMetadata + sizeof(int));
                 var offer = await ReadOfferAsync(ctx, budget.Token).ConfigureAwait(false);
                 if (!offer.IsValid()) throw new BadHttpRequestException("Invalid manager dispatch metadata.");
-                if (!AllowsEffect(offer))
+                if (!AllowsEffect(offer) || offer.Tuning is not null && settings.Tuning?.Matches(offer.Recipe) != true)
                 {
                     await ReplyAsync(ctx, new(ManagerReplyKind.Refused), budget.Token).ConfigureAwait(false);
                     return;

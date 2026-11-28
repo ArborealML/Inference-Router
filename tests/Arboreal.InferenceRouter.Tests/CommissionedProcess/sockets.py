@@ -8,6 +8,7 @@ import socket
 import struct
 import sys
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -56,7 +57,7 @@ def exact(peer, count):
     return data
 
 
-def backend(port, model, context, slots, terminal, release, receipts, stop):
+def backend(port, model, context, slots, terminal, release, receipts, stop, tuning_path=None):
     port, context, slots = map(int, (port, context, slots))
     # This CPU child stands in for one completed worker leg. It never receives weights.
     dispatch, compute = socket.socketpair()
@@ -69,6 +70,53 @@ def backend(port, model, context, slots, terminal, release, receipts, stop):
     compute.close()
     worker_identity = process_identity(worker)
     worker_lock = threading.Lock()
+    native_lock = threading.Lock()
+    tune_active = set()
+    tune_samples = {}
+
+    def native_leg():
+        with worker_lock:
+            dispatch.sendall(b"W")
+            if exact(dispatch, 1) != b"R":
+                raise OSError("fixture worker did not complete the leg")
+
+    def render(application):
+        request = json.loads(application)
+        prepared = ("fixture native template: " + request["messages"][0]["content"] + "\nassistant:").encode("utf-8")
+        tokens = len(prepared) // 2
+        return {"BodySha256": hashlib.sha256(application).hexdigest().upper(),
+                "RenderedTokensSha256": hashlib.sha256(prepared).hexdigest().upper(),
+                "PromptTokens": tokens, "OutputAllowance": request["max_tokens"], "Context": context, "ContextReserve": 8}
+
+    def log_tuning(action, use, detail):
+        with open(receipts + ".tuning", "a", encoding="utf-8") as target:
+            target.write(json.dumps({"action": action, "use": use, **detail}) + "\n")
+
+    def tuning_mode():
+        try:
+            return Path(release + ".tuning-mode").read_text().strip()
+        except FileNotFoundError:
+            return ""
+
+    def known(value):
+        return {"Kind": "known", "Value": value}
+
+    def fixture_target(profile, recipe, capability):
+        digest = "a" * 64
+        return {"Model": known(model), "Tier": known(profile), "Quantization": known("fixture"),
+                "RuntimeBuild": known("disposable-fixture"), "WeightsSha256": known(digest), "ExecutableSha256": known(digest),
+                "TokenizerSha256": known(digest), "TemplateSha256": known(digest), "RecipeSha256": known(recipe.lower()),
+                "SharedSettingsSha256": known(digest), "CachePolicySha256": known(digest), "DeadlinePolicySha256": known(digest),
+                "AdapterSha256": known(capability.lower()), "NominalContext": known(context), "ObservedContext": known(context),
+                "UsableContext": known(context - 8), "ConfiguredSlots": known(slots), "ObservedSlots": known(slots)}
+
+    def fixture_hardware():
+        unknown = {"Kind": "unknown"}
+        unlimited = {"Kind": "unlimited"}
+        return {"PhysicalRamBytes": known(1073741824), "PhysicalSwapBytes": known(0), "RamLimitBytes": unlimited,
+                "RamPlusSwapLimitBytes": unlimited, "SwapOnlyLimitBytes": unlimited, "LimitSource": known("fixture"),
+                "CpuModel": known("fixture"), "CpuAffinitySha256": known("b" * 64), "CpuQuota": unlimited, "Gpus": known([]),
+                "Os": known("linux"), "Driver": unknown, "Power": unknown, "Thermals": unknown, "Background": unknown}
 
     def wait_for_release():
         for _ in range(3000):
@@ -83,12 +131,7 @@ def backend(port, model, context, slots, terminal, release, receipts, stop):
         def log_message(self, *args):
             pass
 
-        def answer(self, kind, value, application=None, stream=False):
-            if stream:
-                result = b"\n".join(b"data: " + line for line in json.dumps(value, indent=2).encode().splitlines())
-                result += b"\n\ndata: [DONE]\n\n"
-            else:
-                result = json.dumps(value, separators=(",", ":")).encode()
+        def answer(self, kind, value, application=None, stream=False, tune_sample=False):
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(30)
                 inode = os.fstat(self.connection.fileno()).st_ino
@@ -96,15 +139,44 @@ def backend(port, model, context, slots, terminal, release, receipts, stop):
                 peer.connect(terminal)
                 peer.sendall(struct.pack(">BBQQ", 1, kind, inode, accepted_cookie))
                 use = exact(peer, 16)
+                native_id = str(uuid.UUID(bytes_le=use))
+                legs = 0
                 if application is not None:
                     with open(receipts, "a", encoding="utf-8") as target:
                         target.write(json.dumps({
                             "pid": os.getpid(), "inode": inode, "cookie": accepted_cookie,
                             "use": use.hex(), "sha256": hashlib.sha256(application).hexdigest()
                         }) + "\n")
-                held_response = application is not None and b"hold-inference-response" in application
-                if held_response and not wait_for_release():
+                held_response = application is not None and (b"hold-inference-response" in application or
+                                                               (tune_sample and tuning_mode() == "stall"))
+                if tune_sample:
+                    measured = render(application)
+                    with native_lock:
+                        tune_active.add(native_id)
+                    log_tuning("sample-begin", native_id, {"sha256": measured["BodySha256"]})
+                    if held_response:
+                        wait_for_release()
+                    attempts = 2 if tuning_mode() == "retry" else 1
+                    for _ in range(attempts):
+                        native_leg()
+                    legs = attempts
+                    with native_lock:
+                        tune_active.remove(native_id)
+                        tune_samples[native_id] = (measured, attempts)
+                    log_tuning("sample-end", native_id, {"attempts": attempts, "sha256": measured["BodySha256"]})
+                    value["usage"] = {"prompt_tokens": measured["PromptTokens"], "completion_tokens": measured["OutputAllowance"]}
+                    value["choices"][0]["finish_reason"] = "length"
+                elif held_response and not wait_for_release():
                     return
+                if kind in (5, 6):
+                    native_leg()
+                    legs = 1
+                    value = value(native_id)
+                if stream:
+                    result = b"\n".join(b"data: " + line for line in json.dumps(value, indent=2).encode().splitlines())
+                    result += b"\n\ndata: [DONE]\n\n"
+                else:
+                    result = json.dumps(value, separators=(",", ":")).encode()
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
@@ -119,14 +191,50 @@ def backend(port, model, context, slots, terminal, release, receipts, stop):
                 if application is not None and (b"held-original" in application or b"queued-original" in application):
                     if not wait_for_release():
                         return
-                if kind == 4:
-                    with worker_lock:
-                        dispatch.sendall(b"W")
-                        if exact(dispatch, 1) != b"R":
-                            raise OSError("fixture worker did not complete the leg")
-                identity = (worker, worker_identity["StartTicks"], 1) if kind == 4 else (0, 0, 0)
+                if kind == 4 and not tune_sample:
+                    native_leg()
+                    legs = 1
+                identity = (worker, worker_identity["StartTicks"], legs) if legs else (0, 0, 0)
                 peer.sendall(use + struct.pack(">IQI", *identity))
             self.close_connection = True
+
+        def tune(self, body):
+            profile, recipe, capability, exclusion, incarnation = Path(tuning_path).read_text().splitlines()
+            lease = str(uuid.UUID(self.headers["X-Air-Tune-Lease"]))
+            challenge = str(uuid.UUID(self.headers["X-Air-Tune-Challenge"]))
+            if self.path.endswith("/count"):
+                receipt = render(body)
+
+                def counted(native_id):
+                    log_tuning("count", native_id, {"sha256": receipt["BodySha256"]})
+                    return {"Lease": lease, "Challenge": challenge, "Use": native_id, "CapabilitySha256": capability,
+                            "ExclusionSha256": exclusion, "MediaInputs": 0, "ExactFinalPreparation": True, "Count": receipt}
+
+                self.answer(6, counted)
+                return
+
+            def observed(native_id):
+                with native_lock:
+                    active = len(tune_active)
+                    measured = tune_samples.get(str(uuid.UUID(self.headers["X-Air-Tune-Original-Use"]))) if self.headers.get(
+                        "X-Air-Tune-Original-Use") else None
+                sample = None
+                if measured is not None and tuning_mode() != "missing-metric":
+                    count, attempts = measured
+                    sample = {"Request": str(uuid.UUID(self.headers["X-Air-Tune-Original"])),
+                              "Use": str(uuid.UUID(self.headers["X-Air-Tune-Original-Use"])),
+                              "BodySha256": count["BodySha256"], "RenderedTokensSha256": count["RenderedTokensSha256"],
+                              "Complete": True, "Admitted": True, "Attempts": attempts, "Errors": attempts - 1,
+                              "PromptTokens": count["PromptTokens"], "OutputAllowance": count["OutputAllowance"], "ReusedTokens": 0,
+                              "ServedOutputTokens": count["OutputAllowance"], "DecodeWorkTokens": count["OutputAllowance"],
+                              "PrefillMicroseconds": 10000, "DecodeMicroseconds": 20000}
+                return {"Lease": lease, "Use": native_id,
+                        "Idle": {"Challenge": challenge, "CapabilitySha256": capability, "ExclusionSha256": exclusion,
+                                 "Active": active, "Queued": 0, "Context": context, "Slots": slots, "RouteIncarnation": int(incarnation)},
+                        "ContextReserve": 8, "ExactSettings": True, "Target": fixture_target(profile, recipe, capability),
+                        "Hardware": fixture_hardware(), "Measurement": sample}
+
+            self.answer(5, observed)
 
         def do_GET(self):
             if self.path.endswith("/models"):
@@ -137,10 +245,15 @@ def backend(port, model, context, slots, terminal, release, receipts, stop):
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            if json.loads(body).get("stream"):
+            if tuning_path and self.path in ("/_air/tuning/v1/observe", "/_air/tuning/v1/count"):
+                self.tune(body)
+                return
+            request = json.loads(body)
+            if request.get("stream"):
                 self.answer(4, {"id": "fixture-successor", "object": "chat.completion.chunk", "model": model,
                                 "choices": [{"index": 0, "delta": {"content": "successor-only"},
-                                             "finish_reason": "stop"}]}, body, stream=True)
+                                             "finish_reason": "stop"}]}, body, stream=True,
+                            tune_sample=bool(tuning_path and request.get("reasoning_effort") == "none"))
             else:
                 self.answer(4, {"id": "fixture-incumbent", "object": "chat.completion", "model": model,
                                 "choices": [{"index": 0, "message": {"role": "assistant", "content": "incumbent-only"},

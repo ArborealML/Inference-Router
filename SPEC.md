@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.187)
+Status: draft, continuously revised (v0.12.190)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters (§11.3).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
 - v0.12.185 — reopen a fenced protected writer from anchored admission, use and terminal records. Preserve scoped ticket and event identities, check the manager's pinned settlement capability before recording possible use, and require exact manager proof before releasing recovered physical liability (§§6.1, 12.1–12.1.1).
@@ -4546,7 +4547,7 @@ air tickets id [--server url]
 air config [--config f.toml]
 air tune compare --baseline FILE --candidate FILE
 air tune plan [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N [--profile TIER]
-air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE
+air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE [--admission FILE]
 air tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N --host-record FILE --out FILE
 ```
 
@@ -4754,8 +4755,8 @@ JSON object containing `schema_version` (1) and the expected `recipe_sha256` dig
 The digest selects the operator's intended launch. An enrolled authority must supply
 the current resident's identity, capacity and exclusive generation admission for that
 exact recipe. The host record, an idle gauge or a direct backend URL alone supplies no
-authority. Until production enrolment, the shipped CLI saves an `admission_unavailable`
-refusal with zero count or generation requests.
+authority. An omitted or invalid `--admission` file leaves the command offline. It saves an
+`admission_unavailable` refusal with zero connections, count or generation requests.
 
 The controlled adapter uses the same command dispatch with a private resident lease.
 It requires a fresh challenge response for identity, context, physical lane count,
@@ -4800,6 +4801,55 @@ fails after linking, the complete file can be visible with crash durability unco
 The command reports that disposition and exits 1. Run bytes go to the output file.
 A durably saved passing run exits 0, measurement and file refusals exit 1, and usage
 errors exit 2.
+
+#### 11.3.1 Enrolled singleton tuning
+
+Use `--admission FILE` with a version-1 JSON record containing `Writer` (the direct HTTPS
+writer origin), `LeafSha256` (its uppercase leaf certificate digest) and `BearerProof` (the
+43-character enrolled bearer proof). Set `Version` to `1`. The CLI validates the
+enrolled certificate and hostname and disables redirects, cookies and proxies. The benchmark
+never connects to the endpoint from the workload's engine configuration. Ctrl+C cancels the
+live sample and leaves time for the release exchange and artifact publication.
+
+The protected writer requires an anchored writer recovery journal and a `Tuning` enrollment
+binding one existing owner and group to an approved manager recipe and capability digest.
+The externally verified caller needs both inference and Tune permission for that group.
+Forwarded ingress has no tuning control surface. The manager independently enrolls the same
+engine, canonical model, profile, recipe digest and `maya-openai-native-v1` capability on
+its existing authenticated channel. Only an already resident, certified one-lane route can
+acquire. The writer fences the domain before it journals the original acquisition and asks
+the manager. At the broker, pending acquisition and ordinary offer acceptance share the
+anchored record. An active physical use, unfinished preparation or conflicting queued work
+refuses acquisition. Ordinary work can proceed in independent domains.
+
+The authenticated manager joins each count and observation to an issued use of the enrolled
+handler and worker. The backend has fixed `/_air/tuning/v1/count` and `/_air/tuning/v1/observe`
+paths. It must attest exact final native text preparation, zero media inputs and the observed
+context and allowance. A run has at most 96 count calls, 32 MiB of count input and four
+generation originals. Each generation uses the counted canonical body and receives a
+durable one-use claim before entering the ordinary inference queue. Checkout and first write
+recheck the lease, recipe and generation. Duplicate or ambiguous claims cannot enqueue a
+new original. An authenticated status read can report the original claim and manager disposition. The manager binds the original ticket and accepted socket to a separate native
+report. It checks the final rendered-token digest, actual output allowance, complete attempt
+and error coverage, service output count, native decode work and native intervals. Missing
+reports leave measurements unavailable. Physical retirement uses the existing terminal and
+descriptor or pinned-process proof independently of these reports.
+
+Release stops new work and drains outstanding exchanges. The writer reopens admission only
+after it receives confirmed broker release following fresh same-generation idle evidence and
+anchors the disposition. The broker records an absent acquisition's release before permitting
+a late request to reach the domain. An expired or unresolved lease remains fenced. A writer
+restart restores the domain fence before scheduling and reconciles the original with the
+manager. A manager restart that cannot reattach the exact resident and settle recorded uses
+exposes read-only disposition and keeps that domain fenced. The anchored broker record with
+tuning state uses format 2, which older readers cannot open.
+
+This path uses the two-minute manager operation deadline, the five-minute offer horizon and
+the 2 MiB body ceiling. The deadline fingerprint binds the backend's deadline policy to the
+configured protected ingress and manager operation limits. Installed Maya final-preparation and native-counter certification and
+an authorized hardware measurement window remain separate qualifications. Strata, HY4,
+multi-lane admission, progressive hardware measurement and the long-decode cell still need
+their own backend and workload evidence.
 
 ### 11.4 Progressive single-model tuning
 

@@ -82,7 +82,7 @@ internal static class CommissionedServer
                     !ledger.MatchesManagerSigner(managed.Authority, proofSigner?.KeySha256))
                     throw Unavailable();
                 await using var recoveryApp = ManagerTransportServer.Build(managed, certificate,
-                    new RecoveringManager(managed.Authority, ledger), proofSigner);
+                    new RecoveringManager(managed.Authority, ledger, managed.Tuning), proofSigner);
                 return await RunHostAsync(recoveryApp, native.StopToken).ConfigureAwait(false);
             }
             var leaf = await native.ConnectManagerAsync(authority, managed.Authority, proofSigner, Current, native.StopToken).ConfigureAwait(false);

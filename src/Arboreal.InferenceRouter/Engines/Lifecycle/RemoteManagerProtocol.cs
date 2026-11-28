@@ -22,12 +22,13 @@ internal sealed record ManagerAuthorityBinding(Guid Manager, string Domain, long
 internal sealed record ManagerOffer(ManagerAuthorityBinding Authority, Guid Operation, long Sequence, string Ticket,
     ManagerOfferKind Kind, VerifiedDispatchTarget Recipe, VerifiedInstanceRoute? Route, long CredentialEpoch,
     int BodyLength, string BodyDigest, DateTimeOffset Deadline,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RetainProofUntilAdopted = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RetainProofUntilAdopted = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningSampleBinding? Tuning = null)
 {
     internal bool IsValid() => Authority is { } authority && authority.IsValid() && Sequence is > 0 and < long.MaxValue &&
         Operation == RemoteManagerProtocol.OperationFor(authority, Sequence) &&
         Ticket is { Length: > 0 and <= 80 } && Ticket.All(static value => char.IsAsciiLetterOrDigit(value) || value is '-' or '_') &&
-        Enum.IsDefined(Kind) && Recipe is { } recipe && HeadReadScope.IsName(recipe.Engine) &&
+        Enum.IsDefined(Kind) && (Tuning is null || Kind == ManagerOfferKind.Dispatch && Tuning.IsValid()) && Recipe is { } recipe && HeadReadScope.IsName(recipe.Engine) &&
         HeadReadScope.IsName(recipe.Model) && HeadReadScope.IsName(recipe.Tier) && OperationHeadProtocol.IsCanonicalDigest(recipe.PlanDigest) &&
         VerifiedDispatchEnvelope.IsHttpEndpoint(recipe.Endpoint) && recipe.Endpoint.AbsoluteUri.Length <= 512 &&
         CredentialEpoch > 0 && BodyLength is > 0 and <= RemoteManagerProtocol.MaximumBody &&
@@ -58,7 +59,8 @@ internal sealed record ManagerSignal(ManagerOffer Offer, ManagerDelivery? Delive
 internal sealed record ManagerRouteInventory(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
     VerifiedInstanceRoute? Route, VerifiedDispatchTarget? ResidentRecipe, int AvailableSlots, int TotalSlots, long Context,
     long CredentialEpoch, bool AcceptingOperations = true,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AvailableAdoptionSignerSha256 = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AvailableAdoptionSignerSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TuningCapabilitySha256 = null);
 
 internal sealed record ManagerOperationWindow(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
     ImmutableArray<ManagerDisposition> Records,
@@ -76,6 +78,7 @@ internal static class RemoteManagerProtocol
     internal const int RecordLimit = 128;
     internal static readonly TimeSpan Retention = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan MaximumOperation = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan DispatchOperationBudget = TimeSpan.FromMinutes(2);
 
     // Bind operation identity to the durable sequence. An evicted UUID cannot be
     // presented again with a different sequence to get through the replay floor.

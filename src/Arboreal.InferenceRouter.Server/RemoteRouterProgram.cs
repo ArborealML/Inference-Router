@@ -63,30 +63,41 @@ internal static class RemoteRouterProgram
 
     internal static async Task<int> ServeAsync(string[] args, RouterConfig config, ImmutableArray<RemoteManagerEndpoint> managers,
         X509Certificate2 certificate, CancellationToken ct, OwnedPrivateServerComposition? owned = null,
-        ProtectedIngressWriter? ingress = null)
+        ProtectedIngressWriter? ingress = null, ProtectedWriterTuningGrant? tuning = null)
     {
         var clients = new List<AuthenticatedRemoteHostClient>(managers.Length);
         try
         {
             var enrollments = new List<RemoteHostEnrollment>(managers.Length);
+            (RemoteManagerEndpoint Manager, VerifiedDispatchTarget Target, AuthenticatedRemoteHostClient Client)? tuneBinding = null;
             foreach (var manager in managers)
             {
                 var client = new AuthenticatedRemoteHostClient(manager.Endpoint, manager.ManagerLeafSha256, manager.Authority,
                     certificate, manager.AdoptionSignerSha256);
                 clients.Add(client);
                 enrollments.Add(new(manager.Authority, manager.Recipes, client));
+                if (tuning is not null && manager.Recipes.FirstOrDefault(tuning.Target.Matches) is { } target)
+                    tuneBinding = (manager, target, client);
             }
+            using var tuner = tuning is not null && tuneBinding is { } enrolled
+                ? new ProtectedWriterTuning(tuning, enrolled.Manager.Authority, enrolled.Target, enrolled.Client) : null;
             var host = new InProcessHostManager([], remotes: enrollments);
             var app = ServerApp.Build(args, configPath: null, config, TimeProvider.System, ownedComposition: owned,
-                hostManager: host, protectedIngress: ingress, startDispatcher: false);
+                hostManager: host, protectedIngress: ingress, startDispatcher: false, tuning: tuner);
             Task[] reconciliation = [];
+            using var tuneLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            Task tuneRecovery = Task.CompletedTask;
             try
             {
                 var router = app.Services.GetRequiredService<RouterCore>();
                 if (ingress?.Journal is { } journal)
                 {
                     foreach (var client in clients) client.AttachWriterJournal(journal);
+                    if (tuner is not null) ProtectedWriterTuning.Restore(router, journal);
+#pragma warning disable IDISP013 // Finally stops both loops and joins them before disposing either owner.
                     reconciliation = clients.Select(client => client.ReconcileWriterAsync(router.WakeWriterDispatch)).ToArray();
+                    if (tuner is not null) tuneRecovery = tuner.ReconcileAsync(router, journal, tuneLifetime.Token);
+#pragma warning restore IDISP013
                 }
                 router.Start();
                 await app.StartAsync(ct).ConfigureAwait(false);
@@ -95,6 +106,8 @@ internal static class RemoteRouterProgram
             }
             finally
             {
+                await tuneLifetime.CancelAsync().ConfigureAwait(false);
+                await tuneRecovery.ConfigureAwait(false);
                 foreach (var client in clients) client.Stop();
                 await Task.WhenAll(reconciliation).ConfigureAwait(false);
                 await app.DisposeAsync().ConfigureAwait(false);

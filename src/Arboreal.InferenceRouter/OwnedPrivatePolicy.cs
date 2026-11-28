@@ -16,6 +16,7 @@ public enum OwnedInferencePermission
     Administer = 16,
     EscalateSensitivity = 32,
     CommercialInference = 64,
+    Tune = 128,
 }
 
 [Flags]
@@ -46,7 +47,7 @@ public sealed class VerifiedInferenceScope
             throw new ArgumentException("Invalid verified group association.", nameof(existingGroup));
         if ((permissions & ~(OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
             OwnedInferencePermission.ControlThread | OwnedInferencePermission.Cancel | OwnedInferencePermission.Administer |
-            OwnedInferencePermission.EscalateSensitivity | OwnedInferencePermission.CommercialInference)) != OwnedInferencePermission.None)
+            OwnedInferencePermission.EscalateSensitivity | OwnedInferencePermission.CommercialInference | OwnedInferencePermission.Tune)) != OwnedInferencePermission.None)
             throw new ArgumentException("Invalid verified permissions.", nameof(permissions));
         Owner = owner;
         Permissions = permissions;

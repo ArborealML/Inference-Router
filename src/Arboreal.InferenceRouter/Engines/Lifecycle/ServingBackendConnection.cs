@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 namespace Arboreal.InferenceRouter.Lifecycle;
@@ -19,7 +21,8 @@ internal sealed record ServingHostAddress(string Address, int Port)
 
 internal sealed record ServingHostSocketRequest(ServingBackendIdentity Binding, Guid UseId, ServingBrokerUseKind Kind,
     VerifiedInstanceInvocation? Invocation, ServingHostNamespace Namespace, ServingHostLifetime Handler,
-    ServingHostLifetime Worker, ServingHostAddress Client, ServingHostAddress Listener);
+    ServingHostLifetime Worker, ServingHostAddress Client, ServingHostAddress Listener,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningSocketBinding? Tuning = null);
 
 internal sealed record ServingHostAcceptedSocket(ServingHostSocketRequest Request, ulong AcceptedInode,
     ulong AcceptedCookie = 0, string? ExclusionDigest = null);
@@ -63,7 +66,7 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
         ServingBackendIdentity expected, ServingBrokerUse issued, ReadinessDeadline? deadline, CancellationToken ct)
     {
         if (!OperatingSystem.IsLinux() || issued.Phase != ServingBrokerUsePhase.Issued || issued.Route != expected.Route ||
-            issued.Kind is not (ServingBrokerUseKind.Models or ServingBrokerUseKind.State or ServingBrokerUseKind.Application) ||
+            !Enum.IsDefined(issued.Kind) ||
             !IPAddress.TryParse(endpoint.Listener.Address, out var address) ||
             endpoint.Listener.Port is <= 0 or > IPEndPoint.MaxPort || endpoint.NamespaceHandle.IsInvalid ||
             endpoint.Namespace.Inode == 0 || endpoint.Handler is not { ProcessId: > 0, StartTicks: > 0 } ||
@@ -85,7 +88,7 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
 
             var request = new ServingHostSocketRequest(expected, issued.Id, issued.Kind, issued.Invocation,
                 endpoint.Namespace, endpoint.Handler, endpoint.Worker, ServingHostAddress.From(local),
-                ServingHostAddress.From(remote));
+                ServingHostAddress.From(remote), issued.Tuning);
             var accepted = endpoint.Evidence.JoinAccepted(request, ct);
             if (accepted is not { AcceptedInode: > 0, AcceptedCookie: > 0 } || accepted.Request != request || !endpoint.Evidence.IsLive(accepted))
                 throw new IOException("No exact handler accepted the direct socket.");
@@ -99,13 +102,30 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
         }
     }
 
-    internal async ValueTask<byte[]> ReadProbeAsync(ServingBrokerProbe probe, VerifiedDispatchCredential credential,
-        CancellationToken ct)
+    internal ValueTask<byte[]> ReadProbeAsync(ServingBrokerProbe probe, VerifiedDispatchCredential credential,
+        CancellationToken ct) => ReadBoundedAsync(probe, credential, HttpMethod.Get, default, ct);
+
+    internal ValueTask<byte[]> ReadTuningAsync(Uri logicalEndpoint, VerifiedDispatchCredential credential,
+        ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
+        var path = Accepted.Request.Kind switch
+        {
+            ServingBrokerUseKind.TuningObserve => "/_air/tuning/v1/observe",
+            ServingBrokerUseKind.TuningCount => "/_air/tuning/v1/count",
+            _ => throw new IOException("The broker use does not permit a tuning exchange."),
+        };
+        return ReadBoundedAsync(new(new Uri(logicalEndpoint, path), RemoteManagerProtocol.MaximumMetadata), credential,
+            HttpMethod.Post, body, ct);
+    }
+
+    private async ValueTask<byte[]> ReadBoundedAsync(ServingBrokerProbe probe, VerifiedDispatchCredential credential,
+        HttpMethod method, ReadOnlyMemory<byte> payload, CancellationToken ct)
     {
         using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             UseProxy = false,
+            UseCookies = false,
             ConnectCallback = (context, token) =>
             {
                 token.ThrowIfCancellationRequested();
@@ -116,7 +136,7 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
             },
         };
         using var client = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("http://" + PrivateHost + probe.Uri.PathAndQuery))
+        using var request = new HttpRequestMessage(method, new Uri("http://" + PrivateHost + probe.Uri.PathAndQuery))
         {
             Version = HttpVersion.Version11,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
@@ -125,6 +145,19 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
         request.Headers.ConnectionClose = true;
         if (credential.Authorization is { } authorization)
             request.Headers.Add("Authorization", authorization);
+        if (Accepted.Request.Tuning is { } tuning)
+        {
+            request.Content = new ReadOnlyMemoryContent(payload);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            request.Headers.Add("X-Air-Tune-Lease", tuning.Lease.ToString("N"));
+            request.Headers.Add("X-Air-Tune-Challenge", tuning.Challenge.ToString("N"));
+            request.Headers.Add("X-Air-Tune-Use", Accepted.Request.UseId.ToString("N"));
+            if (tuning.OriginalUse is { } originalUse && tuning.Original is { } original)
+            {
+                request.Headers.Add("X-Air-Tune-Original-Use", originalUse.ToString("N"));
+                request.Headers.Add("X-Air-Tune-Original", original.ToString("N"));
+            }
+        }
 
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();

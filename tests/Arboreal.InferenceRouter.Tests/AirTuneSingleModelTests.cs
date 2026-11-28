@@ -11,7 +11,7 @@ using static Arboreal.InferenceRouter.Tests.CliCompletionProcessTests;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class AirTuneSingleModelTests : IDisposable
+public sealed partial class AirTuneSingleModelTests : IDisposable
 {
     private const string Seed = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     private const string Model = "illustrative-model";
@@ -85,6 +85,7 @@ public sealed class AirTuneSingleModelTests : IDisposable
     [InlineData("wire-zero-output", "failed", "native_workload_mismatch", 1)]
     [InlineData("reused", "failed", "native_workload_mismatch", 1)]
     [InlineData("clamped", "failed", "native_workload_mismatch", 1)]
+    [InlineData("render-mismatch", "failed", "native_workload_mismatch", 1)]
     [InlineData("not-admitted", "inconclusive", "native_evidence_unavailable", 1)]
     [InlineData("missing-native", "inconclusive", "native_evidence_unavailable", 1)]
     [InlineData("early-end", "failed", "stream_workload_mismatch", 1)]
@@ -329,7 +330,8 @@ public sealed class AirTuneSingleModelTests : IDisposable
             var attempts = _mode is "retry" or "retry-missing-native" or "retry-missing-usage" ? 2 : 1;
             var served = _mode switch { "native-served-mismatch" => 1, "native-zero-output" => 0, "early-end" => 511, _ => 512 };
             _last = new(request, _mode != "not-admitted", _mode != "unsettled", attempts, 0,
-                count, _mode == "clamped" ? 511 : 512, reused, served, 513, 2_000, 4_000);
+                count, _mode == "clamped" ? 511 : 512, reused, served, 513, 2_000, 4_000,
+                NativeRenderMatchesCount: _mode == "render-mismatch" ? false : null);
 
             // The private fixture owns both transport and native evidence. The delay keeps the
             // synthetic wall rate in the same finite numeric format as saved comparisons.

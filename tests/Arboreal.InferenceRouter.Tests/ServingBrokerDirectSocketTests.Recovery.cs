@@ -193,11 +193,11 @@ public sealed partial class ServingBrokerDirectSocketTests
     {
         private readonly DirectoryInfo _scratch = Directory.CreateTempSubdirectory("air-broker-disk-");
 
-        internal BrokerDiskFixture()
+        internal BrokerDiskFixture(int slots = 2)
         {
             var original = FixtureBinding(Path.Combine(_scratch.FullName, "reservation"));
             // Keep two application slots so one use can remain unresolved throughout the test.
-            Binding = original with { TotalSlots = 2 };
+            Binding = original with { TotalSlots = slots };
             var directory = Directory.CreateDirectory(Binding.Scope.AuthorityDirectory);
             Records = Path.Combine(directory.FullName, ServingBrokerFileStore.RecordsName);
             var initial = new ServingBrokerRecord(ServingBrokerRecord.CurrentFormat, Binding.Scope, 0, null, Epoch,

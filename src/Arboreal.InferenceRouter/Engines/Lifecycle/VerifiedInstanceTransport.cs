@@ -11,7 +11,8 @@ internal readonly record struct VerifiedInstanceRoute(
 
 internal readonly record struct VerifiedInstanceInvocation(VerifiedInstanceRoute Route, Guid Id, Uri LogicalUri,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long Sequence = 0,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid CommissionedWriter = default)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid CommissionedWriter = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningSampleBinding? Tuning = null)
 {
     private static long _issuedSequence;
 

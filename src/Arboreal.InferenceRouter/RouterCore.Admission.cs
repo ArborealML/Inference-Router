@@ -219,8 +219,8 @@ public sealed partial class RouterCore
                 throw ControlledDirectChat.Unavailable();
             var model = policy is null ? ResolveCanonical(requested, generation) : ResolveOwnedModel(requested, generation, policy);
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
-            var required = opts?.Profile is not null ? Math.Max(estimated, explicitContext)
-                : explicitContext > 0 ? explicitContext : estimated;
+            var required = request.Tuning?.RequiredContext ?? (opts?.Profile is not null ? Math.Max(estimated, explicitContext)
+                : explicitContext > 0 ? explicitContext : estimated);
             var commercialService = ReadCommercialService(generation, model, request, estimated, policy);
             var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
                 generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model) &&

@@ -27,11 +27,11 @@ internal interface ITuneResident
 
 internal sealed record TuneWitness(Guid Challenge, string InstanceId, long Generation, bool Exclusive,
     int Active, int Queued, int ContextReserve, bool ExactSettings, TuneTarget Target, TuneHardware Hardware,
-    TuneNativeSample? Sample = null, string? HostId = null);
+    TuneNativeSample? Sample = null, string? HostId = null, Guid? PhysicalRetiredRequest = null);
 
 internal sealed record TuneNativeSample(Guid Request, bool Admitted, bool Settled, int Attempts, int Errors,
     int PromptTokens, int OutputAllowance, int? ReusedTokens, int? ServedOutputTokens, int? DecodeWorkTokens,
-    long? PrefillMicroseconds, long? DecodeMicroseconds);
+    long? PrefillMicroseconds, long? DecodeMicroseconds, bool? NativeRenderMatchesCount = null);
 
 internal sealed record TuneRequestEvidence(WorkloadRequest Coordinate, int PromptTokens, int OutputAllowance,
     int Records, int TailBytes, string CorpusSha256, string BodySha256);

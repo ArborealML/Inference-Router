@@ -99,7 +99,8 @@ internal static class AirTuneSingleModel
                 var exchange = await ReadSampleAsync(lease, request, manifest.Model, bodies[index], policy, null, work.Token)
                     .ConfigureAwait(false);
                 var after = await ObserveAsync(lease, request, deadline.Token).ConfigureAwait(false);
-                var settled = SameIdleResident(after, initial, target) && after?.Sample is { Settled: true } native && native.Request == request;
+                var settled = SameIdleResident(after, initial, target) && (after?.PhysicalRetiredRequest == request ||
+                    after?.Sample is { Settled: true } native && native.Request == request);
                 bool? stableHardware = after is null ? null : SameStableHardware(after.Hardware, hardware);
                 var settlement = new TuneSettlementEvidence(settled, after?.Generation, after?.Exclusive, after?.Active,
                     after?.Queued, stableHardware);
@@ -134,7 +135,7 @@ internal static class AirTuneSingleModel
                 return ("inconclusive", "settlement_unproved");
             if (settlement.StableHardware != true)
                 return ("inconclusive", "resident_hardware_changed");
-            if (native.Attempts > 1 || native.Errors != 0 || native.ReusedTokens is < 0 or > 64 ||
+            if (native.NativeRenderMatchesCount == false || native.Attempts > 1 || native.Errors != 0 || native.ReusedTokens is < 0 or > 64 ||
                 native.PromptTokens > 0 && native.PromptTokens != promptTokens ||
                 native.ServedOutputTokens is { } served && exchange.Observation.CompletionTokens is { } streamed && served != streamed ||
                 native.OutputAllowance > 0 && native.OutputAllowance != outputAllowance)
