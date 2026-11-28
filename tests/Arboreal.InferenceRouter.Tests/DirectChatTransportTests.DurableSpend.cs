@@ -560,7 +560,15 @@ public sealed partial class DirectChatTransportTests
         if (!OperatingSystem.IsLinux()) return;
         using var time = new CancellationTokenSource(TimeSpan.FromSeconds(16));
         var ct = time.Token;
-        var capture = new Capture(Standard);
+        var invocations = 0;
+        var capture = new Capture(Standard)
+        {
+            Write = async context =>
+            {
+                if (Interlocked.Increment(ref invocations) == 1) context.Abort();
+                else await context.Response.WriteAsync(Standard, context.RequestAborted);
+            },
+        };
         await using var upstream = await capture.StartAsync(ct);
         var config = RouterConfigLoader.Load(MeteredDeclaration(new(upstream.Urls.Single())));
         using var fixture = await SpendProof.CreateAsync(config, cancellationToken: ct);
@@ -570,28 +578,277 @@ public sealed partial class DirectChatTransportTests
         using var handler = DirectHandler();
         using var client = ClientAt(app, handler);
         using var first = await SendMeteredAsync(client, "public", ct);
-        Assert.Equal(HttpStatusCode.OK, first.StatusCode);
+        Assert.Equal(HttpStatusCode.BadGateway, first.StatusCode);
         await WaitUntilAsync(() => router.GetStats().CommercialLiability?.HeldAttempts == 0, ct);
         var prior = Assert.Single(fixture.Read("example").Attempts);
-        var excess = Receipt(prior, amount: 9);
+        var excess = Receipt(prior, amount: 9) with { UpstreamRetired = false };
         fixture.Authority.Receipts.Add(excess);
         var quarantine = await router.ReconcileCommercialSpendAsync(excess, ct);
         Assert.Equal(CommercialSpendPhase.Quarantined, quarantine.Phase);
         Assert.Equal(9, quarantine.Billing?.InputMicroUsd);
+        Assert.Equal(1, router.GetStats().CommercialCapacity?.UnknownAttempts);
+        Assert.Equal(1, router.GetStats().CommercialCapacity?.UncertainRateScopes);
         Assert.Equal(1, router.GetStats().CommercialLiability?.QuarantinedAttempts);
         using var refusal = await SendMeteredAsync(client, "public", ct);
         Assert.Equal(HttpStatusCode.ServiceUnavailable, refusal.StatusCode);
         Assert.Single(capture.Requests);
+        var retirement = excess with { EvidenceId = "fixture-dispute-retirement", UpstreamRetired = true };
+        var rate = excess with { EvidenceId = "fixture-dispute-rate", RateHoldTicks = 0 };
+        fixture.Authority.Receipts.Add(retirement);
+        fixture.Authority.Receipts.Add(rate);
+        var retired = await router.ReconcileCommercialSpendAsync(retirement, ct);
+        Assert.Equal(CommercialSpendPhase.Quarantined, retired.Phase);
+        Assert.Equal(quarantine.ReceiptStamp, retired.ReceiptStamp);
+        Assert.NotNull(retired.RetirementReceiptStamp);
+        Assert.Equal(0, router.GetStats().CommercialCapacity?.UnknownAttempts);
+        Assert.Equal(1, router.GetStats().CommercialCapacity?.UncertainRateScopes);
+        var rateKnown = await router.ReconcileCommercialSpendAsync(rate, ct);
+        Assert.Equal(CommercialSpendPhase.Quarantined, rateKnown.Phase);
+        Assert.Equal(quarantine.ReceiptStamp, rateKnown.ReceiptStamp);
+        Assert.Equal(retired.RetirementReceiptStamp, rateKnown.RetirementReceiptStamp);
+        Assert.NotNull(rateKnown.RateReceiptStamp);
+        Assert.Equal(0, router.GetStats().CommercialCapacity?.UncertainRateScopes);
+        Assert.Equal(1, router.GetStats().CommercialLiability?.QuarantinedAttempts);
         var correction = Receipt(prior, amount: 3) with { EvidenceId = "fixture-correction", Corrects = quarantine.ReceiptStamp };
         fixture.Authority.Receipts.Add(correction);
         var settled = await router.ReconcileCommercialSpendAsync(correction, ct);
         Assert.Equal(3, settled.SettledMicroUsd);
         Assert.Equal(9, settled.SupersededBilling?.InputMicroUsd);
         Assert.Equal(quarantine.ReceiptStamp, settled.SupersededReceiptStamp);
+        Assert.Equal(retired.RetirementReceiptStamp, settled.RetirementReceiptStamp);
+        Assert.Equal(rateKnown.RateReceiptStamp, settled.RateReceiptStamp);
+        var sequence = fixture.Read("example").Sequence;
+        Assert.Equal(settled, await router.ReconcileCommercialSpendAsync(excess, ct));
+        Assert.Equal(settled, await router.ReconcileCommercialSpendAsync(retirement, ct));
+        Assert.Equal(settled, await router.ReconcileCommercialSpendAsync(rate, ct));
+        Assert.Equal(sequence, fixture.Read("example").Sequence);
         Assert.Equal(0, router.GetStats().CommercialLiability?.QuarantinedAttempts);
         using var second = await SendMeteredAsync(client, "public", ct);
         Assert.Equal(HttpStatusCode.OK, second.StatusCode);
         Assert.Equal(2, capture.Requests.Count);
+    }
+
+    [Fact(Timeout = 25_000)]
+    public async Task LaterStricterRateReceiptBlocksSharedAliasesBeforeHeadAcknowledgmentAndAfterReopen()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        var ct = time.Token;
+        var first = new Capture(Standard);
+        var alias = new Capture(Standard);
+        await using var upstream = await first.StartAsync(ct);
+        await using var related = await alias.StartAsync(ct);
+        var config = RouterConfigLoader.Load(MeteredDeclaration(new(upstream.Urls.Single())) + """
+
+            [commercial_provider.fixture.limits]
+            provider_scope = "same-provider"
+            rate_scope = "provider"
+            """ + MeteredDeclaration(new(related.Urls.Single()), "alias", "copy", "another-account", root: false) + """
+
+            [commercial_provider.alias.limits]
+            provider_scope = "same-provider"
+            rate_scope = "provider"
+            """);
+        using var fixture = await SpendProof.CreateAsync(config, cancellationToken: ct);
+        CommercialSpendReceipt firstRate;
+        CommercialSpendReceipt laterRate;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        await using (var store = await fixture.OpenAsync(initialize: true, ct))
+        {
+            await using var app = await RouterAsync(config, SpendPermit(store, clock), ct);
+            var router = app.Services.GetRequiredService<RouterCore>();
+            using var handler = DirectHandler();
+            using var client = ClientAt(app, handler);
+            using var original = await SendMeteredAsync(client, "public", ct);
+            Assert.Equal(HttpStatusCode.OK, original.StatusCode);
+            await WaitUntilAsync(() => router.GetStats().CommercialLiability?.HeldAttempts == 0, ct);
+            var prior = Assert.Single(fixture.Read("example").Attempts);
+            Assert.True(prior.RateKnown);
+            Assert.Equal(0, prior.RateHoldTicks);
+            var bill = Receipt(prior, amount: 2);
+            fixture.Authority.Receipts.Add(bill);
+            await router.ReconcileCommercialSpendAsync(bill, ct);
+            firstRate = bill with { EvidenceId = "fixture-first-rate", RateHoldTicks = TimeSpan.FromSeconds(2).Ticks };
+            laterRate = bill with { EvidenceId = "fixture-later-rate", RateHoldTicks = TimeSpan.FromSeconds(120).Ticks };
+            fixture.Authority.Receipts.Add(firstRate);
+            fixture.Authority.Receipts.Add(laterRate);
+            await Assert.ThrowsAsync<RouterRequestException>(() => router.ReconcileCommercialSpendAsync(firstRate, ct));
+            Assert.Equal(0, router.GetStats().CommercialCapacity?.UncertainRateScopes);
+            fixture.Authority.RegisterRate(firstRate);
+            var firstRateProof = await router.ReconcileCommercialSpendAsync(firstRate, ct);
+            Assert.NotNull(firstRateProof.RateReceiptStamp);
+            clock.AdvanceTo(1500);
+            Assert.Equal(firstRateProof, await router.ReconcileCommercialSpendAsync(firstRate, ct));
+            clock.AdvanceTo(2000);
+            Assert.Equal(0, router.GetStats().CommercialCapacity?.CoolingScopes);
+
+            fixture.Authority.RegisterRate(laterRate);
+            var hold = fixture.Authority.Hold("example");
+            var updating = router.ReconcileCommercialSpendAsync(laterRate, ct);
+            Task<HttpResponseMessage> waiting;
+            try
+            {
+                if (await Task.WhenAny(hold.Entered.Task, updating).WaitAsync(ct) == updating) await updating;
+                waiting = SendMeteredAsync(client, "copy", ct);
+                await WaitForCommercialBlockAsync(router, "copy", "commercial_rate_recovery_required", ct);
+                Assert.Empty(alias.Requests);
+                Assert.Equal(firstRateProof.RateReceiptStamp, Assert.Single(fixture.Read("example").Attempts).RateReceiptStamp);
+            }
+            finally { hold.Release.TrySetResult(); }
+            var stricter = await updating.WaitAsync(ct);
+            Assert.NotEqual(firstRateProof.RateReceiptStamp, stricter.RateReceiptStamp);
+            Assert.Equal(firstRateProof.RateReceiptStamp, Assert.Single(stricter.PriorRateReceiptStamps!));
+            await WaitForCommercialBlockAsync(router, "copy", "commercial_rate_backoff", ct);
+            clock.AdvanceTo(121999);
+            Assert.Empty(alias.Requests);
+            Assert.False(waiting.IsCompleted);
+            clock.AdvanceTo(122000);
+            using var result = await waiting.WaitAsync(ct);
+            Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+            Assert.Single(alias.Requests);
+        }
+        var reopenedClock = new ReadinessDeadlineTests.ManualClock();
+        await using var restored = await fixture.OpenAsync(initialize: false, ct);
+        await using var nextApp = await RouterAsync(config, SpendPermit(restored, reopenedClock), ct);
+        var nextRouter = nextApp.Services.GetRequiredService<RouterCore>();
+        using var nextHandler = DirectHandler();
+        using var nextClient = ClientAt(nextApp, nextHandler);
+        var next = SendMeteredAsync(nextClient, "copy", ct);
+        await WaitForCommercialBlockAsync(nextRouter, "copy", "commercial_rate_backoff", ct);
+        reopenedClock.AdvanceTo(119999);
+        var bookmarked = fixture.Read("example").Sequence;
+        var current = await nextRouter.ReconcileCommercialSpendAsync(laterRate, ct);
+        Assert.Equal(current, await nextRouter.ReconcileCommercialSpendAsync(firstRate, ct));
+        Assert.Equal(bookmarked, fixture.Read("example").Sequence);
+        Assert.Single(alias.Requests);
+        reopenedClock.AdvanceTo(120000);
+        using var accepted = await next.WaitAsync(ct);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Equal(2, alias.Requests.Count);
+        Assert.Single(first.Requests);
+    }
+
+    [Fact(Timeout = 25_000)]
+    public async Task ReservedMarkerIsNotUsedAsALiveProviderPermit()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        var ct = time.Token;
+        var capture = new Capture(Standard);
+        await using var upstream = await capture.StartAsync(ct);
+        var config = RouterConfigLoader.Load(MeteredDeclaration(new(upstream.Urls.Single())));
+        using var fixture = await SpendProof.CreateAsync(config, cancellationToken: ct);
+        await using var store = await fixture.OpenAsync(initialize: true, ct);
+        await using var app = await RouterAsync(config, SpendPermit(store), ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        using var handler = DirectHandler();
+        using var client = ClientAt(app, handler);
+        using var completed = await SendMeteredAsync(client, "public", ct);
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        await WaitUntilAsync(() => router.GetStats().CommercialLiability?.HeldAttempts == 0, ct);
+        var prior = Assert.Single(fixture.Read("example").Attempts);
+        var unverified = Receipt(prior, amount: 0) with { EvidenceId = "unverified-ingress", RateHoldTicks = TimeSpan.FromSeconds(120).Ticks };
+        fixture.Authority.RegisterRate(unverified);
+        await Assert.ThrowsAsync<RouterRequestException>(() => router.ReconcileCommercialSpendAsync(unverified with { Account = "wrong" }, ct));
+        Assert.Equal(0, router.GetStats().CommercialCapacity?.UncertainRateScopes);
+        await Assert.ThrowsAsync<RouterRequestException>(() => router.ReconcileCommercialSpendAsync(unverified, ct));
+        Assert.Equal(1, router.GetStats().CommercialCapacity?.UncertainRateScopes);
+        Assert.Equal(0, router.GetStats().CommercialCapacity?.CoolingScopes);
+        Assert.Equal(prior.RateHoldTicks, Assert.Single(fixture.Read("example").Attempts).RateHoldTicks);
+        Assert.Single(capture.Requests);
+    }
+
+    [Theory(Timeout = 25_000)]
+    [InlineData("before_intake")]
+    [InlineData("unconfirmed_head")]
+    [InlineData("lost_acknowledgment")]
+    public async Task ExternalRateIngressFencesAKnownShorterHoldUntilAnExactReopenAcknowledgment(string loss)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        var ct = time.Token;
+        var limited = new Capture(string.Empty)
+        {
+            Write = context =>
+            {
+                context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                context.Response.Headers.RetryAfter = "2";
+                return Task.CompletedTask;
+            },
+        };
+        var alias = new Capture(Standard);
+        var independent = new Capture(Standard);
+        await using var original = await limited.StartAsync(ct);
+        await using var shared = await alias.StartAsync(ct);
+        await using var separate = await independent.StartAsync(ct);
+        var config = RouterConfigLoader.Load(MeteredDeclaration(new(original.Urls.Single())) + """
+
+            [commercial_provider.fixture.limits]
+            provider_scope = "same-provider"
+            rate_scope = "provider"
+            """ + MeteredDeclaration(new(shared.Urls.Single()), "alias", "copy", "alias-account", root: false) + """
+
+            [commercial_provider.alias.limits]
+            provider_scope = "same-provider"
+            rate_scope = "provider"
+            """ + MeteredDeclaration(new(separate.Urls.Single()), "separate", "other", "other-account", root: false));
+        using var fixture = await SpendProof.CreateAsync(config, cancellationToken: ct);
+        CommercialSpendReceipt newer;
+        await using (var store = await fixture.OpenAsync(initialize: true, ct))
+        {
+            await using var app = await RouterAsync(config, SpendPermit(store), ct);
+            var router = app.Services.GetRequiredService<RouterCore>();
+            using var handler = DirectHandler();
+            using var client = ClientAt(app, handler);
+            using var response = await SendMeteredAsync(client, "public", ct);
+            Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
+            await WaitUntilAsync(() => router.GetStats().CommercialLiability?.HeldAttempts == 0, ct);
+            var prior = Assert.Single(fixture.Read("example").Attempts);
+            Assert.Equal(TimeSpan.FromSeconds(2).Ticks, prior.RateHoldTicks);
+            var bill = Receipt(prior, amount: 0);
+            fixture.Authority.Receipts.Add(bill);
+            await router.ReconcileCommercialSpendAsync(bill, ct);
+            newer = bill with { EvidenceId = "fixture-recovered-rate", RateHoldTicks = TimeSpan.FromSeconds(120).Ticks };
+            fixture.Authority.Receipts.Add(newer);
+            fixture.Authority.RegisterRate(newer);
+            if (loss != "before_intake")
+            {
+                if (loss == "unconfirmed_head") fixture.Authority.RefuseAdvance = "example";
+                else fixture.Authority.AcknowledgeThenFail = "example";
+                await Assert.ThrowsAsync<RouterRequestException>(() => router.ReconcileCommercialSpendAsync(newer, ct));
+                Assert.Equal(1, router.GetStats().CommercialCapacity?.UncertainRateScopes);
+                Assert.Equal(prior.RateHoldTicks, Assert.Single(fixture.Read("example").Attempts).RateHoldTicks);
+            }
+        }
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        await using var reopened = await fixture.OpenAsync(initialize: false, ct);
+        await using var afterRestart = await RouterAsync(config, SpendPermit(reopened, clock), ct);
+        var restored = afterRestart.Services.GetRequiredService<RouterCore>();
+        using var nextHandler = DirectHandler();
+        using var nextClient = ClientAt(afterRestart, nextHandler);
+        var committed = loss == "lost_acknowledgment";
+        var snapshot = fixture.Read("example");
+        Assert.Equal(TimeSpan.FromSeconds(committed ? 120 : 2).Ticks, Assert.Single(snapshot.Attempts).RateHoldTicks);
+        var blocked = SendMeteredAsync(nextClient, "copy", ct);
+        await WaitForCommercialBlockAsync(restored, "copy", "commercial_rate_recovery_required", ct);
+        clock.AdvanceTo(2000);
+        Assert.Empty(alias.Requests);
+        Assert.False(blocked.IsCompleted);
+        using var unrelated = await SendMeteredAsync(nextClient, "other", ct);
+        Assert.Equal(HttpStatusCode.OK, unrelated.StatusCode);
+        var accepted = await restored.ReconcileCommercialSpendAsync(newer, ct);
+        Assert.Equal(newer.RateHoldTicks, accepted.RateHoldTicks);
+        Assert.Equal(snapshot.Sequence + (committed ? 0 : 1), fixture.Read("example").Sequence);
+        await WaitForCommercialBlockAsync(restored, "copy", "commercial_rate_backoff", ct);
+        var due = committed ? 120000 : 122000;
+        clock.AdvanceTo(due - 1);
+        Assert.Empty(alias.Requests);
+        clock.AdvanceTo(due);
+        using var result = await blocked.WaitAsync(ct);
+        Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+        Assert.Single(alias.Requests);
+        Assert.Single(limited.Requests);
+        Assert.Single(independent.Requests);
     }
 
     [Fact(Timeout = 25_000)]
@@ -860,6 +1117,8 @@ public sealed partial class DirectChatTransportTests
     {
         private readonly object _gate = new();
         private readonly Dictionary<string, CommercialSpendHead> _heads = new(StringComparer.Ordinal);
+        private readonly Dictionary<Guid, CommercialRateIngress> _pendingRates = [];
+        private readonly HashSet<CommercialRateIngress> _acknowledgedRates = [];
         private readonly ConcurrentDictionary<string, CommitHold> _holds = new(StringComparer.Ordinal);
         private Lease? _active;
         internal HashSet<CommercialSpendReceipt> Receipts { get; } = [];
@@ -871,6 +1130,11 @@ public sealed partial class DirectChatTransportTests
         }
         internal volatile string? AcknowledgeThenFail;
         internal volatile string? RefuseAdvance;
+
+        internal void RegisterRate(CommercialSpendReceipt receipt)
+        {
+            lock (_gate) Assert.True(_pendingRates.TryAdd(receipt.Attempt, CommercialSpendStore.DescribeRateIngress(receipt)));
+        }
 
         internal CommitHold Hold(string account)
         {
@@ -948,6 +1212,32 @@ public sealed partial class DirectChatTransportTests
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return ValueTask.FromResult(owner.Receipts.Contains(receipt));
+            }
+
+            public ValueTask<IReadOnlyList<CommercialRateIngress>> ReadPendingRatesAsync(CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (owner._gate)
+                {
+                    if (!IsCurrent) throw new IOException("The controlled rate authority is unavailable.");
+                    return ValueTask.FromResult<IReadOnlyList<CommercialRateIngress>>([.. owner._pendingRates.Values]);
+                }
+            }
+
+            public ValueTask<bool> AcknowledgeRateAsync(CommercialRateIngress ingress, CommercialSpendHead confirmed,
+                CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (owner._gate)
+                {
+                    if (!IsCurrent || owner._heads.GetValueOrDefault(ingress.Account) != confirmed) return ValueTask.FromResult(false);
+                    if (owner._pendingRates.GetValueOrDefault(ingress.Attempt) == ingress)
+                    {
+                        owner._pendingRates.Remove(ingress.Attempt);
+                        owner._acknowledgedRates.Add(ingress);
+                    }
+                    return ValueTask.FromResult(owner._acknowledgedRates.Contains(ingress));
+                }
             }
 
             public ValueTask DisposeAsync()

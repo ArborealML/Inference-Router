@@ -132,9 +132,7 @@ public sealed partial class RouterCore
     internal async Task<CommercialSpendRecord> ReconcileCommercialSpendAsync(CommercialSpendReceipt receipt, CancellationToken cancellationToken)
     {
         if (_commercialSpend is not { } spend) throw ControlledDirectChat.Unavailable();
-        var (result, changed) = await spend.ReconcileAsync(receipt, cancellationToken).ConfigureAwait(false);
-        _commercialCapacity!.ConfirmReconciled(spend.Writer, result.Attempt, result.UpstreamRetired,
-            result.RateKnown || result.Phase == CommercialSpendPhase.NeverSent ? TimeSpan.FromTicks(result.RateHoldTicks) : null);
+        var (result, changed) = await spend.ReconcileAsync(receipt, _commercialCapacity!, cancellationToken).ConfigureAwait(false);
         if (changed)
             _events.Append(new RouterEvent { Kind = "commercial.liability_reconciled",
                 CommercialLiability = spend.ReadLiability(new(result.Attempt, result.MaximumMicroUsd, "unresolved")) });

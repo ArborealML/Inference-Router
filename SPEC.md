@@ -3132,10 +3132,12 @@ another durable confirmation. A complete provider response can retire occupancy 
 maximum remains unresolved. A lost response, timeout or partial stream cannot reduce it.
 A verified amount above the maximum quarantines affected budgets and preserves the exact
 billing components. One authorized correction can replace that disputed receipt while
-retaining the original evidence. A later verified retirement receipt can release
-occupancy for a settled attempt once its head commits. It must repeat the exact billed
-components and keeps its own evidence alongside the original billing receipt. Receipt
-replay is idempotent. A separately authorized replacement has its own attempt and reservation.
+retaining the original evidence. A settled or quarantined attempt can later confirm
+physical retirement or rate evidence through a verified receipt that repeats the exact
+billed components. Physical release follows the head commit. The original bill,
+retirement proof and rate proofs survive later billing correction. Replaying any of
+those receipts leaves the head and rate timer as they are. A separately authorized
+replacement has its own attempt and reservation.
 
 On reopen the router conservatively restores rate debits for every potentially submitted
 row, including completed and settled attempts, for one full configured monotonic window.
@@ -3145,6 +3147,17 @@ scope for one full window if a verified allowance restricted it. Local monotonic
 no cross-process expiry proof. If a possibly submitted attempt has no confirmed rate outcome,
 its canonical rate scope requires reconciliation even after payment or physical retirement.
 An anchored receipt can confirm a rate outcome with a remaining delay or explicit zero.
+A later restriction on an already confirmed rate outcome requires an authenticated,
+durable pending announcement from the external writer authority. That authority retains
+the exact attempt, account, binding and receipt digest until AIR acknowledges the
+confirmed account head. AIR derives the restricted scope from the enrolled attempt.
+It fences that scope before full receipt verification and applies a verified longer
+hold before account publication. Every writer open reads the complete pending set,
+including restrictions AIR never received or whose publication lost confirmation.
+Only the affected scopes wait for exact redelivery. An acknowledged replay leaves its
+timer in place. The external authority owns the interval before AIR receives an
+announcement and must withhold a replacement writer's ingress grant unless that
+writer can recover the pending restrictions.
 An independently verified no-send clears uncertainty and restores no debit. The journal
 retains confirmed and unresolved records within its fixed record limits. At capacity the
 account requires external reconciliation and approved archival.
@@ -4962,7 +4975,10 @@ revocation against the first socket write, and distinguish confirmed retirement 
 billing. They reopen after a lost acknowledgment or response, retain a completed attempt's
 rate debit and a longer scoped backoff, and fence a scope when the observation did not commit.
 They reject duplicate writers and verify later physical retirement, duplicate receipts, and
-corrected billing without replacing earlier evidence.
+corrected billing without replacing earlier evidence. They hold acknowledgement of a later
+rate increase while testing a queued alias in a different account in the same provider scope.
+Recovery tests cover loss before receipt intake, on either side of the head comparison,
+and progress on an unaffected account while the alias waits.
 
 The reverse-provider HTTP fixture holds one delegated remote slot while the original request
 reaches a router-managed local backend. It covers resident reuse and cold activation, each for
