@@ -139,7 +139,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var enrollment = _hostManager?.Bind(definition);
         return new(definition, settings, _events, _config.HttpHandlerFactory?.Invoke(definition),
             enrollment is null ? _lifecycleFactory?.Invoke(definition) : null, SignalDispatch, enrollment, _clock, source,
-            localManaged: definition.LifecycleGroup is not null || enrollment?.Manager?.OwnsCommissioned(definition.Name) == true,
+            localManaged: definition.LifecycleGroup is not null,
             ownedPolicy: _ownedPolicy);
     }
 

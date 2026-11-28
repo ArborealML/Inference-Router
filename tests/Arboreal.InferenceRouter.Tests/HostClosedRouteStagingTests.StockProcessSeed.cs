@@ -30,6 +30,33 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal(29195, Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan == seed.Initial.Plan).Endpoint.Port);
     }
 
+    [Fact]
+    public async Task StockProcessLeafRuntimeAcceptsTheCheckedCommissionedEngineWithoutALocalGroup()
+    {
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var seed = await SeedStockProcessAsync(Path.Combine(_directory.FullName, "ingress"), guard.Token);
+        var config = seed.Configuration.Configuration;
+        var scope = seed.Scope.Reservation;
+        var engine = config.Engines[seed.Initial.Plan.Engine];
+        Assert.Null(engine.LifecycleGroup);
+        Assert.True(engine.Docker?.HasUnqualifiedTargetDocker);
+        Assert.Throws<RouterConfigException>(() => new EngineRuntime(engine, config, new EventRing()));
+
+        var domain = new ExactTicketAdmission.DomainIdentity(scope.Enrollment!.Group, scope.Enrollment.Generation);
+        var host = new FakeHost();
+        var staging = new HostClosedRouteStaging(host.FindLaunch, static (_, _) => default, enrolledDomain: domain);
+        var authority = new OfflineCommissionedAuthority(scope, host, staging);
+        var members = config.Engines.Values.ToDictionary(definition => definition.Name, _ => (HostStagedRuntimeFixture?)
+            new HostStagedRuntimeFixture(static (_, _) => Task.FromResult<HostStagedReadiness?>(null)), StringComparer.Ordinal);
+        var enrollment = new HostManagerEnrollment(domain, new HostLifecycleCoordinator(scope.Slot, host, staging), staging, authority,
+            members, static _ => null, static (_, _) => null);
+        var manager = new InProcessHostManager([enrollment]);
+        await using var runtime = new EngineRuntime(engine, config, new EventRing(), handler: null, lifecycle: null,
+            dispatchHint: null, hostEnrollment: manager.Bind(engine));
+        Assert.Equal(engine.Name, runtime.Name);
+        Assert.Equal(0, host.Creates);
+    }
+
     private async Task<StockSeed> SeedStockProcessAsync(string ingress, CancellationToken ct, bool alternate = false)
     {
         var (original, pairClaim, grants) = alternate ? SecondaryStockPair(ingress) : EnrolledPairTopologyFixture(ingress);
