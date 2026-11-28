@@ -78,7 +78,7 @@ internal static class AirTuneSingleModel
                     coordinate.Wave, coordinate.Worker);
                 var prompt = await AirTunePromptFit.FitAsync(generator, manifest.Model, policy.TargetOutputTokens,
                     checked((int)tier.NominalPromptMin), checked((int)tier.NominalPromptMax),
-                    (body, token) => CountAsync(lease, body, token), work.Token)
+                    (body, token) => CountAsync(lease, body, token), work.Token, lease.MaximumBodyBytes)
                     .ConfigureAwait(false);
                 if (prompt is null || prompt.Tokens + (long)policy.TargetOutputTokens > tier.ConfiguredContext - initial.ContextReserve)
                     return ("refused", "invalid_workload");

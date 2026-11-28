@@ -16,6 +16,7 @@ internal interface ITuneAdmission
 
 internal interface ITuneResident
 {
+    int MaximumBodyBytes => int.MaxValue;
     ValueTask<TuneWitness?> ObserveAsync(Guid challenge, Guid? request, CancellationToken cancellationToken);
     Task<int> CountAsync(byte[] body, CancellationToken cancellationToken);
     Task<HttpResponseMessage> StartAsync(Guid request, byte[] body, CancellationToken cancellationToken);

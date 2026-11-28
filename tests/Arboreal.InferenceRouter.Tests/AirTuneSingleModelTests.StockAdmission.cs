@@ -34,6 +34,9 @@ public sealed partial class AirTuneSingleModelTests
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0, listener => listener.UseHttps(certificate)));
         await using var app = builder.Build();
+        const int writerBodyLimit = 131_072;
+        var firstOversizeBody = 0;
+        int? advertisedBodyLimit = null;
         var calls = 0;
         var interrupt = false;
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -55,12 +58,24 @@ public sealed partial class AirTuneSingleModelTests
             Assert.Equal("refused", wrongLeaf.RootElement.GetProperty("status").GetString());
         Assert.Equal(0, Volatile.Read(ref calls));
 
+        using (var unavailable = await ExecuteAsync("missing-body-limit", enrollment, expected: 1))
+        {
+            Assert.Equal("invalid_workload", unavailable.RootElement.GetProperty("reason").GetString());
+            Assert.True(unavailable.RootElement.GetProperty("lease_released").GetBoolean());
+            Assert.Empty(counts);
+            Assert.Empty(originals);
+        }
+        lease = Guid.Empty;
+        advertisedBodyLimit = writerBodyLimit;
+
         using var passed = await ExecuteAsync("enrolled", enrollment, expected: 0);
         Assert.Equal("passed", passed.RootElement.GetProperty("status").GetString());
         Assert.True(passed.RootElement.GetProperty("lease_released").GetBoolean());
         Assert.Equal(4, originals.Count);
         Assert.Equal(4, capture.Completed.Count);
         Assert.Equal(capture.Counted.Count, counts.Count);
+        Assert.Equal(0, Volatile.Read(ref firstOversizeBody));
+        Assert.All(counts.Values, count => Assert.InRange(count.Body.Length, 1, writerBodyLimit));
         Assert.All(passed.RootElement.GetProperty("samples").EnumerateArray(), row =>
             Assert.True(row.GetProperty("native").GetProperty("native_render_matches_count").GetBoolean()));
 
@@ -131,7 +146,8 @@ public sealed partial class AirTuneSingleModelTests
                 start.FileName = binary;
                 start.ArgumentList.RemoveAt(0);
             });
-            Assert.True(expected == result.ExitCode, Encoding.UTF8.GetString(result.Stderr));
+            Assert.True(expected == result.ExitCode, FormattableString.Invariant(
+                $"Writer limit {writerBodyLimit}, first HTTP 413 body {Volatile.Read(ref firstOversizeBody)} bytes. {Encoding.UTF8.GetString(result.Stderr)}"));
             return JsonDocument.Parse(await File.ReadAllBytesAsync(FilePath(name + ".json"), ct));
         }
 
@@ -143,6 +159,12 @@ public sealed partial class AirTuneSingleModelTests
             var request = await BoundedJsonFrame.ReadAsync(ctx.Request.Body, TuningTransportJson.Default.WriterTuningRequest,
                 RemoteManagerProtocol.MaximumMetadata, ctx.RequestAborted);
             Assert.True(request.IsValid());
+            if (request.BodyLength > writerBodyLimit)
+            {
+                Interlocked.CompareExchange(ref firstOversizeBody, request.BodyLength, 0);
+                ctx.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+                return;
+            }
             var body = new byte[request.BodyLength];
             await ctx.Request.Body.ReadExactlyAsync(body, ctx.RequestAborted);
             Assert.Equal(0, await ctx.Request.Body.ReadAsync(new byte[1], ctx.RequestAborted));
@@ -154,11 +176,12 @@ public sealed partial class AirTuneSingleModelTests
                     lease = request.Lease;
                     Assert.NotNull(await capture.AcquireAsync(engine, request.Model, request.Profile,
                         request.RecipeSha256.ToLowerInvariant(), ct));
-                    reply = new(TuningBrokerOutcome.Held);
+                    reply = new(TuningBrokerOutcome.Held, MaximumBodyBytes: advertisedBodyLimit);
                     break;
 
                 case WriterTuningAction.Count:
                     Assert.Equal(lease, request.Lease);
+                    Assert.Equal(512, TuningBrokerProtocol.ReadTextAllowance(body, request.Model));
                     var digest = TuningBrokerProtocol.Digest(body);
                     var prior = counts.GetValueOrDefault(digest);
                     if (prior.Receipt is null)

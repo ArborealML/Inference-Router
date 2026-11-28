@@ -75,7 +75,10 @@ internal sealed class AirTuneWriterAdmission : ITuneAdmission, IDisposable
             expectedRecipeSha256.ToUpperInvariant(), Guid.NewGuid());
         if (!request.IsValid()) return null;
         var reply = await ExchangeAsync(request, default, cancellationToken).ConfigureAwait(false);
-        return reply.Outcome == TuningBrokerOutcome.Held ? new Resident(this, request) : null;
+        if (reply.Outcome != TuningBrokerOutcome.Held) return null;
+        var maximum = reply.MaximumBodyBytes is > 0 and <= RemoteManagerProtocol.MaximumBody
+            ? reply.MaximumBodyBytes.Value : 0;
+        return new Resident(this, request, maximum);
     }
 
     private async Task<ManagerTuningReply> ExchangeAsync(WriterTuningRequest request, ReadOnlyMemory<byte> body, CancellationToken ct)
@@ -108,8 +111,10 @@ internal sealed class AirTuneWriterAdmission : ITuneAdmission, IDisposable
 
     public void Dispose() => _client.Dispose();
 
-    private sealed class Resident(AirTuneWriterAdmission writer, WriterTuningRequest lease) : ITuneResident
+    private sealed class Resident(AirTuneWriterAdmission writer, WriterTuningRequest lease, int maximumBodyBytes) : ITuneResident
     {
+        public int MaximumBodyBytes => maximumBodyBytes;
+
         public async ValueTask<TuneWitness?> ObserveAsync(Guid challenge, Guid? request, CancellationToken cancellationToken)
         {
             var reply = await writer.ExchangeAsync(lease with { Action = WriterTuningAction.Observe, Challenge = challenge, Original = request },

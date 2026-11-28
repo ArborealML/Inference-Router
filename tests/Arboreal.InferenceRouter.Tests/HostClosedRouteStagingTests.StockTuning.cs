@@ -104,10 +104,17 @@ public sealed partial class HostClosedRouteStagingTests
                 await File.WriteAllTextAsync(host.Release + ".tuning-mode", "count-reserve-drift", ct);
                 using (var invalid = await RunToEndAsync("reserve-drift", proofPath, expectedExit: 1))
                 {
-                    Assert.Equal("measurement_evidence_unavailable", invalid.RootElement.GetProperty("reason").GetString());
-                    Assert.True(invalid.RootElement.GetProperty("lease_released").GetBoolean());
+                    var evidence = invalid.RootElement;
+                    Assert.Equal("measurement_evidence_unavailable", evidence.GetProperty("reason").GetString());
+                    Assert.Equal("inconclusive", evidence.GetProperty("status").GetString());
+                    Assert.Equal(JsonValueKind.Object, evidence.GetProperty("resident").ValueKind);
+                    Assert.True(evidence.GetProperty("lease_released").GetBoolean());
                     Assert.Single(File.ReadAllLines(host.ReceiptsA));
-                    Assert.Single(ReadTuningLog("count"));
+                    var nativeCounts = ReadTuningLog("count");
+                    Assert.True(nativeCounts.Length == 1, NativePhaseCounts());
+                    var nativeCount = Assert.Single(nativeCounts);
+                    Assert.Equal(nativeCount, Assert.Single(ReadTuningLog("count-received")));
+                    Assert.Equal(nativeCount, Assert.Single(ReadTuningLog("count-reserve-drift")));
                 }
                 await File.WriteAllTextAsync(host.Release + ".tuning-mode", "malformed-release", ct);
                 using var passed = await RunToEndAsync("singleton", proofPath, expectedExit: 0);
@@ -285,7 +292,7 @@ public sealed partial class HostClosedRouteStagingTests
                     await using var process = StartRun(output, admission);
                     var exit = await process.WaitForExitAsync(ct);
                     Assert.True(exit == expectedExit, FormattableString.Invariant(
-                        $"The tuning process exited {exit}, expected {expectedExit}. {await process.ReadErrorsAsync()}"));
+                        $"The tuning process exited {exit}, expected {expectedExit}. {await process.ReadErrorsAsync()} {NativePhaseCounts()}"));
                     return JsonDocument.Parse(await File.ReadAllBytesAsync(output, ct));
                 }
 
@@ -293,6 +300,17 @@ public sealed partial class HostClosedRouteStagingTests
                     ["tune", "run", "--config", configPath, "--engine", tune.Engine, "--model", tune.Model, "--profile", tune.Profile,
                         "--seed", new string('0', 64), "--max-concurrency", "1", "--host-record", hostPath, "--out", output,
                         .. admission is null ? [] : new[] { "--admission", admission }]);
+
+                string NativePhaseCounts()
+                {
+                    var observed = ReadTuningLog("observe").Length;
+                    var received = ReadTuningLog("count-received").Length;
+                    var counted = ReadTuningLog("count").Length;
+                    var started = ReadTuningLog("sample-begin").Length;
+                    var drained = ReadTuningLog("drain-observe").Length;
+                    return FormattableString.Invariant(
+                        $"Native observations {observed}, count bodies received {received}, count receipts {counted}, generation starts {started}, drain observations {drained}.");
+                }
 
                 (string Id, string Digest)[] ReadTuningLog(string action)
                 {

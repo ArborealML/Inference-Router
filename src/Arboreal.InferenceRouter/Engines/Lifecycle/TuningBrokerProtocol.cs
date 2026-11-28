@@ -129,7 +129,8 @@ internal sealed record ManagerTuningRequest(ManagerTuningAction Action, TuningAc
 }
 
 internal sealed record ManagerTuningReply(TuningBrokerOutcome Outcome, TuningCountReceipt? Count = null,
-    TuningNativeObservation? Observation = null, TuningOriginal? Original = null);
+    TuningNativeObservation? Observation = null, TuningOriginal? Original = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaximumBodyBytes = null);
 
 internal sealed record TuningNativeCount(Guid Lease, Guid Challenge, Guid Use, string CapabilitySha256,
     string ExclusionSha256, int MediaInputs, bool ExactFinalPreparation, TuningCountReceipt Count);

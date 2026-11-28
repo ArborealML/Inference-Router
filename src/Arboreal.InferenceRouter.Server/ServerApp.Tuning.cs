@@ -238,6 +238,9 @@ public static partial class ServerApp
 
         var policy = new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat);
         var reply = await tuning.ActAsync(router, journal, policy, command, payload, token).ConfigureAwait(false);
+        if (command.Action == WriterTuningAction.Acquire && reply.Outcome == TuningBrokerOutcome.Held)
+            reply = reply with { MaximumBodyBytes = Math.Min(router.MaxRequestBodyBytes, RemoteManagerProtocol.MaximumBody) };
+
         if (command.Action == WriterTuningAction.Start)
         {
             if (ProtectedWriterTuning.ToAuthorizedSample(journal, command, payload, reply) is not { } sample)

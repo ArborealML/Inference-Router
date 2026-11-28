@@ -207,12 +207,16 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
             lease = str(uuid.UUID(self.headers["X-Air-Tune-Lease"]))
             challenge = str(uuid.UUID(self.headers["X-Air-Tune-Challenge"]))
             if self.path.endswith("/count"):
+                requested_use = str(uuid.UUID(self.headers["X-Air-Tune-Use"]))
+                log_tuning("count-received", requested_use, {"sha256": hashlib.sha256(body).hexdigest().upper()})
                 receipt = render(body)
                 if tuning_mode() == "count-reserve-drift":
                     receipt["ContextReserve"] = 0
 
                 def counted(native_id):
                     log_tuning("count", native_id, {"sha256": receipt["BodySha256"]})
+                    if receipt["ContextReserve"] == 0:
+                        log_tuning("count-reserve-drift", native_id, {"sha256": receipt["BodySha256"]})
                     return {"Lease": lease, "Challenge": challenge, "Use": native_id, "CapabilitySha256": capability,
                             "ExclusionSha256": exclusion, "MediaInputs": 0, "ExactFinalPreparation": True, "Count": receipt}
 
@@ -221,9 +225,11 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
 
             def observed(native_id):
                 probe_challenge = challenge
+                drain = self.headers.get("X-Air-Tune-Drain") == "1"
+                log_tuning("drain-observe" if drain else "observe", native_id, {"sha256": exclusion})
                 with native_lock:
                     active = len(tune_active)
-                    if self.headers.get("X-Air-Tune-Drain") == "1" and tuning_mode() == "malformed-release" and lease not in bad_release_leases:
+                    if drain and tuning_mode() == "malformed-release" and lease not in bad_release_leases:
                         bad_release_leases.add(lease)
                         probe_challenge = str(uuid.uuid4())
                         log_tuning("malformed-release", native_id, {"sha256": exclusion})

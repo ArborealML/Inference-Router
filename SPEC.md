@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -4954,8 +4954,11 @@ refuses acquisition. Ordinary work can proceed in independent domains.
 The authenticated manager joins each count and observation to an issued use of the enrolled
 handler and worker. The backend has fixed `/_air/tuning/v1/count` and `/_air/tuning/v1/observe`
 paths. It must attest exact final native text preparation, zero media inputs and the observed
-context and allowance. A run has at most 96 count calls, 32 MiB of count input and four
-generation originals. Each generation uses the counted canonical body and receives a
+context and allowance. A successful writer acquisition reports `MaximumBodyBytes`, the smaller
+of the writer's configured request-body limit and the manager transport body limit. The singleton
+fitter caps every submitted count and fitted generation body at that limit. A missing, invalid or
+too-small limit prevents fitting and the runner still attempts to release the lease. A run has at
+most 96 count calls, 32 MiB of count input and four generation originals. Each generation uses the counted canonical body and receives a
 durable one-use claim before entering the ordinary inference queue. Checkout and first write
 recheck the lease, recipe and generation. Duplicate or ambiguous claims cannot enqueue a
 new original. An authenticated status read can report the original claim and manager disposition. The manager binds the original ticket and accepted socket to a separate native
