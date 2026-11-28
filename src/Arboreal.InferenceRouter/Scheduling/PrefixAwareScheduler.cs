@@ -106,7 +106,20 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
                 engine.DispatchObservation, engine.NamedProfile, engine.ManagedResident, engine.ManagedColdProfiles,
                 engine.DefaultProfile), config) is { } target)
                 routes.Add(new(engine, target, AffinityScore(engine) - BusyScore(engine, request, config)));
-        routes.Sort(static (a, b) =>
+        HashSet<(bool Switch, int Preference)>? subscriptionClasses = null;
+        foreach (var route in routes)
+            if (route.Engine.CommercialRank is { PredictedIncluded: true } rank)
+                (subscriptionClasses ??= []).Add((route.Target.SwitchRequired, rank.Preference));
+        if (subscriptionClasses is null)
+            routes.Sort(static (a, b) => Compare(a, b, null));
+        else
+            SortSubscriptionRoutes(routes, subscriptionClasses);
+        return routes;
+
+        static void SortSubscriptionRoutes(List<RankedRoute> routes, HashSet<(bool Switch, int Preference)> classes) =>
+            routes.Sort((a, b) => Compare(a, b, classes));
+
+        static int Compare(RankedRoute a, RankedRoute b, HashSet<(bool Switch, int Preference)>? subscriptionClasses)
         {
             var order = a.Target.SwitchRequired.CompareTo(b.Target.SwitchRequired);
             if (order != 0) return order;
@@ -114,14 +127,20 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             {
                 order = first.Preference.CompareTo(second.Preference);
                 if (order != 0) return order;
+                if (subscriptionClasses?.Contains((a.Target.SwitchRequired, first.Preference)) == true)
+                {
+                    order = Category(first).CompareTo(Category(second));
+                    if (order != 0) return order;
+                }
                 if ((first.ExpectedCost is null) != (second.ExpectedCost is null)) return first.ExpectedCost is null ? 1 : -1;
                 order = Nullable.Compare(first.ExpectedCost, second.ExpectedCost);
                 if (order != 0) return order;
             }
             order = b.Score.CompareTo(a.Score);
             return order != 0 ? order : string.CompareOrdinal(a.Engine.Name, b.Engine.Name);
-        });
-        return routes;
+        }
+
+        static int Category(CommercialRouteRank rank) => !rank.Commercial ? 0 : rank.PredictedIncluded ? 1 : 2;
     }
 
     // No affinity score, queue mutation, or resource acquisition is needed to check fit for one route.
@@ -193,4 +212,5 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
     internal const double AffinityWeight = 1.5;
 }
 
-internal readonly record struct CommercialRouteRank(int Preference, decimal? ExpectedCost);
+internal readonly record struct CommercialRouteRank(int Preference, decimal? ExpectedCost, bool Commercial = false,
+    bool PredictedIncluded = false);

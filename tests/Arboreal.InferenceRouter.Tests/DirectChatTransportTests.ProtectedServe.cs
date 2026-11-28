@@ -36,10 +36,11 @@ public sealed partial class DirectChatTransportTests
     }
 
     [SupportedOSPlatform("linux")]
-    private static async Task RunProtectedServeAsync(string directory, CancellationToken ct)
+    private static async Task RunProtectedServeAsync(string directory, CancellationToken ct, bool subscription = false)
     {
         const string paidProof = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const string privateProof = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        const string overflowProof = "ddddddddddddddddddddddddddddddddddddddddddd";
         const string payingOwner = "paid-owner";
         const string privateOwner = "private-owner";
         const OwnedInferencePermission paidPermissions = OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
@@ -77,6 +78,7 @@ public sealed partial class DirectChatTransportTests
             MeteredDeclaration(new(external.Urls.Single()), "wrong-host", "wrong-tls", "wrong-account", root: false) +
             PrivateEngine(new(local.Urls.Single()), "private-model");
         var config = RouterConfigLoader.Load(toml);
+        SubscriptionPlan[]? plans = subscription ? [SubscriptionPlanFor(config)] : null;
         var configuration = Path.Combine(directory, "router.toml");
         await WriteProtectedAsync(configuration, Encoding.UTF8.GetBytes(toml), ct);
         var privateEngine = config.Engines["private"];
@@ -98,19 +100,23 @@ public sealed partial class DirectChatTransportTests
                 new("wrong-tls-budget", new(CommercialScopeKind.Account, "wrong-account"), 30),
             ];
             authority.Enrollment = new CommercialSpendEnrollment(store, paid, "fixture-period", bindingKey, tariffs, budgets,
-                config.CommercialProviders.Values, enrolledHttps: true).Stamp;
+                config.CommercialProviders.Values, enrolledHttps: true, subscriptions: plans).Stamp;
             var announced = new CommercialServerEnrollment(1, authority.Domain, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(toml))),
                 new(authority.Endpoint, authorityCert.GetCertHashString(HashAlgorithmName.SHA256), 10_000),
                 payingOwner, paidGroup, "fixture-period", bindingKey,
                 [
                     new(HashProof(paidProof), payingOwner, paidGroup, paidPermissions, null, null),
                     new(HashProof(privateProof), privateOwner, privateGroup, OwnedInferencePermission.Inference | OwnedInferencePermission.Read, null, null),
+                    .. subscription ? new ProtectedCallerEnrollment[]
+                    {
+                        new(HashProof(overflowProof), payingOwner, paidGroup, paidPermissions | OwnedInferencePermission.CommercialOverflow, null, null),
+                    } : [],
                 ],
                 [new("private", privateEngine.Endpoint.AbsoluteUri, privateEngine.ModelsEndpoint, EngineRuntime.ServingProbePath(privateEngine),
                     PrivateDestinationCapability.Chat | PrivateDestinationCapability.Text)],
                 [.. tariffs.Select(tariff => new CommercialRouteEnrollment(tariff.Provider.Name, tariff.Provider.ChatUri.AbsoluteUri,
                     ["127.0.0.1"], tariff.OutputCapField, tariff.MaxProjectedBytes, tariff.InputTokensPerByte, tariff.InputTemplateTokens,
-                    tariff.MaxOutputTokens, tariff.MaximumCacheMicroUsd, tariff.MaximumFeesMicroUsd, root.RawData))], budgets, []);
+                    tariff.MaxOutputTokens, tariff.MaximumCacheMicroUsd, tariff.MaximumFeesMicroUsd, root.RawData))], budgets, [], plans);
             var manifest = JsonSerializer.SerializeToUtf8Bytes(announced, CommercialServerJson.Default.CommercialServerEnrollment);
             authority.Manifest = Convert.ToHexString(SHA256.HashData(manifest));
             await WriteProtectedAsync(Path.Combine(directory, "commercial.json"), manifest, ct);
@@ -125,6 +131,12 @@ public sealed partial class DirectChatTransportTests
         }
         using var paidClient = ScopedClient(ingress, paidProof, paidGroup);
         using var privateClient = ScopedClient(ingress, privateProof, privateGroup);
+        if (subscription)
+        {
+            using var overflow = ScopedClient(ingress, overflowProof, paidGroup);
+            await RunProtectedSubscriptionAsync(directory, authority, paidClient, privateClient, overflow, tlsHold, handshakes, requests, ct);
+            return;
+        }
         CommercialSpendReceipt later;
         await using (var child = ServingChild.Start(["serve", "--commercial-authority", directory]))
         {

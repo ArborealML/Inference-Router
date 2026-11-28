@@ -27,6 +27,21 @@ internal sealed record CommercialTariff(DirectChatProvider Provider, string Outp
 
     internal long? QuoteProjected(byte[] projection) => QuoteProjection(projection);
 
+    internal SubscriptionQuote? QuoteSubscription(byte[] projection, string planStamp, int factor)
+    {
+        if (projection.Length > MaxProjectedBytes) return null;
+        using var doc = DirectChatProtocol.Parse(projection);
+        if (doc.RootElement.ValueKind != JsonValueKind.Object || !TryReadCap(doc.RootElement, out var output)) return null;
+        var input = checked(projection.Length * InputTokensPerByte + InputTemplateTokens);
+        var weightedInput = CommercialSubscription.RoundUp((UInt128)(uint)input * (uint)factor, 1000);
+        var weightedOutput = CommercialSubscription.RoundUp((UInt128)(uint)output * (uint)factor, 1000);
+        var listPrice = RoundUp((UInt128)(uint)input * (ulong)Provider.InputPriceMicroUsdPerMillion) +
+            RoundUp((UInt128)(uint)output * (ulong)Provider.OutputPriceMicroUsdPerMillion) + (ulong)MaximumCacheMicroUsd;
+        return weightedInput is { } wi && weightedOutput is { } wo && listPrice <= long.MaxValue
+            ? new(planStamp, Convert.ToHexStringLower(SHA256.HashData(projection)), input, output, factor, wi, wo, (long)listPrice, MaximumFeesMicroUsd)
+            : null;
+    }
+
     private long? QuoteProjection(ReadOnlyMemory<byte> bytes)
     {
         if (bytes.Length > MaxProjectedBytes) return null;
@@ -72,6 +87,7 @@ internal sealed class CommercialSpendEnrollment
     private readonly CommercialBudget[] _budgets;
     private readonly FrozenDictionary<string, (CommercialScopeIdentity Identity, CommercialScopeKind[] RateScopes)> _capacityProofs;
     private readonly byte[] _bindingKey;
+    private readonly FrozenDictionary<string, (SubscriptionPlan Plan, string Stamp, Dictionary<(string Provider, string Model), int> Factors)> _subscriptions;
     internal OwnedPolicyStore Policy { get; }
     internal OwnedPolicyGroup Group { get; }
     internal string Period { get; }
@@ -81,7 +97,7 @@ internal sealed class CommercialSpendEnrollment
 
     internal CommercialSpendEnrollment(OwnedPolicyStore policy, OwnedPolicyGroup group, string period, byte[] bindingKey,
         IEnumerable<CommercialTariff> tariffs, IEnumerable<CommercialBudget> budgets, IEnumerable<DirectChatProvider>? declarations = null,
-        bool enrolledHttps = false)
+        bool enrolledHttps = false, SubscriptionPlan[]? subscriptions = null)
     {
         if (!policy.UsesGroupJournals || !OwnedPrivatePolicy.IsIdentifier(period) || bindingKey.Length != 32)
             throw new RouterConfigException("commercial spend requires verified bounded enrollment");
@@ -107,6 +123,7 @@ internal sealed class CommercialSpendEnrollment
         if (Accounts.Any(account => !_budgets.Any(budget => budget.Scope == new CommercialScope(CommercialScopeKind.Account, account))))
             throw new RouterConfigException("every enrolled commercial account requires a hard budget");
         Stamp = Sign(Manifest());
+        _subscriptions = BuildSubscriptions(subscriptions ?? []);
         _capacityProofs = _tariffs.Values.SelectMany(static tariff => tariff.Provider.Models.Values.Select(model =>
             (Identity: CommercialScopeIdentity.For(tariff.Provider, model), Kind: tariff.Provider.Limits.RateScope)))
             .GroupBy(static route => route.Identity).ToFrozenDictionary(group => CapacityStamp(group.Key),
@@ -118,6 +135,45 @@ internal sealed class CommercialSpendEnrollment
 
     internal CommercialTariff? Tariff(DirectChatProvider provider) => _tariffs.GetValueOrDefault(provider.Name) is { } tariff &&
         ReferenceEquals(tariff.Provider, provider) ? tariff : null;
+
+    internal bool HasSubscriptions => _subscriptions.Count != 0;
+
+    internal (SubscriptionPlan Plan, string Stamp)? Subscription(string account) =>
+        _subscriptions.TryGetValue(account, out var entry) ? (entry.Plan, entry.Stamp) : null;
+
+    internal SubscriptionQuote? QuoteSubscription(DirectChatProvider provider, string model, byte[] projection) =>
+        _subscriptions.TryGetValue(provider.Account, out var entry) && entry.Factors.TryGetValue((provider.Name, model), out var factor)
+            ? Tariff(provider)?.QuoteSubscription(projection, entry.Stamp, factor) : null;
+
+    private FrozenDictionary<string, (SubscriptionPlan Plan, string Stamp, Dictionary<(string Provider, string Model), int> Factors)>
+        BuildSubscriptions(SubscriptionPlan[] plans)
+    {
+        if (plans.Length > Accounts.Count) throw InvalidSubscription();
+        var enrolled = new Dictionary<string, (SubscriptionPlan, string, Dictionary<(string, string), int>)>(StringComparer.Ordinal);
+        foreach (var plan in plans)
+        {
+            if (plan is null || !Accounts.Contains(plan.Account, StringComparer.Ordinal) || !Enum.IsDefined(plan.Mode) ||
+                plan.Routes is not { Length: > 0 and <= 256 }) throw InvalidSubscription();
+            var routes = new Dictionary<(string, string), int>();
+            var canonical = new Dictionary<(string, string), int>();
+            foreach (var row in plan.Routes)
+            {
+                if (row is null || row.Provider is null || row.Model is null || row.Factor is not { } factor ||
+                    !_tariffs.TryGetValue(row.Provider, out var tariff) || tariff.Provider.Account != plan.Account ||
+                    !tariff.Provider.Models.TryGetValue(row.Model, out var model) || !routes.TryAdd((row.Provider, row.Model), factor))
+                    throw InvalidSubscription();
+                var key = (CommercialScopeIdentity.For(tariff.Provider, model).Provider, model.ServedId);
+                if (!canonical.TryAdd(key, factor) && canonical[key] != factor) throw InvalidSubscription();
+            }
+            if (_tariffs.Values.Where(tariff => tariff.Provider.Account == plan.Account).Sum(tariff => tariff.Provider.Models.Count) != routes.Count)
+                throw InvalidSubscription();
+            var stamp = Sign(Stamp + "\n" + CommercialSubscription.PlanManifest(plan));
+            if (!enrolled.TryAdd(plan.Account, (plan, stamp, routes))) throw InvalidSubscription();
+        }
+        return enrolled.ToFrozenDictionary(StringComparer.Ordinal);
+    }
+
+    private static RouterConfigException InvalidSubscription() => new("invalid commercial subscription enrollment");
 
     internal string[] Vector(CommercialScopeIdentity identity) => _budgets.Where(budget => budget.Scope is not { } scope ||
         identity.Scope(scope.Kind) == scope).Select(static budget => budget.Name).ToArray();

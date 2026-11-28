@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.187)
+Status: draft, continuously revised (v0.12.188)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
 - v0.12.185 — reopen a fenced protected writer from anchored admission, use and terminal records. Preserve scoped ticket and event identities, check the manager's pinned settlement capability before recording possible use, and require exact manager proof before releasing recovered physical liability (§§6.1, 12.1–12.1.1).
@@ -3241,6 +3242,75 @@ An operator must fence credentials or provider egress before starting an older
 binary. Production provisioning, provider tariff behavior and real settlement
 require independent qualification.
 
+#### 5.7.4 Weighted subscription admission
+
+An enrolled subscription account shares one commercial writer and journal across aliases.
+It has independent weekly input, weekly output, monthly input, monthly output and list-price
+backstop meters. Each current meter binds its account, unit, period identity, UTC start/reset,
+authority revision, remaining amount or availability, and verified attempt coverage. Zero is a
+known amount. Unknown is distinct from an authority-confirmed inapplicable meter. A calendar
+reset expires the current observation and requires a new one for that meter. The fixed monetary
+budget enrollment period remains independent of the provider meter epochs.
+
+The account authority pins provider catalog factors. A documented omission supplies a factor
+of 1,000 milli-units. The quote uses the exact frozen OpenAI projection bytes, the enrolled
+input-per-byte and template bounds, and the aggregate output cap. Weighted maxima round upward
+after multiplying by the factor and dividing by 1,000. Cached input remains inside input and
+reasoning tokens inside output. The separate list-price upper bound uses the enrolled token
+prices and cache ceiling. The monetary reserve keeps the full possible charge and enabled fees.
+The existing request restrictions for tools, reasoning controls and unsupported fields apply.
+
+A passing projection can predict inclusion. A request-start quota observation excludes its own
+reporting attempt. AIR subtracts every unsettled or unrepresented exposure from each measured
+remaining amount, including provisional, overlapping and financially settled work. Coverage must
+explicitly identify represented work for that meter and period. Only an externally verified
+individual receipt with `CompleteExclusive` covers all of the attempt's consumption for its meter
+and attributes it to exactly one epoch. This permits the actual amount in that epoch and excludes
+all others. A partial receipt, including a legacy receipt without the flag, retains the maximum in
+every unexcluded epoch. The authority can enrich a partial lower bound in the same epoch.
+Delivery order cannot reduce the recorded bound. Up to two observed epochs per meter are
+retained until a complete receipt can account for every positive partial and stays within the
+attempt maximum. Conflicting complete evidence retains the account fence. Receipt arrival,
+completion and socket retirement supply no coverage.
+Unknown legacy exposure requires verified coverage on each measured meter. Independently verified
+inapplicable meters require no historical exposure calculation. This does not affect measured
+meters or the separate monetary reservation.
+
+Preparation takes a single provisional account reservation for all applicable meter maxima and
+the monetary liability. It binds one attempt, policy, credential, recipe of tariff factors and
+exact bytes to one independently anchored account snapshot. A failed publication retains the
+fence. Exact dequeue and the final HTTP write recheck current authority, period and fit. A lost
+fit can use a separately eligible route or wait within the original queue deadline. Failed fits
+are reevaluated after new evidence. A proven-unsent publication returns credit after confirmation.
+Possible submissions remain fenced against replay. Compatible unextended journals and
+commercial-v1 enrollment and binding bytes retain their original form. Removing subscription
+configuration leaves all persisted exposure in the journal and fences that account. Once the
+account has a recorded subscription observation, its exact plan stamp is fixed for the life
+of the journal. Keep that enrollment available to reconcile unresolved work. Changing quota
+factors, applicability to model routes, mode or upstream no-overage terms requires a future
+authorized same-account migration that preserves monetary obligations, unresolved usage,
+meter coverage and pending restrictions. A new journal for the same provider account cannot
+substitute for that migration.
+
+Among otherwise eligible routes with equal configured preference and switch needs, ready private
+routes precede predicted inclusion, followed by other commercial routes. This order applies when
+the candidate class contains a predicted-included route. The prediction and model catalog are advisory. Under `PreferIncluded`, a
+route known to exceed fit requires verified `CommercialOverflow` as well as base inference and
+commercial authority, and commits the full monetary maximum and all possible window exposure.
+`IncludedOnly` requires separately verified upstream no-overage enforcement for tokens and any
+enabled fees. Prediction alone
+cannot guarantee inclusion. A paid subscription may fall back to list-price credit on the provider.
+[DeepRelay quota guide](https://deeprelay.ai/docs/guides/serverless-inference#subscription-quota-headers)
+
+The protected writer's authority supplies typed observations and individual provider receipts.
+It retains a complete pending registry across writer sessions, stages restrictive ingress before
+another first-write decision, and redelivers until AIR acknowledges the confirmed account head.
+Exact duplicates and older observations cannot roll back a meter. Conflicting evidence leaves the
+scope fenced pending reconciliation. A verified individual receipt reports included, metered,
+included plus fees, or unknown. Aggregated or suppressed billing logs cannot attest a request.
+Actual usage, cache/reasoning availability, fees and monetary settlement remain independent.
+Unproved fees remain in the monetary maximum until authorized billing settlement.
+
 ## 6. HTTP surface (server project)
 
 With mutable owned policy, `POST /admin/policy/sensitivity` requires verified
@@ -3264,6 +3334,9 @@ For configured direct chat, `commercial_request_unsupported` and
 returns 404. `commercial_rate_limited` returns 429.
 `commercial_transport_unavailable`, `commercial_provider_unavailable`,
 `commercial_spend_authority_unavailable` and `commercial_spend_reconciliation_required` return 503.
+Subscription blockers park the original request under its existing queue deadline while another
+permitted route or an authoritative observation may permit dispatch. A rejected final write uses
+`commercial_transport_unavailable` and retains the original ticket to prove the unsent disposition.
 `commercial_identity_timeout`, `commercial_stream_idle_timeout` and
 `commercial_stream_deadline` return 504. `commercial_identity_invalid` and
 `commercial_exchange_failed` and `commercial_provider_authorization` return 502. These statuses apply before response headers
@@ -3685,6 +3758,10 @@ completion requests use this default. The SDK may supply its own `MaxQueueTime` 
 
 **Direct chat providers.** Use `[commercial_provider.<name>]` in TOML or the
 `commercial_provider` object in JSON. The only protocol is `openai-chat-completions`.
+Subscription policy is optional in the protected `commercial.json` enrollment. `Subscriptions`
+binds each account's `Mode`, independently `VerifiedNoOverage` authority and a complete `Routes`
+list of provider/model factors or documented default omission. The external writer confirms
+the complete protected manifest and publishes period observations through its authenticated session.
 Provide an origin, absolute `chat_path`, account, external `credential_ref`, prices in
 microdollars per million tokens, and a maximum attempt in microdollars. Prices and caps
 are metadata and grant no permission. Each `model` entry declares `request_id`,
@@ -4388,6 +4465,12 @@ events carry the disposition without requests, credentials or raw billing receip
 reconciliation adapter emits one event for a newly confirmed disposition. Protected
 serve exposes commercial aggregates only to the enrolled paying group with verified
 read and commercial permissions. Other owned scopes keep their own status and tickets.
+An enrolled subscription ticket's liability includes `PredictedSubscription` and
+`ObservedSubscription`. The former records `predicted_included` or `paid_overflow`.
+Observed disposition remains `unknown` until a verified request receipt is anchored, then
+can be `included`, `metered` or `included_plus_fees`. Queue blockers report only sanitized
+categories, including `commercial_subscription_fit_unavailable` and
+`commercial_subscription_recheck`, without meter values or account identifiers.
 
 Controlled direct chat tickets report `CommercialMayHaveSent` after permit consumption
 and a separate `CommercialEvidence` with token count availability, retry delay, verified
@@ -5547,6 +5630,12 @@ actual provider's admission contract.
   server (chat, stream, models) — must pass unchanged.
 
 ### 14.1 Robustness bar (parity review)
+
+Subscription acceptance exercises shared aliases at the last weighted allowance, independent
+meter resets and real final-write refusal against a disposable HTTPS capture. Readback verifies
+original send count, confirmed journal components, earlier unreflected work through reopen and
+independent private/paid progress. Real entitlement, provider coverage, no-overage enforcement
+and billed disposition require separate account evidence before production use.
 
 An external source review of this router against a mature local-inference router
 (NVIDIA Personal-AI-Router, both at pinned commits) concluded: **we are not yet as robust,

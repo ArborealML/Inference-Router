@@ -58,22 +58,28 @@ internal sealed record CommercialSpendRecord([property: JsonRequired] Guid Attem
     bool UpstreamRetired = false, long? SettledMicroUsd = null, string? ReceiptStamp = null, CommercialBillingComponents? Billing = null,
     CommercialBillingComponents? SupersededBilling = null, string? SupersededReceiptStamp = null,
     string? RetirementReceiptStamp = null, CommercialScopeKind? RateScope = null, bool RateKnown = false,
-    long RateHoldTicks = 0, string? RateReceiptStamp = null, string[]? PriorRateReceiptStamps = null);
+    long RateHoldTicks = 0, string? RateReceiptStamp = null, string[]? PriorRateReceiptStamps = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionAttemptRecord? Subscription = null);
 
 internal sealed record CommercialSpendSnapshot([property: JsonRequired] Guid Domain, [property: JsonRequired] string Enrollment,
-    [property: JsonRequired] string Account, [property: JsonRequired] long Sequence, [property: JsonRequired] CommercialSpendRecord[] Attempts);
+    [property: JsonRequired] string Account, [property: JsonRequired] long Sequence, [property: JsonRequired] CommercialSpendRecord[] Attempts,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionAccountState? Subscription = null);
 
 public sealed record CommercialLiabilityStatus(long LimitMicroUsd, long ProvisionalMicroUsd, long UnresolvedMicroUsd,
     long SettledMicroUsd, int HeldAttempts, int UncertainAccounts, bool WriterCurrent, int QuarantinedAttempts);
 
-public sealed record CommercialAttemptLiability(Guid Attempt, long MaximumMicroUsd, string Disposition, long? SettledMicroUsd = null);
+public sealed record CommercialAttemptLiability(Guid Attempt, long MaximumMicroUsd, string Disposition, long? SettledMicroUsd = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PredictedSubscription = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ObservedSubscription = null);
 
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false)]
 [JsonSerializable(typeof(CommercialSpendSnapshot))]
+[JsonSerializable(typeof(SubscriptionUpdate))]
+[JsonSerializable(typeof(SubscriptionPlan))]
 internal sealed partial class CommercialSpendJson : JsonSerializerContext;
 
-internal sealed class CommercialSpendStore : IAsyncDisposable
+internal sealed partial class CommercialSpendStore : IAsyncDisposable
 {
     private const int MaxBytes = 4 * 1024 * 1024;
     private const int MaxAccountRecords = 1024;
@@ -86,6 +92,8 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
     private readonly Dictionary<Guid, CommercialSpendRecord> _confirmed = [];
     private readonly Dictionary<Guid, Reservation> _active = [];
     private readonly Dictionary<Guid, CommercialRateIngress> _pendingRates = [];
+    private readonly HashSet<SubscriptionIngress> _pendingSubscriptions = [];
+    private readonly TimeProvider _subscriptionClock;
     private readonly object _gate = new();
     private readonly TaskCompletionSource _disposed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _operations;
@@ -95,12 +103,14 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
     private Action? _wake;
 
     private CommercialSpendStore(CommercialSpendEnrollment enrollment, ICommercialSpendWriter writer, FileStream fence,
-        Dictionary<string, AccountJournal> accounts, IReadOnlyList<CommercialRateIngress> pendingRates)
+        Dictionary<string, AccountJournal> accounts, IReadOnlyList<CommercialRateIngress> pendingRates,
+        IReadOnlyList<SubscriptionIngress> pendingSubscriptions, TimeProvider subscriptionClock)
     {
         _enrollment = enrollment;
         _writer = writer;
         _fence = fence;
         _accounts = accounts;
+        _subscriptionClock = subscriptionClock;
         _budgets = enrollment.Budgets.ToDictionary(static limit => limit.Name, static limit => new BudgetState(limit.LimitMicroUsd),
             StringComparer.Ordinal);
         foreach (var account in accounts.Values)
@@ -117,12 +127,21 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                 row.Phase == CommercialSpendPhase.NeverSent || row.BindingStamp != ingress.BindingStamp ||
                 _enrollment.ResolveCapacity(row.CapacityStamp)?.Account != ingress.Account || !_pendingRates.TryAdd(ingress.Attempt, ingress))
                 throw InvalidJournal();
+        if (pendingSubscriptions.Count > MaxRecords) throw InvalidJournal();
+        foreach (var ingress in pendingSubscriptions)
+            if (!ValidSubscriptionIngress(ingress) || !_pendingSubscriptions.Add(ingress)) throw InvalidJournal();
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("IDisposableAnalyzers.Correctness", "IDISP001:Dispose created",
         Justification = "Open transfers the exclusive local fence to the store or disposes it on every failure path.")]
+    internal static Task<CommercialSpendStore> OpenAsync(string directory, Guid domain, CommercialSpendEnrollment enrollment,
+        ICommercialSpendAuthority authority, bool initialize, CancellationToken cancellationToken) =>
+        OpenAsync(directory, domain, enrollment, authority, initialize, TimeProvider.System, cancellationToken);
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("IDisposableAnalyzers.Correctness", "IDISP001:Dispose created",
+        Justification = "Open transfers the exclusive local fence to the store or disposes it on every failure path.")]
     internal static async Task<CommercialSpendStore> OpenAsync(string directory, Guid domain, CommercialSpendEnrollment enrollment,
-        ICommercialSpendAuthority authority, bool initialize, CancellationToken cancellationToken)
+        ICommercialSpendAuthority authority, bool initialize, TimeProvider subscriptionClock, CancellationToken cancellationToken)
     {
         if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Commercial spend uses Linux durable publication.");
         if (domain == Guid.Empty) throw InvalidJournal();
@@ -155,8 +174,12 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                 accounts.Add(name, new(file, snapshot, head));
             }
             var pendingRates = await writer.ReadPendingRatesAsync(cancellationToken).ConfigureAwait(false);
+            var pendingSubscriptions = enrollment.HasSubscriptions
+                ? await ((writer as ICommercialSubscriptionWriter) ?? throw InvalidJournal()).ReadPendingSubscriptionsAsync(cancellationToken)
+                    .ConfigureAwait(false)
+                : [];
             if (!writer.IsCurrent) throw InvalidJournal();
-            return new(enrollment, writer, fence, accounts, pendingRates);
+            return new(enrollment, writer, fence, accounts, pendingRates, pendingSubscriptions, subscriptionClock);
         }
         catch
         {
@@ -210,9 +233,10 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
 
     internal long? Quote(DirectChatProvider provider, InferenceRequest request) => _enrollment.Tariff(provider)?.Quote(request);
 
-    internal string? Probe(CommercialScopeIdentity scope, long maximum)
+    internal string? Probe(CommercialScopeIdentity scope, long maximum, SubscriptionQuote? subscription = null, bool overflow = false)
     {
-        lock (_gate) return Blocker(scope, maximum, _enrollment.Vector(scope));
+        lock (_gate) return Blocker(scope, maximum, _enrollment.Vector(scope)) ??
+            CheckSubscription(_accounts[scope.Account], subscription, overflow).Refusal;
     }
 
     private string? Blocker(CommercialScopeIdentity scope, long maximum, string[] budgets)
@@ -231,14 +255,18 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         return null;
     }
 
-    internal Reservation? TryReserve(CommercialCapacity.Attempt attempt, long maximum, RouterTicket ticket)
+    internal Reservation? TryReserve(CommercialCapacity.Attempt attempt, long maximum, RouterTicket ticket,
+        SubscriptionQuote? subscription = null, bool overflow = false)
     {
         lock (_gate)
         {
             var scope = attempt.Identity;
             var budgets = _enrollment.Vector(scope);
             if (Blocker(scope, maximum, budgets) is not null) return null;
-            var reservation = new Reservation(attempt, ticket, maximum, budgets, _accounts[scope.Account]);
+            var account = _accounts[scope.Account];
+            var decision = CheckSubscription(account, subscription, overflow);
+            if (decision.Refusal is not null) return null;
+            var reservation = new Reservation(attempt, ticket, maximum, budgets, account, decision.Reservation);
             _active.Add(attempt.Id, reservation);
             foreach (var name in budgets) _budgets[name].Provisional += (ulong)maximum;
             _operations++;
@@ -251,6 +279,9 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
     {
         if (_enrollment.Tariff(binding.Provider)?.QuoteProjected(projection) != hold.Maximum)
             throw new RouterRequestException("commercial_charge_unbounded", "the projected chat exceeded its enrolled charge bound");
+        if (hold.Subscription is { Quote: var quote } && (quote.BodySha256 != binding.BodySha256 ||
+            !Equals(quote, _enrollment.QuoteSubscription(binding.Provider, hold.Ticket.Model, projection))))
+            throw new RouterRequestException("commercial_charge_unbounded", "the projected chat changed its subscription bound");
         var account = hold.Account;
         await account.Serial.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -259,10 +290,11 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
             lock (_gate)
             {
                 if (!MayArm(hold, binding, cancellationToken)) throw Unavailable();
+                if (PreparedSubscriptionBlocker(hold) is { } unavailable) throw SubscriptionUnavailable(unavailable);
                 hold.PublicationStarted = true;
                 record = new(binding.Invocation, binding.Writer, _enrollment.CapacityStamp(hold.Attempt.Identity),
                     _enrollment.Bind(binding, hold.Maximum, hold.Budgets), _enrollment.Group.Revision, hold.Maximum,
-                    hold.Budgets, CommercialSpendPhase.Armed, RateScope: binding.Provider.Limits.RateScope);
+                    hold.Budgets, CommercialSpendPhase.Armed, RateScope: binding.Provider.Limits.RateScope, Subscription: hold.Subscription);
             }
             await WriteAsync(account, record, replace: false, cancellationToken).ConfigureAwait(false);
             lock (_gate)
@@ -294,7 +326,7 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                 hold.Binding is not { } binding || !_writer.AllowsCredential(binding.Provider.Account, binding.Provider.Name, binding.CredentialEpoch))
                 return "commercial_spend_authority_unavailable";
             return hold.Account.Uncertain || hold.Budgets.Any(name => _budgets[name].Fenced)
-                ? "commercial_spend_reconciliation_required" : null;
+                ? "commercial_spend_reconciliation_required" : PreparedSubscriptionBlocker(hold);
         }
     }
 
@@ -304,7 +336,7 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         {
             if (_closed || !_writer.IsCurrent || hold.Account.Uncertain || hold.Consumed || hold.Record is null ||
                 _active.GetValueOrDefault(binding.Invocation) != hold || binding != hold.Binding ||
-                hold.Budgets.Any(name => _budgets[name].Fenced)) return false;
+                hold.Budgets.Any(name => _budgets[name].Fenced) || PreparedSubscriptionBlocker(hold) is not null) return false;
             return _enrollment.Policy.TryConsumeCommercialAuthorization(_enrollment.Group, () =>
                 _writer.TryConsumeForCredential(binding.Provider.Account, binding.Provider.Name, binding.CredentialEpoch, () =>
                 {
@@ -330,6 +362,9 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                 {
                     if (!account.Uncertain && _writer.IsCurrent)
                     {
+                        lock (_gate) record = _confirmed[record.Attempt];
+                        if (disposition == CommercialAttemptState.NeverSent && record.Subscription is
+                            { ProviderStartObserved: true } or { Settlement: not null }) throw InvalidReceipt();
                         var next = disposition == CommercialAttemptState.NeverSent
                             ? record with { Phase = CommercialSpendPhase.NeverSent, UpstreamRetired = true, RateKnown = true }
                             : record with { UpstreamRetired = disposition == CommercialAttemptState.UpstreamRetired,
@@ -386,7 +421,9 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                 {
                     if (_closed || !_writer.IsCurrent || account.Uncertain || _active.ContainsKey(receipt.Attempt) ||
                         !_confirmed.TryGetValue(receipt.Attempt, out before!) || before.BindingStamp != receipt.BindingStamp ||
-                        _enrollment.ResolveCapacity(before.CapacityStamp)?.Account != receipt.Account) throw InvalidReceipt();
+                        _enrollment.ResolveCapacity(before.CapacityStamp)?.Account != receipt.Account ||
+                        before.Subscription?.Settlement?.FeesMicroUsd is { } fees && fees != receipt.Billing.FeesMicroUsd)
+                        throw InvalidReceipt();
                     pending = _pendingRates.GetValueOrDefault(receipt.Attempt);
                 }
                 var replay = KnowsReceipt(before, proof);
@@ -483,7 +520,8 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                 throw InvalidReceipt();
         }
         else if (before.Phase != CommercialSpendPhase.Armed || receipt.Corrects is not null) throw InvalidReceipt();
-        if (receipt.NeverSent && (before.UpstreamRetired || before.RateKnown || before.RateHoldTicks > 0)) throw InvalidReceipt();
+        if (receipt.NeverSent && (before.UpstreamRetired || before.RateKnown || before.RateHoldTicks > 0 ||
+            before.Subscription is { ProviderStartObserved: true } or { Settlement: not null })) throw InvalidReceipt();
         var phase = receipt.NeverSent ? CommercialSpendPhase.NeverSent : total <= (ulong)before.MaximumMicroUsd
             ? CommercialSpendPhase.Settled : CommercialSpendPhase.Quarantined;
         return row with { Phase = phase, SettledMicroUsd = phase == CommercialSpendPhase.Settled ? (long)total : null,
@@ -493,11 +531,16 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
 
     private async Task WriteAsync(AccountJournal account, CommercialSpendRecord row, bool replace, CancellationToken cancellationToken)
     {
+        var prior = account.Snapshot;
+        var rows = replace ? Array.ConvertAll(prior.Attempts, entry => entry.Attempt == row.Attempt ? row : entry) : [.. prior.Attempts, row];
+        await WriteSnapshotAsync(account, prior with { Attempts = rows }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task WriteSnapshotAsync(AccountJournal account, CommercialSpendSnapshot proposed, CancellationToken cancellationToken)
+    {
         try
         {
-            var prior = account.Snapshot;
-            var rows = replace ? Array.ConvertAll(prior.Attempts, entry => entry.Attempt == row.Attempt ? row : entry) : [.. prior.Attempts, row];
-            var next = prior with { Sequence = checked(prior.Sequence + 1), Attempts = rows };
+            var next = proposed with { Sequence = checked(account.Snapshot.Sequence + 1) };
             var head = await PublishAsync(account.Path, _writer, account.Head, next, cancellationToken).ConfigureAwait(false);
             lock (_gate)
             {
@@ -556,7 +599,8 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
             row.Writer != Guid.Empty && HexDigest(row.CapacityStamp) && enrollment.ResolveCapacity(row.CapacityStamp) is { } scope && scope.Account == account &&
             HexDigest(row.BindingStamp) && row.PolicyRevision > 0 && row.MaximumMicroUsd >= 0 && row.Budgets is not null &&
             row.Budgets.SequenceEqual(enrollment.Vector(scope), StringComparer.Ordinal) &&
-            enrollment.ResolveRateScopes(row.CapacityStamp, row.RateScope).Length != 0 && ValidDisposition(row));
+            enrollment.ResolveRateScopes(row.CapacityStamp, row.RateScope).Length != 0 && ValidDisposition(row)) &&
+        ValidSubscriptionSnapshot(snapshot);
 
     private static bool ValidDisposition(CommercialSpendRecord row)
     {
@@ -635,7 +679,8 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         if (ticket is null) return null;
         lock (_gate)
             return !_active.ContainsKey(ticket.Attempt) && _confirmed.TryGetValue(ticket.Attempt, out var row)
-                ? new(row.Attempt, row.MaximumMicroUsd, Disposition(row), row.SettledMicroUsd) : ticket;
+                ? new(row.Attempt, row.MaximumMicroUsd, Disposition(row), row.SettledMicroUsd,
+                    PredictionName(row.Subscription?.Prediction), ObservedName(row.Subscription)) : ticket;
     }
 
     private static long ReportAmount(UInt128 amount) => (long)UInt128.Min(amount, long.MaxValue);
@@ -723,17 +768,20 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         internal bool Fenced => Quarantined != 0 || PendingQuarantines != 0;
     }
 
-    internal sealed class Reservation(CommercialCapacity.Attempt attempt, RouterTicket ticket, long maximum, string[] budgets, AccountJournal account)
+    internal sealed class Reservation(CommercialCapacity.Attempt attempt, RouterTicket ticket, long maximum, string[] budgets,
+        AccountJournal account, SubscriptionAttemptRecord? subscription)
     {
         internal CommercialCapacity.Attempt Attempt { get; } = attempt;
         internal RouterTicket Ticket { get; } = ticket;
         internal AccountJournal Account { get; } = account;
+        internal SubscriptionAttemptRecord? Subscription { get; } = subscription;
         internal long Maximum { get; } = maximum;
         internal string[] Budgets { get; } = budgets;
         internal bool PublicationStarted;
         internal bool Consumed;
         internal DirectChatBinding? Binding;
         internal CommercialSpendRecord? Record;
-        internal void Report(string state, long? settled = null) => Ticket.CommercialLiability = new(Attempt.Id, Maximum, state, settled);
+        internal void Report(string state, long? settled = null) => Ticket.CommercialLiability = new(Attempt.Id, Maximum, state, settled,
+            PredictionName(Subscription?.Prediction), Subscription is null ? null : "unknown");
     }
 }
