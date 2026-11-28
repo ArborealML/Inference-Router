@@ -72,7 +72,10 @@ public sealed partial class DirectChatTransportTests
     [Theory(Timeout = 20_000)]
     [InlineData("2", 2000)]
     [InlineData("bad-delay", 150)]
-    public async Task Header429WakesOnlyItsAccountAtTheMonotonicDueTime(string retryAfter, int due)
+    [InlineData(null, 150)]
+    [InlineData("0", 0)]
+    [InlineData("Mon, 01 Jan 1900 00:00:00 GMT", 0)]
+    public async Task Header429WakesOnlyItsAccountAtTheMonotonicDueTime(string? retryAfter, int due)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = deadline.Token;
@@ -82,7 +85,7 @@ public sealed partial class DirectChatTransportTests
             Write = async context =>
             {
                 context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
-                context.Response.Headers.RetryAfter = retryAfter;
+                if (retryAfter is not null) context.Response.Headers.RetryAfter = retryAfter;
                 await context.Response.WriteAsync("{\"error\":{\"code\":\"disguised\"}}", context.RequestAborted);
                 await context.Response.Body.FlushAsync(context.RequestAborted);
                 // The scope restriction and the refusal need only response headers.
@@ -123,7 +126,15 @@ public sealed partial class DirectChatTransportTests
             using var response = await StatelessAsync(client, "public", ct);
             Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
             Assert.Contains("commercial_rate_limited", await response.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
-            Assert.Equal(1, core.GetStats().CommercialCapacity?.CoolingScopes);
+            Assert.Equal(due == 0 ? 0 : 1, core.GetStats().CommercialCapacity?.CoolingScopes);
+            if (due == 0)
+            {
+                using var immediate = await StatelessAsync(client, "copy", ct);
+                Assert.Equal(HttpStatusCode.OK, immediate.StatusCode);
+                Assert.Single(alias.Requests);
+                Assert.Equal(0, clock.ActiveTimers);
+                return;
+            }
             var pending = StatelessAsync(client, "copy", ct);
             await WaitForCommercialBlockAsync(core, "copy", "commercial_rate_backoff", ct);
             using var independent = await StatelessAsync(client, "other", ct);
@@ -141,6 +152,100 @@ public sealed partial class DirectChatTransportTests
             Assert.Single(rateLimit.Requests);
         }
         finally { never.TrySetResult(); }
+    }
+
+    [Theory]
+    [InlineData("0", "0", 0)]
+    [InlineData("bad", "0", 0)]
+    [InlineData("bad", "bad", 150)]
+    [InlineData("0", "800", 800)]
+    [InlineData("2", "0", 2000)]
+    public void ValidMixedDelaysOutrankInvalidValuesAndNeverShortenExistingCooldown(string standard, string mapped, int due)
+    {
+        var origin = new Uri("http://127.0.0.1:14141");
+        var text = Declaration(origin) + """
+
+            [commercial_provider.fixture.limits]
+            missing_retry_ms = 150
+            [commercial_provider.fixture.response.retry_after]
+            source = "header"
+            name = "X-Wait"
+            unit = "milliseconds"
+            """;
+        var config = RouterConfigLoader.Load(text);
+        var provider = config.CommercialProviders["fixture"];
+        var model = provider.Models["public"];
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var capacity = new CommercialCapacity(config.CommercialProviders.Values, CommercialRecovery.EmptyFixture(), clock, static () => { });
+        var attempt = Assert.IsType<CommercialCapacity.Attempt>(capacity.TryReserve(provider, model,
+            new RouterTicket("one", "one", "public", clock.GetUtcNow())));
+        var binding = new DirectChatBinding(attempt.Id, attempt.Writer, "one", provider, model, 1, "fixture-digest");
+        Assert.True(attempt.TryAuthorize(binding, new(binding), CancellationToken.None));
+        using var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        Assert.True(response.Headers.TryAddWithoutValidation("Retry-After", standard));
+        Assert.True(response.Headers.TryAddWithoutValidation("X-Wait", mapped));
+        attempt.ObserveHeaders(response);
+        attempt.ObserveMappedBackoff(new("available", 0));
+        if (due == 0)
+        {
+            Assert.Null(capacity.Probe(provider, model));
+            Assert.Equal(0, clock.ActiveTimers);
+            return;
+        }
+        clock.AdvanceTo(due - 1);
+        Assert.Equal("commercial_rate_backoff", capacity.Probe(provider, model)?.Reason);
+        clock.AdvanceTo(due);
+        Assert.Null(capacity.Probe(provider, model));
+    }
+
+    [Fact]
+    public void TheRecoveryVectorIsValidatedBeforeItsOneUseClaim()
+    {
+        var origin = new Uri("http://127.0.0.1:14141");
+        var fewer = RouterConfigLoader.Load(Declaration(origin));
+        var complete = RouterConfigLoader.Load(Declaration(origin) + Declaration(origin, name: "another", root: false));
+        var provider = complete.CommercialProviders["another"];
+        var recovery = new CommercialRecovery(Guid.NewGuid(), [new(Guid.NewGuid(), CommercialScopeIdentity.For(provider, provider.Models["public"]))]);
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        Assert.Throws<RouterConfigException>(() => new CommercialCapacity(fewer.CommercialProviders.Values, recovery, clock, static () => { }));
+        using var active = new CommercialCapacity(complete.CommercialProviders.Values, recovery, clock, static () => { });
+        Assert.Equal(1, active.Status().UnknownAttempts);
+        Assert.Throws<RouterConfigException>(() => new CommercialCapacity(complete.CommercialProviders.Values, recovery, clock, static () => { }));
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task ServiceUnavailableWithACompleteErrorBodyStillRetainsUnknownAccountOccupancy()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var service = new Capture(string.Empty)
+        {
+            Write = context =>
+            {
+                context.Response.StatusCode = 503;
+                return context.Response.WriteAsync("{\"error\":{\"code\":\"other\"}}", context.RequestAborted);
+            },
+        };
+        var alias = new Capture(Standard);
+        await using var failedApp = await service.StartAsync(ct);
+        await using var aliasApp = await alias.StartAsync(ct);
+        var text = Declaration(new(failedApp.Urls.Single())) + "\n[commercial_provider.fixture.limits]\naccount_limit = 1\n" +
+            Declaration(new(aliasApp.Urls.Single()), name: "alias", model: "copy", root: false);
+        await using var app = await RouterAsync(RouterConfigLoader.Load(text), PermitAll(), ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        using var handler = DirectHandler();
+        using var client = ClientAt(app, handler);
+        using var first = await StatelessAsync(client, "public", ct);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, first.StatusCode);
+        await WaitUntilAsync(() => router.Engines["fixture"].Inflight == 0, ct);
+        Assert.Equal("unknown", (await TicketAsync(client, first, ct)).GetProperty("CommercialAttemptState").GetString());
+        Assert.Equal(1, router.GetStats().CommercialCapacity?.UnknownAttempts);
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var pending = StatelessAsync(client, "copy", cancel.Token);
+        await WaitForCommercialBlockAsync(router, "copy", "commercial_scope_capacity", ct);
+        Assert.Empty(alias.Requests);
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await pending);
     }
 
     [Fact(Timeout = 25_000)]
