@@ -250,6 +250,8 @@ public sealed partial class RouterCore
                     throw new RouterRequestException("invalid_profile", FormattableString.Invariant(
                         $"Model '{WireText.Ident(model)}' has no serving profile '{WireText.Ident(opts!.Profile!)}' that fits {required} tokens."));
 
+                if (_writerJournal is { } journal && (!journal.Available || _seq > journal.Read().TicketCeiling - 2))
+                    throw new RouterRequestException(WriterAuthorityUnavailable, "the protected writer lacks current admission authority");
                 var ticketId = NewTicketId();
                 var diagnosticThreadId = displayId ?? $"request:{ticketId}";
                 publishRegistration = threadId is not null && thread is null;
@@ -263,6 +265,7 @@ public sealed partial class RouterCore
                 {
                     IsStateless = threadId is null,
                     OwnedPolicy = policy,
+                    WriterDeadline = _writerJournal is null ? null : admission?.Deadline,
                     ScopedThreadKey = policy is null ? null : threadId,
                     IsStreamingRequest = request.Stream,
                     IsHttpRequest = httpRequest,
@@ -311,6 +314,7 @@ public sealed partial class RouterCore
                         {
                             if (admission is not null) admission.QueueInserted = true;
                             ticket.AcceptedByQueue = true;
+                            if (_writerJournal is not null) ticket.WriterAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             ticket.ExecCts = new CancellationTokenSource();
                             lock (_ticketGate) _tickets.Add(ticket.Id, ticket);
                         }
@@ -328,9 +332,22 @@ public sealed partial class RouterCore
                 publication?.Add(queued);
             }
 
-            if (publishRegistration) PublishThreadRegistration(queued.Thread, priority);
-            else if (publishItem) PublishEnqueue(queued);
+            if (queued.Ticket.WriterAdmission is { } accepted)
+            {
+                // The lifetime of an anchored publication may outlast the waiting caller.
+                // Its queue reservation stays ineligible, and publication rechecks the original
+                // deadline and scope before allowing any external effect.
+                if (publishRegistration || publishItem) _ = Task.Run(Publish);
+                return new(accepted.Task.WaitAsync(ct));
+            }
+            Publish();
             return ValueTask.FromResult(queued.Ticket);
+
+            void Publish()
+            {
+                if (publishRegistration) PublishThreadRegistration(queued.Thread, priority);
+                else if (publishItem) PublishEnqueue(queued);
+            }
         }
     }
 
@@ -379,6 +396,28 @@ public sealed partial class RouterCore
             return;
         }
 
+        if (_writerJournal is { } journal)
+        {
+            if (!journal.Accept(ticket))
+            {
+                lock (_gate)
+                    if (_queues.TryGetValue(ticket.Model, out var rejected))
+                    {
+                        lock (rejected.Gate)
+                            if (rejected.TryRemove(ticket)) RetireQueueIfEmpty(rejected);
+                    }
+                ticket.AcceptedByQueue = false;
+                ticket.PendingEnqueuePublication = false;
+                Fail(ticket, WriterAuthorityUnavailable, "the protected writer could not confirm admission");
+                ReleaseExecutionCancellation(ticket);
+                ticket.WriterAdmission?.TrySetResult(ticket);
+                SignalDispatch();
+                return;
+            }
+            ticket.WriterDurable = true;
+            if (ticket.IsHttpStream) ticket.WriterStreamFlush = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
         ArmQueueHooks(queued);
         BeforeEnqueueFeedForTests?.Invoke(ticket);
         _events.Append(new RouterEvent
@@ -391,6 +430,8 @@ public sealed partial class RouterCore
         lock (_gate)
         {
             end = ticket.DeferredQueueEnd ?? (_closing ? "cancelled" : ReadQueueEnd(queued));
+            if (end is null && ticket.WriterDurable && ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
+                end = "policy_group_unavailable";
             ticket.DeferredQueueEnd = end;
             // The router gate excludes exact take, queue cancellation and shutdown across the cut.
             if (_queues.TryGetValue(ticket.Model, out var queue))
@@ -410,6 +451,7 @@ public sealed partial class RouterCore
 
         if (end is not null) SettleQueueEnd(ticket, end, queued.Request.Options?.MaxQueueTime);
         else SignalDispatch();
+        ticket.WriterAdmission?.TrySetResult(ticket);
     }
 
     [SuppressMessage("Reliability", "CA2000:Dispose objects before losing scope",
@@ -461,7 +503,8 @@ public sealed partial class RouterCore
     {
         RouterTicket? ticket;
         lock (_ticketGate) ticket = _tickets.GetValueOrDefault(ticketId);
-        if (ticket is null || ticket.OwnedPolicy?.Key != group || ticket.IsTerminal) return false;
+        if (ticket is null) return WriterCancellationPending(ticketId, group);
+        if (ticket.OwnedPolicy?.Key != group || ticket.IsTerminal) return false;
         switch (ClaimQueuedEnd(ticket, "cancelled"))
         {
             case QueueEndClaim.Deferred:
@@ -585,6 +628,7 @@ public sealed partial class RouterCore
     private string? ReadQueueEnd(QueuedRequest request)
     {
         if (request.CallerToken.IsCancellationRequested) return "cancelled";
+        if (request.Ticket.WriterDeadline is { } original && original <= _clock.GetUtcNow()) return "deadline_exceeded";
         return request.Request.Options?.MaxQueueTime is { } window && ReadQueueElapsed(request) > window
             ? "deadline_exceeded" : null;
     }

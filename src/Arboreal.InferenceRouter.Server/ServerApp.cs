@@ -98,7 +98,7 @@ public static partial class ServerApp
         builder.Services.AddSingleton(_ => new RouterCore(config, null, null, TimeProvider.System,
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat,
-            protectedFixedPlacement: fixedRemote));
+            protectedFixedPlacement: fixedRemote, openWriterJournal: protectedIngress is null ? null : protectedIngress.OpenJournal));
         builder.Services.AddSingleton(streamClock);
         builder.Services.AddSingleton(new AdminSwitchOperations(adminSwitchClockForTests ?? TimeProvider.System));
 
@@ -196,7 +196,7 @@ public static partial class ServerApp
         }
 
         var protectedRequest = ctx.Items.TryGetValue(ProtectedInferenceRequest, out var proof);
-        var peerAdmission = proof as OwnedHttpAdmission;
+        var privateAdmission = proof as OwnedHttpAdmission;
         if (protectedRequest) UseCountedIngressBody(ctx);
         var read = await ReadBodyAsync(ctx, router, ct).ConfigureAwait(false);
         if (read is null) return;              // the refusal is already on the wire
@@ -257,7 +257,7 @@ public static partial class ServerApp
                     OwnedInferencePermission.Inference, mayCreate: true, ct).ConfigureAwait(false);
                 ctx.Response.Headers[PolicyGroupHeader] = group.Group;
                 ticket = await router.EnqueueOwnedHttpAsync(threadId, request, new OwnedTicketPolicy(group, owned.Scope,
-                    requiredCapability!.Value), ct, peerAdmission).ConfigureAwait(false);
+                    requiredCapability!.Value), ct, privateAdmission).ConfigureAwait(false);
             }
         }
         catch (RouterRequestException ex)
@@ -269,7 +269,7 @@ public static partial class ServerApp
         // The ticket id is how a client (or an agent harness) reaches /admin/tickets/{id} to watch
         // or cancel this request; without it the id only exists in the event stream.
         ctx.Response.Headers["X-Inference-Ticket"] = ticket.Id;
-        if (ticket.AcceptedByQueue && peerAdmission is not null)
+        if (ticket.AcceptedByQueue && privateAdmission?.Forwarded == true)
             ctx.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket.Id;
 
         // A caller that goes away must stop costing an engine slot and an output buffer. Before this,
@@ -360,6 +360,7 @@ public static partial class ServerApp
         RouterCore? router = null)
     {
         var ct = ctx.RequestAborted;
+        var writerFlushed = false;
         try
         {
             ctx.Response.StatusCode = 200;
@@ -401,12 +402,22 @@ public static partial class ServerApp
             }
             var defaultShutdown = delivery is null && ticket.State is TicketState.Cancelled && ticket.DefaultStreamReadShutdown &&
                 ctx.Response.HasStarted && ctx.Response.StatusCode == 200 && output?.CanAppendTerminal == true;
+            if (ticket.WriterTerminalUnavailable)
+            {
+                ctx.Abort();
+                return;
+            }
             if ((ticket.State is TicketState.Failed && !ticket.SuppressTerminalFrame) || defaultShutdown)
             {
                 var json = JsonSerializer.Serialize(
                     new ErrorBody { Error = new ErrorDetail { Message = ticket.Error ?? "engine error", Code = ticket.ErrorCode ?? "engine_error" } },
                     AirServerJson.AirServerContext.Default.ErrorBody);
                 await sink.WriteFrameAsync(AirJson.Frame(json, "[DONE]"), ct).ConfigureAwait(false);
+            }
+            if (ticket.WriterDurable && ticket.State == TicketState.Completed)
+            {
+                if (ticket.WriterStreamDone) await sink.WriteFrameAsync(WriterStreamDoneFrame, ct).ConfigureAwait(false);
+                writerFlushed = !ct.IsCancellationRequested;
             }
         }
         catch (Exception) when (ticket.HttpDelivery is { } delivery)
@@ -425,9 +436,12 @@ public static partial class ServerApp
         }
         finally
         {
+            ticket.WriterStreamFlush?.TrySetResult(writerFlushed);
             ticket.HttpDelivery?.StopAndDiscard(ticket.StreamChannel?.Reader);
         }
     }
+
+    private static readonly byte[] WriterStreamDoneFrame = "data: [DONE]\n\n"u8.ToArray();
 
     private static ValueTask<bool> WaitForStreamDataAsync(ChannelReader<ReadOnlyMemory<byte>> reader,
         HttpStreamDelivery? delivery, CancellationToken ct)
@@ -580,6 +594,7 @@ public static partial class ServerApp
         "queue_overflow" => 429,
         "deadline_exceeded" => 408,
         "cancelled" => 499,
+        RouterCore.WriterAuthorityUnavailable => 503,
         "switch_failed" or "model_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,
@@ -727,7 +742,8 @@ public static partial class ServerApp
         // before any SSE headers go out. A 200 that ends at once is indistinguishable from a filter
         // that matches nothing, and an exception after the headers are flushed looks to the client
         // like a truncated success. The ring's own refusal is the backstop for a race past this check.
-        if (router.EventFeed.LiveSubscribers >= router.EventFeed.MaxLiveSubscribers)
+        var eventsFeed = ownedGroup is not null ? router.OwnedEventFeed : router.EventFeed;
+        if (eventsFeed.LiveSubscribers >= eventsFeed.MaxLiveSubscribers)
         {
             await WriteErrorAsync(ctx, 503, "too_many_subscribers",
                 "the event feed is at its subscriber limit; close a feed and reconnect with the last Seq you saw")

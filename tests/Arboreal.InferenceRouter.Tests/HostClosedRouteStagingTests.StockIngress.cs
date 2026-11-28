@@ -247,7 +247,8 @@ public sealed partial class HostClosedRouteStagingTests
 
     private async Task WithStockIngressAsync(string runner, HostReservationScope writerFence, string routerConfig,
         PrivateDestinationEnrollment[] destinations, ImmutableArray<RemoteManagerEndpoint> managers, StockPeerKey? routeKey,
-        Func<HttpClient, HttpClient, IngressCaller, IngressCaller, IngressCutLink, IngressRoles, Task> exercise, CancellationToken ct)
+        Func<HttpClient, HttpClient, IngressCaller, IngressCaller, IngressCutLink, IngressRoles, Task> exercise, CancellationToken ct,
+        ProtectedWriterRecovery? recovery = null)
     {
         using var writerKey = new StockPeerKey("ingress-writer");
         using var forwarderKey = new StockPeerKey("ingress-forwarder");
@@ -268,11 +269,13 @@ public sealed partial class HostClosedRouteStagingTests
         await WriteIngressAssetAsync(authorityRoot, "head.json", JsonSerializer.SerializeToUtf8Bytes(authority.Head!,
             ProtectedIngressJson.Default.OwnedPolicyHead), ct);
         var ports = IngressPorts(3);
+        var deadline = recovery is null ? 5_000 : 30_000;
         var writerSettings = new ProtectedIngressWriterBootstrap(1, writerFence, new("127.0.0.1", ports[0]), new("127.0.0.1", ports[1]),
-            ingressFence.Identity, forwarderKey.Pin, 5000, 100, state, authorityRoot, [caller.Enrollment, other.Enrollment], destinations, managers);
+            ingressFence.Identity, forwarderKey.Pin, deadline, 100, state, authorityRoot, [caller.Enrollment, other.Enrollment], destinations, managers,
+            recovery);
         await using var link = new IngressCutLink(ports[1]);
         var forwarderSettings = new ProtectedIngressForwarderBootstrap(1, ingressFence, new("127.0.0.1", ports[2]), writerFence.Identity,
-            new UriBuilder("https", "127.0.0.1", link.Port).Uri, writerKey.Pin, 7500, 8, 128 * 1024);
+            new UriBuilder("https", "127.0.0.1", link.Port).Uri, writerKey.Pin, deadline + 2_500, 8, 128 * 1024, recovery?.IngressIdentity);
         Assert.True(writerSettings.IsValid());
         Assert.True(forwarderSettings.IsValid());
         if (!managers.IsEmpty)

@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.185 — preserve exact manager disposition proofs until adopted and distinguish replay fencing from physical retirement (§12.1).
+- v0.12.185 — reopen a fenced protected writer from anchored admission, use and terminal records. Preserve scoped ticket and event identities, and require exact manager proof before releasing recovered physical liability (§§6.1, 12.1–12.1.1).
 - v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, counted uploads, finite connection and request phases, exact acceptance receipts and no replay after connection loss (§§6.1, 12.1.1).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
@@ -4887,8 +4887,53 @@ status and lowercase envelope even for a request that asked for SSE.
 `X-Inference-Ticket` still identifies any indexed ticket, including a refusal. Lost or malformed
 acknowledgment after possible delivery leaves the caller with an unknown result. If the response has
 started and the upstream stream truncates, the forwarder aborts the connection. Normal scoped status
-and cancellation remain available when the caller received a ticket. Writer restart recovery and
-actual multi-host deployment retain their separate qualification requirements.
+and cancellation remain available when the caller received a ticket.
+
+A protected writer can enroll restart recovery with `Recovery` in its bootstrap. It names an
+independently commissioned journal `Scope`, `HeadSocket` and `HeadLeafSha256`, the next positive
+`Epoch` and its `IngressIdentity`. The identity is the first sixteen SHA-256 bytes of the stable
+writer UUID bytes in network order followed by the epoch as an eight-byte big-endian integer.
+The existing operation-head broker anchor binds a separately
+installed framed genesis and the exact digest of each committed snapshot. The writer holds its
+shared enrolled reservation before opening the journal and across every subsequent admission or
+network effect. The supervisor fences the former writer before issuing replacement enrollment.
+The manager's approved writer binding remains stable. The forwarder grants forwarding only with
+the current `WriterIngressIdentity` in its protected bootstrap. An obsolete ingress stamp is refused
+before the queue. A writer with missing or inconsistent anchored state or a stale epoch refuses startup.
+
+The recovery journal stores ticket scope and identifiers, the original expiry, bounded lifecycle
+events, exact possible effects and the terminal outcome. It stores no request or response bodies. A reserved queue entry
+is ineligible until the journal commits admission. The router rechecks the original caller deadline
+and policy at publication, then acknowledges the original ticket. Before first effect, a managed
+activation and dispatch each capture their complete original offer, under their respective kind
+and with an expiry no later than the original deadline.
+A forward-only use captures the exact destination and request digest. Ticket allocations use
+disjoint anchored epoch ranges and every retained event keeps its committed sequence across reopen.
+The journal retains up to 64 tickets and evicts only an already terminal ticket with every use
+settled and exact manager proofs acknowledged. Admission fails closed when the journal cannot
+commit. An uncertain slot has no authority until independently read back as committed.
+
+Reopen keeps a committed logical terminal. An admitted ticket with no possible effect becomes
+cancelled. An original ticket with a possible effect and no committed terminal gets one
+`writer_outcome_indeterminate` terminal. The replacement never requeues original requests. The
+ordinary scoped ticket and event routes project the retained records, including the same terminal
+sequence. The writer anchors a terminal before publishing it. For SSE, the writer drains the
+response prefix before committing success, then emits the held `[DONE]` frame and separately
+reports the actual downstream flush. Physical settlement cannot replace the client's recorded
+terminal.
+
+Each manager reconciles independently on its authenticated connection. The writer queries the
+complete original offer. A missing offer can receive an exact cancellation request that anchors
+a no-use tombstone. Only a successful exact disposition can release the related recovered physical
+liability. The writer commits that proof before acknowledging it to the manager, which keeps the
+proof through retention expiry and pressure before this acknowledgment. A read-only recovering
+manager preserves the exact proof until a writable owner can record the acknowledgment. Missing proof, replay
+fencing and unknown effects retain liability. The same verified scope can inspect these tickets
+and request cancellation while their effects remain unresolved. A recovered forward-only exchange
+without conclusive end evidence remains quarantined for its endpoint, and scoped ticket status
+reports that state. The router cannot recover external retirement evidence for those unmanaged
+exchanges. Independent enrolled domains remain eligible. Installed multi-host deployment retains
+its separate qualification requirement.
 
 ### 12.2 Cross-host prefix prioritization
 Scheduler gains a peer-level trie: prefer the peer whose trie already holds

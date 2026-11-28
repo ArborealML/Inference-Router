@@ -150,7 +150,7 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
         _ => error.InnerException is not { } inner || IsRecoverableAuthorityFailure(inner),
     };
 
-    private static bool IsPrivateLiteral(Uri uri) => uri.IsAbsoluteUri && uri.Scheme is "http" or "https" &&
+    internal static bool IsPrivateLiteral(Uri uri) => uri.IsAbsoluteUri && uri.Scheme is "http" or "https" &&
         uri.UserInfo.Length == 0 && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
         IPAddress.TryParse(uri.IdnHost, out var address) && IPAddress.IsLoopback(address);
 

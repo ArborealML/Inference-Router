@@ -2,8 +2,10 @@ using System.Text.Json;
 
 namespace Arboreal.InferenceRouter;
 
-internal sealed class OwnedHttpAdmission
+internal sealed class OwnedHttpAdmission(bool forwarded)
 {
+    internal bool Forwarded { get; } = forwarded;
+    internal DateTimeOffset? Deadline { get; set; }
     internal volatile bool QueueInserted;
 }
 
@@ -12,6 +14,7 @@ public sealed partial class RouterCore
     private const int OwnedDefaultStreamBufferLimitBytes = 256 * 1024;
     internal bool OwnedPolicyEnabled => _ownedPolicy is not null;
     internal EventRing EventFeed => _events;
+    internal EventRing OwnedEventFeed => _writerJournal?.Events ?? _events;
 
     internal async ValueTask<OwnedPolicyGroup> ResolveOwnedPolicyAsync(VerifiedInferenceScope scope, string? requestedGroup,
         OwnedInferencePermission operation, bool mayCreate, CancellationToken cancellationToken)
@@ -45,7 +48,9 @@ public sealed partial class RouterCore
         authority.IsCurrent(policy) && authority.Allows(policy, engine);
 
     private bool AllowsOwnedRoute(RouterTicket ticket, string engine) => _ownedPolicy is null ||
-        ticket.OwnedPolicy is { } policy && _ownedPolicy.IsCurrent(policy) && _ownedPolicy.Allows(policy, engine);
+        ticket.OwnedPolicy is { } policy && _ownedPolicy.IsCurrent(policy) && _ownedPolicy.Allows(policy, engine) &&
+        (_writerJournal is null || CurrentGeneration.Engines.TryGetValue(engine, out var runtime) &&
+            _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine), runtime.Definition.Endpoint));
 
     private void RequireOwnedDispatchRoute(QueuedRequest request, EngineRuntime engine)
     {
@@ -79,11 +84,11 @@ public sealed partial class RouterCore
         ApplyThreadPriority(ScopedThreadKey(group.Key, threadId), priority, options, expected: null, group.Key, threadId);
     }
 
-    internal bool HasOwnedEvent(PolicyGroupKey key, string ticketId) => _events.Replay(0)
+    internal bool HasOwnedEvent(PolicyGroupKey key, string ticketId) => OwnedEventFeed.Replay(0)
         .Any(e => e.OwnerGroup == key && e.TicketId == ticketId);
 
     internal IAsyncEnumerable<RouterEvent> SubscribeOwnedEvents(RouterEventFilter filter, PolicyGroupKey key, CancellationToken ct) =>
-        new EventEnumerable(_events, filter with { OwnerGroup = key }, ct, _shutdown.Token);
+        new EventEnumerable(OwnedEventFeed, filter with { OwnerGroup = key }, ct, _shutdown.Token);
 
     internal async ValueTask<OwnedSensitivityOutcome> EscalateOwnedSensitivityAsync(OwnedPolicyGroup group, string operation,
         long expectedRevision, CancellationToken cancellationToken)

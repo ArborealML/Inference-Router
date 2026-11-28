@@ -41,6 +41,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly Action<RouterEvent> _wakeOnEngineState;
     private readonly object _gate = new();
     private long _seq;
+    private readonly WriterRequestJournal? _writerJournal;
     private readonly CancellationTokenSource _shutdown = new();
     private TaskCompletionSource? _shutdownCompletion;
     // Consumers can resume after shutdown cancels and disposes its source. Keep the token
@@ -70,7 +71,8 @@ public sealed partial class RouterCore : IInferenceRouter
                         Func<EngineDefinition, IEngineLifecycleProvider>? lifecycleFactory = null,
                         ExactTicketAdmission? admission = null, ReloadConfiguration? reload = null, string? nativeResetStartupInstance = null,
                         InProcessHostManager? hostManager = null, OwnedPrivatePolicy? ownedPolicy = null,
-                        ControlledDirectChat? directChat = null, bool protectedFixedPlacement = false)
+                        ControlledDirectChat? directChat = null, bool protectedFixedPlacement = false,
+                        Func<WriterRequestJournal?>? openWriterJournal = null)
     {
         if (config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
@@ -148,21 +150,23 @@ public sealed partial class RouterCore : IInferenceRouter
                 static entry => new ExactTicketAdmission.DomainIdentity(entry.Key, Generation: 0), StringComparer.OrdinalIgnoreCase),
                 _clock, SignalDispatch, ReportAdmissionCleanupFailure, RejectVerifiedBinding);
             hostManager?.Attach(_generation.Engines);
+            _writerJournal = openWriterJournal?.Invoke();
+            _seq = _writerJournal?.TicketFloor ?? 0;
             if (recovery is not null)
             {
                 if (_commercialSpend is { } spend) spend.Attach(recovery, SignalDispatch);
                 else CommercialCapacity.ClaimRecovery(recovery);
             }
         }
-        catch when (recovery is not null)
+        catch when (recovery is not null || openWriterJournal is not null)
         {
             _commercialCapacity?.Dispose();
-            _ = DisposeUnstartedCommercialEnginesAsync(engines.Values);
+            _ = DisposeUnstartedEnginesAsync(engines.Values);
             throw;
         }
     }
 
-    private static async Task DisposeUnstartedCommercialEnginesAsync(IEnumerable<EngineRuntime> engines)
+    private static async Task DisposeUnstartedEnginesAsync(IEnumerable<EngineRuntime> engines)
     {
         foreach (var engine in engines)
         {
@@ -264,7 +268,9 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         lock (_ticketGate)
         {
-            if (!_tickets.TryGetValue(ticketId, out var t) || t.OwnedPolicy?.Key != group) return null;
+            if (!_tickets.TryGetValue(ticketId, out var t)) return ReadWriterTicket(ticketId, group);
+            if (t.OwnedPolicy?.Key != group) return null;
+            if (t.WriterTerminalUnavailable) return ReadWriterTicket(ticketId, group);
             var state = t.State;
             var wait = Volatile.Read(ref t.DispatchWait);
             var upstream = state is TicketState.Completed or TicketState.Cancelled or TicketState.Failed
@@ -302,6 +308,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 CommercialEvidence = t.CommercialEvidence,
                 CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
                 CommercialLiability = _commercialSpend?.ReadLiability(t.CommercialLiability),
+                WriterPhysicalState = t.WriterDurable ? ReadWriterPhysicalState(t.Id) : null,
             };
         }
     }
@@ -1210,7 +1217,16 @@ public sealed partial class RouterCore : IInferenceRouter
             // No cancellation token on Task.Run here: with an already-cancelled token Task.Run hands
             // back a task that never runs the delegate, which would strand the thread slot and the
             // engine slot reserved at pop. ExecuteAsync links its own CTS to _shutdown.
-            _ = Task.Run(() => ExecuteAsync(candidate, engine, settings, switchRequired, targetProfile, servingProof, selectedAt, invocation));
+            _ = Task.Run(async () =>
+            {
+                if (ticket.WriterDurable && _writerJournal?.Select(ticket.Id, engine.Name, _clock.GetUtcNow()) != true)
+                {
+                    await AbortBeforeExecutionAsync(candidate, engine, invocation, writerUnavailable: true).ConfigureAwait(false);
+                    return;
+                }
+                await ExecuteAsync(candidate, engine, settings, switchRequired, targetProfile, servingProof, selectedAt, invocation)
+                    .ConfigureAwait(false);
+            });
         }
         catch (Exception)
         {
@@ -1235,7 +1251,7 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private async Task AbortBeforeExecutionAsync(QueuedRequest candidate, EngineRuntime engine,
-                                                  ExactTicketAdmission.Invocation? invocation)
+                                                  ExactTicketAdmission.Invocation? invocation, bool writerUnavailable = false)
     {
         try
         {
@@ -1246,7 +1262,8 @@ public sealed partial class RouterCore : IInferenceRouter
             EndEngineRequest(candidate, engine, invocation);
             lock (_gate) candidate.Thread.DecrementInflight();
             RetireOwnedPreparation(candidate.Ticket);
-            Fail(candidate.Ticket, "cancelled", "router is shutting down");
+            Fail(candidate.Ticket, writerUnavailable ? WriterAuthorityUnavailable : "cancelled",
+                writerUnavailable ? "the protected writer could not confirm selection" : "router is shutting down");
             candidate.LocalLease?.Release();
             ReleaseExecutionCancellation(candidate.Ticket);
             SignalDispatch();
@@ -1845,7 +1862,21 @@ public sealed partial class RouterCore : IInferenceRouter
 
         async Task<HttpResponseMessage> ForwardAsync(HttpRequestMessage request)
         {
-            engine.ObserveFirstForward(proof, candidate.Ticket.Model, ct);
+            var ticket = candidate.Ticket;
+            engine.ObserveFirstForward(proof, ticket.Model, ct);
+            if (RecordWriterDirectUse(ticket, engine.Name, request.RequestUri!, body) is not null)
+            {
+                try
+                {
+                    ct.ThrowIfCancellationRequested();
+                    RequireOwnedDispatchRoute(candidate, engine);
+                }
+                catch (Exception)
+                {
+                    FinishWriterDirectUse(ticket);
+                    throw;
+                }
+            }
             try
             {
                 return await engine.InferenceHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
@@ -1957,6 +1988,7 @@ public sealed partial class RouterCore : IInferenceRouter
         else
         {
             var bytes = await res.Content.ReadAsByteArrayAsync(bodyCt).ConfigureAwait(false);
+            FinishWriterDirectUse(ticket);
             ticket.PrivateAttempt?.ObserveTerminal();
             gate?.Pass();      // owed bytes delivered: the ceiling is spent before any terminal work
             Complete(ticket, bytes);
@@ -2000,7 +2032,9 @@ public sealed partial class RouterCore : IInferenceRouter
         var firstReadCt = directChat?.Token ?? firstReadLink?.Token ?? ct;
         var relayToken = directChat?.Token ?? ct;
         var buffer = new byte[16384];
-        var blocks = new SseBlockBuffer(observer: observer, filter: directChat is null ? null : directChat.Filter);
+        var writerHeldDone = false;
+        var blocks = new SseBlockBuffer(observer: observer, filter: directChat is not null ? directChat.Filter :
+            ticket.WriterDurable ? FilterWriterTerminal : null);
         // Stream acquisition is inside the ceiling too: with ResponseHeadersRead the content object exists
         // before any byte does, and a handler that builds the stream lazily must not be able to stall the
         // request before the first gated read happens.
@@ -2079,6 +2113,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 });
             }
             var heldTerminal = directChat?.HasTerminal == true;
+            var heldWriterTerminal = writerHeldDone;
             var (complete, limitExceeded) = blocks.Append(buffer.AsSpan(0, read));
             if (directChat is not null)
             {
@@ -2090,6 +2125,15 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 observer.End(StreamInputEnd.Fault);
                 return SemanticStreamObserver.ReportedError;
+            }
+            // A recoverable response publishes the semantic terminal only after the
+            // downstream prefix flushed and the outcome was anchored. Keep its frame
+            // outside the relay and reject any subsequent semantic output.
+            if (ticket.WriterDurable)
+            {
+                if (blocks.RefusedBlock) return "upstream emitted data after the stream terminator";
+                if (heldWriterTerminal) complete = default;
+                else if (blocks.TerminalOffset is { } terminal) complete = complete[..terminal];
             }
             if (!complete.IsEmpty)
             {
@@ -2118,6 +2162,11 @@ public sealed partial class RouterCore : IInferenceRouter
             OnDirectTerminalPublishForTests?.Invoke();
             await terminal.ConfigureAwait(false);
         }
+        if (!readCancelled)
+        {
+            ticket.WriterStreamDone = writerHeldDone;
+            FinishWriterDirectUse(ticket);
+        }
         observer.End(readCancelled ? StreamInputEnd.UpstreamCancelledRead : StreamInputEnd.Eof);
         return null;
 
@@ -2127,11 +2176,19 @@ public sealed partial class RouterCore : IInferenceRouter
             else await delivery.PublishAsync(channel.Writer, bytes, relayToken).ConfigureAwait(false);
         }
 
+        SseBlockDecision FilterWriterTerminal(ReadOnlySpan<byte> payload, bool _)
+        {
+            if (writerHeldDone && !payload.IsEmpty) return SseBlockDecision.Refuse;
+            if (!payload.SequenceEqual("[DONE]"u8)) return SseBlockDecision.Allow;
+            writerHeldDone = true;
+            return SseBlockDecision.HoldTerminal;
+        }
     }
 
     private void Complete(RouterTicket ticket, byte[]? body = null)
     {
         if (!ticket.TryEnterTerminal()) return;
+        if (!CommitWriterTerminal(ticket, TicketState.Completed, null)) return;
         ticket.DetachWaitHooks();
         RetainTerminalTicket(ticket);
         ticket.StoreTerminalState(TicketState.Completed);
@@ -2172,6 +2229,8 @@ public sealed partial class RouterCore : IInferenceRouter
             suppressTerminalFrame = outcome.SuppressTerminalFrame;
         }
         if (!ticket.TryEnterTerminal()) return;
+        var terminal = code == "cancelled" ? TicketState.Cancelled : TicketState.Failed;
+        if (!CommitWriterTerminal(ticket, terminal, code)) return;
         ticket.SuppressTerminalFrame = suppressTerminalFrame;
         ticket.DefaultStreamReadShutdown = defaultStreamReadShutdown;
         // One terminal path, one ceiling. From here the same string is three caller-visible things at once —
@@ -2187,7 +2246,7 @@ public sealed partial class RouterCore : IInferenceRouter
         // details first so an HTTP relay woken by that path sees the same error as a channel reader.
         ticket.ErrorCode = code;
         ticket.Error = message;
-        ticket.StoreTerminalState(code is "cancelled" ? TicketState.Cancelled : TicketState.Failed);
+        ticket.StoreTerminalState(terminal);
         _events.Append(new RouterEvent
         {
             Kind = code is "cancelled" ? "request.cancelled" : "request.failed",
@@ -2462,6 +2521,8 @@ public sealed record TicketSnapshot
     public string? PolicyAdmissionState { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? PrivateAttemptMayHaveSent { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WriterPhysicalState { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? CommercialMayHaveSent { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
