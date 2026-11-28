@@ -5233,8 +5233,11 @@ If the acknowledgment was lost and the adopted proof was evicted, an authenticat
 same sealed settlement at or below the floor returns `AdoptionCompacted`. The writer can finish
 the acknowledgment only against the same exact proof already committed in its journal. This
 outcome grants no physical credit. A missing, fenced or unrelated receipt leaves any unproved
-physical liability unresolved. A live managed ticket reports physical state `pending` while its
-writer still holds the counted invocation, even if the broker has recorded retirement.
+physical liability unresolved. A delegated manager reports its interrupted delivery under the
+original writer incarnation while that delegation remains current. A conclusive local no-use
+proof can be anchored before the authorized delivery disposition arrives. The operation remains
+unsettled until both facts are recorded. A live managed ticket reports physical state `pending`
+while its writer still holds the counted invocation, even if the broker has recorded retirement.
 
 #### 12.1.1 Protected fixed-placement ingress
 

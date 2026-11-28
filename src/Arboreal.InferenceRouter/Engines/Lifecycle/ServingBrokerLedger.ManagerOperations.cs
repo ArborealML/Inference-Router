@@ -114,7 +114,8 @@ internal sealed partial class ServingBrokerLedger
     internal bool SettleManagerUse(ManagerOffer offer, VerifiedTerminal terminal, DateTimeOffset now) =>
         terminal.Conclusive && ChangeManagerEffect(offer, now, state =>
             offer.Kind == ManagerOfferKind.Dispatch && state.Effect is ManagerEffect.Possible or ManagerEffect.Ended &&
-            state.Delivery != ManagerDelivery.Pending && state.Retirement == ManagerRetirement.Pending
+            (state.Delivery != ManagerDelivery.Pending || terminal.Retirement == VerifiedRetirement.NoUse) &&
+            state.Retirement == ManagerRetirement.Pending
                 ? SettleDelivery(state with
                 {
                     Retirement = terminal.Retirement == VerifiedRetirement.Confirmed ? ManagerRetirement.Retired : ManagerRetirement.NoUse,

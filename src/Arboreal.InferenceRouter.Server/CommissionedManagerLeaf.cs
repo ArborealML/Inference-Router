@@ -136,7 +136,8 @@ internal sealed partial class CommissionedManagerLeaf(ManagerAuthorityBinding au
         {
             operation.Revoke();
             // Delivery was interrupted. It supplies no physical proof for the original use.
-            _ = ledger.SignalManager(new(operation.Offer, ManagerDelivery.Departed), DateTimeOffset.UtcNow);
+            _ = ledger.SignalManager(new(operation.Offer, ManagerDelivery.Departed,
+                CurrentWriter: operation.Offer.Authorization?.Writer), DateTimeOffset.UtcNow);
         }
         finally
         {

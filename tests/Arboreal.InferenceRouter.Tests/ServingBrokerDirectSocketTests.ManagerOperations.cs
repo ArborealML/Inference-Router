@@ -59,6 +59,40 @@ public sealed partial class ServingBrokerDirectSocketTests
     }
 
     [Fact]
+    public void ManagerConclusiveNoUseCanBeAnchoredBeforeTheDelegatedWriterReportsDeparture()
+    {
+        using var fixture = new BrokerDiskFixture(slots: 1);
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var commercial = Guid.NewGuid();
+        var delegation = new ManagerDelegationAuthority(commercial, new string('A', 64));
+        Assert.True(ledger.BindManager(authority, new string('B', 64), delegation));
+        var writer = new ManagerWriterIncarnation(1, ManagerWriterIncarnation.IngressFor(authority.Writer, 1),
+            commercial, Guid.NewGuid(), new string('C', 64));
+        Assert.True(ledger.InstallManagerGrant(new(authority, writer, new string('D', 64), now.AddSeconds(-1), now.AddMinutes(1)), now));
+        var authorization = new ManagerOfferAuthorization(writer, Guid.NewGuid(), "owner", Guid.NewGuid().ToString("N"),
+            1, new string('E', 64));
+        var original = ManagerUse(fixture.Binding, authority, 1, now) with { Authorization = authorization, RetainProofUntilAdopted = true };
+        var next = ManagerUse(fixture.Binding, authority, 2, now) with { Authorization = authorization, RetainProofUntilAdopted = true };
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(original, now).Outcome);
+        Assert.True(ledger.TryBeginManagerEffect(original, now));
+        Assert.Equal(ManagerReplyKind.Fenced, ledger.SignalManager(new(original, ManagerDelivery.Departed), now).Outcome);
+        Assert.False(ledger.SettleManagerUse(original, new(VerifiedRetirement.Unconfirmed), now));
+        Assert.True(ledger.SettleManagerUse(original, new(VerifiedRetirement.NoUse), now));
+
+        var reopened = fixture.Ledger();
+        Assert.Equal(ManagerRetirement.NoUse, reopened.ReconcileManager(original).Disposition?.Retirement);
+        Assert.Equal(ManagerDelivery.Pending, reopened.ReconcileManager(original).Disposition?.Delivery);
+        Assert.Equal(ManagerReplyKind.Refused, reopened.OfferManager(next, now).Outcome);
+        var departure = reopened.SignalManager(new(original, ManagerDelivery.Departed, CurrentWriter: writer), now);
+        Assert.Equal(ManagerReplyKind.Known, departure.Outcome);
+        Assert.True(departure.Disposition?.IsSettled);
+        Assert.Equal(ManagerRetirement.NoUse, departure.Disposition?.Retirement);
+        Assert.Equal(ManagerReplyKind.Known, reopened.OfferManager(original, now).Outcome);
+        Assert.Equal(ManagerReplyKind.Accepted, reopened.OfferManager(next, now).Outcome);
+    }
+
+    [Fact]
     public void ManagerOperationCompactionRetainsUnsettledWorkAndFencesRetiredSequences()
     {
         using var fixture = new BrokerDiskFixture();
