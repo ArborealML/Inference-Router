@@ -106,7 +106,7 @@ internal static class CliOutput
         {
             Console.WriteLine($"Commercial capacity  reserved {Text(commercial, "ReservedAttempts")}  possible {Text(commercial, "PossibleAttempts")}  unknown {Text(commercial, "UnknownAttempts")}");
             Console.WriteLine($"  Provider limits {Text(commercial, "ProviderAttemptLimit")}  account {Text(commercial, "AccountAttemptLimit")}  model {Text(commercial, "ModelAttemptLimit")}  key {Text(commercial, "KeyAttemptLimit")}");
-            Console.WriteLine($"  Cooling scopes {Text(commercial, "CoolingScopes")}  observed rate scopes {Text(commercial, "ObservedRateScopes")}  next check ms {Text(commercial, "NextRecheckMilliseconds")}");
+            Console.WriteLine($"  Cooling scopes {Text(commercial, "CoolingScopes")}  observed rate scopes {Text(commercial, "ObservedRateScopes")}  uncertain rate scopes {Text(commercial, "UncertainRateScopes")}  next check ms {Text(commercial, "NextRecheckMilliseconds")}");
         }
     }
 

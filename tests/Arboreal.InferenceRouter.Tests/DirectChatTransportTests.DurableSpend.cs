@@ -355,7 +355,7 @@ public sealed partial class DirectChatTransportTests
         Assert.Equal(1, core.GetStats().CommercialCapacity?.UnknownAttempts);
         Assert.Equal(MeteredMaximum, core.GetStats().CommercialLiability?.UnresolvedMicroUsd);
         Assert.Single(capture.Requests);
-        var verified = Receipt(prior, amount: 2);
+        var verified = Receipt(prior, amount: 2) with { RateHoldTicks = 0 };
         fixture.Authority.Receipts.Add(verified);
         await core.ReconcileCommercialSpendAsync(verified, ct);
         using var nextHandler = DirectHandler();
@@ -366,6 +366,192 @@ public sealed partial class DirectChatTransportTests
         var attempts = fixture.Read("example").Attempts;
         Assert.Equal(2, attempts.Length);
         Assert.NotEqual(attempts[0].Attempt, attempts[1].Attempt);
+    }
+
+    [Fact(Timeout = 25_000)]
+    public async Task ASettledAttemptAcceptsLaterRetirementWithoutReplacingBilling()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        var ct = time.Token;
+        var capture = new Capture(Standard) { Write = context => { context.Abort(); return Task.CompletedTask; } };
+        await using var upstream = await capture.StartAsync(ct);
+        var config = RouterConfigLoader.Load(MeteredDeclaration(new(upstream.Urls.Single())) +
+            "\n[commercial_provider.fixture.limits]\naccount_limit = 1\n");
+        using var fixture = await SpendProof.CreateAsync(config, accountLimit: 20, cancellationToken: ct);
+        CommercialSpendReceipt settled;
+        CommercialSpendReceipt retired;
+        string? settlementStamp;
+        await using (var store = await fixture.OpenAsync(initialize: true, ct))
+        {
+            await using var app = await RouterAsync(config, SpendPermit(store), ct);
+            var router = app.Services.GetRequiredService<RouterCore>();
+            using var handler = DirectHandler();
+            using var client = ClientAt(app, handler);
+            using var lost = await SendMeteredAsync(client, "public", ct);
+            Assert.Equal(HttpStatusCode.BadGateway, lost.StatusCode);
+            await WaitUntilAsync(() => router.GetStats().CommercialLiability?.HeldAttempts == 0, ct);
+            var prior = Assert.Single(fixture.Read("example").Attempts);
+            settled = Receipt(prior, amount: 2) with { UpstreamRetired = false };
+            retired = settled with { EvidenceId = "fixture-retirement", UpstreamRetired = true };
+            fixture.Authority.Receipts.Add(settled);
+            fixture.Authority.Receipts.Add(retired);
+            var financial = await router.ReconcileCommercialSpendAsync(settled, ct);
+            settlementStamp = financial.ReceiptStamp;
+            Assert.Equal(2, financial.SettledMicroUsd);
+            Assert.False(financial.UpstreamRetired);
+            Assert.Equal(1, router.GetStats().CommercialCapacity?.UnknownAttempts);
+        }
+        await using (var store = await fixture.OpenAsync(initialize: false, ct))
+        {
+            await using var app = await RouterAsync(config, SpendPermit(store), ct);
+            var router = app.Services.GetRequiredService<RouterCore>();
+            Assert.Equal(1, router.GetStats().CommercialCapacity?.UnknownAttempts);
+            var opposing = retired with { Billing = new(0, 2, 0, 0) };
+            fixture.Authority.Receipts.Add(opposing);
+            await Assert.ThrowsAsync<RouterRequestException>(() => router.ReconcileCommercialSpendAsync(opposing, ct));
+            var hold = fixture.Authority.Hold("example");
+            var release = router.ReconcileCommercialSpendAsync(retired, ct);
+            try
+            {
+                if (await Task.WhenAny(hold.Entered.Task, release).WaitAsync(ct) == release) await release;
+                Assert.Equal(1, router.GetStats().CommercialCapacity?.UnknownAttempts);
+                Assert.False(Assert.Single(fixture.Read("example").Attempts).UpstreamRetired);
+            }
+            finally { hold.Release.TrySetResult(); }
+            var updated = await release.WaitAsync(ct);
+            Assert.True(updated.UpstreamRetired);
+            Assert.Equal(settlementStamp, updated.ReceiptStamp);
+            Assert.NotNull(updated.RetirementReceiptStamp);
+            Assert.Equal(settled.Billing, updated.Billing);
+            Assert.Equal(2, updated.SettledMicroUsd);
+            Assert.Equal(0, router.GetStats().CommercialCapacity?.UnknownAttempts);
+            var sequence = fixture.Read("example").Sequence;
+            Assert.Equal(updated, await router.ReconcileCommercialSpendAsync(retired, ct));
+            Assert.Equal(updated, await router.ReconcileCommercialSpendAsync(settled, ct));
+            Assert.Equal(sequence, fixture.Read("example").Sequence);
+        }
+        await using var reopened = await fixture.OpenAsync(initialize: false, ct);
+        await using var reopenedApp = await RouterAsync(config, SpendPermit(reopened), ct);
+        var reopenedRouter = reopenedApp.Services.GetRequiredService<RouterCore>();
+        Assert.Equal(0, reopenedRouter.GetStats().CommercialCapacity?.UnknownAttempts);
+        Assert.Equal(1, reopenedRouter.GetStats().CommercialCapacity?.UncertainRateScopes);
+        Assert.Equal(2, reopenedRouter.GetStats().CommercialLiability?.SettledMicroUsd);
+        Assert.Single(capture.Requests);
+    }
+
+    [Theory(Timeout = 25_000)]
+    [InlineData("account", "confirmed", "header")]
+    [InlineData("model", "confirmed", "header")]
+    [InlineData("key", "confirmed", "header")]
+    [InlineData("account", "acknowledgment_lost", "header")]
+    [InlineData("model", "commit_unproved", "header")]
+    [InlineData("model", "confirmed", "buffered")]
+    [InlineData("key", "confirmed", "stream")]
+    public async Task LongRetryAfterSurvivesReopenBeyondTheRateWindow(string scope, string publication, string responseMode)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        var ct = time.Token;
+        Action? beforeRefusal = null;
+        var headerOnly = responseMode == "header";
+        var stream = responseMode == "stream";
+        var provider = new Capture(Standard, stream)
+        {
+            Write = context =>
+            {
+                beforeRefusal?.Invoke();
+                context.Response.Headers.RetryAfter = "120";
+                if (headerOnly)
+                {
+                    context.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+                    return Task.CompletedTask;
+                }
+                const string error = "{\"error\":{\"code\":\"quota\",\"retry_ms\":0}}";
+                return context.Response.WriteAsync(stream ? "data: " + error + "\n\n" : error, context.RequestAborted);
+            },
+        };
+        var alias = new Capture(Standard);
+        var independent = new Capture(Standard);
+        await using var upstream = await provider.StartAsync(ct);
+        await using var related = await alias.StartAsync(ct);
+        await using var separate = await independent.StartAsync(ct);
+        var config = RouterConfigLoader.Load(MeteredDeclaration(new(upstream.Urls.Single())) + $"""
+
+            [commercial_provider.fixture.limits]
+            rate_scope = "{scope}"
+            requests_per_window = 1
+            window_ms = 1000
+            [commercial_provider.fixture.response.codes]
+            quota = "rate_limited"
+            [commercial_provider.fixture.response.retry_after]
+            source = "json"
+            name = "error.retry_ms"
+            unit = "milliseconds"
+            """ + MeteredDeclaration(new(related.Urls.Single()), "alias", "copy", root: false) +
+            MeteredDeclaration(new(separate.Urls.Single()), "another", "other", "other-account", root: false));
+        using var fixture = await SpendProof.CreateAsync(config, cancellationToken: ct);
+        beforeRefusal = publication switch
+        {
+            "acknowledgment_lost" => () => fixture.Authority.AcknowledgeThenFail = "example",
+            "commit_unproved" => () => fixture.Authority.RefuseAdvance = "example",
+            _ => null,
+        };
+        await using (var store = await fixture.OpenAsync(initialize: true, ct))
+        {
+            await using var app = await RouterAsync(config, SpendPermit(store), ct);
+            var router = app.Services.GetRequiredService<RouterCore>();
+            using var handler = DirectHandler();
+            using var client = ClientAt(app, handler);
+            var request = stream ? MeteredBody("public").Insert(1, "\"stream\":true,") : null;
+            using var refused = await SendMeteredAsync(client, "public", request, ct);
+            Assert.Contains("commercial_rate_limited", await refused.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+            await WaitUntilAsync(() => router.GetStats().CommercialLiability?.HeldAttempts == 0, ct);
+            Assert.Equal(headerOnly && publication == "confirmed", Assert.Single(fixture.Read("example").Attempts).UpstreamRetired);
+            Assert.Equal(publication == "confirmed" ? 0 : 1, router.GetStats().CommercialLiability?.UncertainAccounts);
+            Assert.Equal(1, router.GetStats().CommercialCapacity?.CoolingScopes);
+        }
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        await using var reopened = await fixture.OpenAsync(initialize: false, ct);
+        await using var afterRestart = await RouterAsync(config, SpendPermit(reopened, clock), ct);
+        var restoredRouter = afterRestart.Services.GetRequiredService<RouterCore>();
+        using var restoredHandler = DirectHandler();
+        using var restoredClient = ClientAt(afterRestart, restoredHandler);
+        var unresolved = publication == "commit_unproved";
+        Assert.Equal(unresolved ? 0 : 1, restoredRouter.GetStats().CommercialCapacity?.CoolingScopes);
+        Assert.Equal(unresolved ? 1 : 0, restoredRouter.GetStats().CommercialCapacity?.UncertainRateScopes);
+        var next = SendMeteredAsync(restoredClient, "copy", ct);
+        await WaitForCommercialBlockAsync(restoredRouter, "copy", unresolved ? "commercial_rate_recovery_required" : "commercial_rate_backoff", ct);
+        using var unrelated = await SendMeteredAsync(restoredClient, "other", ct);
+        Assert.Equal(HttpStatusCode.OK, unrelated.StatusCode);
+        if (unresolved)
+        {
+            var prior = Assert.Single(fixture.Read("example").Attempts);
+            var billed = Receipt(prior, amount: 0);
+            fixture.Authority.Receipts.Add(billed);
+            await restoredRouter.ReconcileCommercialSpendAsync(billed, ct);
+            Assert.Equal(0, restoredRouter.GetStats().CommercialCapacity?.UnknownAttempts);
+            Assert.Equal(1, restoredRouter.GetStats().CommercialCapacity?.UncertainRateScopes);
+            Assert.Empty(alias.Requests);
+            var provenRate = billed with { EvidenceId = "fixture-rate-disposition", RateHoldTicks = TimeSpan.FromSeconds(120).Ticks };
+            fixture.Authority.Receipts.Add(provenRate);
+            var resolved = await restoredRouter.ReconcileCommercialSpendAsync(provenRate, ct);
+            Assert.True(resolved.RateKnown);
+            Assert.NotNull(resolved.RateReceiptStamp);
+            Assert.Equal(0, restoredRouter.GetStats().CommercialCapacity?.UncertainRateScopes);
+            await WaitForCommercialBlockAsync(restoredRouter, "copy", "commercial_rate_backoff", ct);
+        }
+        clock.AdvanceTo(1000);
+        clock.AdvanceTo(119999);
+        Assert.False(next.IsCompleted);
+        Assert.Single(provider.Requests);
+        Assert.Empty(alias.Requests);
+        clock.AdvanceTo(120000);
+        using var eligible = await next.WaitAsync(ct);
+        Assert.Equal(HttpStatusCode.OK, eligible.StatusCode);
+        Assert.Single(provider.Requests);
+        Assert.Single(alias.Requests);
+        Assert.Single(independent.Requests);
     }
 
     [Fact(Timeout = 25_000)]
@@ -684,6 +870,7 @@ public sealed partial class DirectChatTransportTests
             set { lock (_gate) _credentialEpoch = value; }
         }
         internal volatile string? AcknowledgeThenFail;
+        internal volatile string? RefuseAdvance;
 
         internal CommitHold Hold(string account)
         {
@@ -742,6 +929,11 @@ public sealed partial class DirectChatTransportTests
                 lock (owner._gate)
                 {
                     if (!IsCurrent || owner._heads.GetValueOrDefault(account) != previous) return false;
+                    if (owner.RefuseAdvance == account)
+                    {
+                        owner.RefuseAdvance = null;
+                        return false;
+                    }
                     owner._heads[account] = next;
                     if (owner.AcknowledgeThenFail == account)
                     {

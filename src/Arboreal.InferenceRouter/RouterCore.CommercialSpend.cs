@@ -39,7 +39,7 @@ public sealed partial class RouterCore
         if (ticket.CommercialPreparation is not null) return new(TakeResult.Preparing);
         if (ticket.ExecCts is not { } execution || request.CommercialService?.TryGetValue(provider, out var offer) != true)
             return new(TakeResult.Ineligible);
-        var capacity = _commercialCapacity!.TryReserve(provider, provider.Models[ticket.Model], ticket);
+        var capacity = _commercialCapacity!.TryReserve(provider, provider.Models[ticket.Model], ticket, durableRate: true);
         if (capacity is null) return new(TakeResult.Ineligible);
         var reservation = _commercialSpend!.TryReserve(capacity, offer.Maximum!.Value, ticket);
         if (reservation is null)
@@ -133,7 +133,8 @@ public sealed partial class RouterCore
     {
         if (_commercialSpend is not { } spend) throw ControlledDirectChat.Unavailable();
         var (result, changed) = await spend.ReconcileAsync(receipt, cancellationToken).ConfigureAwait(false);
-        if (result.UpstreamRetired) _commercialCapacity!.ConfirmRetired(spend.Writer, result.Attempt);
+        _commercialCapacity!.ConfirmReconciled(spend.Writer, result.Attempt, result.UpstreamRetired,
+            result.RateKnown || result.Phase == CommercialSpendPhase.NeverSent ? TimeSpan.FromTicks(result.RateHoldTicks) : null);
         if (changed)
             _events.Append(new RouterEvent { Kind = "commercial.liability_reconciled",
                 CommercialLiability = spend.ReadLiability(new(result.Attempt, result.MaximumMicroUsd, "unresolved")) });

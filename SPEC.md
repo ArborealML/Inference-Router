@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Restore unresolved occupancy, liability and rate debits for potentially submitted attempts (§§5.7, 6–7, 10, 14).
+- v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
 - v0.12.179 — describe inert direct chat providers and qualify loopback-only exact first-write authorization and served-identity relay with sanitized provider refusals, separate first-output and stream deadlines, verified stream choice indexes, and atomic bounded terminal publication (§§5.7, 6–7, 9–10, 14).
 - v0.12.178 — permit separate authenticated operation-head readers for mutation ingress and serving registration. Both successor readers are read-only (§12.1).
@@ -3133,15 +3133,22 @@ another durable confirmation. A complete provider response can retire occupancy 
 maximum remains unresolved. A lost response, timeout or partial stream cannot reduce it.
 A verified amount above the maximum quarantines affected budgets and preserves the exact
 billing components. One authorized correction can replace that disputed receipt while
-retaining the original evidence. Receipt replay is idempotent. A separately authorized
-replacement has its own attempt and reservation.
+retaining the original evidence. A later verified retirement receipt can release
+occupancy for a settled attempt once its head commits. It must repeat the exact billed
+components and keeps its own evidence alongside the original billing receipt. Receipt
+replay is idempotent. A separately authorized replacement has its own attempt and reservation.
 
 On reopen the router conservatively restores rate debits for every potentially submitted
 row, including completed and settled attempts, for one full configured monotonic window.
-It cannot infer cross-process elapsed time from the local clock. Positive, conclusively
-fenced non-sends restore no debit. The journal retains confirmed and unresolved records
-within its fixed record limits. At capacity the account requires external reconciliation and
-approved archival. Restart neither drops records nor returns unknown money or occupancy.
+The account head also binds observed backoff to the attempt's configured rate scope. AIR
+reapplies the longest recorded delay for each scope on reopen and conservatively holds a
+scope for one full window if a verified allowance restricted it. Local monotonic time supplies
+no cross-process expiry proof. If a possibly submitted attempt has no confirmed rate outcome,
+its canonical rate scope requires reconciliation even after payment or physical retirement.
+An anchored receipt can confirm a rate outcome with a remaining delay or explicit zero.
+An independently verified no-send clears uncertainty and restores no debit. The journal
+retains confirmed and unresolved records within its fixed record limits. At capacity the
+account requires external reconciliation and approved archival.
 
 The first-write, restart and settlement evidence comes from loopback qualification. A
 production adapter still has to supply verified caller scope and enrollment, a proven
@@ -4273,12 +4280,13 @@ Status: **0 warnings / 0 errors with warnings-as-errors, and an AOT publish with
 ## 10. Observability
 
 On the controlled commercial composition, `/admin/status`, `air status` and `air top`
-report aggregate configured caps, reserved, possible and unknown attempts, cooling
-and observed-rate scope counts, and the next scheduled reevaluation. Ticket status
+report aggregate configured caps, reserved, possible and unknown attempts, cooling,
+observed and uncertain rate scope counts, and the next scheduled reevaluation. Ticket status
 reports its own `CommercialAttemptState`. Existing queue waits and the event feed show
 the sanitized blocker category and candidate route without account, key, credential
 or other ticket identifiers. These reports describe observed state, including the need
-for external reconciliation of unknown attempts. The metered fixture additionally reports
+for external reconciliation of unknown attempts and `commercial_rate_recovery_required`
+when an applicable scope lacks confirmed rate evidence. The metered fixture additionally reports
 aggregate `CommercialLiability` in integer microdollars and a ticket's own maximum and
 observed disposition. The account journal preserves liabilities beyond ticket eviction and
 events carry the disposition without requests, credentials or raw billing receipts. The
@@ -4961,7 +4969,9 @@ The durable spend fixtures drive the normal chat ingress. They hold account publ
 while another account and a private loopback engine serve, order sensitivity and credential
 revocation against the first socket write, and distinguish confirmed retirement from unknown
 billing. They reopen after a lost acknowledgment or response, retain a completed attempt's
-rate debit, reject duplicate writers and verify duplicate and corrected billing receipts.
+rate debit and a longer scoped backoff, and fence a scope when the observation did not commit.
+They reject duplicate writers and verify later physical retirement, duplicate receipts, and
+corrected billing without replacing earlier evidence.
 
 The reverse-provider HTTP fixture holds one delegated remote slot while the original request
 reaches a router-managed local backend. It covers resident reuse and cold activation, each for

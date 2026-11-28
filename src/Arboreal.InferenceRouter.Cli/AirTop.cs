@@ -151,7 +151,7 @@ internal sealed class AirTop(RouterMonitor monitor)
                 var summary = FormattableString.Invariant($"Commercial attempts  {commercial.ReservedAttempts} reserved  {commercial.PossibleAttempts} possible  {commercial.UnknownAttempts} unknown");
                 var limits = FormattableString.Invariant($"Provider limits {commercial.ProviderAttemptLimit}  Account {commercial.AccountAttemptLimit}  Model {commercial.ModelAttemptLimit}  Key {commercial.KeyAttemptLimit}");
                 rows.Add(new("commercial", "Commercial", summary, summary + "\n" + limits +
-                    FormattableString.Invariant($"\nCooling scopes {commercial.CoolingScopes}  Observed rate scopes {commercial.ObservedRateScopes}  Next check ms {Count(commercial.NextRecheckMilliseconds ?? 0)}")));
+                    FormattableString.Invariant($"\nCooling scopes {commercial.CoolingScopes}  Observed rate scopes {commercial.ObservedRateScopes}  Uncertain rate scopes {commercial.UncertainRateScopes}  Next check ms {Count(commercial.NextRecheckMilliseconds ?? 0)}")));
             }
             foreach (var engine in gauges.Engines.OrderByDescending(e => e.Inflight > 0 || !e.Healthy || e.SwitchingToward is not null)
                          .ThenBy(e => e.Engine, StringComparer.Ordinal))

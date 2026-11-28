@@ -23,17 +23,20 @@ internal sealed record CommercialScopeIdentity(string Provider, string Account, 
 
 internal sealed record RecoveredCommercialAttempt(Guid Id, CommercialScopeIdentity Scope);
 internal sealed record RecoveredCommercialRestriction(CommercialScope Scope, TimeSpan Remaining);
+internal sealed record RecoveredCommercialRateFence(Guid Id, CommercialScope[] Scopes);
 
 // The controlled issuer supplies one recovery grant. A durable writer fence and recovery of
 // the attempt/rate journal belong to the same production authority as spend reservation.
 internal sealed class CommercialRecovery(Guid writer, IReadOnlyList<RecoveredCommercialAttempt> unknown,
-    IReadOnlyList<RecoveredCommercialRestriction>? restrictions = null, IReadOnlyList<RecoveredCommercialAttempt>? rateDebits = null)
+    IReadOnlyList<RecoveredCommercialRestriction>? restrictions = null, IReadOnlyList<RecoveredCommercialAttempt>? rateDebits = null,
+    IReadOnlyList<RecoveredCommercialRateFence>? rateFences = null)
 {
     private int _claimed;
     internal Guid Writer { get; } = writer;
     internal IReadOnlyList<RecoveredCommercialAttempt> Unknown { get; } = Array.AsReadOnly(unknown.ToArray());
     internal IReadOnlyList<RecoveredCommercialAttempt> RateDebits { get; } = Array.AsReadOnly(rateDebits?.ToArray() ?? []);
     internal IReadOnlyList<RecoveredCommercialRestriction> Restrictions { get; } = Array.AsReadOnly(restrictions?.ToArray() ?? []);
+    internal IReadOnlyList<RecoveredCommercialRateFence> RateFences { get; } = Array.AsReadOnly(rateFences?.ToArray() ?? []);
     internal bool IsClaimed => Volatile.Read(ref _claimed) != 0;
     internal bool TryClaim() => Writer != Guid.Empty && Interlocked.CompareExchange(ref _claimed, 1, 0) == 0;
     internal static CommercialRecovery EmptyFixture() => new(Guid.NewGuid(), []);
@@ -50,6 +53,7 @@ public sealed record CommercialCapacityStatus(int ProviderScopes, int AccountSco
     public int KeyAttemptLimit { get; init; }
     public int RateWindowScopes { get; init; }
     public int ObservedRateScopes { get; init; }
+    public int UncertainRateScopes { get; init; }
 }
 
 internal sealed class CommercialCapacity : IDisposable
@@ -62,6 +66,7 @@ internal sealed class CommercialCapacity : IDisposable
     private readonly Action _wake;
     private readonly Dictionary<CommercialScope, ScopeState> _scopes;
     private readonly Dictionary<Guid, Attempt> _active = [];
+    private readonly Dictionary<Guid, ScopeState[]> _rateFences = [];
     private readonly Guid _writer;
     private Deadline? _nextWake;
     private ITimer? _timer;
@@ -77,7 +82,8 @@ internal sealed class CommercialCapacity : IDisposable
         _clock = clock;
         _wake = wake;
         (_scopes, var known) = BuildTopology(providers);
-        if (recovery.Unknown.Count > MaxAttempts || recovery.RateDebits.Count > MaxAttempts || recovery.Restrictions.Count > _scopes.Count)
+        if (recovery.Unknown.Count > MaxAttempts || recovery.RateDebits.Count > MaxAttempts ||
+            recovery.RateFences.Count > MaxAttempts || recovery.Restrictions.Count > _scopes.Count)
             throw InvalidRecovery();
         _writer = recovery.Writer;
         foreach (var entry in recovery.Unknown)
@@ -104,6 +110,13 @@ internal sealed class CommercialCapacity : IDisposable
             if (restriction.Remaining <= TimeSpan.Zero || !_scopes.TryGetValue(restriction.Scope, out var scope) || scope.Cooldown is not null)
                 throw InvalidRecovery();
             scope.Cooldown = new(now, restriction.Remaining);
+        }
+        foreach (var fence in recovery.RateFences)
+        {
+            if (!debits.TryGetValue(fence.Id, out var identity) || fence.Scopes.Length is < 1 or > 4 ||
+                fence.Scopes.Distinct().Count() != fence.Scopes.Length || !fence.Scopes.All(scope => Enum.IsDefined(scope.Kind) &&
+                    scope == identity.Scope(scope.Kind)) || _rateFences.ContainsKey(fence.Id)) throw InvalidRecovery();
+            FenceRate(fence.Id, fence.Scopes.Select(scope => _scopes[scope]).ToArray());
         }
         if (recovery.IsClaimed || recovery.Writer == Guid.Empty) throw InvalidRecovery();
         if (claimImmediately) ClaimRecovery(recovery);
@@ -167,7 +180,7 @@ internal sealed class CommercialCapacity : IDisposable
         lock (Gate) return Blocker(CommercialScopeIdentity.For(provider, model));
     }
 
-    internal Attempt? TryReserve(DirectChatProvider provider, DirectChatModel model, RouterTicket ticket)
+    internal Attempt? TryReserve(DirectChatProvider provider, DirectChatModel model, RouterTicket ticket, bool durableRate = false)
     {
         lock (Gate)
         {
@@ -179,7 +192,7 @@ internal sealed class CommercialCapacity : IDisposable
                 scope.Occupancy++;
                 if (scope.Rate is { } rate) rate.Unsent++;
             }
-            var attempt = new Attempt(this, Guid.NewGuid(), identity, states, provider, model, ticket);
+            var attempt = new Attempt(this, Guid.NewGuid(), identity, states, provider, model, ticket, durableRate);
             attempt.State = CommercialAttemptState.ReservedUnsent;
             _active.Add(attempt.Id, attempt);
             return attempt;
@@ -197,6 +210,7 @@ internal sealed class CommercialCapacity : IDisposable
         foreach (var kind in s_kinds)
         {
             var scope = _scopes[identity.Scope(kind)];
+            if (scope.RateFences != 0) block ??= new("commercial_rate_recovery_required", kind);
             if (scope.Cooldown is { } cooldown)
             {
                 if (ArmWake(cooldown, now)) block ??= new("commercial_rate_backoff", kind);
@@ -288,22 +302,52 @@ internal sealed class CommercialCapacity : IDisposable
                 KeyAttemptLimit = TotalLimits(CommercialScopeKind.Key),
                 RateWindowScopes = _scopes.Values.Count(static s => s.Rate is not null),
                 ObservedRateScopes = _scopes.Values.Count(s => s.Rate?.ProviderAllowance?.Until.Remaining(_clock, now) > TimeSpan.Zero),
+                UncertainRateScopes = _scopes.Values.Count(static s => s.RateFences != 0),
             };
         }
     }
 
     private int TotalLimits(CommercialScopeKind kind) => _scopes.Values.Where(s => s.Kind == kind).Sum(static s => s.Cap ?? 0);
 
-    internal bool ConfirmRetired(Guid writer, Guid id)
+    internal bool ConfirmRetired(Guid writer, Guid id) => ConfirmReconciled(writer, id, retired: true, rateHold: null);
+
+    internal bool ConfirmReconciled(Guid writer, Guid id, bool retired, TimeSpan? rateHold)
     {
+        var changed = false;
         lock (Gate)
         {
-            if (_closed || _writer != writer || !_active.TryGetValue(id, out var attempt) ||
-                attempt.State != CommercialAttemptState.Unknown) return false;
-            attempt.Release(CommercialAttemptState.UpstreamRetired);
+            if (_closed || _writer != writer) return false;
+            if (rateHold is { } delay && _rateFences.Remove(id, out var scopes))
+            {
+                var now = _clock.GetTimestamp();
+                foreach (var scope in scopes)
+                {
+                    scope.RateFences--;
+                    RecordCooldown(scope, delay, now);
+                }
+                changed = true;
+            }
+            if (retired && _active.TryGetValue(id, out var attempt) && attempt.State == CommercialAttemptState.Unknown)
+            {
+                attempt.Release(CommercialAttemptState.UpstreamRetired);
+                changed = true;
+            }
         }
-        _wake();
-        return true;
+        if (changed) _wake();
+        return changed;
+    }
+
+    private void FenceRate(Guid id, ScopeState[] scopes)
+    {
+        _rateFences.Add(id, scopes);
+        foreach (var scope in scopes) scope.RateFences++;
+    }
+
+    private void RecordCooldown(ScopeState scope, TimeSpan delay, long now)
+    {
+        if (delay > TimeSpan.Zero && (scope.Cooldown is not { } old || old.Remaining(_clock, now) < delay))
+            scope.Cooldown = new(now, delay);
+        if (!_closed && scope.Cooldown is { } cooling) ArmWake(cooling, now);
     }
 
     private ScopeState[] States(CommercialScopeIdentity identity) => s_kinds.Select(kind => _scopes[identity.Scope(kind)]).ToArray();
@@ -320,13 +364,19 @@ internal sealed class CommercialCapacity : IDisposable
     }
 
     internal sealed class Attempt(CommercialCapacity owner, Guid id, CommercialScopeIdentity identity, ScopeState[] states,
-        DirectChatProvider? provider = null, DirectChatModel? model = null, RouterTicket? ticket = null)
+        DirectChatProvider? provider = null, DirectChatModel? model = null, RouterTicket? ticket = null, bool durableRate = false)
     {
         private CommercialAttemptState _state;
         private long _submissionAt;
+        private TimeSpan _observedHold;
+        private bool _rateKnown;
         internal Guid Id { get; } = id;
         internal Guid Writer => owner._writer;
         internal CommercialScopeIdentity Identity => identity;
+        internal (bool Known, long HoldTicks) RateEvidence
+        {
+            get { lock (owner.Gate) return (_rateKnown, _observedHold.Ticks); }
+        }
         internal CommercialAttemptState State
         {
             get { lock (owner.Gate) return _state; }
@@ -347,7 +397,7 @@ internal sealed class CommercialCapacity : IDisposable
                 var now = owner._clock.GetTimestamp();
                 foreach (var scope in states)
                 {
-                    if (scope.Cooldown?.Remaining(owner._clock, now) > TimeSpan.Zero) return false;
+                    if (scope.RateFences != 0 || scope.Cooldown?.Remaining(owner._clock, now) > TimeSpan.Zero) return false;
                     scope.Rate?.Expire(owner._clock, now);
                     if (scope.Rate?.ProviderAllowance?.Remaining == 0) return false;
                 }
@@ -375,6 +425,7 @@ internal sealed class CommercialCapacity : IDisposable
                 var now = owner._clock.GetTimestamp();
                 foreach (var scope in states)
                 {
+                    if (scope.RateFences != 0) return new("commercial_rate_recovery_required", scope.Kind);
                     if (scope.Cooldown is { } delay && owner.ArmWake(delay, now)) return new("commercial_rate_backoff", scope.Kind);
                     scope.Rate?.Expire(owner._clock, now);
                     if (scope.Rate?.ProviderAllowance is { Remaining: 0 } allowance)
@@ -413,6 +464,9 @@ internal sealed class CommercialCapacity : IDisposable
                 var conservative = Math.Max(0, reported - (rate.Debits.Count - 1));
                 if (rate.ProviderAllowance is { } prior) conservative = Math.Min(prior.Remaining, conservative);
                 rate.ProviderAllowance = new(conservative, new(now, rate.Window));
+                // A whole-window hold across reopen conservatively retains a validated
+                // allowance whose debits and elapsed time cannot be reconstructed exactly.
+                if (conservative < rate.Cap && rate.Window > _observedHold) _observedHold = rate.Window;
                 if (!owner._closed) owner.ArmWake(rate.ProviderAllowance.Value.Until, now);
             }
             owner._wake();
@@ -428,10 +482,9 @@ internal sealed class CommercialCapacity : IDisposable
             {
                 if (_state != CommercialAttemptState.SubmissionPossible) return;
                 var scope = owner._scopes[identity.Scope(declaration.Limits.RateScope)];
-                var now = owner._clock.GetTimestamp();
-                if (delay > TimeSpan.Zero && (scope.Cooldown is not { } old || old.Remaining(owner._clock, now) < delay))
-                    scope.Cooldown = new(now, delay);
-                if (!owner._closed && scope.Cooldown is { } cooling) owner.ArmWake(cooling, now);
+                _rateKnown = true;
+                if (delay > _observedHold) _observedHold = delay;
+                owner.RecordCooldown(scope, delay, owner._clock.GetTimestamp());
             }
             owner._wake();
         }
@@ -443,8 +496,16 @@ internal sealed class CommercialCapacity : IDisposable
                 if (_state == CommercialAttemptState.ReservedUnsent) Release(CommercialAttemptState.NeverSent);
                 else if (_state == CommercialAttemptState.SubmissionPossible)
                 {
-                    if (upstreamRetired) Release(CommercialAttemptState.UpstreamRetired);
-                    else Transition(CommercialAttemptState.Unknown);
+                    if (upstreamRetired)
+                    {
+                        _rateKnown = true;
+                        Release(CommercialAttemptState.UpstreamRetired);
+                    }
+                    else
+                    {
+                        if (durableRate && !_rateKnown) owner.FenceRate(Id, [owner._scopes[identity.Scope(provider!.Limits.RateScope)]]);
+                        Transition(CommercialAttemptState.Unknown);
+                    }
                 }
                 else return;
             }
@@ -481,6 +542,7 @@ internal sealed class CommercialCapacity : IDisposable
         internal readonly CommercialScopeKind Kind = kind;
         internal int? Cap;
         internal int Occupancy;
+        internal int RateFences;
         internal RateState? Rate;
         internal Deadline? Cooldown;
     }

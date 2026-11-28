@@ -39,15 +39,20 @@ internal sealed record CommercialBillingComponents(long InputMicroUsd, long Outp
     internal UInt128 Total => (UInt128)(ulong)InputMicroUsd + (ulong)OutputMicroUsd + (ulong)CacheMicroUsd + (ulong)FeesMicroUsd;
 }
 
+// A rate hold requires separate authority evidence for this attempt's enrolled scope.
+// Null supplies no conclusion. Zero explicitly confirms no outstanding delay.
 internal sealed record CommercialSpendReceipt(Guid Attempt, string Account, string BindingStamp, string EvidenceId,
-    bool Final, bool NeverSent, bool UpstreamRetired, CommercialBillingComponents Billing, string? Corrects = null);
+    bool Final, bool NeverSent, bool UpstreamRetired, CommercialBillingComponents Billing, string? Corrects = null,
+    long? RateHoldTicks = null);
 
 internal sealed record CommercialSpendRecord([property: JsonRequired] Guid Attempt, [property: JsonRequired] Guid Writer,
     [property: JsonRequired] string CapacityStamp, [property: JsonRequired] string BindingStamp,
     [property: JsonRequired] long PolicyRevision, [property: JsonRequired] long MaximumMicroUsd,
     [property: JsonRequired] string[] Budgets, [property: JsonRequired] CommercialSpendPhase Phase,
     bool UpstreamRetired = false, long? SettledMicroUsd = null, string? ReceiptStamp = null, CommercialBillingComponents? Billing = null,
-    CommercialBillingComponents? SupersededBilling = null, string? SupersededReceiptStamp = null);
+    CommercialBillingComponents? SupersededBilling = null, string? SupersededReceiptStamp = null,
+    string? RetirementReceiptStamp = null, CommercialScopeKind? RateScope = null, bool RateKnown = false,
+    long RateHoldTicks = 0, string? RateReceiptStamp = null);
 
 internal sealed record CommercialSpendSnapshot([property: JsonRequired] Guid Domain, [property: JsonRequired] string Enrollment,
     [property: JsonRequired] string Account, [property: JsonRequired] long Sequence, [property: JsonRequired] CommercialSpendRecord[] Attempts);
@@ -157,9 +162,19 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         {
             if (_attached || _closed || !_writer.IsCurrent) throw InvalidJournal();
             var submitted = _confirmed.Values.Where(static row => row.Phase != CommercialSpendPhase.NeverSent).ToArray();
+            var observed = submitted.SelectMany(row => _enrollment.ResolveRateScopes(row.CapacityStamp, row.RateScope)
+                .Select(scope => (Row: row, Scope: scope))).ToArray();
+            var restrictions = observed.Where(static item => item.Row.RateHoldTicks > 0).GroupBy(static item => item.Scope)
+                .Select(static group => new RecoveredCommercialRestriction(group.Key,
+                    TimeSpan.FromTicks(group.Max(static item => item.Row.RateHoldTicks)))).ToArray();
+            // A process can disappear before recording even a received refusal. Its armed row
+            // cannot place a time limit on an unseen provider restriction.
+            var fences = observed.Where(static item => !item.Row.RateKnown).GroupBy(static item => item.Row.Attempt)
+                .Select(static group => new RecoveredCommercialRateFence(group.Key, [.. group.Select(static item => item.Scope)])).ToArray();
             return new(Writer, [.. submitted.Where(static row => !row.UpstreamRetired)
                 .Select(row => new RecoveredCommercialAttempt(row.Attempt, _enrollment.ResolveCapacity(row.CapacityStamp)!))],
-                rateDebits: [.. submitted.Select(row => new RecoveredCommercialAttempt(row.Attempt, _enrollment.ResolveCapacity(row.CapacityStamp)!))]);
+                restrictions, [.. submitted.Select(row => new RecoveredCommercialAttempt(row.Attempt, _enrollment.ResolveCapacity(row.CapacityStamp)!))],
+                fences);
         }
     }
 
@@ -228,7 +243,7 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                 hold.PublicationStarted = true;
                 record = new(binding.Invocation, binding.Writer, _enrollment.CapacityStamp(hold.Attempt.Identity),
                     _enrollment.Bind(binding, hold.Maximum, hold.Budgets), _enrollment.Group.Revision, hold.Maximum,
-                    hold.Budgets, CommercialSpendPhase.Armed);
+                    hold.Budgets, CommercialSpendPhase.Armed, RateScope: binding.Provider.Limits.RateScope);
             }
             await WriteAsync(account, record, replace: false, cancellationToken).ConfigureAwait(false);
             lock (_gate)
@@ -288,7 +303,8 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         try
         {
             var disposition = hold.Attempt.State;
-            if (hold.Record is { } record && (disposition is CommercialAttemptState.UpstreamRetired or CommercialAttemptState.NeverSent))
+            var rate = hold.Attempt.RateEvidence;
+            if (hold.Record is { } record && (disposition == CommercialAttemptState.NeverSent || rate.Known || rate.HoldTicks > 0))
             {
                 await account.Serial.WaitAsync().ConfigureAwait(false);
                 try
@@ -296,8 +312,9 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
                     if (!account.Uncertain && _writer.IsCurrent)
                     {
                         var next = disposition == CommercialAttemptState.NeverSent
-                            ? record with { Phase = CommercialSpendPhase.NeverSent, UpstreamRetired = true }
-                            : record with { UpstreamRetired = true };
+                            ? record with { Phase = CommercialSpendPhase.NeverSent, UpstreamRetired = true, RateKnown = true }
+                            : record with { UpstreamRetired = disposition == CommercialAttemptState.UpstreamRetired,
+                                RateKnown = rate.Known, RateHoldTicks = rate.HoldTicks };
                         await WriteAsync(account, next, replace: true, CancellationToken.None).ConfigureAwait(false);
                         lock (_gate) Update(record, next);
                     }
@@ -332,46 +349,41 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
     {
         if (!receipt.Final || receipt.Attempt == Guid.Empty || !HexDigest(receipt.BindingStamp) || !OwnedPrivatePolicy.IsIdentifier(receipt.EvidenceId) ||
             receipt.Billing is not { Valid: true } || receipt.Corrects is not null && !HexDigest(receipt.Corrects) ||
-            !_accounts.TryGetValue(receipt.Account, out var account)) throw InvalidReceipt();
+            receipt.RateHoldTicks < 0 || !_accounts.TryGetValue(receipt.Account, out var account)) throw InvalidReceipt();
         var total = receipt.Billing.Total;
-        if (receipt.NeverSent && (total != 0 || !receipt.UpstreamRetired)) throw InvalidReceipt();
+        if (receipt.NeverSent && (total != 0 || !receipt.UpstreamRetired || receipt.RateHoldTicks > 0)) throw InvalidReceipt();
         EnterOperation();
         try
         {
             if (!await _writer.VerifyReceiptAsync(receipt, cancellationToken).ConfigureAwait(false)) throw InvalidReceipt();
-            var proof = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant(
-                $"{receipt.EvidenceId}\n{receipt.Attempt:N}\n{receipt.BindingStamp}\n{receipt.NeverSent}\n{receipt.UpstreamRetired}\n{receipt.Billing.InputMicroUsd}\n{receipt.Billing.OutputMicroUsd}\n{receipt.Billing.CacheMicroUsd}\n{receipt.Billing.FeesMicroUsd}\n{receipt.Corrects}"))));
+            var evidence = FormattableString.Invariant(
+                $"{receipt.EvidenceId}\n{receipt.Attempt:N}\n{receipt.BindingStamp}\n{receipt.NeverSent}\n{receipt.UpstreamRetired}\n{receipt.Billing.InputMicroUsd}\n{receipt.Billing.OutputMicroUsd}\n{receipt.Billing.CacheMicroUsd}\n{receipt.Billing.FeesMicroUsd}\n{receipt.Corrects}");
+            if (receipt.RateHoldTicks is { } hold) evidence += FormattableString.Invariant($"\n{hold}");
+            var proof = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(evidence)));
             await account.Serial.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 CommercialSpendRecord before;
-                CommercialSpendPhase phase;
+                CommercialSpendRecord row;
+                bool quarantining;
                 lock (_gate)
                 {
                     if (_closed || !_writer.IsCurrent || account.Uncertain || _active.ContainsKey(receipt.Attempt) ||
                         !_confirmed.TryGetValue(receipt.Attempt, out before!) || before.BindingStamp != receipt.BindingStamp ||
                         _enrollment.ResolveCapacity(before.CapacityStamp)?.Account != receipt.Account) throw InvalidReceipt();
-                    if (before.ReceiptStamp == proof) return (before, false);
-                    if (before.Phase == CommercialSpendPhase.Quarantined)
-                    {
-                        if (receipt.Corrects != before.ReceiptStamp || receipt.NeverSent || total > (ulong)before.MaximumMicroUsd)
-                            throw InvalidReceipt();
-                    }
-                    else if (before.Phase != CommercialSpendPhase.Armed || receipt.Corrects is not null) throw InvalidReceipt();
-                    phase = receipt.NeverSent ? CommercialSpendPhase.NeverSent : total <= (ulong)before.MaximumMicroUsd
-                        ? CommercialSpendPhase.Settled : CommercialSpendPhase.Quarantined;
-                    if (phase == CommercialSpendPhase.Quarantined)
+                    if (before.ReceiptStamp == proof || before.RetirementReceiptStamp == proof || before.RateReceiptStamp == proof)
+                        return (before, false);
+                    row = Reconcile(before, receipt, proof, total);
+                    quarantining = row.Phase == CommercialSpendPhase.Quarantined;
+                    if (quarantining)
                         foreach (var name in before.Budgets) _budgets[name].PendingQuarantines++;
                 }
-                if (phase == CommercialSpendPhase.Quarantined) _wake?.Invoke();
-                var row = before with { Phase = phase, UpstreamRetired = before.UpstreamRetired || receipt.UpstreamRetired,
-                    SettledMicroUsd = phase == CommercialSpendPhase.Settled ? (long)total : null, ReceiptStamp = proof, Billing = receipt.Billing,
-                    SupersededBilling = receipt.Corrects is null ? null : before.Billing, SupersededReceiptStamp = receipt.Corrects };
+                if (quarantining) _wake?.Invoke();
                 await WriteAsync(account, row, replace: true, cancellationToken).ConfigureAwait(false);
                 lock (_gate)
                 {
                     Update(before, row);
-                    if (phase == CommercialSpendPhase.Quarantined)
+                    if (quarantining)
                         foreach (var name in before.Budgets) _budgets[name].PendingQuarantines--;
                 }
                 _wake?.Invoke();
@@ -380,6 +392,34 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
             finally { account.Serial.Release(); }
         }
         finally { LeaveOperation(); }
+    }
+
+    private static CommercialSpendRecord Reconcile(CommercialSpendRecord before, CommercialSpendReceipt receipt, string proof, UInt128 total)
+    {
+        var retiring = !before.UpstreamRetired && receipt.UpstreamRetired;
+        var confirmsRate = !before.RateKnown && receipt.RateHoldTicks is not null;
+        var row = before with { UpstreamRetired = before.UpstreamRetired || receipt.UpstreamRetired,
+            RateKnown = before.RateKnown || confirmsRate || receipt.NeverSent,
+            RateHoldTicks = confirmsRate ? Math.Max(before.RateHoldTicks, receipt.RateHoldTicks!.Value) : before.RateHoldTicks,
+            RateReceiptStamp = confirmsRate ? proof : before.RateReceiptStamp };
+        if (before.Phase == CommercialSpendPhase.Settled)
+        {
+            if (receipt.NeverSent || receipt.Corrects is not null || receipt.Billing != before.Billing || !(retiring || confirmsRate))
+                throw InvalidReceipt();
+            return row with { RetirementReceiptStamp = retiring ? proof : before.RetirementReceiptStamp };
+        }
+        if (before.Phase == CommercialSpendPhase.Quarantined)
+        {
+            if (receipt.Corrects != before.ReceiptStamp || receipt.NeverSent || total > (ulong)before.MaximumMicroUsd)
+                throw InvalidReceipt();
+        }
+        else if (before.Phase != CommercialSpendPhase.Armed || receipt.Corrects is not null) throw InvalidReceipt();
+        if (receipt.NeverSent && (before.UpstreamRetired || before.RateKnown || before.RateHoldTicks > 0)) throw InvalidReceipt();
+        var phase = receipt.NeverSent ? CommercialSpendPhase.NeverSent : total <= (ulong)before.MaximumMicroUsd
+            ? CommercialSpendPhase.Settled : CommercialSpendPhase.Quarantined;
+        return row with { Phase = phase, SettledMicroUsd = phase == CommercialSpendPhase.Settled ? (long)total : null,
+            ReceiptStamp = proof, Billing = receipt.Billing, SupersededBilling = receipt.Corrects is null ? null : before.Billing,
+            SupersededReceiptStamp = receipt.Corrects };
     }
 
     private async Task WriteAsync(AccountJournal account, CommercialSpendRecord row, bool replace, CancellationToken cancellationToken)
@@ -446,10 +486,14 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         snapshot.Attempts is { Length: <= MaxAccountRecords } && snapshot.Attempts.All(row => row is not null && row.Attempt != Guid.Empty &&
             row.Writer != Guid.Empty && HexDigest(row.CapacityStamp) && enrollment.ResolveCapacity(row.CapacityStamp) is { } scope && scope.Account == account &&
             HexDigest(row.BindingStamp) && row.PolicyRevision > 0 && row.MaximumMicroUsd >= 0 && row.Budgets is not null &&
-            row.Budgets.SequenceEqual(enrollment.Vector(scope), StringComparer.Ordinal) && ValidDisposition(row));
+            row.Budgets.SequenceEqual(enrollment.Vector(scope), StringComparer.Ordinal) &&
+            enrollment.ResolveRateScopes(row.CapacityStamp, row.RateScope).Length != 0 && ValidDisposition(row));
 
     private static bool ValidDisposition(CommercialSpendRecord row)
     {
+        if (row.RateHoldTicks < 0 || row.RateReceiptStamp is not null && (!row.RateKnown || !HexDigest(row.RateReceiptStamp)) ||
+            row.RetirementReceiptStamp is not null && (!row.UpstreamRetired || row.Phase != CommercialSpendPhase.Settled ||
+                !HexDigest(row.RetirementReceiptStamp))) return false;
         if (row.SupersededBilling is { } billing)
         {
             if (row.Phase != CommercialSpendPhase.Settled || !billing.Valid || billing.Total <= (ulong)row.MaximumMicroUsd ||
@@ -459,7 +503,7 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
         return row.Phase switch
         {
             CommercialSpendPhase.Armed => row.SettledMicroUsd is null && row.ReceiptStamp is null && row.Billing is null,
-            CommercialSpendPhase.NeverSent => row.SettledMicroUsd is null && row.UpstreamRetired &&
+            CommercialSpendPhase.NeverSent => row.SettledMicroUsd is null && row.UpstreamRetired && row.RateHoldTicks == 0 &&
                 (row.ReceiptStamp is null && row.Billing is null || HexDigest(row.ReceiptStamp) && row.Billing is { Valid: true } noSend && noSend.Total == 0),
             CommercialSpendPhase.Settled => row.SettledMicroUsd is { } amount && amount >= 0 && amount <= row.MaximumMicroUsd &&
                 HexDigest(row.ReceiptStamp) && row.Billing is { Valid: true } settled && settled.Total == (ulong)amount,
