@@ -3,11 +3,111 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Hosting.Server;
+using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class ServingBrokerDirectSocketTests
 {
+    [Fact]
+    public async Task WriterJournalCompletesLostAdoptionAfterManagerCompactionAndReopen()
+    {
+        using var storage = new WriterJournalDisk();
+        using var broker = new BrokerDiskFixture();
+        using var managerKey = ManagerCertificate("compaction-manager");
+        using var writerKey = ManagerCertificate("compaction-writer");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        var ledger = broker.Ledger();
+        var route = broker.Binding.Route;
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, storage.Writer);
+        Assert.True(ledger.BindManager(authority));
+        var managerPin = managerKey.GetCertHashString(HashAlgorithmName.SHA256);
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256));
+        await using var app = ManagerTransportServer.Build(settings, managerKey, new AdoptionManager(ledger), broker.Epoch);
+        await app.StartAsync(ct);
+        var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
+        var endpoint = new Uri(Assert.Single(Assert.IsAssignableFrom<IServerAddressesFeature>(addresses).Addresses));
+        using var client = new AuthenticatedRemoteHostClient(endpoint, managerPin, authority, writerKey);
+
+        var live = storage.Open(1);
+        var first = Accept(live, 1);
+        var now = DateTimeOffset.UtcNow;
+        var expected = ManagerUse(broker.Binding, authority, 1, now) with { Ticket = first.Id, RetainProofUntilAdopted = true };
+        Assert.True(live.Select(first.Id, expected.Recipe.Engine, now));
+        var offer = Assert.IsType<ManagerOffer>(live.PrepareManagerUse(first.Id, authority, 0, ManagerOfferKind.Dispatch, _ => expected));
+        var proved = Assert.IsType<ManagerOfferReply>(await client.SignalAsync(new(offer, null), ct));
+        Assert.Equal(ManagerReplyKind.Known, proved.Outcome);
+        var proof = Assert.IsType<ManagerDisposition>(proved.Disposition);
+        Assert.NotNull(proof.Seal);
+        Assert.False(ManagerProofAuthentication.Verifies(proof, Guid.NewGuid(), managerKey));
+        Assert.False(live.ConfirmCompactedAdoption(offer, proof with { ProofAdopted = true }));
+        Assert.True(live.Adopt(offer, proof));
+        Assert.True(live.Finish(first.Id, TicketState.Failed, "cancelled", now));
+        for (var sequence = 2; sequence <= WriterRequestJournal.RecordLimit; sequence++)
+        {
+            var original = Accept(live, sequence);
+            Assert.True(live.Select(original.Id, "raw", now));
+            Assert.True(live.PrepareDirectUse(original.Id, new("raw", new("http://127.0.0.1:1234/v1/completions"), 2, new string('D', 64))));
+            Assert.True(live.Finish(original.Id, TicketState.Failed, "cancelled", now));
+        }
+        Assert.False(live.Accept(WriterJournalDisk.Ticket(WriterRequestJournal.RecordLimit + 1)));
+
+        // The manager commits and transmits the ACK, but the writer is interrupted
+        // before committing it. Its on-disk exact settlement still has the first seal.
+        var oldAck = await client.SignalAsync(new(offer, null, proof), ct);
+        Assert.True(oldAck is { Outcome: ManagerReplyKind.Known, Disposition.ProofAdopted: true });
+        Assert.True(live.Read().Tickets[0].Dispatch is { Acknowledged: false });
+        var later = now + RemoteManagerProtocol.Retention + TimeSpan.FromSeconds(1);
+        for (var sequence = 3; sequence <= RemoteManagerProtocol.RecordLimit + 3; sequence++)
+            Assert.Equal(ManagerReplyKind.Known, ledger.SignalManager(new(ManagerUse(broker.Binding, authority, sequence, later), null), later).Outcome);
+        Assert.Equal(ManagerReplyKind.Fenced, (await client.ReconcileAsync(offer, ct))?.Outcome);
+        Assert.Equal(ManagerReplyKind.Fenced, (await client.SignalAsync(new(offer, null, proof with { Seal = null }), ct))?.Outcome);
+        var hole = ManagerUse(broker.Binding, authority, 2, now) with { RetainProofUntilAdopted = true };
+        var forged = proof with { Offer = hole };
+        Assert.Equal(ManagerReplyKind.Refused, (await client.SignalAsync(new(hole, null, forged), ct))?.Outcome);
+        var aboveFloor = ManagerUse(broker.Binding, authority, RemoteManagerProtocol.RecordLimit + 4, now) with { RetainProofUntilAdopted = true };
+        Assert.Equal(ManagerReplyKind.Unknown, (await client.SignalAsync(new(aboveFloor, null,
+            proof with { Offer = aboveFloor, Seal = null }), ct))?.Outcome);
+        var compacted = Assert.IsType<ManagerOfferReply>(await client.SignalAsync(new(offer, null, proof), ct));
+        Assert.Equal(new(ManagerReplyKind.AdoptionCompacted, proof with { ProofAdopted = true }), compacted);
+        Assert.Equal(compacted, new RecoveringManager(authority, broker.Ledger()).Signal(new(offer, null, proof), authenticatedProof: true));
+
+        var replacement = storage.Open(2);
+        var next = WriterJournalDisk.Ticket(replacement.TicketFloor + 1);
+        Assert.False(replacement.Accept(next));
+        Assert.False(replacement.ConfirmCompactedAdoption(offer, proof with
+        {
+            ProofAdopted = true, Seal = proof.Seal with { Signature = "different" },
+        }));
+        client.AttachWriterJournal(replacement);
+        var changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reconcile = client.ReconcileWriterAsync(() => changed.TrySetResult());
+        try { await changed.Task.WaitAsync(ct); }
+        finally
+        {
+            client.Stop();
+            await reconcile;
+        }
+        Assert.True(replacement.Read().Tickets[0].Dispatch is { Acknowledged: true });
+        Assert.True(replacement.Accept(next));
+        Assert.DoesNotContain(replacement.Read().Tickets, candidate => candidate.Id == first.Id);
+    }
+
+    private sealed class AdoptionManager(ServingBrokerLedger ledger) : IManagerOperationService
+    {
+        public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) => ValueTask.FromResult<ManagerRouteInventory?>(null);
+        public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
+        public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false) =>
+            ledger.SignalManager(signal, DateTimeOffset.UtcNow, authenticatedProof);
+        public ManagerOfferReply AcceptActivation(ManagerOffer offer) => new(ManagerReplyKind.Refused);
+        public Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
+            Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
+            CancellationToken transportToken) => Task.FromResult(new ManagerOfferReply(ManagerReplyKind.Refused));
+    }
+
     [Fact]
     public void WriterJournalEpochRejectsOldForwardingAndUnapprovedRecovery()
     {

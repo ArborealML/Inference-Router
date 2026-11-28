@@ -4909,9 +4909,13 @@ separate evidence.
 The replay floor fences absent sequences. Retirement requires positive evidence for the exact
 offer. An offer with `RetainProofUntilAdopted` keeps its settled disposition through pressure and
 expiry until the writer acknowledges durable adoption. The acknowledgment carries the exact
-settled disposition in `AdoptedProof`. It is idempotent while retained. The manager may release
-its receipt after this acknowledgment. A missing, fenced or unrelated receipt leaves physical
-liability unresolved at the writer.
+settled disposition in `AdoptedProof`. The manager seals the protected settlement and its issuer
+epoch using its pinned TLS identity. It can evict the disposition only after adoption commits.
+If the acknowledgment was lost and the adopted proof was evicted, an authenticated replay of the
+same sealed settlement at or below the floor returns `AdoptionCompacted`. The writer can finish
+the acknowledgment only against the same exact proof already committed in its journal. This
+outcome grants no physical credit. A missing, fenced or unrelated receipt leaves any unproved
+physical liability unresolved.
 
 #### 12.1.1 Protected fixed-placement ingress
 

@@ -19,8 +19,9 @@ internal sealed partial class ServingBrokerLedger
     internal ManagerOfferReply ReconcileManager(ManagerOffer offer) =>
         ResolveOffer(offer, default, action: OfferAction.Read);
 
-    internal ManagerOfferReply SignalManager(ManagerSignal signal, DateTimeOffset now) => signal.AdoptedProof is { } proof
-        ? AdoptManagerProof(signal.Offer, signal.Delivery, proof)
+    internal ManagerOfferReply SignalManager(ManagerSignal signal, DateTimeOffset now,
+        bool authenticatedProof = false, bool mayPersistAdoption = true) => signal.AdoptedProof is { } proof
+        ? AdoptManagerProof(signal.Offer, signal.Delivery, proof, authenticatedProof, mayPersistAdoption)
         : ResolveOffer(signal.Offer, now, signal.Delivery switch
         {
             null => OfferAction.Cancel,
@@ -29,7 +30,8 @@ internal sealed partial class ServingBrokerLedger
             _ => OfferAction.Invalid,
         });
 
-    private ManagerOfferReply AdoptManagerProof(ManagerOffer offer, ManagerDelivery? delivery, ManagerDisposition proof)
+    private ManagerOfferReply AdoptManagerProof(ManagerOffer offer, ManagerDelivery? delivery, ManagerDisposition proof,
+        bool authenticatedProof, bool mayPersist)
     {
         if (delivery is not null || !offer.IsValid() || !offer.RetainProofUntilAdopted ||
             proof.Offer != offer || !proof.IsSettled || proof.Retirement is not (ManagerRetirement.NoUse or ManagerRetirement.Retired))
@@ -39,9 +41,18 @@ internal sealed partial class ServingBrokerLedger
         if (current.Record.IssuerEpoch != issuerEpoch || current.Record.ManagerOperations is not { } window ||
             window.Authority != offer.Authority) return new(ManagerReplyKind.Fenced);
         var index = IndexOf(window, offer);
-        if (index < 0) return new(offer.Sequence <= window.SequenceFloor ? ManagerReplyKind.Fenced : ManagerReplyKind.Unknown);
+        if (index < 0)
+        {
+            if (offer.Sequence > window.SequenceFloor) return new(ManagerReplyKind.Unknown);
+            // Only an authentic positive proof for this issuer could have been retained.
+            // A protected proof can leave the window only after exact adoption commits.
+            return authenticatedProof && proof.Seal?.IssuerEpoch == issuerEpoch
+                ? new(ManagerReplyKind.AdoptionCompacted, proof with { ProofAdopted = true })
+                : new(ManagerReplyKind.Fenced);
+        }
         var retained = window.Records[index];
-        if ((retained with { ProofAdopted = proof.ProofAdopted }) != proof) return new(ManagerReplyKind.Conflict);
+        if ((retained with { ProofAdopted = proof.ProofAdopted }) != (proof with { Seal = null })) return new(ManagerReplyKind.Conflict);
+        if (!mayPersist) return new(ManagerReplyKind.Known, retained);
         var adopted = retained with { ProofAdopted = true };
         return retained.ProofAdopted || Save(current, window with { Records = window.Records.SetItem(index, adopted) })
             ? new(ManagerReplyKind.Known, adopted) : new(ManagerReplyKind.Unknown);

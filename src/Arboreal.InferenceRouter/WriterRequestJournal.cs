@@ -226,10 +226,23 @@ internal sealed class WriterRequestJournal
         if (!Available || index < 0 || !WriterManagerUse.IsRetirementProof(offer, proof)) return false;
         var row = state.Tickets[index];
         if (Use(row, offer.Kind) is not { } use || use.Offer != offer ||
-            (use.Proof is { } prior && prior != (proof with { ProofAdopted = prior.ProofAdopted })) ||
+            (use.Proof is { } prior && prior != (proof with { ProofAdopted = prior.ProofAdopted, Seal = prior.Seal })) ||
             (acknowledged && (use.Proof is null || !proof.ProofAdopted))) return false;
-        if (use.Proof is not null && (!acknowledged || use.Acknowledged)) return true;
+        if (use.Proof is not null && (use.Acknowledged || !acknowledged && (use.Proof.Seal is not null || proof.Seal is null))) return true;
         return Update(state, index, SetUse(row, offer.Kind, use with { Proof = proof, Acknowledged = acknowledged }));
+    }
+
+    internal bool ConfirmCompactedAdoption(ManagerOffer offer, ManagerDisposition confirmation)
+    {
+        using var guard = _gate.EnterScope();
+        var state = _current.Record;
+        var index = IndexOf(state, offer.Ticket);
+        if (!Available || index < 0 || !confirmation.ProofAdopted) return false;
+        var row = state.Tickets[index];
+        if (Use(row, offer.Kind) is not { Proof.Seal: not null } use || use.Offer != offer ||
+            confirmation != (use.Proof with { ProofAdopted = true })) return false;
+        return use.Acknowledged || Update(state, index, SetUse(row, offer.Kind,
+            use with { Proof = confirmation, Acknowledged = true }));
     }
 
     internal bool PrepareDirectUse(string ticket, WriterDirectUse use) => ChangeDirectUse(ticket,

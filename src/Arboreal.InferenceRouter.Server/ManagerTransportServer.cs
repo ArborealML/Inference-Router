@@ -18,7 +18,7 @@ internal interface IManagerOperationService
 {
     ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token);
     ManagerOfferReply ReadDisposition(ManagerOffer offer);
-    ManagerOfferReply Signal(ManagerSignal signal);
+    ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false);
     ManagerOfferReply AcceptActivation(ManagerOffer offer);
     Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
         Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
@@ -34,9 +34,11 @@ internal sealed class RecoveringManager(ManagerAuthorityBinding authority, Servi
             ? new(authority, current.Floor, current.Highest, null, null, 0, 0, 0, 0, AcceptingOperations: false) : null);
 
     public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
-    // The recovery leaf has a read-only broker. It can return an existing
-    // disposition but cannot acknowledge adoption or allow its eviction.
-    public ManagerOfferReply Signal(ManagerSignal signal) => ReadDisposition(signal.Offer);
+    // A read-only recovery leaf can report an existing or previously compacted
+    // disposition, but it cannot commit a new adoption.
+    public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false) => signal.AdoptedProof is null
+        ? ReadDisposition(signal.Offer)
+        : ledger.SignalManager(signal, DateTimeOffset.UtcNow, authenticatedProof, mayPersistAdoption: false);
     public ManagerOfferReply AcceptActivation(ManagerOffer offer) => ReadDisposition(offer);
     public Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
         Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
@@ -52,7 +54,8 @@ internal static class ManagerTransportServer
     private const int DispatchLimit = 16;
     private const int CopyBytes = 16 * 1024;
 
-    internal static WebApplication Build(ManagerServingSettings settings, X509Certificate2 certificate, IManagerOperationService leaf)
+    internal static WebApplication Build(ManagerServingSettings settings, X509Certificate2 certificate, IManagerOperationService leaf,
+        Guid issuerEpoch = default)
     {
         var builder = WebApplication.CreateSlimBuilder([]);
         builder.WebHost.ConfigureKestrel(server =>
@@ -88,13 +91,13 @@ internal static class ManagerTransportServer
         {
             using var budget = StartBudget(ctx);
             var offer = await ReadOnlyOfferAsync(ctx, budget.Token).ConfigureAwait(false);
-            await ReplyAsync(ctx, leaf.AcceptActivation(offer), budget.Token).ConfigureAwait(false);
+            await ReplyWithSealAsync(ctx, leaf.AcceptActivation(offer), budget.Token).ConfigureAwait(false);
         });
         app.MapPost(Prefix + "/reconcile", async (HttpContext ctx) =>
         {
             using var budget = StartBudget(ctx);
             var offer = await ReadOnlyOfferAsync(ctx, budget.Token).ConfigureAwait(false);
-            await ReplyAsync(ctx, leaf.ReadDisposition(offer), budget.Token).ConfigureAwait(false);
+            await ReplyWithSealAsync(ctx, leaf.ReadDisposition(offer), budget.Token).ConfigureAwait(false);
         });
         app.MapPost(Prefix + "/signal", async (HttpContext ctx) =>
         {
@@ -103,7 +106,10 @@ internal static class ManagerTransportServer
             var signal = await BoundedJsonFrame.ReadAsync(ctx.Request.Body, RemoteManagerJson.Default.ManagerSignal,
                 RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
             await EnsureEndAsync(ctx, budget.Token).ConfigureAwait(false);
-            await ReplyAsync(ctx, leaf.Signal(signal), budget.Token).ConfigureAwait(false);
+            var sealedProof = signal.AdoptedProof is { Seal: not null };
+            var authenticated = sealedProof && ManagerProofAuthentication.Verifies(signal.AdoptedProof!, issuerEpoch, certificate);
+            var result = !sealedProof || authenticated ? leaf.Signal(signal, authenticated) : new(ManagerReplyKind.Refused);
+            await ReplyWithSealAsync(ctx, result, budget.Token).ConfigureAwait(false);
         });
         app.MapPost(Prefix + "/dispatch", (RequestDelegate)DispatchAsync);
         return app;
@@ -128,7 +134,7 @@ internal static class ManagerTransportServer
                 await ctx.Request.Body.ReadExactlyAsync(body, budget.Token).ConfigureAwait(false);
                 await EnsureEndAsync(ctx, budget.Token).ConfigureAwait(false);
                 var result = await leaf.DispatchAsync(offer, body, CopyAsync, EndAsync, ctx.RequestAborted).ConfigureAwait(false);
-                if (!ctx.Response.HasStarted) await ReplyAsync(ctx, result, ctx.RequestAborted).ConfigureAwait(false);
+                if (!ctx.Response.HasStarted) await ReplyWithSealAsync(ctx, result, ctx.RequestAborted).ConfigureAwait(false);
                 else if (!responseEnded) ctx.Abort();
             }
             finally { Interlocked.Decrement(ref liveDispatch); }
@@ -151,6 +157,10 @@ internal static class ManagerTransportServer
                 responseEnded = true;
             }
         }
+
+        ValueTask ReplyWithSealAsync(HttpContext context, ManagerOfferReply reply, CancellationToken token) =>
+            ReplyAsync(context, reply is { Outcome: ManagerReplyKind.Known, Disposition: { } proof }
+                ? reply with { Disposition = ManagerProofAuthentication.Seal(proof, issuerEpoch, certificate) } : reply, token);
     }
 
     private static CancellationTokenSource StartBudget(HttpContext ctx)

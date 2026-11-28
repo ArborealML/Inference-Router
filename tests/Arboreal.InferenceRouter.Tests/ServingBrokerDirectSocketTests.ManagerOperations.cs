@@ -225,7 +225,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         public ManagerOfferReply ReadDisposition(ManagerOffer offer) => new(outcome, includeRetirement
             ? new(offer, ManagerEffect.Ended, ManagerDelivery.Delivered, ManagerRetirement.Retired, false, null, DateTimeOffset.UtcNow)
             : null);
-        public ManagerOfferReply Signal(ManagerSignal signal) => ReadDisposition(signal.Offer);
+        public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false) => ReadDisposition(signal.Offer);
         public ManagerOfferReply AcceptActivation(ManagerOffer offer) => new(ManagerReplyKind.Fenced);
 
         public async Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
@@ -339,7 +339,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
         public ManagerOfferReply AcceptActivation(ManagerOffer offer) => new(ManagerReplyKind.Refused);
 
-        public ManagerOfferReply Signal(ManagerSignal signal)
+        public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false)
         {
             var now = DateTimeOffset.UtcNow;
             _ = ledger.SignalManager(signal, now);
