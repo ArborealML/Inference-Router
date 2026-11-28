@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-28T17:47:00Z'
-updated_date: '2026-11-28T19:15:40Z'
+updated_date: '2026-11-28T19:50:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -42,5 +42,7 @@ Qualify the shipped singleton CLI, writer and manager with an instrumented dispo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [enrolled adapter](https://github.com/ArborealML/Inference-Router/commit/850329b947d0b44832f8479c193afdda54a6a23d) passed 197 runnable source tests and one published client check with four captured requests and interruption. The privileged process test remains pending. Source review found possible orphaned auxiliary connections and a reused release challenge. The implementer is correcting those defects, missing or inconsistent count evidence and composing both authorization checks with the mixed writer. Physical hardware measurements remain open.
+The [combined Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) at 779ed8a passed 182 runnable Release and 50 native checks. The [isolated Linux job](https://github.com/ArborealML/Inference-Router/actions/runs/46180926441) passed nine of ten stock cases. StockProcessTunesOneEnrolledResident line 104 expected measurement_evidence_unavailable and received admission_refused. The broker’s settled state can precede writer-local retirement. The implementer is tracing the precise admission gate and keeping the original reserve-drift check. Verify the controlled release after challenge exhaustion and after writer replacement on the same physical use, then rerun the ten-case gate. Physical hardware measurements remain open.
+
+Candidate eea02b2 restores a bounded recovery probe after challenge exhaustion. The unfixed exhaustion test failed. The correction passed 90 runnable focused cases and 40 published-client cases. The actual privileged job must still confirm the reserve-drift and restart paths.
 <!-- SECTION:NOTES:END -->
