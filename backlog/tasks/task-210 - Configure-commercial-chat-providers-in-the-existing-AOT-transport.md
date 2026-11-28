@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T20:07:00Z'
+updated_date: '2026-11-28T21:30:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -50,5 +50,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105), [protected serving](https://github.com/ArborealML/Inference-Router/pull/110) and the [combined writer](https://github.com/ArborealML/Inference-Router/pull/122) landed. Unknown legacy mixed selections stay unclassified; older readers can mislabel them private on downgrade. The [baseline](https://github.com/ArborealML/Inference-Router/actions/runs/46183474301) passed nine isolated cases. The [Tune composition](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) at ef95f01 returned HTTP 502 engine_unreachable at StockProcessCombinesManagedAndMeteredWriter line 142, after private retirement while paid output remained held. One peer control passed that revision. The hosted 502 and both-ingress qualification remain open.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105), [protected serving](https://github.com/ArborealML/Inference-Router/pull/110) and [combined routing](https://github.com/ArborealML/Inference-Router/pull/122) landed. Older readers can mislabel unknown mixed selections on downgrade. [Integrated CI](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) at ef95f01 received 502. At b60dbbc the second private offer reached the broker without an accepted socket or another paid attempt. At b822b86 [stock CI](https://github.com/ArborealML/Inference-Router/actions/runs/46191057895) received engine_unreachable in the private successor stream at StockCommercialWriter line 324. The Tune implementer is tracing both successors and qualifying both ingresses.
 <!-- SECTION:NOTES:END -->
