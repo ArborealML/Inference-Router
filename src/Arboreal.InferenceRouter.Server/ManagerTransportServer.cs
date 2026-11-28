@@ -34,6 +34,8 @@ internal sealed class RecoveringManager(ManagerAuthorityBinding authority, Servi
             ? new(authority, current.Floor, current.Highest, null, null, 0, 0, 0, 0, AcceptingOperations: false) : null);
 
     public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
+    // The recovery leaf has a read-only broker. It can return an existing
+    // disposition but cannot acknowledge adoption or allow its eviction.
     public ManagerOfferReply Signal(ManagerSignal signal) => ReadDisposition(signal.Offer);
     public ManagerOfferReply AcceptActivation(ManagerOffer offer) => ReadDisposition(offer);
     public Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,

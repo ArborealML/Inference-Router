@@ -74,9 +74,17 @@ internal static class RemoteRouterProgram
             }
             var host = new InProcessHostManager([], remotes: enrollments);
             var app = ServerApp.Build(args, configPath: null, config, TimeProvider.System, ownedComposition: owned,
-                hostManager: host, protectedIngress: ingress);
+                hostManager: host, protectedIngress: ingress, startDispatcher: false);
+            Task[] reconciliation = [];
             try
             {
+                var router = app.Services.GetRequiredService<RouterCore>();
+                if (ingress?.Journal is { } journal)
+                {
+                    foreach (var client in clients) client.AttachWriterJournal(journal);
+                    reconciliation = clients.Select(client => client.ReconcileWriterAsync(router.WakeWriterDispatch)).ToArray();
+                }
+                router.Start();
                 await app.StartAsync(ct).ConfigureAwait(false);
                 await app.WaitForShutdownAsync(ct).ConfigureAwait(false);
                 return 0;
@@ -84,6 +92,7 @@ internal static class RemoteRouterProgram
             finally
             {
                 foreach (var client in clients) client.Stop();
+                await Task.WhenAll(reconciliation).ConfigureAwait(false);
                 await app.DisposeAsync().ConfigureAwait(false);
             }
         }

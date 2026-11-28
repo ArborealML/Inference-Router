@@ -180,8 +180,12 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(ManagerReplyKind.Fenced, fixture.Ledger().ReconcileManager(protectedOffer).Outcome);
     }
 
-    [Fact]
-    public async Task ManagerOperationReplayFloorAloneCannotCertifyPhysicalRetirement()
+    [Theory]
+    [InlineData((int)ManagerReplyKind.Fenced, false, (int)VerifiedRetirement.Unconfirmed)]
+    [InlineData((int)ManagerReplyKind.Fenced, true, (int)VerifiedRetirement.Unconfirmed)]
+    [InlineData((int)ManagerReplyKind.Refused, true, (int)VerifiedRetirement.Unconfirmed)]
+    [InlineData((int)ManagerReplyKind.Known, true, (int)VerifiedRetirement.Confirmed)]
+    public async Task ManagerOperationRequiresSuccessfulExactPhysicalRetirement(int outcome, bool includeRetirement, int expected)
     {
         using var fixture = new BrokerDiskFixture();
         _ = OpenManagerLedger(fixture, out var authority);
@@ -189,7 +193,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         using var manager = ManagerCertificate("unproved-manager");
         using var router = ManagerCertificate("unproved-router");
         var pin = manager.GetCertHashString(HashAlgorithmName.SHA256);
-        var service = new FencedManagerHeaders(authority);
+        var service = new ManagerRetirementHeaders(authority, (ManagerReplyKind)outcome, includeRetirement);
         var options = new ManagerServingSettings(authority, "127.0.0.1", Port: 0, router.GetCertHashString(HashAlgorithmName.SHA256));
         await using var app = ManagerTransportServer.Build(options, manager, service);
         await app.StartAsync(deadline.Token);
@@ -209,16 +213,19 @@ public sealed partial class ServingBrokerDirectSocketTests
             Assert.Equal("{}", await response.Content.ReadAsStringAsync(deadline.Token));
         }
         finally { submitted.EndBorrow(); }
-        Assert.Equal(VerifiedRetirement.Unconfirmed, (await submitted.Terminal.WaitAsync(deadline.Token)).Retirement);
+        Assert.Equal((VerifiedRetirement)expected, (await submitted.Terminal.WaitAsync(deadline.Token)).Retirement);
     }
 
-    private sealed class FencedManagerHeaders(ManagerAuthorityBinding authority) : IManagerOperationService
+    private sealed class ManagerRetirementHeaders(ManagerAuthorityBinding authority, ManagerReplyKind outcome,
+        bool includeRetirement) : IManagerOperationService
     {
         public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken token) =>
             ValueTask.FromResult<ManagerRouteInventory?>(new(authority, 128, 128, null, null, 0, 0, 0, 0));
 
-        public ManagerOfferReply ReadDisposition(ManagerOffer offer) => new(ManagerReplyKind.Fenced);
-        public ManagerOfferReply Signal(ManagerSignal signal) => new(ManagerReplyKind.Fenced);
+        public ManagerOfferReply ReadDisposition(ManagerOffer offer) => new(outcome, includeRetirement
+            ? new(offer, ManagerEffect.Ended, ManagerDelivery.Delivered, ManagerRetirement.Retired, false, null, DateTimeOffset.UtcNow)
+            : null);
+        public ManagerOfferReply Signal(ManagerSignal signal) => ReadDisposition(signal.Offer);
         public ManagerOfferReply AcceptActivation(ManagerOffer offer) => new(ManagerReplyKind.Fenced);
 
         public async Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
