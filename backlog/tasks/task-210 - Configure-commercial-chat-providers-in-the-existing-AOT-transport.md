@@ -1,9 +1,9 @@
 ---
 id: TASK-210
 title: Configure commercial chat providers in the existing AOT transport
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
 updated_date: '2026-11-28T16:21:00Z'
 labels: []
@@ -47,5 +47,5 @@ Run the published Native AOT executable as a fresh process with an independent H
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. [CI](https://github.com/ArborealML/Inference-Router/actions/runs/46157595265) passed 2,566 ordinary tests and both executable cases after the terminal relay fix. Two configured providers served over loopback from one Native AOT binary. Review at eaa31f6 requires destination classification before key access or probes, strict TLS, and separate handshake and HTTP counts. Reuse the writer-side caller verifier from TASK-122. Fence revocation, late writes and rollback externally. Real account qualification belongs to TASK-214/215.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [protected serving candidate](https://github.com/ArborealML/Inference-Router/pull/110) passed 174 source checks, 164 integrated checks and the HTTPS witness against the exact integrated Native AOT binary. An acknowledged revoke during TLS prevented the first HTTP write. Independent source review is pending. A combined managed and metered writer requires one manager incarnation and mutable policy authority at its first application write. Its plan is under independent review. TASK-214/215 own live qualification.
 <!-- SECTION:NOTES:END -->
