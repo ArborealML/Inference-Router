@@ -27,6 +27,68 @@ public sealed class AirTuneProgressiveTests : IDisposable
     private readonly DirectoryInfo _output = Directory.CreateTempSubdirectory("air-tune-progressive-");
 
     [Theory(Timeout = 30_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ConfiguredContextsOutsideTheLadderStayVisibleWithoutInterruptingTheGrid(bool enrolled)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var odd = new Recipe("72k", 73_728, 4, '6');
+        var rounded = new Recipe("256k-decimal", 256_000, 2, '7');
+        Recipe[] recipes = [s_recipes[0], odd, s_recipes[3], rounded, s_recipes[4]];
+        var fixture = new Capture(recipes);
+        var host = enrolled ? recipes : [s_recipes[0], s_recipes[3], s_recipes[4]];
+        var (exit, evidence) = await RunAsync("grid", fixture, false, hostRecipes: host);
+        using (evidence)
+        {
+            Assert.Equal(0, exit);
+            var root = evidence.RootElement;
+            var tiers = root.GetProperty("tiers").EnumerateArray().ToArray();
+            Assert.Equal([65_536, 73_728, 98_304, 131_072, 200_704, 256_000, 262_144, 524_288, 786_432, 1_048_576],
+                tiers.Select(tier => tier.GetProperty("nominal_context").GetInt64()));
+            AssertOffLadder(tiers[1], odd, enrolled);
+            AssertOffLadder(tiers[5], rounded, enrolled);
+            Assert.Equal(2, tiers[3].GetProperty("incoming_cap").GetInt32());
+            Assert.Equal(1, tiers[6].GetProperty("incoming_cap").GetInt32());
+            Assert.Equal("base-a", Text(root.GetProperty("recommendation"), "profile"));
+        }
+        Assert.Equal(["base-a", "narrow", "long"], fixture.Acquisitions.ToArray());
+        Assert.Equal(fixture.Acquisitions.ToArray(), fixture.Releases.ToArray());
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task OnlyOffLadderEnrollmentSavesAnUnsupportedRecordWithoutAcquisition()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var odd = new Recipe("72k", 73_728, 4, '6');
+        var fixture = new Capture([odd]);
+        var (exit, evidence) = await RunAsync("grid", fixture, true);
+        using (evidence)
+        {
+            Assert.Equal(1, exit);
+            Assert.Equal("no_supported_recipe", Text(evidence.RootElement, "reason"));
+            var tier = Assert.Single(evidence.RootElement.GetProperty("tiers").EnumerateArray(),
+                row => row.GetProperty("nominal_context").GetInt32() == odd.Context);
+            AssertOffLadder(tier, odd, true);
+        }
+        Assert.Empty(fixture.Acquisitions);
+        Assert.Empty(fixture.Starts);
+    }
+
+    [Theory(Timeout = 30_000)]
+    [InlineData("unknown", '6')]
+    [InlineData("base-a", 'z')]
+    public async Task AnUnknownProfileOrMalformedDigestStillRefusesTheRun(string profile, char digest)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var fixture = new Capture([s_recipes[0]]);
+        var args = Arguments("grid", fixture.Recipes, false, 12, hostRecipes: [new(profile, 65_536, 4, digest)]);
+        Assert.Equal(1, await CliProgram.RunAsync(args, fixture, fixture.Clock));
+        Assert.False(File.Exists(PathOf("grid.json")));
+        Assert.Empty(fixture.Acquisitions);
+        Assert.Empty(fixture.Starts);
+    }
+
+    [Theory(Timeout = 30_000)]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CliMatchesWorkRanksThreeWavesAndPropagatesTheWinningOccupancy(bool exhaustive)
@@ -272,15 +334,17 @@ public sealed class AirTuneProgressiveTests : IDisposable
     }
 
     private async Task<(int Exit, JsonDocument Evidence)> RunAsync(string name, Capture fixture, bool exhaustive,
-        decimal minimumRate = 12, int maxP95TtftMs = 200_000, CancellationToken cancellationToken = default)
+        decimal minimumRate = 12, int maxP95TtftMs = 200_000, Recipe[]? hostRecipes = null,
+        CancellationToken cancellationToken = default)
     {
-        var result = await CliProgram.RunAsync(Arguments(name, fixture.Recipes, exhaustive, minimumRate, maxP95TtftMs),
+        var result = await CliProgram.RunAsync(Arguments(name, fixture.Recipes, exhaustive, minimumRate, maxP95TtftMs,
+                hostRecipes: hostRecipes),
             fixture, fixture.Clock, cancellationToken);
         return (result, JsonDocument.Parse(File.ReadAllBytes(PathOf(name + ".json"))));
     }
 
     private string[] Arguments(string name, Recipe[] recipes, bool exhaustive, decimal floor,
-        int maxP95TtftMs = 200_000, string endpoint = "http://capture.invalid/v1")
+        int maxP95TtftMs = 200_000, string endpoint = "http://capture.invalid/v1", Recipe[]? hostRecipes = null)
     {
         var config = PathOf("router.toml");
         var host = PathOf("host.json");
@@ -293,7 +357,7 @@ public sealed class AirTuneProgressiveTests : IDisposable
             """ + "\nserving = [" + string.Join(", ", recipes.Select(row => string.Create(CultureInfo.InvariantCulture,
                 $"{{ name = \"{row.Profile}\", max_context = {row.Context}, max_slots = {row.Lanes} }}"))) + "]\n");
         var plan = new TuneProgressiveHost(1, "air_tune_progressive_host", new(floor, maxP95TtftMs),
-            recipes.Select(static row => new TuneRecipeEnrollment(row.Profile, row.Digest)).ToArray());
+            (hostRecipes ?? recipes).Select(static row => new TuneRecipeEnrollment(row.Profile, row.Digest)).ToArray());
         File.WriteAllBytes(host, JsonSerializer.SerializeToUtf8Bytes(plan, AirTuneProgressiveJsonContext.Default.TuneProgressiveHost));
         string[] args = ["tune", "run", "--progressive", "--config", config, "--engine", "fixture", "--model", "requested-model",
             "--seed", Seed, "--max-concurrency", "4", "--host-record", host, "--out", PathOf(name + ".json")];
@@ -302,6 +366,22 @@ public sealed class AirTuneProgressiveTests : IDisposable
 
     private string PathOf(string name) => Path.Combine(_output.FullName, name);
     public void Dispose() => _output.Delete(recursive: true);
+
+    private static void AssertOffLadder(JsonElement tier, Recipe recipe, bool enrolled)
+    {
+        Assert.Equal(recipe.Context, tier.GetProperty("nominal_context").GetInt64());
+        Assert.Equal("unsupported", Text(tier, "status"));
+        Assert.Equal("context_outside_ladder", Text(tier, "reason"));
+        Assert.Equal(JsonValueKind.Null, tier.GetProperty("incoming_cap").ValueKind);
+        var only = Assert.Single(tier.GetProperty("recipes").EnumerateArray());
+        Assert.Equal(recipe.Profile, Text(only, "profile"));
+        Assert.Equal(recipe.Lanes, only.GetProperty("physical_lanes").GetInt32());
+        Assert.Equal(enrolled ? recipe.Digest : null, Text(only, "recipe_sha256"));
+        Assert.Equal("unsupported", Text(only, "status"));
+        Assert.Equal("context_outside_ladder", Text(only, "reason"));
+        Assert.Empty(only.GetProperty("points").EnumerateArray());
+        Assert.Equal(JsonValueKind.Null, only.GetProperty("rendered_counts").ValueKind);
+    }
 
     private static string? Text(JsonElement row, string key) => row.GetProperty(key).GetString();
     private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));

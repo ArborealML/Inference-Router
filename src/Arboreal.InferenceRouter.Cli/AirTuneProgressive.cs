@@ -20,7 +20,7 @@ internal static partial class AirTuneProgressive
         {
             var host = JsonSerializer.Deserialize(bytes, AirTuneProgressiveJsonContext.Default.TuneProgressiveHost);
             return host is { Valid: true } && host.Recipes.All(row => manifest.Tiers.Any(tier =>
-                tier.Profile == row.Profile && Contexts.Contains(tier.ConfiguredContext))) ? host : null;
+                tier.Profile == row.Profile)) ? host : null;
         }
         catch (JsonException)
         {
@@ -32,22 +32,11 @@ internal static partial class AirTuneProgressive
         WorkloadManifest manifest, TuneProgressiveHost host, bool exhaustive, TimeProvider clock, CancellationToken cancellationToken)
     {
         var workload = FreezeWorkload(manifest);
-        var tiers = Contexts.Select(context => new TuneSearchTier(context, manifest.Tiers.Where(row => row.ConfiguredContext == context)
-            .Select(row => new TuneSearchRecipe(row.Profile, host.Recipes.SingleOrDefault(recipe => recipe.Profile == row.Profile)?.RecipeSha256,
-                row.ConfiguredSlots, Enumerable.Range(1, row.PlannedCap).Select(static occupancy => new TuneSearchPoint(occupancy)).ToArray()))
-            .OrderBy(static row => row.RecipeSha256, StringComparer.Ordinal).ThenBy(static row => row.Profile, StringComparer.Ordinal).ToArray()))
-            .ToArray();
+        var tiers = BuildTiers(manifest, host);
         var digest = AirTuneSingleModel.Digest(Encoding.ASCII.GetBytes(CorpusDomain + "\n" +
             string.Join('\n', workload.Select(static row => row.Record.BodySha256)) + "\n"));
         var evidence = new TuneProgressiveEvidence(Guid.NewGuid().ToString("N"), manifest.Engine, manifest.Model, manifest.Seed,
             manifest.MaxConcurrency, exhaustive, host.Floors, tiers, workload.Select(static row => row.Record).ToArray(), digest);
-        foreach (var tier in tiers)
-        {
-            if (tier.Recipes.All(static recipe => recipe.RecipeSha256 is null))
-                (tier.Status, tier.Reason) = ("unsupported", "no_enrolled_recipe");
-            foreach (var recipe in tier.Recipes.Where(static recipe => recipe.RecipeSha256 is null))
-                (recipe.Status, recipe.Reason) = ("unsupported", "recipe_not_enrolled");
-        }
         if (admission is null)
         {
             evidence.Reason = "admission_unavailable";
@@ -55,6 +44,32 @@ internal static partial class AirTuneProgressive
         }
         await new Search(admission, engine, manifest, evidence, workload, clock).RunAsync(cancellationToken).ConfigureAwait(false);
         return evidence;
+    }
+
+    private static TuneSearchTier[] BuildTiers(WorkloadManifest manifest, TuneProgressiveHost host)
+    {
+        var enrollment = host.Recipes.ToDictionary(static recipe => recipe.Profile, static recipe => recipe.RecipeSha256,
+            StringComparer.Ordinal);
+        return Contexts.Concat(manifest.Tiers.Select(static row => row.ConfiguredContext)).Distinct().Order().Select(context =>
+        {
+            var supported = Contexts.Contains(context);
+            var recipes = manifest.Tiers.Where(row => row.ConfiguredContext == context).Select(row =>
+            {
+                var digest = enrollment.GetValueOrDefault(row.Profile);
+                TuneSearchPoint[] points = supported
+                    ? Enumerable.Range(1, row.PlannedCap).Select(static occupancy => new TuneSearchPoint(occupancy)).ToArray()
+                    : [];
+                var recipe = new TuneSearchRecipe(row.Profile, digest, row.ConfiguredSlots, points);
+                if (!supported) (recipe.Status, recipe.Reason) = ("unsupported", "context_outside_ladder");
+                else if (digest is null) (recipe.Status, recipe.Reason) = ("unsupported", "recipe_not_enrolled");
+                return recipe;
+            }).OrderBy(static row => row.RecipeSha256, StringComparer.Ordinal).ThenBy(static row => row.Profile, StringComparer.Ordinal).ToArray();
+            var tier = new TuneSearchTier(context, recipes);
+            if (!supported) (tier.Status, tier.Reason) = ("unsupported", "context_outside_ladder");
+            else if (recipes.All(static recipe => recipe.RecipeSha256 is null))
+                (tier.Status, tier.Reason) = ("unsupported", "no_enrolled_recipe");
+            return tier;
+        }).ToArray();
     }
 
     private static FrozenBody[] FreezeWorkload(WorkloadManifest manifest)
@@ -143,7 +158,7 @@ internal static partial class AirTuneProgressive
             }
             evidence.Recommendation = Rank(evidence.Tiers.Select(static tier => tier.Winner).OfType<TuneSearchWinner>());
             evidence.Status = evidence.Recommendation is not null ? "passed" : "refused";
-            if (evidence.Recommendation is null) evidence.Reason = "no_enrolled_recipe";
+            if (evidence.Recommendation is null) evidence.Reason = "no_supported_recipe";
         }
 
         private async Task MeasureRecipeAsync(TuneSearchRecipe recipe, WorkloadTier spec, CancellationToken work)
