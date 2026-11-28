@@ -1,11 +1,11 @@
 ---
 id: TASK-209
-title: "Integrate owned sensitivity and restrictions into Pi"
+title: Integrate owned sensitivity and restrictions into Pi
 status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-28T23:38:00Z'
 labels: []
 milestone: m-19
 dependencies:
@@ -31,6 +31,7 @@ Pi remains an AIR client. Associate ordinary and auxiliary calls with the extern
 - [ ] #5 Pinned Pi API and outbound hook fixtures cover both paths, retries and restore; Installed safety and parity gate production Pi release.
 - [ ] #6 Production policy-client enablement requires qualified integrated egress or positively trusted private-only configuration; negative captures cover ordinary, auxiliary, reload and rollback paths. No unguarded legacy send.
 - [ ] #7 Both outbound paths consume advertised capability semantics without engine-name-specific provider payload exceptions; preserve supported local behavior and explicitly refuse required unsupported semantics.
+- [ ] #8 A second Pi extension can query the effective AIR-confirmed sensitivity for its current session on load and after a policy change or session switch. An unavailable or unverified value is explicitly unknown.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -49,4 +50,6 @@ Exercise real Pi RPC against private and commercial capture servers, including r
 
 <!-- SECTION:NOTES:BEGIN -->
 Review at eaa31f6 found group discovery needs existing authority, the private text dialect rejects Pi tools, and hook exceptions alone cannot prevent fallback. TASK-188 records the generated and deployed bundle comparison. TASK-186 covers near-window isolation. Direct API qualification remains independent of Pi rollout.
+
+Second Pi extension delivery priority, immediately after separating context from parallelism. Deliver a documented read-only current-session query for peer extensions as the first sensitivity integration. The complete policy rollout retains its existing release gates.
 <!-- SECTION:NOTES:END -->

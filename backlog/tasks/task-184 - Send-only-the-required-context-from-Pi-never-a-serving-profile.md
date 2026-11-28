@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-28T23:38:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -42,4 +42,6 @@ Reuse catalog/session controls and existing tracked extension; use current/priva
 
 <!-- SECTION:NOTES:BEGIN -->
 Old plan sent the selected window on every call, defeating dynamic allocation. Installed migration remains unqualified.
+
+First Pi extension delivery priority. A user selects a conversation window independently of lane count. AIR owns physical parallelism. The client needs numeric ingress; adaptive concurrency tuning can follow.
 <!-- SECTION:NOTES:END -->
