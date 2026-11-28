@@ -1195,7 +1195,12 @@ public sealed partial class DirectChatTransportTests
 
             public bool TryConsumeForCredential(string account, string provider, long epoch, Func<bool> consume)
             {
-                lock (owner._gate) return AllowsCredential(account, provider, epoch) && consume();
+                lock (owner._gate) return AllowsCredential(account, provider, epoch) && IsSubscriptionCurrent(account) && consume();
+            }
+
+            public bool IsSubscriptionCurrent(string account)
+            {
+                lock (owner._gate) return IsCurrent && !owner._pendingSubscriptions.Any(row => row.Account == account);
             }
 
             public ValueTask<CommercialSpendHead?> ReadAsync(string account, CancellationToken cancellationToken)

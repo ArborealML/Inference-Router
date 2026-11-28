@@ -3267,7 +3267,11 @@ explicitly identify represented work for that meter and period. Only an external
 individual receipt with `CompleteExclusive` covers all of the attempt's consumption for its meter
 and attributes it to exactly one epoch. This permits the actual amount in that epoch and excludes
 all others. A partial receipt, including a legacy receipt without the flag, retains the maximum in
-every unexcluded epoch. Receipt arrival, completion and socket retirement supply no coverage.
+every unexcluded epoch. The authority can enrich a partial lower bound in the same epoch.
+Delivery order cannot reduce the recorded bound. Up to two observed epochs per meter are
+retained until a complete receipt can account for every positive partial and stays within the
+attempt maximum. Conflicting complete evidence retains the account fence. Receipt arrival,
+completion and socket retirement supply no coverage.
 Unknown legacy exposure requires verified coverage on each measured meter. Independently verified
 inapplicable meters require no historical exposure calculation. This does not affect measured
 meters or the separate monetary reservation.
