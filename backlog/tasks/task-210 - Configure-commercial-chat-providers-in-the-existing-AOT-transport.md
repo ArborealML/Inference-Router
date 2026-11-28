@@ -18,7 +18,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Writer restart passed in isolation. Mixed private and metered delivery failed hosted qualification.
+One protected writer now serves managed private requests and permitted metered requests through both ingresses. Remaining work covers provider mappings, credential and reload behavior, trust and response identity, and deadlines for first meaningful output.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -32,7 +32,7 @@ Writer restart passed in isolation. Mixed private and metered delivery failed ho
 - [ ] #7 Transport classifies every owned-policy/hybrid destination, including legacy remote and count/tokenize; refuse unknown trust. Commercial sends require bound authorization; private sends require positive trust and current policy. Capture fixtures use fake permits.
 - [ ] #8 Missing or wrong authoritative identity withholds semantic output. A later identity conflict ends further output, records partial failure, retains liability and forbids replay. Unsupported protocols refuse strict routing.
 - [ ] #9 Controlled clock bounds first meaningful output and strict identity verification even with keepalives; wrong/unknown identity refuses before semantic relay and retains unsettled exposure.
-- [ ] #10 One protected writer serves private manager-backed and permitted metered requests from the same queue through either ingress. Private-only startup works independently.
+- [x] #10 One protected writer serves private manager-backed and permitted metered requests from the same queue through either ingress. Private-only startup works independently.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -50,5 +50,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105), [protected serving](https://github.com/ArborealML/Inference-Router/pull/110) and [combined routing](https://github.com/ArborealML/Inference-Router/pull/122) landed. Older readers can mislabel unknown mixed selections on downgrade. [Integrated CI](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) at ef95f01 received 502. At b60dbbc the second private offer reached the broker without an accepted socket or another paid attempt. At b822b86 [stock CI](https://github.com/ArborealML/Inference-Router/actions/runs/46191057895) received engine_unreachable in the private successor stream at StockCommercialWriter line 324. The Tune implementer is tracing both successors and qualifying both ingresses.
+[Combined routing](https://github.com/ArborealML/Inference-Router/pull/122) and [successor retirement](https://github.com/ArborealML/Inference-Router/pull/124) landed. Hosted checks observed a metered HTTPS fixture answering while a manager was busy, then a private successor answering while the metered stream stayed active. Restart transferred metered retirement and fenced stale operations. The same suite passed private-only forwarding. [Stock results](https://github.com/ArborealML/Inference-Router/actions/runs/46199485563)
 <!-- SECTION:NOTES:END -->
