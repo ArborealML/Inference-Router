@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts and terminal outcomes across restart (§§5.7.3, 12.1–12.1.1).
+- v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, selected destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
@@ -2934,8 +2934,10 @@ Shared health, loaded models, active profiles, context gauges and physical slots
 Group-qualified thread controls and cancellation require their own operation.
 Ticket events retain their ownership at publication for replay after eviction. Scoped
 catalog replies use `no-store` and ignore incoming ETags. Ticket status reports the
-admitted policy revision, current revision when available, sensitivity and private
-destination trust without raw provider errors. Global switch and reload operations
+admitted policy revision, current revision when available and sensitivity. `DestinationTrust`
+is absent before selection and then reports `private` or `commercial` from the selected route.
+Recovered tickets retain this classification even after confirmed no-use removes a paid attempt.
+Ticket status omits raw provider errors. Global switch and reload operations
 require separate administrator authority. The forward-only composition offers no
 native switch or reset. Health remains content-free. Global read and mutation methods
 which lack an owned scope expose no group data in this mode.
