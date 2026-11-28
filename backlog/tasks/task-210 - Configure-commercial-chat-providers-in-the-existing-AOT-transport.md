@@ -17,7 +17,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Durable admission and manager-incarnation recovery in TASK-122 wake combined serving. Route configured OpenAI-compatible providers through the existing relay and spend guard.
+Qualification of durable writer recovery in TASK-122 wakes combined serving.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -49,5 +49,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) passed 164 integrated checks and the Native AOT HTTPS witness, including revocation before HTTP. TASK-214 owns recovery and TLS qualification. Group-head changes alone cannot revoke cached local grants. Keep the inference allowlist and reject lowering.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) passed 164 integrated checks and the Native AOT HTTPS witness, including revocation before HTTP. TASK-214 owns recovery and TLS qualification. Check writer incarnation at the worker’s final write authorization. Journal the commercial attempt before arming spend, reconcile it after restart and persist the terminal before releasing the final sentinel. Sensitivity escalation must revoke cached grants.
 <!-- SECTION:NOTES:END -->

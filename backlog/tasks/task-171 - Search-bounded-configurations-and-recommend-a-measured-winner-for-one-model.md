@@ -1,7 +1,7 @@
 ---
 id: TASK-171
 title: Search bounded configurations and recommend a measured winner for one model
-status: In Progress
+status: Testing
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-22T09:21:00Z'
@@ -46,5 +46,5 @@ Use the real CLI with a deterministic measurement adapter. Exercise optimum belo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at 8589287 found the existing generator keys bytes by profile. Give progressive evidence its own version and freeze common work. On cancellation, drain siblings and prove same-generation settlement and release before advancing. Decisions 74 and 81 govern matched work and cap propagation.
+[Progressive search](https://github.com/ArborealML/Inference-Router/pull/115) passed 214 source tests including 21 progressive cases. Controlled observations selected two occupied lanes over three tied lanes and four slower lanes. The stock Native AOT executable refused before any backend connection without enrolled admission. The integrated CLI and its adjacent dispatch checks passed 51/51. Hosted CI and independent review cover the same candidate. Real performance on an installed device requires a production measurement provider.
 <!-- SECTION:NOTES:END -->
