@@ -3,7 +3,8 @@ using System.Security.Cryptography;
 
 namespace Arboreal.InferenceRouter;
 
-internal class OwnedPolicyAttempt(RouterTicket ticket, string engine, Guid attempt, string bodyAuthenticator)
+internal class OwnedPolicyAttempt(RouterTicket ticket, string engine, Guid attempt, string bodyAuthenticator,
+    bool application = true)
 {
     private readonly CancellationTokenSource? _execution = ticket.ExecCts;
     private int _terminalObserved;
@@ -19,7 +20,7 @@ internal class OwnedPolicyAttempt(RouterTicket ticket, string engine, Guid attem
     internal void Consume()
     {
         Volatile.Write(ref _consumed, 1);
-        Volatile.Write(ref ticket.PrivateAttemptDisposition, 2);
+        if (application) Volatile.Write(ref ticket.PrivateAttemptDisposition, 2);
     }
 
     internal void ObserveTerminal() => Volatile.Write(ref _terminalObserved, 1);
