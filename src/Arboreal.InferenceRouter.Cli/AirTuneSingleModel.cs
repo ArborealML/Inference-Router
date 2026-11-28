@@ -8,7 +8,7 @@ namespace Arboreal.InferenceRouter.Cli;
 
 internal static class AirTuneSingleModel
 {
-    private static readonly TimeSpan WitnessTime = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan WitnessTime = TimeSpan.FromSeconds(5);
     private static readonly TimeProvider Clock = TimeProvider.System;
 
     internal static async Task<TuneRunEvidence> MeasureAsync(ITuneAdmission? admission, EngineDefinition engine,
@@ -62,7 +62,7 @@ internal static class AirTuneSingleModel
         async Task<(string Status, string? Reason)> MeasureLeasedAsync(ITuneResident lease)
         {
             var initial = await ObserveAsync(lease, null, work.Token).ConfigureAwait(false);
-            if (initial is null || !ValidResident(initial, manifest, tier, recipe))
+            if (initial is null || !ValidResident(initial, manifest.Model, tier, recipe))
                 return ("refused", "preflight_refusal");
 
             var target = JsonSerializer.SerializeToUtf8Bytes(initial.Target, AirTuneRunJsonContext.Default.TuneTarget);
@@ -96,57 +96,18 @@ internal static class AirTuneSingleModel
                     return ("inconclusive", "resident_hardware_changed");
 
                 var request = Guid.NewGuid();
-                var exchange = await ReadSampleAsync(lease, request, manifest.Model, bodies[index], policy, work.Token)
+                var exchange = await ReadSampleAsync(lease, request, manifest.Model, bodies[index], policy, null, work.Token)
                     .ConfigureAwait(false);
                 var after = await ObserveAsync(lease, request, deadline.Token).ConfigureAwait(false);
-                var native = after?.Sample;
-                var settled = SameIdleResident(after, initial, target) && native is { Settled: true } && native.Request == request;
+                var settled = SameIdleResident(after, initial, target) && after?.Sample is { Settled: true } native && native.Request == request;
                 bool? stableHardware = after is null ? null : SameStableHardware(after.Hardware, hardware);
-                string? reason;
-                string status;
-                if (native is null || !settled)
-                {
-                    status = "inconclusive";
-                    reason = "settlement_unproved";
-                }
-                else if (stableHardware != true)
-                {
-                    status = "inconclusive";
-                    reason = "resident_hardware_changed";
-                }
-                else if (native.Attempts > 1 || native.Errors != 0 || native.ReusedTokens is < 0 or > 64 ||
-                    native.PromptTokens > 0 && native.PromptTokens != bodies[index].Tokens ||
-                    native.ServedOutputTokens is { } served && exchange.Observation.CompletionTokens is { } streamed && served != streamed ||
-                    native.OutputAllowance > 0 && native.OutputAllowance != policy.TargetOutputTokens)
-                {
-                    status = "failed";
-                    reason = "native_workload_mismatch";
-                }
-                else if (exchange.Reason is { } streamFailure)
-                {
-                    status = "failed";
-                    reason = streamFailure;
-                }
-                else if (!native.Admitted || native.Attempts != 1 || native.PromptTokens <= 0 || native.OutputAllowance <= 0 ||
-                    native.ReusedTokens is null || native.ServedOutputTokens is not > 0 || native.DecodeWorkTokens is not > 0 ||
-                    native.PrefillMicroseconds is not > 0 || native.DecodeMicroseconds is not > 0)
-                {
-                    status = "inconclusive";
-                    reason = "native_evidence_unavailable";
-                }
-                else
-                {
-                    status = "passed";
-                    reason = null;
-                }
-                var stream = exchange.Observation;
                 var settlement = new TuneSettlementEvidence(settled, after?.Generation, after?.Exclusive, after?.Active,
                     after?.Queued, stableHardware);
-                samples.Add(new(request, tier.Requests[index], status, reason, stream.OutcomeName, stream.EndReasonName,
-                    UsageName(stream.UsageAvailability), stream.FirstSemanticOutput?.Ticks, exchange.Terminal?.Ticks,
-                    stream.PromptTokens, stream.CompletionTokens, native, settlement));
-                if (reason is not null)
-                    return (status, reason);
+                var sample = RecordSample(request, tier.Requests[index], bodies[index].Tokens, policy.TargetOutputTokens,
+                    exchange, after?.Sample, settlement);
+                samples.Add(sample);
+                if (sample.Reason is not null)
+                    return (sample.Status, sample.Reason);
             }
             return ("passed", null);
         }
@@ -155,6 +116,36 @@ internal static class AirTuneSingleModel
         {
             return new(runId, manifest.Engine, manifest.Model, tier.Profile, manifest.Seed, status, reason, resident, released,
                 [.. workload], [.. samples], resident is null ? null : BuildSummary(runId, resident, manifest, workload, samples, status));
+        }
+    }
+
+    internal static TuneSampleEvidence RecordSample(Guid request, WorkloadRequest coordinate, int promptTokens, int outputAllowance,
+        SampleExchange exchange, TuneNativeSample? native, TuneSettlementEvidence settlement)
+    {
+        var (status, reason) = Classify();
+        var stream = exchange.Observation;
+        return new(request, coordinate, status, reason, stream.OutcomeName, stream.EndReasonName,
+            UsageName(stream.UsageAvailability), stream.FirstSemanticOutput?.Ticks, exchange.Terminal?.Ticks,
+            stream.PromptTokens, stream.CompletionTokens, native, settlement);
+
+        (string Status, string? Reason) Classify()
+        {
+            if (native is null || !settlement.Proved)
+                return ("inconclusive", "settlement_unproved");
+            if (settlement.StableHardware != true)
+                return ("inconclusive", "resident_hardware_changed");
+            if (native.Attempts > 1 || native.Errors != 0 || native.ReusedTokens is < 0 or > 64 ||
+                native.PromptTokens > 0 && native.PromptTokens != promptTokens ||
+                native.ServedOutputTokens is { } served && exchange.Observation.CompletionTokens is { } streamed && served != streamed ||
+                native.OutputAllowance > 0 && native.OutputAllowance != outputAllowance)
+                return ("failed", "native_workload_mismatch");
+            if (exchange.Reason is { } streamFailure)
+                return ("failed", streamFailure);
+            if (!native.Admitted || native.Attempts != 1 || native.PromptTokens <= 0 || native.OutputAllowance <= 0 ||
+                native.ReusedTokens is null || native.ServedOutputTokens is not > 0 || native.DecodeWorkTokens is not > 0 ||
+                native.PrefillMicroseconds is not > 0 || native.DecodeMicroseconds is not > 0)
+                return ("inconclusive", "native_evidence_unavailable");
+            return ("passed", null);
         }
     }
 
@@ -184,7 +175,7 @@ internal static class AirTuneSingleModel
         }
     }
 
-    private static bool IsRecoverableAdapterFailure(Exception error) => error switch
+    internal static bool IsRecoverableAdapterFailure(Exception error) => error switch
     {
         OutOfMemoryException or StackOverflowException or AccessViolationException or SEHException => false,
         AggregateException aggregate => aggregate.InnerExceptions.All(IsRecoverableAdapterFailure),
@@ -216,13 +207,13 @@ internal static class AirTuneSingleModel
         }
     }
 
-    private static bool ValidResident(TuneWitness witness, WorkloadManifest manifest, WorkloadTier tier, string recipe)
+    internal static bool ValidResident(TuneWitness witness, string model, WorkloadTier tier, string recipe)
     {
         var target = witness.Target;
         var hardware = witness.Hardware;
         return witness.Generation > 0 && AirTuneRecord.IsRedactedId(witness.InstanceId) &&
             witness is { Exclusive: true, ExactSettings: true, Active: 0, Queued: 0, ContextReserve: >= 0, Sample: null } &&
-            target.IsValid() && hardware.IsValid() && target.Model.Value == manifest.Model && target.Tier.Value == tier.Profile &&
+            target.IsValid() && hardware.IsValid() && target.Model.Value == model && target.Tier.Value == tier.Profile &&
             target.RecipeSha256.Value == recipe && target.NominalContext.Value == tier.ConfiguredContext &&
             target.ObservedContext.Value == tier.ConfiguredContext && target.UsableContext.Value == tier.ConfiguredContext - witness.ContextReserve &&
             target.ConfiguredSlots.Value == tier.ConfiguredSlots && target.ObservedSlots.Value == tier.ConfiguredSlots &&
@@ -237,19 +228,20 @@ internal static class AirTuneSingleModel
             hardware.Gpus.Value is { } gpus && gpus.All(static gpu => gpu.VramBytes.Value is > 0);
     }
 
-    private static bool FitsRecord(byte[] bytes)
+    internal static bool FitsRecord(byte[] bytes)
     {
         if (bytes.Length >= AirTuneRecord.MaxBytes / 4) return false;
         using var document = JsonDocument.Parse(bytes);
         return AirTuneRecord.ValidTokens(document.RootElement);
     }
 
-    private static bool SameIdleResident(TuneWitness? witness, TuneWitness initial, byte[] target) =>
+    internal static bool SameIdleResident(TuneWitness? witness, TuneWitness initial, byte[] target) =>
         witness is { Exclusive: true, ExactSettings: true, Active: 0, Queued: 0 } &&
-        witness.InstanceId == initial.InstanceId && witness.Generation == initial.Generation && witness.ContextReserve == initial.ContextReserve &&
+        witness.InstanceId == initial.InstanceId && witness.Generation == initial.Generation &&
+        witness.HostId == initial.HostId && witness.ContextReserve == initial.ContextReserve &&
         JsonSerializer.SerializeToUtf8Bytes(witness.Target, AirTuneRunJsonContext.Default.TuneTarget).AsSpan().SequenceEqual(target);
 
-    private static bool SameStableHardware(TuneHardware? current, byte[] initial)
+    internal static bool SameStableHardware(TuneHardware? current, byte[] initial)
     {
         if (current is null) return false;
         using var before = JsonDocument.Parse(initial);
@@ -262,26 +254,31 @@ internal static class AirTuneSingleModel
             JsonElement.DeepEquals(before.RootElement.GetProperty(name), observation);
     }
 
-    private static async Task<SampleExchange> ReadSampleAsync(ITuneResident lease, Guid request, string model,
-        FittedTunePrompt prompt, WorkloadPolicy policy, CancellationToken cancellationToken)
+    internal static async Task<SampleExchange> ReadSampleAsync(ITuneResident lease, Guid request, string model,
+        FittedTunePrompt prompt, WorkloadPolicy policy, TimeProvider? measureClock, CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(TimeSpan.FromSeconds(policy.RequestSeconds));
-        using var idle = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
-        var observer = new SemanticStreamObserver(Clock, model, expectedChoices: 1, requireExactLength: true);
-        var blocks = new SseBlockBuffer(observer: observer);
+        var clock = measureClock ?? Clock;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(policy.RequestSeconds), clock);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token, cancellationToken);
+        await using var idleTimer = clock.CreateTimer(_ => idle.Cancel(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        long? started = null;
+        SemanticStreamObserver? observedStream = null;
         try
         {
             idle.Token.ThrowIfCancellationRequested();
+            started = clock.GetTimestamp();
             using var response = await lease.StartAsync(request, prompt.Body, idle.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType is not "text/event-stream")
                 return Result("generation_refusal");
 
+            var observer = Observe();
+            var blocks = new SseBlockBuffer(observer: observer);
             await using var stream = await response.Content.ReadAsStreamAsync(idle.Token).ConfigureAwait(false);
             var buffer = new byte[16_384];
             TimeSpan? last = null;
             while (true)
             {
+                idle.Token.ThrowIfCancellationRequested();
                 var read = await stream.ReadAsync(buffer, idle.Token).ConfigureAwait(false);
                 if (read == 0) break;
                 observer.ObserveRawByte();
@@ -292,7 +289,7 @@ internal static class AirTuneSingleModel
                 if (observed != last)
                 {
                     last = observed;
-                    idle.CancelAfter(TimeSpan.FromSeconds(policy.OutputIdleSeconds));
+                    idleTimer.Change(TimeSpan.FromSeconds(policy.OutputIdleSeconds), Timeout.InfiniteTimeSpan);
                 }
             }
 
@@ -303,20 +300,22 @@ internal static class AirTuneSingleModel
             var matches = exact.Complete && evidence.ModelIdentity == StreamModelIdentity.Matched &&
                 evidence.PromptTokens == prompt.Tokens && evidence.CompletionTokens == policy.TargetOutputTokens &&
                 exact.Terminator is { } terminal && terminal.Ticks > policy.TargetOutputTokens * TimeSpan.TicksPerSecond / 1_000_000_000L;
-            return new(evidence, exact.Terminator, matches ? null : "stream_workload_mismatch");
+            return new(evidence, exact.Terminator, matches ? null : "stream_workload_mismatch", started);
         }
         catch (OperationCanceledException)
         {
-            observer.End(StreamInputEnd.UpstreamCancelledRead);
-            return Result(deadline.IsCancellationRequested ? "budget_exhausted" : "output_idle");
+            Observe().End(StreamInputEnd.UpstreamCancelledRead);
+            return Result(deadline.IsCancellationRequested || cancellationToken.IsCancellationRequested ? "budget_exhausted" : "output_idle");
         }
-        catch (Exception error) when (error is HttpRequestException or IOException or JsonException)
+        catch (Exception error) when (error is HttpRequestException or IOException or JsonException ||
+            measureClock is not null && IsRecoverableAdapterFailure(error))
         {
-            observer.End(StreamInputEnd.Fault);
+            Observe().End(StreamInputEnd.Fault);
             return Result("generation_io");
         }
 
-        SampleExchange Result(string reason) => new(observer.Snapshot(), observer.GetExactLengthEvidence().Terminator, reason);
+        SemanticStreamObserver Observe() => observedStream ??= new(clock, model, expectedChoices: 1, requireExactLength: true, started);
+        SampleExchange Result(string reason) => new(Observe().Snapshot(), Observe().GetExactLengthEvidence().Terminator, reason, started);
     }
 
     private static AirTuneRecord BuildSummary(string runId, TuneWitness resident, WorkloadManifest manifest,
@@ -359,7 +358,7 @@ internal static class AirTuneSingleModel
         return Digest(Encoding.ASCII.GetBytes(header + string.Join('\n', leaves) + "\n"));
     }
 
-    private static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
+    internal static string Digest(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private sealed record SampleExchange(SemanticStreamObservation Observation, TimeSpan? Terminal, string? Reason);
+    internal sealed record SampleExchange(SemanticStreamObservation Observation, TimeSpan? Terminal, string? Reason, long? DispatchedAt);
 }

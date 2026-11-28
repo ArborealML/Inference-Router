@@ -1,6 +1,6 @@
 # Hardware-specific inference tuning
 
-AIR provides offline commands to plan a short grid from a saved config and compare two saved short-grid summaries on supported Linux x64 systems. A controlled private resident exercises the `air tune run` command at concurrency one and produces comparable summaries. The shipped CLI records a refusal until a production collector and admission authority are enrolled. The larger grid, long-decode cell, cold-load evidence and advisory configuration remain design work. The example results are illustrative. [Manifest contract](../SPEC.md#112-offline-tuning-workload-manifests) · [Controlled run](../SPEC.md#113-controlled-singleton-tuning-runs) · [Comparison format](../SPEC.md#111-offline-tuning-comparison)
+AIR provides offline commands to plan a short grid from a saved config and compare two saved short-grid summaries on supported Linux x64 systems. Controlled private residents exercise singleton near-window runs and progressive search across exact recipes. The shipped CLI records a refusal until a production collector and admission authority are enrolled. The examples show evidence shapes and decision rules. [Manifest contract](../SPEC.md#112-offline-tuning-workload-manifests) · [Controlled run](../SPEC.md#113-controlled-singleton-tuning-runs) · [Comparison format](../SPEC.md#111-offline-tuning-comparison)
 
 ## Choose an engine and profile
 
@@ -44,7 +44,7 @@ manifest contains neither fitted inputs nor those measured fingerprints.
 
 ## Verify the resident and isolate each wave
 
-A future run requires explicit operator authorization for the isolated endpoint and a trusted, read-only collector. The host record supplies expected identity and collector trust settings. At preflight and before and after each wave, the CLI sends a fresh run or wave nonce and requires a current authenticated collector reply within five seconds. The collector binds the listener to the actual server and native child process, process or instance start identity, and launch generation. It attests the running binary and build, model weights and quantization, tokenizer and template, effective settings and overrides, effective memory, swap and CPU limits, ordered GPU assignments, and VRAM. Effective limits include constraints inherited from the parent scope. The design requires this evidence from the running instance, with coverage through wave settlement.
+An enrolled run requires operator authorization for the isolated endpoint and a trusted collector. The host record declares the intended recipe. Admission and collector trust come from the enrolled authority. At preflight and before and after each wave, the CLI sends a fresh run or wave nonce and requires a current authenticated collector reply within five seconds. The collector binds the listener to the actual server and native child process, process or instance start identity, and launch generation. It attests the running binary and build, model weights and quantization, tokenizer and template, effective settings and overrides, effective memory, swap and CPU limits, ordered GPU assignments, and VRAM. Effective limits include constraints inherited from the parent scope. The evidence covers the running instance through wave settlement.
 
 Read the configured model roster and serving gauges at the pinned origin. Require a single canonical loaded row, the exact observed target window and positive reported slots. The CLI uses the configured upstream credential only at that origin and disables redirects. An unknown, stale, mismatched or drifting identity or capacity makes the run inconclusive. A run without valid preflight issues zero workload requests. [Probe paths and model binding](../src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs#L672-L802) · [Serving and admission contract](../SPEC.md#76-serving-profiles-and-context-window-escalation)
 
@@ -63,6 +63,48 @@ Place each request-unique nonce at the earliest render-safe text position, befor
 3. Budget 600 seconds per request, 60 seconds of output idle after the first token, and 90 minutes per tier, including prompt preparation and drain. The largest grid starts at most 109 generation requests including warmup. Different approved time budgets produce a distinct comparison input.
 4. A level passes when all three waves complete the exact workload within budget, witness owned active overlap, and preserve identity and capacity. Require complete terminal and native evidence and no errors, retries, crash, OOM, restart or unsettled work. Keep failed or partial results and stop starting new waves at the first failed or inconclusive level. Record skipped levels as untested with their cause.
 5. Report the highest demonstrated stable concurrency. A pass at 2 and a failure at 3 leaves 4 untested. A pass through a cap of 4 reports “4 demonstrated, search capped at 4”.
+
+## Search exact recipes with matched requests
+
+```text
+air tune run --progressive --config FILE --engine ENGINE --model MODEL --seed HEX --max-concurrency N --host-record FILE --out FILE
+```
+
+Use an `air_tune_progressive_host` schema 1 record with an array of configured profile
+names and exact recipe digests. Supply `floors.minimum_output_tokens_per_second` and
+`floors.maximum_p95_ttft_ms` in the record. A recipe receives one exclusive resident lease
+from the enrolled authority. The runner confirms the resident and counts the shared corpus
+before issuing any generation for the recipe. It records nominal and usable window and
+physical lanes separately from measured occupied concurrency. Multiple exact recipes can
+share a context tier. Each comparison point uses the same ordered request bodies across
+recipes, with a unique worker nonce and 512 output tokens. The generator scope and body
+digests are independent of recipe and tier. [Progressive contract](../SPEC.md#114-progressive-single-model-tuning)
+
+For each eligible recipe, run a warmup and measure three waves at each consecutive
+occupancy. Require an authenticated observation of owned work occupying the service at
+that concurrency and a fresh same-generation terminal and idle observation. The time from
+first dispatch to last terminal counts towards the rate. The aggregate output median ranks
+eligible points and the nearest-rank p95 TTFT enforces the latency ceiling across all three
+waves. A complete wave can miss a floor, and higher occupancies can still pass. Record
+available acquisition, load, cache and resource data alongside the samples.
+
+Search ascending binary tiers from 64K to 1,024K. Carry each supported tier's winning
+occupancy to the next supported tier. The output lists other configured nominal contexts
+as unsupported, with their enrolled recipe digests where available. For example, a measured optimum of two with four
+stable lanes sets the next cap to two. A recipe with four physical lanes at that next tier
+requires the explicit `--exhaustive` override. The override permits the original operator
+ceiling and keeps all verified capacity and budget bounds. Lower occupancy wins ties,
+followed by ascending exact recipe digest. The cap reduces the size of the search and can
+skip a better point at a larger context. An unproved release or a tier without an eligible
+point stops propagation. Earlier released results remain in the immutable artifact.
+
+The advisory result applies to this matched grid. The singleton near-window stress run
+retains its own workload and saved comparison contract. The 262,144-context singleton
+long-prompt TTFT objective requires a separately approved rendered prompt and output
+allowance within the measured window. Progressive evidence marks that objective and the
+long-decode cell untested. At 1,048,576 nominal context the matched grid uses the same
+fixed request bodies as every other tier. Near-window fitting at that scale needs bounds
+and count evidence beyond the current singleton policy.
 
 ## Qualify the normal-use context budget
 

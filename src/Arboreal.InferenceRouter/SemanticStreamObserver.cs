@@ -58,14 +58,14 @@ internal readonly record struct ExactLengthStreamEvidence(
 /// <summary>Observes fully framed SSE data on the upstream producer. Parsing is synchronous and commits
 /// only scalars. The ticket's terminal owner can take a consistent snapshot while the producer unwinds.</summary>
 internal sealed class SemanticStreamObserver(TimeProvider clock, string expectedModel, ulong expectedChoices,
-    bool requireExactLength = false)
+    bool requireExactLength = false, long? startedTimestamp = null)
 {
     internal const int MaxModelUtf8Bytes = 512;
     private const int MaxChoices = sizeof(ulong) * 8;
     private static readonly JsonReaderOptions s_json = new() { MaxDepth = 32 };
 
     private readonly object _gate = new();
-    private readonly long _started = clock.GetTimestamp();
+    private readonly long _started = startedTimestamp ?? clock.GetTimestamp();
     private readonly ExactLengthEvidence? _exact = requireExactLength ? new() : null;
     private TimeSpan? _firstRawByte;
     private TimeSpan? _firstSemanticOutput;
