@@ -494,7 +494,81 @@ public sealed class IndependentProgressTests
         }
 
         static EngineDefinition Profiled(string name, string profile, long context) =>
-            Definition(name, ["a"], managed: false, new() { Name = profile, MaxContext = context, MaxSlots = 2 });
+            Definition(name, ["a"], managed: false, [new() { Name = profile, MaxContext = context, MaxSlots = 2 }]);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task LoadedShortWindowAppearsInAdviceOnlyWithARealProfileTransition(bool fullThread, bool fittingTier)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = bound.Token;
+        var entered = NewBarrier();
+        using var engine = new FakeEngineHandler
+        {
+            LoadedModels = ["shared"], NCtx = 1024, TotalSlots = 2, HoldCompletions = true,
+            AfterHeldCompletionEnteredForTests = () => entered.TrySetResult(),
+        };
+        var provider = new LocalProvider(onLaunch: target => engine.NCtx = target.Profile?.MaxContext ?? 1024);
+        var local = Definition("local", ["shared"], managed: true, fittingTier ?
+            [new() { Name = "small", MaxContext = 1024, MaxSlots = 2 }, new() { Name = "wide", MaxContext = 4096, MaxSlots = 2 }] : []);
+        var config = new RouterConfig
+        {
+            AutoSwitch = true,
+            Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal) { ["local"] = local },
+            HttpHandlerFactory = _ => engine,
+        };
+        await using var router = new RouterCore(config, scheduler: null, events: null, TimeProvider.System,
+            lifecycleFactory: _ => provider);
+        await ProbeAllAsync(router, ct);
+        var holder = await router.EnqueueAsync("same-thread", Request("shared", "holds the 1024 window"), ct);
+        Assert.True(router.TryDispatchOnce());
+        RouterTicket original;
+        try
+        {
+            await entered.Task.WaitAsync(ct);
+            Assert.Equal(1024, router.Engines["local"].ActiveContextWindow);
+            Assert.True(router.Engines["local"].CanSwitchTo("shared"));
+            Assert.True(router.LocalGroup("local")!.IsResident("local", "shared"));
+            original = await router.EnqueueAsync(fullThread ? "same-thread" : "independent",
+                Request("shared", "requires 2048 tokens", 2048), ct);
+            Assert.False(router.TryDispatchRound());
+            var report = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(original.Id)?.QueueDispatch);
+            Assert.Equal(fullThread ? "thread_concurrency_limit" : fittingTier ? "lifecycle_group_draining" : "no_available_engine",
+                report.Reason);
+            Assert.False(report.AlternativesTruncated);
+            Assert.Same(report, Assert.Single(router.Events.Replay(0),
+                row => row.TicketId == original.Id && row.Kind == "request.waiting").QueueDispatch);
+            if (fittingTier)
+            {
+                var route = Assert.Single(report.Alternatives);
+                Assert.Equal("local", route.Engine);
+                Assert.Equal(fullThread ? "not_evaluated" : "blocked", route.State);
+                Assert.Equal(fullThread ? null : "private-gpu", report.AcceptedDrainScope);
+            }
+            else
+            {
+                Assert.Empty(report.Alternatives);
+                Assert.Null(report.AcceptedDrainScope);
+                Assert.True(router.TryCancel(original.Id));
+            }
+            Assert.Equal(1, provider.Launches);
+            Assert.Equal(1, engine.CompletionCalls);
+        }
+        finally { engine.ReleaseGate(); }
+        await holder.CompletionTask.WaitAsync(ct);
+        if (fittingTier)
+        {
+            router.Start();
+            await original.CompletionTask.WaitAsync(ct);
+            Assert.Equal(4096, router.Engines["local"].ActiveContextWindow);
+            Assert.Equal(2, provider.Launches);
+            Assert.Equal(2, engine.CompletionCalls);
+            Assert.Null(router.TryGetTicket(original.Id)?.QueueDispatch);
+        }
     }
 
     [Fact(Timeout = 20_000)]
@@ -902,7 +976,7 @@ public sealed class IndependentProgressTests
             lifecycleFactory: provider is null ? null : _ => provider);
     }
 
-    private static EngineDefinition Definition(string name, string[] catalog, bool managed, ServingProfile? profile = null) => new()
+    private static EngineDefinition Definition(string name, string[] catalog, bool managed, IReadOnlyList<ServingProfile>? profiles = null) => new()
     {
         Name = name,
         Endpoint = managed ? new Uri("http://127.0.0.1:12000/v1") : new Uri($"http://{name}.invalid/v1"),
@@ -915,7 +989,7 @@ public sealed class IndependentProgressTests
         Catalog = catalog.ToDictionary(model => model, model => new EngineModelDefinition
         {
             Name = model,
-            ServingProfiles = profile is null ? [] : [profile],
+            ServingProfiles = profiles ?? [],
         }, StringComparer.Ordinal),
     };
 

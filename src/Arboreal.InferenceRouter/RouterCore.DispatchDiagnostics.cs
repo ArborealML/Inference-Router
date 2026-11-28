@@ -262,10 +262,15 @@ public sealed partial class RouterCore
         if (request.Request.Options?.Profile is null && request.RequiredContextTokens > 0 &&
             fit.ServingProfiles.Count > 0 && PrefixAwareScheduler.SmallestFittingProfile(fit.ServingProfiles, request.RequiredContextTokens) is null)
             return null;
-        if (request.ExplicitContextMinimum > 0 && fit.ActiveContextWindow > 0 &&
-            fit.ActiveContextWindow < request.ExplicitContextMinimum && !(config.AutoSwitch &&
-                (engine.CanSwitchTo(model) || fit.ManagedColdProfiles?.Any(tier => tier.MaxContext >= request.RequiredContextTokens) == true)))
-            return null;
+        if (fit.ActiveContextWindow > 0 && fit.ActiveContextWindow < request.ExplicitContextMinimum)
+        {
+            if (!config.AutoSwitch) return null;
+            var switchProfiles = fit.ManagedColdProfiles ?? (engine.CanSwitchTo(model) ? fit.ServingProfiles : []);
+            var fitsAfterSwitch = request.Request.Options?.Profile is null
+                ? PrefixAwareScheduler.SmallestFittingProfile(switchProfiles, request.RequiredContextTokens) is not null
+                : fit.NamedProfile?.Profile is { } profile && switchProfiles.Contains(profile);
+            if (!fitsAfterSwitch) return null;
+        }
 
         // Nothing about engine health or occupancy was evaluated when a shared thread cap stopped the pass.
         if (fullThread) return new(ordinal, 0);
