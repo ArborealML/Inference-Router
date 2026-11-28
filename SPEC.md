@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take (§§5.5, 6–7, 14.1).
+- v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
 - v0.12.183 — compose protected commercial HTTPS serving through the ordinary owned inference endpoint and durable spend guard. Require external writer, caller, endpoint, credential and tariff enrollment, with rate ingress recovery before dispatch (§§5.7, 6–7, 10, 14).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
@@ -4574,6 +4574,10 @@ option the client omits `X-Inference-Thread`. An explicit option supplies one va
 `-p` or `--priority` sets the optional
 `X-Inference-Priority` header. The request streams by default. `--no-stream` sets `stream` to
 `false`, and `--json` controls output rendering.
+
+Both verbs await the router's queue verdict and inference response without a separate HTTP client
+timeout. This covers buffered responses whose headers arrive after queueing or generation. The
+router's queue window ends at dispatch. Ctrl+C interrupts the client while it waits.
 
 Options can appear before, between or after positional words. Value options take a separate
 following argument with no leading dash. For options allowing repetition, the first eligible value

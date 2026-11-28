@@ -225,7 +225,7 @@ public static class Program
             w.WriteEndObject();
         }
 
-        using var http = new HttpClient();
+        using var http = CreateInferenceClient();
         using var req = new HttpRequestMessage(HttpMethod.Post, Url(server, "/v1/chat/completions"));
         req.Content = new ByteArrayContent(body.ToArray());
         req.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
@@ -305,6 +305,9 @@ public static class Program
         }
         return exitCode;
     }
+
+    // The router bounds admission and can still be generating when that queue window has elapsed.
+    internal static HttpClient CreateInferenceClient() => new() { Timeout = Timeout.InfiniteTimeSpan };
 
     private static bool IsChatValueOption(string arg) => arg is
         "-m" or "--model" or "-t" or "--thread" or "-p" or "--priority" or
