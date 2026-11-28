@@ -12,6 +12,7 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
 {
     public TimeSpan SemanticIdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan MaximumStreamDuration { get; init; } = TimeSpan.FromMinutes(15);
+    internal DirectChatLimits Limits { get; init; } = DirectChatLimits.Default;
     internal DirectChatResponseMapping Response { get; init; } = new(null, null, null, null, FrozenDictionary<string, string>.Empty);
 
     internal static IReadOnlyDictionary<string, DirectChatProvider> Parse(Dictionary<string, DirectChatProviderDto>? input)
@@ -27,6 +28,7 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
             if (!equivalents.TryAdd(model, (model, declaration.Equivalence)) && equivalents[model] != (model, declaration.Equivalence))
                 throw new RouterConfigException("commercial model declarations do not agree on explicit equivalence");
         }
+        CommercialCapacity.CheckDeclarations(providers.Values);
         return providers;
     }
 
@@ -59,6 +61,7 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
             dto.InputPrice.Value, dto.OutputPrice.Value, dto.AttemptCap.Value, TimeSpan.FromMilliseconds(dto.FirstOutputMs ?? 30_000),
             dto.IdentityBufferBytes ?? 64 * 1024, dto.ResponseBodyBytes ?? 1024 * 1024, models.ToFrozenDictionary(StringComparer.Ordinal))
         {
+            Limits = DirectChatLimits.Parse(dto.Limits),
             SemanticIdleTimeout = TimeSpan.FromMilliseconds(dto.SemanticIdleMs ?? 60_000),
             MaximumStreamDuration = TimeSpan.FromMilliseconds(dto.MaximumStreamMs ?? 900_000),
         };
@@ -94,6 +97,7 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
             Check(definition, context.DirectChatProviderDto);
             if (definition.Fields!.TryGetValue("model", out var models) && models.Fields is { } rows)
                 foreach (var model in rows.Values) Check(model, context.DirectChatModelDto);
+            if (definition.Fields.TryGetValue("limits", out var limits)) Check(limits, context.DirectChatLimitsDto);
             if (!definition.Fields.TryGetValue("response", out var response)) continue;
             Check(response, context.DirectChatResponseDto);
             foreach (var key in new[] { "retry_after", "usage_prompt", "usage_completion" })

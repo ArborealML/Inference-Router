@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Net.Http.Headers;
+using System.Numerics;
 using System.Text.Json;
 
 namespace Arboreal.InferenceRouter;
@@ -8,9 +9,37 @@ internal static class DirectChatProtocol
 {
     private static readonly JsonDocumentOptions s_json = new() { MaxDepth = 32, AllowDuplicateProperties = false };
 
-    internal static byte[] Project(InferenceRequest request, DirectChatProvider provider, DirectChatModel model, out ulong choices)
+    internal static byte[] Project(InferenceRequest request, DirectChatProvider provider, DirectChatModel model, out ulong choices) =>
+        Prepare(request, provider, model, writeBody: true, out choices, out _);
+
+    internal static bool TryReadService(InferenceRequest request, DirectChatProvider provider, DirectChatModel model,
+        long inputTokens, out decimal? expectedCost)
+    {
+        try
+        {
+            Prepare(request, provider, model, writeBody: false, out var choices, out var outputLimit);
+            expectedCost = null;
+            if (outputLimit is null && provider.OutputPriceMicroUsdPerMillion != 0) return true;
+            try
+            {
+                expectedCost = (decimal)inputTokens * provider.InputPriceMicroUsdPerMillion +
+                    (decimal)(outputLimit ?? 0) * BitOperations.PopCount(choices) * provider.OutputPriceMicroUsdPerMillion;
+            }
+            catch (OverflowException) { /* The projection is valid. Its cost is unavailable. */ }
+            return true;
+        }
+        catch (RouterRequestException)
+        {
+            expectedCost = null;
+            return false;
+        }
+    }
+
+    private static byte[] Prepare(InferenceRequest request, DirectChatProvider provider, DirectChatModel model,
+        bool writeBody, out ulong choices, out int? outputLimit)
     {
         choices = 1;
+        outputLimit = null;
         if (request.IsLegacyCompletionHttp || request.Stream && !provider.AllowsStreaming || request.Options?.Profile is not null)
             throw Unsupported();
         try
@@ -20,13 +49,13 @@ internal static class DirectChatProtocol
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("messages", out var messages) ||
                 messages.ValueKind != JsonValueKind.Array || messages.GetArrayLength() is 0 or > 512 ||
                 !messages.EnumerateArray().All(message => ValidMessage(message, provider.AllowsTools))) throw Unsupported();
-            using var buffer = new MemoryStream();
-            using (var writer = new Utf8JsonWriter(buffer))
+            using var buffer = writeBody ? new MemoryStream() : null;
+            using (var writer = buffer is null ? null : new Utf8JsonWriter(buffer))
             {
-                writer.WriteStartObject();
-                writer.WriteString("model", model.RequestId);
-                writer.WriteBoolean("stream", request.Stream);
-                if (provider.BackupParameter is { } backup) writer.WriteBoolean(backup, false);
+                writer?.WriteStartObject();
+                writer?.WriteString("model", model.RequestId);
+                writer?.WriteBoolean("stream", request.Stream);
+                if (provider.BackupParameter is { } backup) writer?.WriteBoolean(backup, false);
                 foreach (var property in root.EnumerateObject())
                 {
                     var value = property.Value;
@@ -57,6 +86,7 @@ internal static class DirectChatProtocol
                             value.TryGetInt32(out var tokens) && tokens > 0:
                             if (root.TryGetProperty(property.Name == "max_tokens" ? "max_completion_tokens" : "max_tokens", out _))
                                 throw Unsupported();
+                            outputLimit = tokens;
                             break;
                         case "n" when value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var count) && count is >= 1 and <= 64:
                             choices = count == 64 ? ulong.MaxValue : (1UL << count) - 1;
@@ -71,11 +101,11 @@ internal static class DirectChatProtocol
                         default:
                             throw Unsupported();
                     }
-                    property.WriteTo(writer);
+                    if (writer is not null) property.WriteTo(writer);
                 }
-                writer.WriteEndObject();
+                writer?.WriteEndObject();
             }
-            return buffer.ToArray();
+            return buffer?.ToArray() ?? [];
         }
         catch (JsonException) { throw Unsupported(); }
     }
@@ -167,8 +197,23 @@ internal sealed class DirectChatMetrics(DirectChatResponseMapping mapping, HttpR
         var code = root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.Object &&
             error.TryGetProperty("code", out var raw) && raw.ValueKind == JsonValueKind.String && raw.GetString() is { Length: <= 64 } name
             ? mapping.Codes.GetValueOrDefault(name) : null;
-        return (code ?? (status switch { 400 => "bad_request", 429 => "rate_limited", 503 => "unavailable", _ => null })) switch
+        // An explicit HTTP refusal is the earlier transport fact. A body mapping may
+        // supply a category only when that status has no configured protocol meaning.
+        var category = status switch
         {
+            400 => "bad_request",
+            401 or 403 => "authorization",
+            402 => "billing",
+            404 => "model",
+            429 => "rate_limited",
+            503 => "unavailable",
+            _ => code,
+        };
+        return category switch
+        {
+            "authorization" => new("commercial_provider_authorization", "the configured chat provider refused authorization"),
+            "billing" => new("commercial_provider_billing", "the configured chat provider refused billing"),
+            "model" => new("commercial_provider_model_unavailable", "the configured chat provider does not offer the model"),
             "bad_request" => new("commercial_provider_bad_request", "the configured chat provider rejected the request"),
             "rate_limited" => new("commercial_rate_limited", "the configured chat provider requested backoff"),
             "unavailable" => new("commercial_provider_unavailable", "the configured chat provider is unavailable"),

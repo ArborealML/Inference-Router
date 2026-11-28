@@ -1,3 +1,5 @@
+using Arboreal.InferenceRouter.Lifecycle;
+
 namespace Arboreal.InferenceRouter;
 
 public sealed partial class RouterCore
@@ -9,21 +11,33 @@ public sealed partial class RouterCore
         var ticket = candidate.Ticket;
         var provider = engine.DirectChat!;
         if (_directChat is null || !provider.Models.TryGetValue(ticket.Model, out var model)) throw ControlledDirectChat.Unavailable();
+        var attempt = candidate.CommercialAttempt ?? throw ControlledDirectChat.Unavailable();
         var body = DirectChatProtocol.Project(candidate.Request, provider, model, out var choices);
         if (!engine.TryBeginForward(ct)) throw new OperationCanceledException(ct);
         using var validation = new DirectChatResponse(provider, model, ResponseTimeoutClockForTests, choices, ct);
         using var watchStop = new CancellationTokenSource();
         var watch = ObserveDirectDeadlineAsync();
+        var upstreamRetired = false;
         try
         {
-            await using var use = await _directChat.SendAsync(provider, model, ticket, body, validation.Token).ConfigureAwait(false);
+            await using var use = await _directChat.SendAsync(provider, model, ticket, attempt, body, validation.Token).ConfigureAwait(false);
             var response = use.Response;
+            attempt.ObserveHeaders(response);
             validation.Bind(response);
+            var status = (int)response.StatusCode;
+            if (status is 400 or 401 or 402 or 403 or 404 or 429)
+            {
+                // The controlled protocol treats these validated HTTP refusal statuses as
+                // nonacceptance. No response-body consumption is needed to enforce their restriction.
+                upstreamRetired = true;
+                throw validation.Metrics.Refusal(default, status);
+            }
             if (!response.IsSuccessStatusCode || !ticket.IsStreamingRequest)
             {
                 if (response.IsSuccessStatusCode && !string.Equals(response.Content.Headers.ContentType?.MediaType,
                     "application/json", StringComparison.OrdinalIgnoreCase)) throw DirectChatProtocol.BadResponse();
                 var complete = await validation.ReadBufferedAsync(response).ConfigureAwait(false);
+                upstreamRetired = true;
                 ticket.CommercialEvidence = validation.Evidence();
                 Complete(ticket, complete);
                 return;
@@ -37,6 +51,7 @@ public sealed partial class RouterCore
                 var streamError = await PumpStreamAsync(engine, ticket, response.Content, ticket.StreamChannel!, observer,
                     gate: null, ct, directChat: validation).ConfigureAwait(false);
                 if (streamError is not null) throw DirectChatProtocol.BadResponse();
+                upstreamRetired = true;
                 ticket.CommercialEvidence = validation.Evidence();
                 if (ticket.HttpDelivery is { } delivery) delivery.Seal(HttpStreamOutcome.Acknowledged);
                 else Complete(ticket);
@@ -47,7 +62,12 @@ public sealed partial class RouterCore
                 throw;
             }
         }
-        catch (Exception error) when (!ct.IsCancellationRequested && validation.TimedOut &&
+        catch (RouterRequestException error) when (!upstreamRetired && error.Code == "commercial_rate_limited")
+        {
+            attempt.ObserveMappedBackoff(validation.Evidence().RetryAfterMilliseconds);
+            throw;
+        }
+        catch (Exception error) when (!upstreamRetired && !ct.IsCancellationRequested && validation.TimedOut &&
             OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
         {
             throw validation.Timeout();
@@ -55,6 +75,7 @@ public sealed partial class RouterCore
         finally
         {
             if (validation.Metrics is not null) ticket.CommercialEvidence = validation.Evidence();
+            attempt.Finish(upstreamRetired);
             engine.EndForward();
             await watchStop.CancelAsync().ConfigureAwait(false);
             await watch.ConfigureAwait(false);
@@ -73,4 +94,60 @@ public sealed partial class RouterCore
             }
         }
     }
+
+    private static bool AllowsControlledCommercialTopology(RouterConfig config, ControlledDirectChat direct,
+        Func<EngineDefinition, IEngineLifecycleProvider>? lifecycleFactory) => config.Engines.Count == 0 ||
+        direct.Routing is not null && lifecycleFactory is null && config.Engines.Values.All(static engine =>
+            DirectChatProvider.IsControlledLoopback(engine.Endpoint) && engine.ResolveLifecycleOwner() == EngineLifecycleOwner.External &&
+            engine.LifecycleGroup is null && engine.ApiKey is null && engine.ApiKeyFile is null);
+
+    private IReadOnlyDictionary<DirectChatProvider, decimal?>? ReadCommercialService(ConfigurationGeneration generation,
+        string model, InferenceRequest request, long estimatedInput)
+    {
+        if (_commercialCapacity is null) return null;
+        var eligible = new Dictionary<DirectChatProvider, decimal?>();
+        if (_directChat?.Routing?.Fallback == CommercialFallback.PrivateOnly) return eligible;
+        var hasPrivateAlternative = generation.Engines.Values.Any(engine => engine.DirectChat is null && engine.CanServeModel(model));
+        var equivalence = hasPrivateAlternative ? _directChat?.Routing?.PrivateEquivalences.GetValueOrDefault(model) : null;
+        foreach (var provider in generation.Settings.CommercialProviders.Values)
+            if (provider.Enabled && provider.Models.TryGetValue(model, out var definition) &&
+                (!hasPrivateAlternative || equivalence == definition.Equivalence) && DirectChatProtocol.TryReadService(request, provider, definition, estimatedInput, out var cost))
+                eligible.Add(provider, cost);
+        return eligible;
+    }
+
+    private Blocker? ProbeCommercial(QueuedRequest request, DirectChatProvider provider)
+    {
+        if (request.CommercialService?.ContainsKey(provider) != true) return new("commercial_route_ineligible");
+        if (_directChat?.Routing is { Fallback: CommercialFallback.WaitForPrivate } policy &&
+            policy.PrivateWait - ReadQueueElapsed(request) is var remaining && remaining > TimeSpan.Zero)
+        {
+            _commercialCapacity!.WakeAfter(remaining);
+            return new("commercial_wait_for_private");
+        }
+        if (_commercialCapacity!.Probe(provider, provider.Models[request.Ticket.Model]) is not { } blocked) return null;
+        return new(blocked.Reason, blocked.Scope switch
+        {
+            CommercialScopeKind.Provider => "provider",
+            CommercialScopeKind.Account => "account",
+            CommercialScopeKind.Model => "model",
+            CommercialScopeKind.Key => "key",
+            _ => null,
+        });
+    }
+
+    private CommercialRouteRank? DescribeCommercialRank(QueuedRequest request, EngineRuntime engine)
+    {
+        if (_commercialCapacity is null) return null;
+        if (engine.DirectChat is not { } provider) return new(_directChat?.Routing?.PrivatePreference ?? 0, 0m);
+        return new(provider.Limits.Preference, request.CommercialService?.GetValueOrDefault(provider));
+    }
+
+    private static bool SharesCommercialScope(EngineRuntime earlier, QueuedRequest prior, EngineRuntime selected,
+        QueuedRequest candidate) => earlier.DirectChat is { } left && selected.DirectChat is { } right &&
+        left.Models.TryGetValue(prior.Ticket.Model, out var first) && right.Models.TryGetValue(candidate.Ticket.Model, out var second) &&
+        CommercialCapacity.SharesScope(left, first, right, second);
+
+    internal bool ConfirmCommercialRetirementForTests(Guid writer, Guid attempt) =>
+        _commercialCapacity?.ConfirmRetired(writer, attempt) == true;
 }
