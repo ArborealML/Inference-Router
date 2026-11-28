@@ -436,6 +436,7 @@ public sealed partial class HostClosedRouteStagingTests
         {
             Ticket = ticket, Request = ManagedRequest("shared", "occupied preparation"),
             PriorityNode = new(ticket, priority, 1), Thread = new(id, priority, 1, null), EnqueuedSeq = 1, PromptChars = 20,
+            EnqueuedAtTimestamp = TimeProvider.System.GetTimestamp(),
         };
         return Assert.IsType<ExactTicketAdmission.Claim>(manager.Admission.Capture(request, new(domain.Engine.Name, "shared", "small",
             manager.Recipe(domain.Engine.Name, "shared", "small")),

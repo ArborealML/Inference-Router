@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.183)
+Status: draft, continuously revised (v0.12.186)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take (§§5.5, 6–7, 14.1).
 - v0.12.183 — compose protected commercial HTTPS serving through the ordinary owned inference endpoint and durable spend guard. Require external writer, caller, endpoint, credential and tariff enrollment, with rate ingress recovery before dispatch (§§5.7, 6–7, 10, 14).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
@@ -2528,11 +2529,17 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   `request.enqueued` and settles with exactly one of `request.completed`, `request.failed` or
   `request.cancelled`. The first terminal claim wins, and any capacity reserved for the ticket is
   released once.
-- **Queue deadline is a timer**: `max_queue_time` arms a timer when the request is enqueued. It bounds
-  the *wait* only — after dispatch the deadline no longer applies. A dispatch-time check is not
-  sufficient: a busy engine gives the dispatcher no reason to re-examine the queue. A ticket settled
-  by this deadline emits `request.failed` with a reason sentence on the feed and has error code
-  `deadline_exceeded`.
+- **Queue deadline.** Admission captures the original monotonic enqueue timestamp and one effective
+  wait duration. Omitted SDK `MaxQueueTime` and ordinary HTTP use 300 seconds. Positive SDK values
+  apply exactly, including values over 300 seconds. Zero and negative values expire immediately.
+  The independently armed timer expires a queued ticket even when no engine wakes the dispatcher.
+  Publication, queue scans and final take check the same elapsed time. At elapsed time equal to or
+  greater than the duration, the ticket cannot dispatch. Reordering, preparation and admission
+  retries keep the original deadline. A take before expiry ends the queue wait. First byte,
+  running inference and switch waits use their own lifetimes. An earlier authenticated ingress
+  lifetime or caller cancellation can end the ticket first. Expiry emits one `request.failed`
+  after `request.enqueued`, with error code `deadline_exceeded`. Queued cancellation or expiry
+  preserves the existing physical retirement requirements for outstanding work.
 - **A model nothing here can serve is refused at admission and never joins a queue**: when every engine has
   answered its model probe, and none declares the model in its configured catalog, reports it loaded, or is
   switching toward it, the request is refused `model_unavailable` (503) **before** `TryEnqueue`. On the feed it
@@ -2551,7 +2558,7 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   an absence** (a healthy engine switching toward the model keeps the request waiting — refusing there would kill
   the request that triggered the switch it is waiting for); **no engines is never hopeless** (config validation
   forbids zero engines, and `CapabilityScan` does not rely on that). An unresolved capability decision
-  leaves the request subject to ordinary admission. If the configured queue deadline expires, it returns
+  leaves the request subject to ordinary admission. If its queue deadline expires, it returns
   `deadline_exceeded` (408). A request admitted while capability was unknown can remain queued after
   absence becomes known. This admission check runs only before insertion.
 - **Configured context refusal:** With the built-in scheduler, a positive explicit context minimum
@@ -3660,6 +3667,13 @@ TOML supplies the ordinary local lifecycle groups. The internal managed composit
 physical membership and generation from trusted enrollment before using any managed runtime.
 The same group must belong to one enrolled domain. Enrollment may map multiple group names to
 one domain. This increment adds no commissioning setting to TOML.
+
+**Ordinary request queue wait.** With no caller deadline option, expiry is due at 300 seconds from
+the original monotonic enqueue timestamp. No dispatch can occur at or after that boundary. The
+same policy applies when every eligible engine is unhealthy and when a healthy forwarding-only
+engine leaves a declared model unloaded with `auto_switch = false`. The timer gives callers a
+finite outcome when no eligible engine can ever wake the dispatcher. Ordinary chat and legacy
+completion requests use this default. The SDK may supply its own `MaxQueueTime` (§5.5).
 
 **Direct chat providers.** Use `[commercial_provider.<name>]` in TOML or the
 `commercial_provider` object in JSON. The only protocol is `openai-chat-completions`.
@@ -5345,7 +5359,7 @@ rather than assumed; dispatch progress that cannot spin or starve.
 
 | Bar item | State | Where / what is still open |
 |---|---|---|
-| 1 URI + proven readiness + dispatch progress | **closed** | `EngineRuntime.Combine` one join rule (§7.5, `UriCompositionTests`); a switch is proven by health + loaded-model + window-fit probes and fails loudly with one actionable message (§5.3.1); dispatch and the feed relay are signal-driven (`_dispatchSignal`, `WaitToReadAsync`) — no polling loop, and the 200 ms TTFT poll is gone (v0.8.4); and a request naming a model nothing in the configuration can serve is refused before it joins a queue at all with 503 `model_unavailable`, on a decision taken against one coherent capability snapshot, so no queue position is occupied and no torn read can refuse a servable model (v0.12.25, v0.12.27). **Still open:** a legitimately queued request whose caller set no `max_queue_time` has no ceiling of any kind, and a request admitted while capability was unknown is not reclassified when absence becomes known |
+| 1 URI + proven readiness + dispatch progress | **closed** | `EngineRuntime.Combine` supplies the URI join (§7.5). Switch readiness requires health, loaded model and fitting window (§5.3.1). Dispatch and the feed relay are signal-driven. A model known to be impossible is refused before queueing with 503 `model_unavailable` (v0.12.25, v0.12.27). Ordinary expiry is due 300 seconds after original monotonic enqueue, with no dispatch at elapsed time ≥300 seconds. This covers unhealthy engines and a healthy forwarding-only engine with a declared model unloaded and `auto_switch = false` (§7, `OrdinaryQueueExpiryTests`). **Still open:** a request accepted while capability was unknown can keep waiting after absence becomes known, within its queue deadline. |
 | 2 transport discipline | **closed on the request side** | bounded bodies ✔ (`max_request_body_bytes`, 413 `request_body_too_large`, §6); cancellation reaches the engine ✔ (§5.5 wire tests); lifecycle phases are timed ✔ (`stop/wait/call_timeout_ms`, health `timeout_ms`); and every request-side wait now has its own ceiling ✔ (`switch_wait_timeout_ms` for a switch the request triggered — over the ceiling the request fails `switch_failed` with its slot handed back; per-engine `response_timeout_ms` for a turn at the engine — over the ceiling it fails `engine_timeout` 504 and the slot is released, or ends in band when the response had already started). `RequestPhaseTimeoutTests` pins all three outcomes, including that a caller's abort still reports `cancelled` and not a timeout, and that a switch survives the waiter that started it. **Still open:** a wedged *engine process* is noticed through health probes rather than through the request path (§5.3.2), a switch reserves an inference slot rather than its own lifecycle reservation (TASK-25), the HTTP relay limits are opt-in (§6 and §7). Enabling 262,144 bytes and 300,000 ms by default requires the representative 10,000-stream per-engine gap replay with zero false idle expiries and a real HTTP/1.1 and HTTP/2 stopped-reader soak (TASK-30). RequestPhaseTimeoutTests and StreamRelayTests pin the configured timeout and output paths offline |
 | 3 switch serialization + error contract | **closed** | single-flight per engine with `_switchState` reset on every failure path (§5.3.1); error codes and casing pinned by `ErrorContractTests` against the §6.1 table |
 | 4 owned lifecycle | **partly open** | provider seam + coordinator + Docker provider shipped (§5.3.1, §15); request-side phase bounds now exist (§5.5), so a select command that hangs no longer parks traffic indefinitely — the waiting request fails at `switch_wait_timeout_ms` while the switch runs on; **open:** a switch still occupies an inference slot instead of its own lifecycle reservation (TASK-25), and the §5.3.1 non-claims — image identity pinning, mounts/GPU, in-place model mutation, latched failures (TASK-26) |

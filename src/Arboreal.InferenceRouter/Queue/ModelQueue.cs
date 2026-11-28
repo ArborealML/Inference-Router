@@ -3,6 +3,7 @@ namespace Arboreal.InferenceRouter;
 /// <summary>One queued request with scheduler metadata.</summary>
 public sealed class QueuedRequest
 {
+    internal static readonly TimeSpan DefaultQueueTime = TimeSpan.FromSeconds(300);
     private PrioritizedRequest _priorityNode = null!;
     internal IReadOnlyDictionary<DirectChatProvider, CommercialRouteOffer>? CommercialService { get; init; }
     internal Dictionary<DirectChatProvider, string>? CommercialRefusals { get; set; }
@@ -20,9 +21,10 @@ public sealed class QueuedRequest
     public required RouterThread Thread { get; init; }
     public required long EnqueuedSeq { get; init; }
     internal long EnqueuedAtTimestamp { get; init; }
+    internal TimeSpan QueueTime { get; init; } = DefaultQueueTime;
     internal CancellationToken CallerToken { get; init; }
-    internal bool QueueExpired(TimeProvider clock) => Request.Options?.MaxQueueTime is { } window &&
-        clock.GetElapsedTime(EnqueuedAtTimestamp) > window;
+    internal bool QueueExpired(TimeProvider clock) => QueueExpired(clock.GetElapsedTime(EnqueuedAtTimestamp));
+    internal bool QueueExpired(TimeSpan elapsed) => QueueTime <= TimeSpan.Zero || elapsed >= QueueTime;
     public required long PromptChars { get; init; }
     /// <summary>Context demand for tier selection, from the client minimum or the prompt estimate (§7.6).</summary>
     public long RequiredContextTokens { get; init; }
