@@ -14,7 +14,8 @@ internal sealed record CommissionedServerBootstrap(CatalogAuthorityBootstrap Cat
     string CheckpointLock, SuccessorAuthorityPeer OperationObserver, SuccessorAuthorityPeer OperationHead,
     SuccessorAuthorityPeer BrokerHead, SuccessorAuthorityPeer HeldPartition, Guid IssuerEpoch, int DrainTimeoutMs,
     string TerminalSocket, uint HandlerUid, int TerminalTimeoutMs,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerServingSettings? Manager = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerServingSettings? Manager = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] FirstResidentSettings? FirstResident = null)
 {
     internal bool IsValid() => Catalog is { Scope: { } scope, Observer: { } catalogObserver, Head: { } catalogHead } &&
         scope.IsValid() && Claim is not null && catalogObserver.IsValid() && catalogHead.IsValid() &&
@@ -27,10 +28,23 @@ internal sealed record CommissionedServerBootstrap(CatalogAuthorityBootstrap Cat
         IssuerEpoch != Guid.Empty && IsExactPath(CheckpointLock) && IsExactPath(TerminalSocket) &&
         TerminalSocket != OperationObserver.SocketPath && TerminalSocket != OperationHead.SocketPath &&
         TerminalSocket != HeldPartition.SocketPath && DrainTimeoutMs > 0 && TerminalTimeoutMs > 0 &&
-        (Manager is null || Manager.IsValid() && Manager.Authority.Covers(scope.Reservation));
+        (Manager is null || Manager.IsValid() && Manager.Authority.Covers(scope.Reservation)) &&
+        (FirstResident is null || FirstResident.IsValid(this));
 
     private static bool IsExactPath(string path) => Path.IsPathFullyQualified(path) &&
         !path.Contains('\0', StringComparison.Ordinal) && Path.GetFullPath(path) == path;
+}
+
+internal sealed record FirstResidentSettings(int Version, EnrolledPlanKey Selected, SuccessorAuthorityPeer DaemonReceipts)
+{
+    internal bool IsValid(CommissionedServerBootstrap bootstrap) => Version == 1 &&
+        HeadReadScope.IsName(Selected.Engine) && HeadReadScope.IsName(Selected.Model) && HeadReadScope.IsName(Selected.Profile) &&
+        DaemonReceipts is not null && DaemonReceipts.IsValid() &&
+        new[] { bootstrap.OperationObserver, bootstrap.OperationHead, bootstrap.HeldPartition }.All(peer =>
+            peer.SocketPath != DaemonReceipts.SocketPath && peer.LeafSha256 != DaemonReceipts.LeafSha256) &&
+        new[] { bootstrap.Catalog.Observer, bootstrap.Catalog.Head }.All(peer =>
+            peer.SocketPath != DaemonReceipts.SocketPath && peer.LeafSha256 != DaemonReceipts.LeafSha256) &&
+        bootstrap.TerminalSocket != DaemonReceipts.SocketPath;
 }
 
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -63,8 +77,11 @@ internal static class CommissionedServer
         // Reuse the enrolled reservation's original holder fence until all serving work retires.
         // The successor controller still uses its separate checkpoint and issue fences.
         using var writer = HostReservation.OpenEnrolled(startup.Authority.Scope.Reservation);
-        await using var native = new CommissionedNativeProgram(bootstrap, listener, ct);
         async Task<bool> Current(CancellationToken token) => await intake.IsCurrentAsync(startup.Authority, token).ConfigureAwait(false);
+        if (bootstrap.FirstResident is { } first && !await PrepareFirstResidentAsync(bootstrap, first, startup, writer, Current, ct)
+            .ConfigureAwait(false)) throw Unavailable();
+
+        await using var native = new CommissionedNativeProgram(bootstrap, listener, ct);
         if (bootstrap.Manager is { } managed)
         {
             if (certificate is null) throw Unavailable();
@@ -102,6 +119,58 @@ internal static class CommissionedServer
         var combined = await native.ConnectAsync(args, combinedAuthority, Current, native.StopToken).ConfigureAwait(false);
         await using (combined.ConfigureAwait(false))
             return await RunHostAsync(combined, native.StopToken).ConfigureAwait(false);
+    }
+
+    private static async Task<bool> PrepareFirstResidentAsync(CommissionedServerBootstrap bootstrap, FirstResidentSettings first,
+        CheckedEnrolledStartup startup, HostReservation writer, Func<CancellationToken, Task<bool>> catalogCurrent, CancellationToken ct)
+    {
+        var scope = new EnrolledSuccessorScope(startup.Authority.Scope.Reservation, startup.Authority.Catalog);
+        var endpoint = new UnixDomainSocketEndPoint(bootstrap.OperationHead.SocketPath);
+        var head = new OperationHeadClient(endpoint, bootstrap.OperationHead.LeafSha256, scope.Reservation);
+        var anchor = OperationHeadServingBrokerAnchor.ForWriter(scope.Reservation, endpoint, bootstrap.OperationHead.LeafSha256);
+        var store = ServingBrokerFileStore.OpenWriter(scope.Reservation, anchor);
+        if (store.Read() is not null)
+        {
+            // A restarted process uses the ordinary installed-resident path. The first
+            // selection directive cannot replace the existing initial operation or broker.
+            var baseline = new SupervisedLaunchJournal(scope.Reservation, head).ReadInitialTerminalPrefix();
+            return baseline?.Frame.CatalogInitial?.Genesis.Approval.Selected == first.Selected;
+        }
+
+        async ValueTask<CatalogInitialHostEvidence?> ReadHeld(CancellationToken token) =>
+            await SuccessorPhysicalWitnessClient.ReadInitialHeldAsync(scope, bootstrap.HeldPartition, token).ConfigureAwait(false);
+
+        async ValueTask<CatalogInitialEffects?> ReadEffects(HostMutation operation, CancellationToken token) =>
+            await SuccessorPhysicalWitnessClient.ReadInitialEffectsAsync(scope, first.DaemonReceipts, operation, token).ConfigureAwait(false);
+
+        async ValueTask Submit(SupervisedLaunchCommand command, string path, ReadOnlyMemory<byte> bytes, CancellationToken token)
+        {
+            if (!await catalogCurrent(token).ConfigureAwait(false)) throw Unavailable();
+            await DockerLifecycleProvider.SubmitCatalogInitialAsync(command, path, bytes, token).ConfigureAwait(false);
+        }
+
+        using var checkpoint = HostEffectCheckpoint.Open(bootstrap.CheckpointLock);
+        var launch = new CatalogInitialLaunch(writer, checkpoint, bootstrap.CheckpointLock, head, startup, ReadHeld,
+            ReadEffects, Submit, catalogCurrent);
+        if (await launch.RunAsync(first.Selected, ct).ConfigureAwait(false) is not
+            { Frame.CatalogInitial.Genesis: { } genesis } initial ||
+            await ReadHeld(ct).ConfigureAwait(false) is not { Approval: { } approval, Serving: { } generation } held ||
+            !approval.Matches(genesis.Approval) || !held.Running ||
+            !await catalogCurrent(ct).ConfigureAwait(false) || head.Read(scope.Reservation) != initial.Head)
+            return false;
+
+        var installed = HostEffectCheckpoint.ReadInstalledCommitment(bootstrap.CheckpointLock);
+        var binding = new ServingBrokerBinding(scope.Reservation, scope.Commission.Head, installed,
+            generation.Exclusion.Binding.Route, generation.Exclusion.Binding.PolicyDigest, generation.Profile.Slots);
+        if (installed.State.AppliedLaunch is not { } resident || resident.InstanceId != held.ExactInstance ||
+            resident.Operation != genesis.Operation || !binding.IsValid() ||
+            generation.Exclusion.Binding != ServingBrokerIssuer.ServingIdentity(binding) ||
+            startup.Configured.Catalog.Targets.Single(target => target.Key == first.Selected) is not { } selected ||
+            !generation.Matches(scope, selected, ServingBrokerIssuer.ServingIdentity(binding))) return false;
+
+        using var pins = CommissionedServingPins.TryOpen(generation.Exclusion);
+        ct.ThrowIfCancellationRequested();
+        return pins is not null && store.InstallFirst(binding, bootstrap.IssuerEpoch, anchor, genesis, initial.Head);
     }
 
     private static async Task<int> RunHostAsync(WebApplication app, CancellationToken token)

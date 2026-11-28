@@ -59,10 +59,32 @@ internal sealed class AnchoredSnapshotFile<T>(HostReservationScope scope, string
         }
     }
 
-    private void WriteAlternate(ServingBrokerHead next, byte[] payload)
+    internal bool InstallFirst(T record, Func<bool> isPristine, Func<ServingBrokerHead, bool> install)
+    {
+        if (readOnly || !validates(record, 0) || predecessor(record) is not null) return false;
+        var payload = JsonSerializer.SerializeToUtf8Bytes(record, json);
+        if (payload.Length > MaximumPayload) return false;
+        var candidate = new ServingBrokerHead(scope, 0, Convert.ToHexString(SHA256.HashData(payload)));
+        lock (_access)
+        {
+            using var fence = enterFence();
+            if (!isPristine()) return ReadAnchored()?.Head == candidate;
+            using (var pristine = new FileStream(recordsPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                if (pristine.Length != 0) return false;
+            if (ReadSlot(candidate) is null) WriteAlternate(candidate, payload, FileMode.CreateNew);
+
+            // A lost reply is resolved only by the same candidate. Existing unanchored
+            // bytes can be completed if they are exact; crossed bytes are never replaced.
+            try { _ = install(candidate); }
+            catch (Exception error) when (OperationHeadTransport.IsUnavailable(error)) { }
+            return ReadAnchored()?.Head == candidate;
+        }
+    }
+
+    private void WriteAlternate(ServingBrokerHead next, byte[] payload, FileMode mode = FileMode.Create)
     {
         var path = SlotPath(next.Revision);
-        var options = new FileStreamOptions { Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None };
+        var options = new FileStreamOptions { Mode = mode, Access = FileAccess.Write, Share = FileShare.None };
         if (OperatingSystem.IsLinux()) options.UnixCreateMode = File.GetUnixFileMode(recordsPath) & SnapshotMode;
         using (var slot = new FileStream(path, options))
         {

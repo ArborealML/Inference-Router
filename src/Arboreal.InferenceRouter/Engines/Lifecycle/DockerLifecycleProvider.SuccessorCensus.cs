@@ -9,7 +9,7 @@ internal sealed record SuccessorDockerInspect(
     [property: JsonPropertyName("Id")] string? Id,
     [property: JsonPropertyName("Image")] string? Image,
     [property: JsonPropertyName("Config")] DockerCreateRequest? Configuration,
-    [property: JsonPropertyName("HostConfig")] DockerHostConfig? Host);
+    [property: JsonPropertyName("HostConfig")] JsonElement Host);
 
 internal sealed record SuccessorCensusCandidate(string? InstanceId, bool Running);
 
@@ -127,19 +127,27 @@ public sealed partial class DockerLifecycleProvider
         }
 
         internal async ValueTask<DockerCreateRequest?> ReadEffectiveCreateAsync(string id, DockerImageIdentity image,
-            CancellationToken ct)
+            CancellationToken ct, bool requireConfinement = false)
         {
             if (!SupervisedLaunchEvidence.IsFullContainerId(id)) return null;
             var (status, inspected) = await GetAsync($"{_api}/containers/{id}/json", InspectCeiling,
                 DockerJsonContext.Default.SuccessorDockerInspect, ct).ConfigureAwait(false);
-            if (status != HttpStatusCode.OK || inspected is not { Configuration: { } config, Host: { } host } ||
-                inspected.Id != id || inspected.Image != image.Id) return null;
+            if (status != HttpStatusCode.OK || inspected is not { Configuration: { } config, Host.ValueKind: JsonValueKind.Object } ||
+                inspected.Id != id || inspected.Image != image.Id || requireConfinement && !ConfinementMatches(inspected.Host) ||
+                inspected.Host.Deserialize(DockerJsonContext.Default.DockerHostConfig) is not { } host) return null;
 
             // Inspect splits the actual effective inputs across Config and HostConfig.
             // Preserve the inspected values so the existing exact comparator can refuse drift.
             config.HostConfig = host;
             return config;
         }
+
+        private static bool ConfinementMatches(JsonElement host) =>
+            host.TryGetProperty("Privileged", out var privileged) && privileged.ValueKind == JsonValueKind.False &&
+            EmptySetting(host, "DeviceCgroupRules") && EmptySetting(host, "CapAdd");
+
+        private static bool EmptySetting(JsonElement host, string property) => !host.TryGetProperty(property, out var value) ||
+            value.ValueKind == JsonValueKind.Null || value.ValueKind == JsonValueKind.Array && value.GetArrayLength() == 0;
 
         private ValueTask<(HttpStatusCode Status, DockerObservationResponse? Value)> InspectAsync(string id, CancellationToken ct)
         {

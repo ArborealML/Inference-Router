@@ -55,6 +55,15 @@ internal sealed partial class HostReservation
 {
     public HostEnrolledSnapshot? Enrolled { get; private set; }
 
+    internal void InstallInitialDispatch(HostMutation operation, HostCheckpointPlan plan, string genesisDigest)
+    {
+        RequireUsable();
+        if (Enrolled is not { Record.Revision: 0, Record.State.Epoch: 0 } initial ||
+            initial.Digest != genesisDigest || !plan.Matches(operation, 1))
+            throw new InvalidOperationException("The reservation does not match the anchored initial operation.");
+        Record(new(1, operation.Engine, operation, HostMutationPhase.Dispatching));
+    }
+
     public static HostReservationScope ProvisionEnrolled(string path, HostEnrollmentScope enrollment)
     {
         if (File.Exists(path)) throw new IOException("The reservation already exists.");

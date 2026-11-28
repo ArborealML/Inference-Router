@@ -33,6 +33,8 @@ public sealed partial class DockerLifecycleProvider
         private readonly string _checkpointLock;
         private readonly Func<SuccessorIssueHead?> _readIssued;
         private readonly Func<SupervisedLaunchSnapshot?>? _readInitial;
+        private readonly Func<SupervisedLaunchSnapshot?>? _readCatalogInitial;
+        private readonly Func<CancellationToken, ValueTask<CatalogInitialHostEvidence?>>? _readInitialHost;
         private readonly Func<CancellationToken, ValueTask<SuccessorHeldPartition?>> _readHeldPartition;
         private readonly IProtectedSuccessorDaemonAudit _audit;
         private readonly SocketsHttpHandler _handler;
@@ -41,7 +43,9 @@ public sealed partial class DockerLifecycleProvider
         internal SuccessorIngress(EnrolledSuccessorScope scope, string writerSocket, string daemonSocket, string checkpointLock,
             Func<SuccessorIssueHead?> readIssued, IProtectedSuccessorDaemonAudit audit,
             Func<CancellationToken, ValueTask<SuccessorHeldPartition?>> readHeldPartition,
-            Func<SupervisedLaunchSnapshot?>? readInitial = null)
+            Func<SupervisedLaunchSnapshot?>? readInitial = null,
+            Func<SupervisedLaunchSnapshot?>? readCatalogInitial = null,
+            Func<CancellationToken, ValueTask<CatalogInitialHostEvidence?>>? readInitialHost = null)
         {
             if (!IsCanonicalUnixPath(writerSocket) || !IsCanonicalUnixPath(daemonSocket) || !IsCanonicalUnixPath(checkpointLock) ||
                 writerSocket == daemonSocket || !OperationHeadProtocol.IsScopeValid(scope.Reservation))
@@ -51,6 +55,8 @@ public sealed partial class DockerLifecycleProvider
             _checkpointLock = checkpointLock;
             _readIssued = readIssued;
             _readInitial = readInitial;
+            _readCatalogInitial = readCatalogInitial;
+            _readInitialHost = readInitialHost;
             _readHeldPartition = readHeldPartition;
             _audit = audit;
             _handler = CreateDaemonHandler(daemonSocket);
@@ -71,6 +77,8 @@ public sealed partial class DockerLifecycleProvider
                 method != HttpMethod.Post) return null;
             if (_readInitial is not null)
                 return await ForwardInitialAsync(requestTarget, receivedBody, ct).ConfigureAwait(false);
+            if (_readCatalogInitial?.Invoke() is { Head.Revision: 3 or 4, Frame.CatalogInitial: { } first } initial)
+                return await ForwardCatalogInitialAsync(initial, first, requestTarget, receivedBody, ct).ConfigureAwait(false);
             if (_readIssued() is not { Current: { } issued } head ||
                 Bind(head, requestTarget, receivedBody) is not { } intent) return null;
 
@@ -78,6 +86,39 @@ public sealed partial class DockerLifecycleProvider
             ct.ThrowIfCancellationRequested();
             return MatchesHeldPartition(issued.Binding, intent, held)
                 ? await SendAuthorizedAsync(intent, () => StillIssued(head), ct).ConfigureAwait(false) : null;
+        }
+
+        private async ValueTask<(HttpStatusCode Status, byte[] Body)?> ForwardCatalogInitialAsync(
+            SupervisedLaunchSnapshot issue, CatalogInitialJournalState state, string target, ReadOnlyMemory<byte> bytes,
+            CancellationToken ct)
+        {
+            var genesis = state.Genesis;
+            var command = genesis.Command;
+            if (command.Scope != _scope.Reservation || command.Head != _scope.Commission.Head ||
+                command.SocketPath != _writerSocket || !StillIssued() ||
+                !_scope.Commission.Approvals.Any(approval => approval.Plan.Key == genesis.Approval.Selected &&
+                    approval.Launch.Intent == genesis.Intent && approval.Launch.Image == genesis.Approval.Image &&
+                    approval.Launch.ApiVersion == command.ApiVersion)) return null;
+
+            SuccessorDaemonIngressIntent intent;
+            if (issue.Head.Revision == 3 && target == $"/{command.ApiVersion}/containers/create" &&
+                bytes.Span.SequenceEqual(Convert.FromBase64String(genesis.Intent.CreateBytes)))
+                intent = new(SuccessorDaemonIngressKind.Create, command, 3, issue.Head.Digest, target, null, bytes.ToArray());
+            else if (issue.Frame.StartIssue is { } start && issue.Head.Revision == 4 && bytes.IsEmpty &&
+                target == $"/{command.ApiVersion}/containers/{start.InstanceId}/start")
+                intent = new(SuccessorDaemonIngressKind.Start, command, 4, issue.Head.Digest, target, start.InstanceId, bytes);
+            else return null;
+
+            if (!await MatchesPhysicalHold(ct).ConfigureAwait(false)) return null;
+
+            return await SendAuthorizedAsync(intent, StillIssued, ct, MatchesPhysicalHold).ConfigureAwait(false);
+
+            async ValueTask<bool> MatchesPhysicalHold(CancellationToken token) => _readInitialHost is not null &&
+                await _readInitialHost(token).ConfigureAwait(false) is { Running: false, Serving: null } host &&
+                genesis.Approval.Matches(host.Approval) && host.ExactInstance == intent.InstanceId;
+
+            bool StillIssued() => _readCatalogInitial?.Invoke()?.Head == issue.Head && state.Dispatch?.Matches(
+                HostReservation.ReadEnrolled(_scope.Reservation), HostEffectCheckpoint.ReadInstalledCommitment(_checkpointLock), genesis) == true;
         }
 
         private async ValueTask<(HttpStatusCode Status, byte[] Body)?> ForwardInitialAsync(string target,
@@ -122,9 +163,11 @@ public sealed partial class DockerLifecycleProvider
         }
 
         private async ValueTask<(HttpStatusCode Status, byte[] Body)?> SendAuthorizedAsync(
-            SuccessorDaemonIngressIntent intent, Func<bool> stillIssued, CancellationToken ct)
+            SuccessorDaemonIngressIntent intent, Func<bool> stillIssued, CancellationToken ct,
+            Func<CancellationToken, ValueTask<bool>>? verifyPhysicalHold = null)
         {
             if (!stillIssued() || !_audit.TryReserve(intent) || !stillIssued()) return null;
+            if (verifyPhysicalHold is not null && (!await verifyPhysicalHold(ct).ConfigureAwait(false) || !stillIssued())) return null;
             ct.ThrowIfCancellationRequested();
             using var request = new HttpRequestMessage(HttpMethod.Post, intent.RequestTarget);
             if (intent.Kind == SuccessorDaemonIngressKind.Create)

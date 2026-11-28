@@ -26,6 +26,22 @@ internal sealed class ServingBrokerFileStore(HostReservationScope scope, string 
     internal static ServingBrokerFileStore OpenReader(HostReservationScope scope, IServingBrokerAnchor anchor) =>
         Open(scope, anchor, FileAccess.Read);
 
+    internal bool InstallFirst(ServingBrokerBinding binding, Guid issuerEpoch, OperationHeadServingBrokerAnchor protectedAnchor,
+        CatalogInitialGenesis genesis, SupervisedLaunchJournalHead initial)
+    {
+        if (!binding.IsValid() || binding.Scope != scope || binding.CatalogHead != genesis.Approval.Head ||
+            issuerEpoch == Guid.Empty || binding.AppliedJournalDigest is not null ||
+            binding.Applied.State.AppliedLaunch?.Operation != genesis.Operation ||
+            binding.Applied.State.AppliedLaunch.Plan != genesis.Intent.Plan ||
+            initial.Scope != scope || initial.Revision != SupervisedLaunchJournal.LastRevision) return false;
+
+        var digest = genesis.Approval.Digest();
+        var record = new ServingBrokerRecord(ServingBrokerRecord.CurrentFormat, scope, 0, null, issuerEpoch,
+            binding, Open: false, Close: null, []);
+        return _snapshots.InstallFirst(record, () => protectedAnchor.IsPristine(digest),
+            candidate => protectedAnchor.TryInstall(digest, initial, candidate));
+    }
+
     // The commissioned peer is read-only at the protected authority. This callable opens
     // the existing broker files with read access and cannot append or create an artifact.
     internal static Func<Guid, EnrolledSuccessorRetirement?> OpenRetirementReader(HostReservationScope scope,
