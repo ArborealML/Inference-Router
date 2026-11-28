@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.184)
+Status: draft, continuously revised (v0.12.185)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.185 — preserve exact manager disposition proofs until adopted and distinguish replay fencing from physical retirement (§12.1).
 - v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, counted uploads, TLS and header ceilings, bounded request deadlines and no replay after connection loss (§§6.1, 12.1.1).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
@@ -4825,6 +4826,13 @@ the window and retains unresolved records even below that floor. After a restart
 serve exact readbacks from its anchored window with no advertised serving route or new acceptance.
 Installed multi-host deployment and physical recovery of an unresolved operation require their
 separate evidence.
+
+The replay floor fences absent sequences. Retirement requires positive evidence for the exact
+offer. An offer with `RetainProofUntilAdopted` keeps its settled disposition through pressure and
+expiry until the writer acknowledges durable adoption. The acknowledgment carries the exact
+settled disposition in `AdoptedProof`. It is idempotent while retained. The manager may release
+its receipt after this acknowledgment. A missing, fenced or unrelated receipt leaves physical
+liability unresolved at the writer.
 
 #### 12.1.1 Protected fixed-placement ingress
 
