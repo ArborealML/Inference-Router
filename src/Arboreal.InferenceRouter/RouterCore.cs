@@ -21,6 +21,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly InProcessHostManager? _hostManager;
     private readonly OwnedPrivatePolicy? _ownedPolicy;
     private readonly ControlledDirectChat? _directChat;
+    private readonly CommercialCapacity? _commercialCapacity;
     // An exact caller may share a proven resident. Keep a conflicting ordinary switch
     // from entering between that caller's queue removal and its first transport use.
     private readonly Dictionary<EngineRuntime, (int Named, int Switching)> _profileUsers = [];
@@ -78,60 +79,87 @@ public sealed partial class RouterCore : IInferenceRouter
         _directChat = directChat;
         var enabledProviders = config.CommercialProviders.Values.Where(static provider => provider.Enabled).ToArray();
         if (enabledProviders.Length != 0 && (directChat is null || ownedPolicy is not null || hostManager is not null ||
-            admission is not null || config.Engines.Count != 0 ||
+            admission is not null || !AllowsControlledCommercialTopology(config, directChat, lifecycleFactory) ||
             enabledProviders.Any(static provider => !DirectChatProvider.IsControlledLoopback(provider.ChatUri))))
             throw new RouterConfigException("enabled commercial providers require a qualified isolated authorization composition");
         config.ValidateLifecycleTopology(commissioned: hostManager is null ? null : hostManager.OwnsCommissioned);
+        reload?.ValidateNames();
+        if (enabledProviders.Any(provider => config.Engines.Keys.Contains(provider.Name, StringComparer.OrdinalIgnoreCase)))
+            throw new RouterConfigException("commercial provider names must be distinct from engine names");
         _shutdownToken = _shutdown.Token;
         _config = config;
         _lifecycleFactory = lifecycleFactory;
         _hostManager = hostManager;
         _nativeResetStartupInstance = nativeResetStartupInstance;
         _clock = clock;
+        var recovery = enabledProviders.Length == 0 ? null : directChat!.Recovery ??
+            throw new RouterConfigException("commercial admission requires qualified one-use recovery evidence");
+        if (recovery is not null)
+            _commercialCapacity = new(config.CommercialProviders.Values, recovery, directChat!.CapacityClockForTests ?? clock,
+                SignalDispatch, claimImmediately: false);
         _wakeOnEngineState = WakeOnEngineState;
         _scheduler = scheduler ?? new PrefixAwareScheduler();
         _events = events ?? new EventRing(maxLiveSubscribers: config.MaxEventSubscribers);
-        reload?.ValidateNames();
         if (admission is not null && (hostManager is not null ||
             config.Engines.Values.Any(static definition => definition.LifecycleGroup is not null)))
             throw new RouterConfigException("Local lifecycle groups require ordinary queue admission.");
         var managedDomains = hostManager?.Validate(config);
         var engines = new Dictionary<string, EngineRuntime>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, def) in config.Engines)
-            // The dispatch hint closes the one wake gap the event feed leaves: switch outcome events are
-            // emitted before the capability transition commits, so a dispatcher woken by them still sees the
-            // engine marked as switching. Committing the transition nudges the loop again (§5.5).
-            engines[name] = CreateOrdinaryEngine(def, config, reload);
-        foreach (var provider in enabledProviders)
+        try
         {
-            var definition = new EngineDefinition
+            foreach (var (name, def) in config.Engines)
+                // The dispatch hint closes the one wake gap the event feed leaves: switch outcome events are
+                // emitted before the capability transition commits, so a dispatcher woken by them still sees the
+                // engine marked as switching. Committing the transition nudges the loop again (§5.5).
+                engines[name] = CreateOrdinaryEngine(def, config, reload);
+            foreach (var provider in enabledProviders)
             {
-                Name = provider.Name,
-                Endpoint = provider.ChatUri,
-                LifecycleOwner = EngineLifecycleOwner.External,
-                Catalog = provider.Models.Keys.ToDictionary(static key => key, static key => new EngineModelDefinition { Name = key },
-                    StringComparer.Ordinal),
-            };
-            engines.Add(provider.Name, new EngineRuntime(definition, config, _events, null, null, SignalDispatch, null, _clock,
-                directChat: provider));
+                var definition = new EngineDefinition
+                {
+                    Name = provider.Name,
+                    Endpoint = provider.ChatUri,
+                    LifecycleOwner = EngineLifecycleOwner.External,
+                    Catalog = provider.Models.Keys.ToDictionary(static key => key, static key => new EngineModelDefinition { Name = key },
+                        StringComparer.Ordinal),
+                };
+                engines.Add(provider.Name, new EngineRuntime(definition, config, _events, null, null, SignalDispatch, null, _clock,
+                    directChat: provider));
+            }
+            var groups = new Dictionary<string, LocalLifecycleGroup>(StringComparer.Ordinal);
+            foreach (var engine in engines.Values)
+            {
+                if (engine.Definition.LifecycleGroup is not { } groupName || hostManager?.Owns(engine.Name) == true) continue;
+                if (!groups.TryGetValue(groupName, out var group))
+                    groups.Add(groupName, group = new(groupName, SignalDispatch));
+                group.Attach(engine);
+                _localGroups[engine.Name] = group;
+            }
+            foreach (var (id, td) in config.Threads)
+                _threads[id] = new RouterThread(id, td.Priority, td.Weight, td.ModelAffinity, ChangeOwnedThreadPriority);
+            _generation = new ConfigurationGeneration(1, config, reload, engines);
+            _admission = hostManager?.Admission ?? admission;
+            _admission?.Attach(managedDomains ?? engines.ToDictionary(static entry => entry.Key,
+                static entry => new ExactTicketAdmission.DomainIdentity(entry.Key, Generation: 0), StringComparer.OrdinalIgnoreCase),
+                _clock, SignalDispatch, ReportAdmissionCleanupFailure, RejectVerifiedBinding);
+            hostManager?.Attach(_generation.Engines);
+            if (recovery is not null) CommercialCapacity.ClaimRecovery(recovery);
         }
-        var groups = new Dictionary<string, LocalLifecycleGroup>(StringComparer.Ordinal);
-        foreach (var engine in engines.Values)
+        catch when (recovery is not null)
         {
-            if (engine.Definition.LifecycleGroup is not { } groupName || hostManager?.Owns(engine.Name) == true) continue;
-            if (!groups.TryGetValue(groupName, out var group))
-                groups.Add(groupName, group = new(groupName, SignalDispatch));
-            group.Attach(engine);
-            _localGroups[engine.Name] = group;
+            _commercialCapacity?.Dispose();
+            _ = DisposeUnstartedCommercialEnginesAsync(engines.Values);
+            throw;
         }
-        foreach (var (id, td) in config.Threads)
-            _threads[id] = new RouterThread(id, td.Priority, td.Weight, td.ModelAffinity, ChangeOwnedThreadPriority);
-        _generation = new ConfigurationGeneration(1, config, reload, engines);
-        _admission = hostManager?.Admission ?? admission;
-        _admission?.Attach(managedDomains ?? engines.ToDictionary(static entry => entry.Key,
-            static entry => new ExactTicketAdmission.DomainIdentity(entry.Key, Generation: 0), StringComparer.OrdinalIgnoreCase),
-            _clock, SignalDispatch, ReportAdmissionCleanupFailure, RejectVerifiedBinding);
-        hostManager?.Attach(_generation.Engines);
+    }
+
+    private static async Task DisposeUnstartedCommercialEnginesAsync(IEnumerable<EngineRuntime> engines)
+    {
+        foreach (var engine in engines)
+        {
+            try { await engine.DisposeAsync().ConfigureAwait(false); }
+            catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
+            { /* Failed construction retains the original exception. No engine has started. */ }
+        }
     }
 
     private EngineRuntime CreateOrdinaryEngine(EngineDefinition definition, RouterConfig settings, ReloadConfiguration? source)
@@ -199,6 +227,7 @@ public sealed partial class RouterCore : IInferenceRouter
             return new RouterStats(Engines: engines, QueueDepths: queues, Threads: threads)
             {
                 FeedSubscriberFaults = _events.SubscriberFaults,
+                CommercialCapacity = _commercialCapacity?.Status(),
             };
         }
     }
@@ -259,6 +288,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 DestinationTrust = t.OwnedPolicy is not null && t.Engine is not null ? "private" : null,
                 CommercialMayHaveSent = t.CommercialMayHaveSent ? true : null,
                 CommercialEvidence = t.CommercialEvidence,
+                CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
             };
         }
     }
@@ -792,6 +822,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var candidate = selection.Request;
         var queue = round[selection.QueueIndex].Queue;
         lock (_gate)
+        lock (_commercialCapacity?.Gate ?? _gate)
         {
             if (_closing || _shutdownToken.IsCancellationRequested) return new(TakeResult.Ineligible);
             if (!IsCurrentQueue(queue, candidate, generation) || !IsCurrentPriorityComparison(selection))
@@ -849,6 +880,12 @@ public sealed partial class RouterCore : IInferenceRouter
                         return new(local.Revision == groupRevision ? TakeResult.Ineligible : TakeResult.RouteChanged);
                     }
                     candidate.LocalLease = lease;
+                }
+                if (engine.DirectChat is { } provider)
+                {
+                    var attempt = _commercialCapacity!.TryReserve(provider, provider.Models[candidate.Ticket.Model], candidate.Ticket);
+                    if (attempt is null) return new(TakeResult.Ineligible);
+                    candidate.CommercialAttempt = attempt;
                 }
                 RemoveDispatchCandidate(queue, index, candidate);
 
@@ -946,7 +983,8 @@ public sealed partial class RouterCore : IInferenceRouter
             if (!AllowsOwnedRoute(earlier.Ticket, engine.Name) || !OwnedPreparedFor(earlier.Ticket, engine)) continue;
             var sameEngine = ReferenceEquals(engine, selected);
             var routeGroup = _localGroups.GetValueOrDefault(engine.Name);
-            if (!sameEngine && !sameThread && (group is null || !ReferenceEquals(group, routeGroup))) continue;
+            if (!sameEngine && !sameThread && (group is null || !ReferenceEquals(group, routeGroup)) &&
+                !SharesCommercialScope(engine, earlier, selected, candidate)) continue;
             var observed = engine.ReadDispatchObservation();
             if (!sameEngine)
             {
@@ -1173,6 +1211,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private void EndEngineRequest(QueuedRequest candidate, EngineRuntime engine,
                                          ExactTicketAdmission.Invocation? invocation)
     {
+        candidate.CommercialAttempt?.Finish(upstreamRetired: false);
         var named = candidate.Request.Options?.Profile is not null;
         if (named) engine.ReleaseNamedUse();
         if (invocation is null || named || candidate.ReservedSwitch)
@@ -1264,6 +1303,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var group = LocalGroup(engine.Name);
         var named = candidate.Request.Options?.Profile;
         var serving = observation.Capability.Serving;
+        if (engine.DirectChat is { } provider && ProbeCommercial(candidate, provider) is { } commercial)
+            return new(profile, group, commercial);
         if (named is not null && (profile is null || engine.GetProfile(candidate.Ticket.Model, named) != profile ||
             !engine.SupportsNamedProfile(candidate.Ticket.Model, profile) || profile.MaxContext < candidate.RequiredContextTokens ||
             (!target.SwitchRequired && !engine.MatchesNamedResident(candidate.Ticket.Model, profile, observation.Capability))))
@@ -1404,6 +1445,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 ManagedResident = fit.ManagedResident,
                 ManagedColdProfiles = fit.ManagedColdProfiles,
                 DefaultProfile = fit.DefaultProfile,
+                CommercialRank = DescribeCommercialRank(request, engine),
             };
         }
         return index == infos.Length ? infos : infos[..index];
@@ -2266,6 +2308,7 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             BeforeShutdownCancellationForTests?.Invoke();
             _admission?.Stop();
+            _commercialCapacity?.Dispose();
             _shutdown.Cancel();
             foreach (var queued in pending)
             {
@@ -2326,6 +2369,8 @@ public sealed record RouterStats(
     /// isolated by design — it must not reach the engine that emitted the event — so a broken observer is otherwise
     /// invisible: this count is what tells an operator that a live tail has stopped being delivered.</summary>
     public long FeedSubscriberFaults { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CommercialCapacityStatus? CommercialCapacity { get; init; }
 }
 
 /// <summary>Immutable projection of one ticket for the admin API (AOT-safe DTO).</summary>
@@ -2362,6 +2407,8 @@ public sealed record TicketSnapshot
     public bool? CommercialMayHaveSent { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DirectChatEvidence? CommercialEvidence { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? CommercialAttemptState { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? AttemptPolicyRevision { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

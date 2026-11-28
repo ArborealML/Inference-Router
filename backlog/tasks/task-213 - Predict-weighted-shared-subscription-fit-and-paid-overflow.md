@@ -37,11 +37,15 @@ Add typed subscription windows and fit prediction for DeepRelay using documented
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Extend TASK-211's deterministic route evaluator with explicit included preference, weighted weekly/monthly typed fields and shared account reservations. Fit is prediction only. If no-overage is unverified and paid fallthrough unauthorized, refuse or use another eligible route. Use bounded configured telemetry; expose predicted versus observed disposition, window/reset/freshness via existing status/events and CLI/monitor. No universal meter or vendor DSL.
+Track weekly and monthly weighted input and output independently, plus the billing-period list-price backstop. Bind observations to account, window epoch and coverage. DeepRelay headers describe request-start capacity. Subtract every unrepresented commitment, including the reporting request and completed work absent from the observation. Count cached input and reasoning under the appropriate meter. Preserve zero, omission, invalidity and unknown coverage. A weekly reset cannot refill a monthly window. [Provider meters](https://deeprelay.ai/docs/cli/deeprelay_billing_subscription) · [Quota and fallback](https://deeprelay.ai/docs/guides/serverless-inference)
+
+Rank permitted routes with current provisional fit. Freeze projected bytes, tariff and factors, round conservative bounds upward and reserve all applicable windows and monetary exposure on one durable attempt outside queue locks. Before dequeue, recheck order, policy, cancellation, configuration and epochs. A lost reservation tries an eligible alternate. Persist a proven-unsent release before returning credit. Leave possible submissions fenced until reconciliation. Predicted inclusion requires a bound on the full possible payment unless upstream no-overage is verified. Retain unproved fees after token settlement.
+
+Exercise concurrent aliases at the last allowance, held publication, independent private progress, resets between preparation and send, reordered observations, late fees and restart. Assert exact sends and per-component settlements. Apply correlated evidence once, preserve conflicts and reject aggregated logs as proof of individual settlement. Expose separate predicted and observed dispositions. The real account release verifies the provider evidence and entitlement.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Basic metered delivery is not dependent on this task.
+Review at dfe48c3 identified the difference between pre-request quota and post-request rate headers, independent calendar windows, and fee liability after token settlement. The plan includes each boundary. Metered delivery can qualify independently.
 <!-- SECTION:NOTES:END -->

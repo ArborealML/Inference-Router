@@ -26,6 +26,7 @@ public sealed class DirectChatProviderDto
     [JsonPropertyName("identity_buffer_bytes")][TomlPropertyName("identity_buffer_bytes")] public int? IdentityBufferBytes { get; set; }
     [JsonPropertyName("response_body_bytes")][TomlPropertyName("response_body_bytes")] public int? ResponseBodyBytes { get; set; }
     [JsonPropertyName("model")][TomlPropertyName("model")] public Dictionary<string, DirectChatModelDto>? Models { get; set; }
+    [JsonPropertyName("limits")][TomlPropertyName("limits")] public DirectChatLimitsDto? Limits { get; set; }
     [JsonPropertyName("response")][TomlPropertyName("response")] public DirectChatResponseDto? Response { get; set; }
 }
 

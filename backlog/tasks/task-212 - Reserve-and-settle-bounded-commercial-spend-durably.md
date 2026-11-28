@@ -1,9 +1,9 @@
 ---
 id: TASK-212
 title: "Reserve and settle bounded commercial spend durably"
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
 updated_date: '2026-11-28T11:08:00Z'
 labels: []
@@ -50,5 +50,5 @@ Exercise the existing dispatcher, protected HTTP writer and scoped read models w
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at d045d69 confirmed the transport’s first-write boundary and identified the separate durable exposure receipt, tariff proof and recovery requirements. Reuse the same attempt identifier as scoped concurrency. Manual reconciliation is sufficient initially.
+Review at d045d69 confirmed the transport’s first-write boundary and identified the separate durable exposure receipt, tariff proof and recovery requirements. Reuse the same attempt identifier as scoped concurrency. Recover unexpired rate debits even for completed upstream attempts. Manual reconciliation is sufficient initially.
 <!-- SECTION:NOTES:END -->

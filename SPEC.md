@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.179)
+Status: draft, continuously revised (v0.12.181)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
 - v0.12.179 — describe inert direct chat providers and qualify loopback-only exact first-write authorization and served-identity relay with sanitized provider refusals, separate first-output and stream deadlines, verified stream choice indexes, and atomic bounded terminal publication (§§5.7, 6–7, 9–10, 14).
 - v0.12.178 — permit separate authenticated operation-head readers for mutation ingress and serving registration. Both successor readers are read-only (§12.1).
 - v0.12.177 — authorize durable owned-group sensitivity escalation and order it with private HTTP handoff (§§5.6, 6, 13, 14).
@@ -3043,6 +3044,50 @@ credit for the entire tail and publishes it in one operation ordered with expiry
 An over-credit tail or an expiry before publication discards the held sentinel and
 returns capacity.
 
+#### 5.7.1 Controlled commercial admission
+
+A configured provider has an independent outstanding-attempt cap. A stable account
+may also have account, account-model and account-key caps. The router uses the
+canonical model equivalence and configured stable key, so a route alias or credential
+epoch change keeps its prior commitments. It reserves all applicable scopes before
+removing the exact ticket from the model queue. An offer or blocked scope reserves
+nothing. An eligible route sharing a scope can contend in the existing queue order.
+A blocked route leaves other eligible candidates and alternatives able to dispatch. A
+connector refusal after the exact queue take settles the selected ticket.
+
+The first-write permit binds the same reservation ID and writer, ticket, provider
+account and model, credential epoch, configured destination and projected body digest.
+A reservation starts `reserved_unsent`. Final authorization makes it
+`submission_possible`. Fencing the unspent permission records `never_sent` and returns
+capacity. Validated terminal provider evidence records `upstream_retired`. In the
+loopback protocol, observations are a checked complete response or an explicit HTTP
+400, 401, 402, 403, 404 or 429 refusal header. A severed connection after authorization
+without that evidence records `unknown` even after the local socket is closed. An
+unknown attempt keeps its scope commitments until an authoritative reconciliation.
+Rate window expiry cannot retire an attempt. The controller stops granting new
+attempts when its bounded record store fills.
+
+The isolated fixture enters with a one-use recovery grant. It imports outstanding
+unknown attempts and conservatively retains recovered scope restrictions. Missing,
+invalid or reused recovery evidence refuses startup. The router validates declarations,
+route names and the complete recovery vector first. It claims the proof only after
+successful engine construction and the final startup validation. A durable singleton writer,
+crash recovery of the rate and attempt frontiers, and proof of maximum financial
+liability belong to the shared attempt and spending authority. Stock paid and owned
+mixed routing remain disabled. A controlled in-process composition can exercise
+forward-only loopback private and commercial destinations in the same dispatcher.
+A controlled mixed route for the same reported model requires an explicitly verified
+private model equivalence matching the configured commercial model equivalence.
+
+Controlled routing first applies request shape, serving fit and the permitted fallback
+policy. A private-only policy grants no commercial route. A wait policy delays
+commercial eligibility until the original wait interval expires. A paid-now fixture
+can consider both choices immediately. Among ready valid choices, lower configured
+preference and then lower known estimated price lead, followed by existing affinity
+and load ordering and ordinal route ID. Missing output bounds with a nonzero output
+price leave estimated cost unknown. Priority changes competing ticket order and
+grant no route permission. Price and liability remain descriptive in the fixture.
+
 ## 6. HTTP surface (server project)
 
 With mutable owned policy, `POST /admin/policy/sensitivity` requires verified
@@ -3061,11 +3106,12 @@ sensitivity, admission state and unresolved intent count. The scoped ticket dist
 and authorization independently of physical send or cancellation settlement.
 
 For controlled direct chat, `commercial_request_unsupported` and
-`commercial_provider_bad_request` return 400. `commercial_rate_limited` returns 429.
+`commercial_provider_bad_request` return 400. `commercial_provider_billing` returns 402. `commercial_provider_model_unavailable`
+returns 404. `commercial_rate_limited` returns 429.
 `commercial_transport_unavailable` and `commercial_provider_unavailable` return 503.
 `commercial_identity_timeout`, `commercial_stream_idle_timeout` and
 `commercial_stream_deadline` return 504. `commercial_identity_invalid` and
-`commercial_exchange_failed` return 502. These statuses apply before response headers
+`commercial_exchange_failed` and `commercial_provider_authorization` return 502. These statuses apply before response headers
 start. An already committed SSE response ends with the corresponding code in the
 router's bounded error frame. The legacy completion path cannot use the configured direct chat connector.
 
@@ -3493,6 +3539,34 @@ The optional `codes` table maps a bounded set of provider codes to `rate_limited
 `unavailable` or `bad_request`. They produce the corresponding sanitized router category
 in JSON and SSE. HTTP 429, 503 and 400 supply those categories when no override matches.
 Other unmapped failures use `commercial_exchange_failed` without provider text.
+Explicit HTTP refusal status takes precedence over a mapping in a later body.
+
+An optional `[commercial_provider.<name>.limits]` table declares `provider_scope`,
+`key_scope`, `provider_limit`, `account_limit`, `model_limit`, `key_limit`,
+`preference`, `rate_scope`, `requests_per_window`, `window_ms`,
+`remaining_after_attempt_header` and `missing_retry_ms`. The provider scope defaults
+to the provider name and has a default outstanding limit of 64. The account is the
+configured stable account, and the key scope defaults to the credential reference.
+Set `key_scope` when a credential reference changes without changing its provider
+rate identity. A limit declared by one alias applies to the matching scope through
+all aliases. Conflicting explicit limits on one scope are invalid.
+
+Rate scope is `provider`, `account` (the default), `model` or `key`. The local rate
+window, when declared, counts requests at first possible submission and holds credit
+for unsent reservations. An optional named header supplies integer request headroom
+after the exact response's attempt. Only a timely observation for that configured
+scope and window can restrict local headroom. Commitments outside its proven single
+attempt coverage reduce the count. Invalid and stale observations provide no credit.
+
+HTTP 429 restricts its configured scope at header receipt even if its body is slow,
+oversized or contradictory. The router keeps the longer valid standard or configured
+header delay and the existing cooldown. For a missing or malformed delay it uses
+`missing_retry_ms` (30,000 by default) when neither header supplies a valid delay. Zero
+and elapsed dates permit immediate reevaluation while preserving any longer existing
+cooldown. The same parser accepts current and legacy HTTP-date formats. Qualified
+in-band JSON and SSE rate errors apply the greatest valid delay from the standard
+header and configured header or body observations. One monotonic due timer wakes the existing dispatcher for reevaluation.
+
 Unknown fields and duplicate provider declarations fail
 validation. The authenticated reload endpoint validates both formats. Changing provider
 declarations requires restart. Admitted requests keep their captured definition and a
@@ -4128,6 +4202,14 @@ Status: **0 warnings / 0 errors with warnings-as-errors, and an AOT publish with
 `[SuppressMessage]` sites are the only suppressions.
 
 ## 10. Observability
+
+On the controlled commercial composition, `/admin/status`, `air status` and `air top`
+report aggregate configured caps, reserved, possible and unknown attempts, cooling
+and observed-rate scope counts, and the next scheduled reevaluation. Ticket status
+reports its own `CommercialAttemptState`. Existing queue waits and the event feed show
+the sanitized blocker category and candidate route without account, key, credential
+or other ticket identifiers. These reports describe observed state, including the need
+for external reconciliation of unknown attempts.
 
 Controlled direct chat tickets report `CommercialMayHaveSent` after permit consumption
 and a separate `CommercialEvidence` with token count availability, retry delay, verified
@@ -4796,7 +4878,11 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   missing and late conflicting identity, mapped error categories, independent first-output,
   semantic idle and maximum-duration deadlines, and a queued successor after a stalled stream.
   Cover exact terminal-buffer limits across fragmented reads, bounded scalar evidence, reload
-  refusal and zero upstream inference on invalid requests.
+  refusal and zero upstream inference on invalid requests. Scoped capacity fixtures
+  prove all four scope cuts across aliases, unknown occupancy across cancellation and
+  controlled recovery, precedence of header-time backoff, restrictive rate evidence
+  and progress on other scopes. The real dispatcher and its read surfaces carry the
+  sanitized blockers and aggregate attempt evidence.
 
 The reverse-provider HTTP fixture holds one delegated remote slot while the original request
 reaches a router-managed local backend. It covers resident reuse and cold activation, each for
