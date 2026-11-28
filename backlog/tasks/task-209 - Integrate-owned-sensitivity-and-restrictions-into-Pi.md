@@ -42,3 +42,9 @@ Bind the group to the verified session or branch independently of Pi’s routing
 
 Escalate using the existing operation ID and expected-revision API. Hold dependent inference through durable acknowledgment. On lost acknowledgment, resolve the original operation and read current policy before release. Lowering stays unavailable to inference credentials. Refresh eligible models and numeric context after a policy change. Exercise the pinned Pi RPC fixture with two independent groups, concurrent branches, fake private/commercial capture and zero unauthorized writes. TASK-188 verifies the generated install artifact and TASK-186 qualifies near-window turns before deployment.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The scoped client plan went to independent review on November 28. A packaged Pi RPC fixture is available for continuation, retry and summary tests without touching a live session. TASK-188 records the deployed profile-header difference.
+<!-- SECTION:NOTES:END -->
