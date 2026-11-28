@@ -201,9 +201,8 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
                     : await ReportAsync(offer, delivery).ConfigureAwait(false);
                 if (signal is not null && ReadRetirement(signal) is { } known && known != VerifiedRetirement.Unconfirmed)
                     return known;
-                if (signal?.Outcome == ManagerReplyKind.Fenced &&
-                    await ReadInventoryAsync(_shutdownToken).ConfigureAwait(false) is { } inventory &&
-                    offer.Sequence <= inventory.SequenceFloor) return VerifiedRetirement.Confirmed;
+                if (signal?.Outcome is ManagerReplyKind.Fenced or ManagerReplyKind.Conflict)
+                    return VerifiedRetirement.Unconfirmed;
                 signalled |= signal?.Disposition is { Delivery: not ManagerDelivery.Pending };
                 await Task.Delay(TimeSpan.FromMilliseconds(250), _shutdownToken).ConfigureAwait(false);
             }

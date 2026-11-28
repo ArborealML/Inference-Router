@@ -21,7 +21,8 @@ internal sealed record ManagerAuthorityBinding(Guid Manager, string Domain, long
 
 internal sealed record ManagerOffer(ManagerAuthorityBinding Authority, Guid Operation, long Sequence, string Ticket,
     ManagerOfferKind Kind, VerifiedDispatchTarget Recipe, VerifiedInstanceRoute? Route, long CredentialEpoch,
-    int BodyLength, string BodyDigest, DateTimeOffset Deadline)
+    int BodyLength, string BodyDigest, DateTimeOffset Deadline,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RetainProofUntilAdopted = false)
 {
     internal bool IsValid() => Authority is { } authority && authority.IsValid() && Sequence is > 0 and < long.MaxValue &&
         Operation == RemoteManagerProtocol.OperationFor(authority, Sequence) &&
@@ -42,13 +43,15 @@ internal sealed record ManagerOffer(ManagerAuthorityBinding Authority, Guid Oper
 }
 
 internal sealed record ManagerDisposition(ManagerOffer Offer, ManagerEffect Effect, ManagerDelivery Delivery,
-    ManagerRetirement Retirement, bool CancelRequested, VerifiedInstanceRoute? ReadyRoute, DateTimeOffset? SettledAt)
+    ManagerRetirement Retirement, bool CancelRequested, VerifiedInstanceRoute? ReadyRoute, DateTimeOffset? SettledAt,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool ProofAdopted = false)
 {
     internal bool IsSettled => SettledAt is not null;
 }
 
 internal sealed record ManagerOfferReply(ManagerReplyKind Outcome, ManagerDisposition? Disposition = null);
-internal sealed record ManagerSignal(ManagerOffer Offer, ManagerDelivery? Delivery);
+internal sealed record ManagerSignal(ManagerOffer Offer, ManagerDelivery? Delivery,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerDisposition? AdoptedProof = null);
 internal sealed record ManagerRouteInventory(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
     VerifiedInstanceRoute? Route, VerifiedDispatchTarget? ResidentRecipe, int AvailableSlots, int TotalSlots, long Context,
     long CredentialEpoch, bool AcceptingOperations = true);

@@ -26,6 +26,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
     public ManagerOfferReply Signal(ManagerSignal signal)
     {
         if (!signal.Offer.IsValid() || signal.Offer.Authority != authority) return new(ManagerReplyKind.Refused);
+        if (signal.AdoptedProof is not null) return ledger.SignalManager(signal, DateTimeOffset.UtcNow);
         var departure = signal.Delivery is null or ManagerDelivery.Departed;
         var operation = _active.TryGetValue(signal.Offer.Operation, out var current) && current.Offer == signal.Offer
             ? current : null;

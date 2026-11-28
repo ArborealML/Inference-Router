@@ -19,14 +19,33 @@ internal sealed partial class ServingBrokerLedger
     internal ManagerOfferReply ReconcileManager(ManagerOffer offer) =>
         ResolveOffer(offer, default, action: OfferAction.Read);
 
-    internal ManagerOfferReply SignalManager(ManagerSignal signal, DateTimeOffset now) =>
-        ResolveOffer(signal.Offer, now, signal.Delivery switch
+    internal ManagerOfferReply SignalManager(ManagerSignal signal, DateTimeOffset now) => signal.AdoptedProof is { } proof
+        ? AdoptManagerProof(signal.Offer, signal.Delivery, proof)
+        : ResolveOffer(signal.Offer, now, signal.Delivery switch
         {
             null => OfferAction.Cancel,
             ManagerDelivery.Departed => OfferAction.Departed,
             ManagerDelivery.Delivered => OfferAction.Delivered,
             _ => OfferAction.Invalid,
         });
+
+    private ManagerOfferReply AdoptManagerProof(ManagerOffer offer, ManagerDelivery? delivery, ManagerDisposition proof)
+    {
+        if (delivery is not null || !offer.IsValid() || !offer.RetainProofUntilAdopted ||
+            proof.Offer != offer || !proof.IsSettled || proof.Retirement is not (ManagerRetirement.NoUse or ManagerRetirement.Retired))
+            return new(ManagerReplyKind.Refused);
+        using var mutation = _mutate.EnterScope();
+        if (ReadCurrent() is not { } current) return new(ManagerReplyKind.Unknown);
+        if (current.Record.IssuerEpoch != issuerEpoch || current.Record.ManagerOperations is not { } window ||
+            window.Authority != offer.Authority) return new(ManagerReplyKind.Fenced);
+        var index = IndexOf(window, offer);
+        if (index < 0) return new(offer.Sequence <= window.SequenceFloor ? ManagerReplyKind.Fenced : ManagerReplyKind.Unknown);
+        var retained = window.Records[index];
+        if ((retained with { ProofAdopted = proof.ProofAdopted }) != proof) return new(ManagerReplyKind.Conflict);
+        var adopted = retained with { ProofAdopted = true };
+        return retained.ProofAdopted || Save(current, window with { Records = window.Records.SetItem(index, adopted) })
+            ? new(ManagerReplyKind.Known, adopted) : new(ManagerReplyKind.Unknown);
+    }
 
     internal bool TryBeginManagerEffect(ManagerOffer offer, DateTimeOffset now) =>
         ChangeManagerEffect(offer, now, state => !state.CancelRequested && state.Effect == ManagerEffect.Pending &&
@@ -213,7 +232,7 @@ internal sealed partial class ServingBrokerLedger
         for (var index = retained.Count - 1; index >= 0; index--)
         {
             var record = retained[index];
-            if (record.SettledAt is not { } settled || now - settled < RemoteManagerProtocol.Retention) continue;
+            if (record.SettledAt is not { } settled || !CanEvictReceipt(record) || now - settled < RemoteManagerProtocol.Retention) continue;
             floor = Math.Max(floor, record.Offer.Sequence);
             retained.RemoveAt(index);
         }
@@ -222,7 +241,7 @@ internal sealed partial class ServingBrokerLedger
         // to admit work even when the retention horizon has not elapsed. Keep the
         // newest receipts as space allows, and retain every unresolved operation.
         if (retained.Count >= RemoteManagerProtocol.RecordLimit &&
-            retained.Where(record => record.IsSettled).MinBy(record => record.Offer.Sequence) is { } oldest)
+            retained.Where(CanEvictReceipt).MinBy(record => record.Offer.Sequence) is { } oldest)
         {
             floor = Math.Max(floor, oldest.Offer.Sequence);
             retained.Remove(oldest);
@@ -230,6 +249,9 @@ internal sealed partial class ServingBrokerLedger
 
         return retained.Count == window.Records.Length ? window : window with { SequenceFloor = floor, Records = retained.ToImmutable() };
     }
+
+    private static bool CanEvictReceipt(ManagerDisposition record) => record.IsSettled &&
+        (!record.Offer.RetainProofUntilAdopted || record.ProofAdopted);
 
     private static ManagerDisposition? Signal(ManagerDisposition state, OfferAction action, DateTimeOffset now)
     {
