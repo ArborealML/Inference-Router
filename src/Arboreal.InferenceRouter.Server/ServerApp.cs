@@ -195,7 +195,9 @@ public static partial class ServerApp
             return;
         }
 
-        if (ctx.Items.ContainsKey(ProtectedInferenceRequest)) UseCountedIngressBody(ctx);
+        var protectedRequest = ctx.Items.TryGetValue(ProtectedInferenceRequest, out var proof);
+        var peerAdmission = proof as OwnedHttpAdmission;
+        if (protectedRequest) UseCountedIngressBody(ctx);
         var read = await ReadBodyAsync(ctx, router, ct).ConfigureAwait(false);
         if (read is null) return;              // the refusal is already on the wire
         var payload = read;
@@ -255,7 +257,7 @@ public static partial class ServerApp
                     OwnedInferencePermission.Inference, mayCreate: true, ct).ConfigureAwait(false);
                 ctx.Response.Headers[PolicyGroupHeader] = group.Group;
                 ticket = await router.EnqueueOwnedHttpAsync(threadId, request, new OwnedTicketPolicy(group, owned.Scope,
-                    requiredCapability!.Value), ct).ConfigureAwait(false);
+                    requiredCapability!.Value), ct, peerAdmission).ConfigureAwait(false);
             }
         }
         catch (RouterRequestException ex)
@@ -267,8 +269,7 @@ public static partial class ServerApp
         // The ticket id is how a client (or an agent harness) reaches /admin/tickets/{id} to watch
         // or cancel this request; without it the id only exists in the event stream.
         ctx.Response.Headers["X-Inference-Ticket"] = ticket.Id;
-        var protectedRequest = ctx.Items.TryGetValue(ProtectedInferenceRequest, out var forwarded);
-        if (ticket.AcceptedByQueue && forwarded is true)
+        if (ticket.AcceptedByQueue && peerAdmission is not null)
             ctx.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket.Id;
 
         // A caller that goes away must stop costing an engine slot and an output buffer. Before this,

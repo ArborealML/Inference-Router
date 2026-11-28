@@ -12,6 +12,8 @@ internal static class ProtectedIngressProtocol
 {
     internal const string Forward = "X-Air-Forwarded-Ingress";
     internal const string Accepted = "X-Air-Accepted-Ticket";
+    internal const string Refused = "X-Air-Admission-Refused";
+    internal const string RefusalVersion = "1";
     internal const string Group = "X-Inference-Policy-Group";
     internal const string Ticket = "X-Inference-Ticket";
     internal static readonly string[] RequestHeaders = [Group, "X-Inference-Thread", "X-Inference-Priority",

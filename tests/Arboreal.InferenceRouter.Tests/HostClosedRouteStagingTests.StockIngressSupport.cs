@@ -133,7 +133,26 @@ public sealed partial class HostClosedRouteStagingTests
                         context.Response.Headers[ProtectedIngressProtocol.Ticket] = "invalid";
                         context.Response.Headers[ProtectedIngressProtocol.Accepted] = "invalid";
                         break;
-                    case "refused": context.Response.StatusCode = 429; break;
+                    case "unreceipted-error":
+                        context.Response.StatusCode = 503;
+                        break;
+                    case "stripped-error":
+                        context.Response.Headers.Remove(ProtectedIngressProtocol.Ticket);
+                        context.Response.StatusCode = 503;
+                        break;
+                    case "contradictory-error":
+                        context.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket;
+                        context.Response.Headers[ProtectedIngressProtocol.Refused] = ProtectedIngressProtocol.RefusalVersion;
+                        context.Response.StatusCode = 503;
+                        break;
+                    case "refused":
+                        context.Response.Headers[ProtectedIngressProtocol.Refused] = ProtectedIngressProtocol.RefusalVersion;
+                        context.Response.StatusCode = 429;
+                        break;
+                    case "admitted-error":
+                        context.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket;
+                        context.Response.StatusCode = 503;
+                        break;
                     case "truncated":
                         context.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket;
                         context.Response.ContentType = "text/event-stream";
@@ -156,19 +175,26 @@ public sealed partial class HostClosedRouteStagingTests
             using var client = IngressClient(ForwarderKey.Pin, ports[1]);
             await WaitForRouterAsync(client, forwarder, ct);
 
-            var missingOrInvalid = new[] { "missing", "missing-sse", "duplicate-accepted", "duplicate-ticket", "mismatched", "invalid" };
+            var missingOrInvalid = new[] { "missing", "missing-sse", "duplicate-accepted", "duplicate-ticket", "mismatched", "invalid",
+                "unreceipted-error", "stripped-error", "contradictory-error" };
             foreach (var mode in missingOrInvalid)
             {
                 using var response = await IngressPostAsync(client, "fixed-a", mode, caller, ct);
                 Assert.Equal(HttpStatusCode.BadGateway, response.StatusCode);
                 Assert.False(response.Headers.Contains(ProtectedIngressProtocol.Ticket));
                 Assert.False(response.Headers.Contains(ProtectedIngressProtocol.Accepted));
+                Assert.False(response.Headers.Contains(ProtectedIngressProtocol.Refused));
                 using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
                 Assert.Equal("ingress_acceptance_unknown", error.RootElement.GetProperty("error").GetProperty("code").GetString());
             }
             using var refusal = await IngressPostAsync(client, "fixed-a", "refused", caller, ct);
             Assert.Equal(HttpStatusCode.TooManyRequests, refusal.StatusCode);
             Assert.Equal(ticket, Assert.Single(refusal.Headers.GetValues(ProtectedIngressProtocol.Ticket)));
+            Assert.False(refusal.Headers.Contains(ProtectedIngressProtocol.Refused));
+            using var admittedError = await IngressPostAsync(client, "fixed-a", "admitted-error", caller, ct);
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, admittedError.StatusCode);
+            Assert.Equal(ticket, Assert.Single(admittedError.Headers.GetValues(ProtectedIngressProtocol.Ticket)));
+            Assert.False(admittedError.Headers.Contains(ProtectedIngressProtocol.Accepted));
             using var list = await IngressSendAsync(client, HttpMethod.Get, "/v1/models", caller, ct);
             Assert.Equal(HttpStatusCode.OK, list.StatusCode);
             Assert.False(list.Headers.Contains(ProtectedIngressProtocol.Ticket));
@@ -183,7 +209,7 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Empty(await reader.ReadLineAsync(ct) ?? throw new EndOfStreamException());
             truncate.TrySetResult();
             await Assert.ThrowsAnyAsync<IOException>(async () => await reader.ReadLineAsync(ct));
-            Assert.Equal(missingOrInvalid.Length + 2, Volatile.Read(ref posts));
+            Assert.Equal(missingOrInvalid.Length + 3, Volatile.Read(ref posts));
         }
 
         public async Task RequireDuplicateAndStaleRefusalsAsync(string executable, IngressCaller caller, CancellationToken ct)
@@ -255,6 +281,11 @@ public sealed partial class HostClosedRouteStagingTests
                     Lost.TrySetResult();
                     try { await Task.Delay(Timeout.InfiniteTimeSpan, ctx.RequestAborted); }
                     catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested) { LostCancelled.TrySetResult(); }
+                    return;
+                }
+                if (input == "backend-error")
+                {
+                    ctx.Response.StatusCode = 503;
                     return;
                 }
                 if (input == "slow-reader")
