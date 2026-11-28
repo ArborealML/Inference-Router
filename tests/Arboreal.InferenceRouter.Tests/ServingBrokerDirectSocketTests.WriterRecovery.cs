@@ -212,7 +212,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.True(journal.AllowsChoice(ticket.Id, "provider", commercial: true));
         if (mayHaveArmed)
         {
-            Assert.True(journal.Select(ticket.Id, "provider", DateTimeOffset.UtcNow));
+            Assert.True(journal.Select(ticket.Id, "provider", DateTimeOffset.UtcNow, commercial: true));
             Assert.True(journal.ConfirmsCommercialUse(attempt));
             Assert.False(journal.ConfirmsCommercialUse(attempt with { ProjectionSha256 = new string('c', 64) }));
         }
@@ -228,6 +228,36 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(mayHaveArmed ? WriterCommercialDisposition.AccountOwns : null, original.Commercial?.Disposition);
         Assert.True(original.CanForget);
         Assert.False(replacement.ConfirmsCommercialUse(attempt));
+    }
+
+    [Fact]
+    public async Task WriterJournalReportsTheBoundDestinationAfterNoUseAndRestart()
+    {
+        using var storage = new WriterJournalDisk();
+        var domain = Guid.NewGuid();
+        var journal = storage.Open(1, commercialDomain: domain, commercialRecovery: _ => WriterCommercialDisposition.Pending);
+        var unselected = Accept(journal, 1);
+        var privateTicket = Accept(journal, 2);
+        var paid = Accept(journal, 3);
+        var now = DateTimeOffset.UtcNow;
+        var attempt = new WriterCommercialUse(domain, Guid.NewGuid(), Guid.NewGuid(), paid.Id, "account", "provider",
+            new string('a', 64), 1, 10, new string('b', 64));
+        Assert.True(journal.Select(privateTicket.Id, "private-engine", now));
+        Assert.True(journal.PrepareCommercialUse(attempt));
+        Assert.False(journal.Select(paid.Id, "provider", now));
+        Assert.False(journal.Select(paid.Id, "private-engine", now, commercial: true));
+        Assert.True(journal.Select(paid.Id, "provider", now, commercial: true));
+        Assert.True(journal.Finish(paid.Id, TicketState.Failed, "cancelled", now));
+        journal.ResolveCommercialUse(attempt, WriterCommercialDisposition.NoUse);
+        Assert.Null(Assert.Single(journal.Read().Tickets, row => row.Id == paid.Id).Commercial);
+
+        await using var router = new RouterCore(new RouterConfig(), scheduler: null, events: null, TimeProvider.System,
+            openWriterJournal: () => storage.Open(2, commercialDomain: domain, commercialRecovery: _ => WriterCommercialDisposition.Pending));
+        Assert.Null(Read(unselected).DestinationTrust);
+        Assert.Equal("private", Read(privateTicket).DestinationTrust);
+        Assert.Equal("commercial", Read(paid).DestinationTrust);
+
+        TicketSnapshot Read(RouterTicket ticket) => Assert.IsType<TicketSnapshot>(router.TryGetTicket(ticket.Id, ticket.OwnedPolicy!.Key));
     }
 
     [Theory]

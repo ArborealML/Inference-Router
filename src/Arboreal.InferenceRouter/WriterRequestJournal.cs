@@ -57,7 +57,8 @@ internal sealed record WriterTicketTerminal(TicketState State, string? Code, lon
 internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, string Thread, string Model, DateTimeOffset Created, DateTimeOffset Deadline,
     long AcceptedEvent, long? SelectedEvent = null, DateTimeOffset? SelectedAt = null, string? Engine = null, WriterTicketTerminal? Terminal = null,
     WriterManagerUse? Activation = null, WriterManagerUse? Dispatch = null, WriterDirectUse? Direct = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriterCommercialUse? Commercial = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriterCommercialUse? Commercial = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SelectedCommercial = false)
 {
     private static readonly SearchValues<char> CanonicalHex = SearchValues.Create("0123456789abcdef");
 
@@ -76,7 +77,8 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
             Created.Offset == TimeSpan.Zero && Deadline.Offset == TimeSpan.Zero && AcceptedEvent > 0 && AcceptedEvent <= state.EventHead &&
             (SelectedEvent is { } selected
                 ? selected > AcceptedEvent && selected <= state.EventHead && SelectedAt is { Offset.Ticks: 0 } && OwnedPrivatePolicy.IsIdentifier(Engine)
-                : Engine is null && SelectedAt is null && Dispatch is null && Direct is null) &&
+                : Engine is null && SelectedAt is null && Dispatch is null && Direct is null && !SelectedCommercial) &&
+            (!SelectedCommercial || state.CommercialDomain != Guid.Empty && Activation is null && Dispatch is null && Direct is null) &&
             (Terminal is null || Terminal.IsValid(SelectedEvent ?? AcceptedEvent, state.EventHead)) &&
             (Activation is null || IsValidUse(Activation, ManagerOfferKind.Activate, state)) &&
             (Dispatch is null || IsValidUse(Dispatch, ManagerOfferKind.Dispatch, state)) &&
@@ -250,16 +252,17 @@ internal sealed class WriterRequestJournal
             Project(row, row.AcceptedEvent, row.Created, "request.enqueued", null, null));
     }
 
-    internal bool Select(string ticket, string engine, DateTimeOffset now)
+    internal bool Select(string ticket, string engine, DateTimeOffset now, bool commercial = false)
     {
         using var guard = _gate.EnterScope();
         var state = _current.Record;
         var index = IndexOf(state, ticket);
         if (!Available || index < 0 || state.EventHead == long.MaxValue || state.Tickets[index].Terminal is not null) return false;
         var row = state.Tickets[index];
-        if (row.SelectedEvent is not null) return row.Engine == engine;
+        if (row.SelectedEvent is not null) return row.Engine == engine && row.SelectedCommercial == commercial;
+        if (commercial ? row.Commercial?.Provider != engine : row.Commercial is not null) return false;
         return Update(state with { EventHead = state.EventHead + 1 }, index,
-            row with { SelectedEvent = state.EventHead + 1, SelectedAt = now, Engine = engine },
+            row with { SelectedEvent = state.EventHead + 1, SelectedAt = now, Engine = engine, SelectedCommercial = commercial },
             Project(row, state.EventHead + 1, now, "request.selected", engine, null));
     }
 

@@ -312,7 +312,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     2 => true,
                     _ => null,
                 },
-                DestinationTrust = t.OwnedPolicy is not null && t.Engine is not null ? "private" : null,
+                DestinationTrust = t.OwnedPolicy is null ? null : SelectedDestinationTrust(t.Engine, t.SelectedCommercial),
                 CommercialMayHaveSent = t.CommercialMayHaveSent ? true : null,
                 CommercialEvidence = t.CommercialEvidence,
                 CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
@@ -1243,8 +1243,13 @@ public sealed partial class RouterCore : IInferenceRouter
                     new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
             }
 
-            ticket.State = switchRequired ? TicketState.WaitingForModel : TicketState.Executing;
-            ticket.Engine = engine.Name;
+            var commercial = engine.DirectChat is not null;
+            lock (_ticketGate)
+            {
+                ticket.State = switchRequired ? TicketState.WaitingForModel : TicketState.Executing;
+                ticket.Engine = engine.Name;
+                ticket.SelectedCommercial = commercial;
+            }
             PublishSelection();
             BeforeSelectedExecutionForTests?.Invoke(ticket);
             // No cancellation token on Task.Run here: with an already-cancelled token Task.Run hands
@@ -1252,7 +1257,7 @@ public sealed partial class RouterCore : IInferenceRouter
             // engine slot reserved at pop. ExecuteAsync links its own CTS to _shutdown.
             _ = Task.Run(async () =>
             {
-                if (ticket.WriterDurable && _writerJournal?.Select(ticket.Id, engine.Name, _clock.GetUtcNow()) != true)
+                if (ticket.WriterDurable && _writerJournal?.Select(ticket.Id, engine.Name, _clock.GetUtcNow(), commercial) != true)
                 {
                     await AbortBeforeExecutionAsync(candidate, engine, invocation, writerUnavailable: true).ConfigureAwait(false);
                     return;
