@@ -116,6 +116,8 @@ internal static class ProtectedIngressStartup
 
     internal static bool ValidDeadline(int milliseconds) => milliseconds is >= 100 and <= 600_000;
 
+    internal static TimeSpan PreRequestTimeout(int milliseconds) => TimeSpan.FromMilliseconds(Math.Min(milliseconds, 5000));
+
     internal static bool IsCanonicalPath(string path) => Path.IsPathFullyQualified(path) && !path.Contains('\0', StringComparison.Ordinal) &&
         Path.GetFullPath(path) == path;
 
@@ -124,15 +126,18 @@ internal static class ProtectedIngressStartup
             Encoding.UTF8.GetString(read(role + "-key.pem")));
 
     internal static void Listen(KestrelServerOptions server, ProtectedIngressListener endpoint, X509Certificate2 certificate,
-        string? clientPin = null) => server.Listen(IPAddress.Parse(endpoint.Address), endpoint.Port, listener =>
+        TimeSpan handshakeTimeout, string? clientPin = null) => server.Listen(IPAddress.Parse(endpoint.Address), endpoint.Port, listener =>
     {
         listener.Protocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols.Http1;
-        if (clientPin is null) listener.UseHttps(certificate);
-        else listener.UseHttps(tls =>
+        listener.UseHttps(tls =>
         {
             tls.ServerCertificate = certificate;
-            tls.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
-            tls.ClientCertificateValidation = (client, _, _) => client.GetCertHashString(HashAlgorithmName.SHA256) == clientPin;
+            tls.HandshakeTimeout = handshakeTimeout;
+            if (clientPin is not null)
+            {
+                tls.ClientCertificateMode = ClientCertificateMode.RequireCertificate;
+                tls.ClientCertificateValidation = (client, _, _) => client.GetCertHashString(HashAlgorithmName.SHA256) == clientPin;
+            }
         });
     });
 

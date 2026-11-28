@@ -106,7 +106,7 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
                 engine.Kind != EngineKind.OpenAiCompatible || engine.ResolveLifecycleOwner() != EngineLifecycleOwner.External ||
                 engine.LifecycleGroup is not null ||
                 !IsPrivateLiteral(endpoint) || endpoint != enrollment.Endpoint ||
-                fixedRemote?.OwnsRemote(name) == true && enrollment.Capabilities != PrivateDestinationCapability.Chat ||
+                fixedRemote is not null && (!fixedRemote.OwnsRemote(name) || enrollment.Capabilities != PrivateDestinationCapability.Chat) ||
                 engine.ModelsEndpoint != enrollment.ModelsPath || EngineRuntime.ServingProbePath(engine) != enrollment.ServingProbePath ||
                 !IsProbePath(engine.ModelsEndpoint) || !IsProbePath(enrollment.ServingProbePath) ||
                 engine.Catalog.Count > 128 || engine.Catalog.Values.Any(static model => model.Name.Length > 128 ||
