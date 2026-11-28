@@ -279,6 +279,7 @@ public static partial class ServerApp
         }
         catch (RouterRequestException ex)
         {
+            if (tuning is not null) ct.ThrowIfCancellationRequested();
             await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             return;
         }
@@ -303,7 +304,7 @@ public static partial class ServerApp
         // when SSE was requested. Its ticket index entry cannot acknowledge admission.
         if (stream && (!protectedRequest || ticket.AcceptedByQueue))
         {
-            await StreamTicketAsync(ctx, ticket, streamClock, router).ConfigureAwait(false);
+            await StreamTicketAsync(ctx, ticket, streamClock, router, propagateRequestCancellation: tuning is not null).ConfigureAwait(false);
         }
         else
         {
@@ -321,6 +322,7 @@ public static partial class ServerApp
             }
             catch (RouterRequestException ex)
             {
+                if (tuning is not null) ct.ThrowIfCancellationRequested();
                 await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             }
             finally { ticket.RemoteBufferedDelivery?.TrySetResult(delivered); }
@@ -374,7 +376,7 @@ public static partial class ServerApp
 
     /// <summary>SSE passthrough with keepalive comments until a complete upstream block or terminal result.</summary>
     internal static async Task StreamTicketAsync(HttpContext ctx, RouterTicket ticket, TimeProvider clock,
-        RouterCore? router = null)
+        RouterCore? router = null, bool propagateRequestCancellation = false)
     {
         var ct = ctx.RequestAborted;
         var writerFlushed = false;
@@ -437,6 +439,10 @@ public static partial class ServerApp
                 if (terminal is not null) await sink.WriteFrameAsync(terminal, ct).ConfigureAwait(false);
                 writerFlushed = !ct.IsCancellationRequested;
             }
+        }
+        catch (OperationCanceledException) when (propagateRequestCancellation && ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception) when (ticket.HttpDelivery is { } delivery)
         {

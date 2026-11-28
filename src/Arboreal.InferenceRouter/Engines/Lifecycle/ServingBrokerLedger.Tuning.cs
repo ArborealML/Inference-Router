@@ -329,7 +329,6 @@ internal sealed partial class ServingBrokerLedger
         if (offer.Tuning is not { } binding) return record.Tuning?.Current is null;
         return offer.Kind == ManagerOfferKind.Dispatch && record.Tuning?.Current is { Phase: TuningLeasePhase.Held } lease &&
             lease.Acquire.Id == binding.Lease && lease.Acquire.Expires is { } expires && expires > now &&
-            (offer.HostDeadline is null || offer.Deadline <= expires) &&
             lease.Acquire.ManagedOperationTimeoutMs == offer.HostDeadline?.TimeoutMs &&
             lease.Acquire.Route == offer.Route && lease.Acquire.Target == offer.Recipe &&
             lease.Acquire.CredentialEpoch == offer.CredentialEpoch && lease.Acquire.Authority == offer.Authority &&

@@ -9,6 +9,7 @@ using Microsoft.Win32.SafeHandles;
 using Arboreal.InferenceRouter.Cli;
 using Arboreal.InferenceRouter.Server;
 using Arboreal.InferenceRouter.Lifecycle;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Arboreal.InferenceRouter.Tests;
 
@@ -97,7 +98,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         var ledger = OpenManagerLedger(fixture, out var authority, hostTimeout ?? ManagedOperationDeadline.DefaultMilliseconds);
         var now = DateTimeOffset.UtcNow;
         var offer = ManagerUse(fixture.Binding, authority, 1, now);
-        var acquire = Tune(offer, now) with { ManagedOperationTimeoutMs = hostTimeout };
+        var acquire = Tune(offer, hostTimeout is null ? now.AddMinutes(-9) : now) with { ManagedOperationTimeoutMs = hostTimeout };
         Assert.Equal(TuningBrokerOutcome.Pending, ledger.AcquireTuning(acquire, now).Outcome);
         var idle = new TuningExchange(acquire.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0);
         var initial = JoinTune(ledger, fixture.Binding, acquire, idle, now);
@@ -134,11 +135,39 @@ public sealed partial class ServingBrokerDirectSocketTests
                 { Authority = acquire.Authority with { Generation = acquire.Authority.Generation + 1 } }));
             Assert.NotEqual(digest, ServerApp.TuningDeadlineDigest(nativeDigest, ingress.Add(TimeSpan.FromSeconds(1)), acquire));
         }
+        if (hostTimeout is null)
+        {
+            var expires = acquire.Expires!.Value;
+            var lateLegacy = offer with { Deadline = expires.AddTicks(1) };
+            var predecessorDigest = fixture.Store.Read()?.Digest;
+            Assert.Null(lateLegacy.HostDeadline);
+            Assert.True(lateLegacy.IsValid());
+            Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(lateLegacy, expires.AddSeconds(-1)).Outcome);
+            Assert.Equal(predecessorDigest, fixture.Store.Read()?.Digest);
+            offer = offer with { Deadline = expires };
+        }
         Assert.Equal(TuningBrokerOutcome.Held, ledger.ReadTuning(acquire).Outcome);
         Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(offer with { Tuning = wrongOriginal }, now).Outcome);
         Assert.Equal(ManagerReplyKind.Unknown, ledger.ReconcileManager(offer).Outcome);
         Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(offer with { BodyDigest = new string('A', 64) }, now).Outcome);
         Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
+        if (hostTimeout is null)
+        {
+            // Model a legacy broker head that had already accepted this longer exact deadline.
+            var store = fixture.Open();
+            var head = Assert.IsType<ServingBrokerSnapshot>(store.Read());
+            var window = Assert.IsType<ManagerOperationWindow>(head.Record.ManagerOperations);
+            var pending = Assert.Single(window.Records);
+            offer = offer with { Deadline = offer.Deadline.AddTicks(1) };
+            Assert.True(store.TryAdvance(head, head.Record with
+            {
+                Revision = head.Record.Revision + 1,
+                Predecessor = head.Digest,
+                ManagerOperations = window with { Records = [pending with { Offer = offer }] },
+            }));
+            ledger = fixture.Ledger();
+            Assert.Equal(offer, ledger.ReconcileManager(offer).Disposition?.Offer);
+        }
         Assert.Equal(ManagerReplyKind.Known, ledger.OfferManager(offer, now).Outcome);
         Assert.True(ledger.TryBeginManagerEffect(offer, now));
         var writer = Assert.IsType<ServingBrokerSnapshot>(fixture.Store.Read()).Record.ApplicationWriter;
@@ -170,6 +199,173 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(sample.Id, observe.Tuning?.OriginalUse);
         Assert.True(ledger.CompleteTuningExchange(observe, Terminal(observe.Accepted!), Idle(acquire, observation), null, now));
         Assert.Equal(TuningOriginalPhase.Retired, fixture.Ledger().ReadTuningOriginal(acquire, id)?.Phase);
+    }
+
+    [Theory(Timeout = 15_000)]
+    [InlineData(1_000, false, false)]
+    [InlineData(8_000, false, false)]
+    [InlineData(8_000, true, false)]
+    [InlineData(8_000, false, true)]
+    public async Task WriterTuningCancelsTheClaimedHttpQueueAtTheEarlierCutoffWithoutDispatch(
+        int ingressMs, bool disconnect, bool expireBeforeHeaders)
+    {
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = guard.Token;
+        using var disk = new WriterJournalDisk();
+        using var broker = new BrokerDiskFixture(slots: 1);
+        using var managerKey = ManagerCertificate("deadline-tune-manager");
+        using var writerKey = ManagerCertificate("deadline-tune-writer");
+        var journal = disk.Open(1);
+        var ledger = broker.Ledger();
+        Assert.NotNull(ledger.BeginInitialProof(broker.Binding, observedOpen: false));
+        OpenProbed(ledger, broker.Binding);
+        var route = broker.Binding.Route;
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), route.HostGroup, route.EnrollmentGeneration, disk.Writer);
+        Assert.True(ledger.BindManager(authority));
+        var now = DateTimeOffset.UtcNow;
+        var offer = ManagerUse(broker.Binding, authority, 1, now);
+        var target = offer.Recipe;
+        var lease = Tune(offer, now.AddMinutes(-9));
+        var clock = new TuningHttpClock(lease.Expires!.Value.AddSeconds(-2));
+        Assert.Equal(TuningBrokerOutcome.Pending, ledger.AcquireTuning(lease, now).Outcome);
+        var idle = new TuningExchange(lease.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0);
+        var idleUse = JoinTune(ledger, broker.Binding, lease, idle, now);
+        Assert.True(ledger.CompleteTuningExchange(idleUse, Terminal(idleUse.Accepted!), Idle(lease, idle), null, now));
+        var body = AirTunePromptFit.ChatBody(target.Model, "a controlled text input"u8.ToArray(), 512);
+        var bodyDigest = TuningBrokerProtocol.Digest(body);
+        var count = new TuningExchange(lease.Id, Guid.NewGuid(), TuningExchangeKind.Count, null, bodyDigest, body.Length);
+        var countUse = JoinTune(ledger, broker.Binding, lease, count, now);
+        Assert.True(ledger.CompleteTuningExchange(countUse, Terminal(countUse.Accepted!), null,
+            new(bodyDigest, new string('D', 64), 1000, 512, 32_768, 8), now));
+
+        var enrollment = new ManagerTuningEnrollment(target.Engine, target.Model, target.Tier, target.PlanDigest, lease.CapabilitySha256);
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256),
+            Tuning: enrollment);
+        var original = Guid.NewGuid();
+        var service = new AdoptionManager(ledger, new(authority, 0, 0, route, target, 0, 1, 32_768, 1,
+            ManagedOperationTimeoutMs: 300_000), tune: Claim);
+        await using var manager = ManagerTransportServer.Build(settings, managerKey, service);
+        await manager.StartAsync(ct);
+        using var client = new AuthenticatedRemoteHostClient(ManagerAddress(manager.Services),
+            managerKey.GetCertHashString(HashAlgorithmName.SHA256), authority, writerKey);
+        var host = new InProcessHostManager([], remotes: [new(authority, [target], client)]);
+        var engine = new EngineDefinition
+        {
+            Name = target.Engine, Endpoint = target.Endpoint, ModelsEndpoint = "/v1/models", LifecycleOwner = EngineLifecycleOwner.External,
+            Catalog = new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal)
+            {
+                [target.Model] = new() { Name = target.Model, Profile = target.Tier,
+                    ServingProfiles = [new() { Name = target.Tier, MaxContext = 32_768, MaxSlots = 1 }] },
+            },
+        };
+        using var policyStore = await OwnedPolicyStore.OpenAsync(Path.Combine(disk.Scope.AuthorityDirectory, "deadline-policy"),
+            new OwnedPrivatePolicyTests.Authority(), initialize: true, ct);
+        var root = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, newRootIntent: "root");
+        var group = Assert.IsType<OwnedPolicyGroup>(await policyStore.ResolveAsync(root, null, mayCreate: true, ct));
+        var scope = new VerifiedInferenceScope(group.Owner, OwnedInferencePermission.Inference | OwnedInferencePermission.Tune,
+            existingGroup: group.Group);
+        var composition = new OwnedPrivateServerComposition(policyStore,
+            [new(target.Engine, target.Endpoint, "/v1/models", "/props", PrivateDestinationCapability.Chat)], (_, _) => ValueTask.FromResult<VerifiedInferenceScope?>(scope));
+        var config = new RouterConfig { OwnedPrivatePolicy = true, AutoSwitch = false,
+            Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal) { [engine.Name] = engine } };
+        using var direct = new TcpListener(IPAddress.Loopback, 0);
+        using var peer = new TcpListener(IPAddress.Loopback, 0);
+        direct.Start();
+        peer.Start();
+        var directPort = ((IPEndPoint)direct.LocalEndpoint).Port;
+        var peerPort = ((IPEndPoint)peer.LocalEndpoint).Port;
+        direct.Stop();
+        peer.Stop();
+        var ingress = new ProtectedIngressWriter(new(disk.Scope, new("127.0.0.1", directPort), new("127.0.0.1", peerPort),
+            Guid.NewGuid(), managerKey.GetCertHashString(HashAlgorithmName.SHA256), ingressMs, 0, []), writerKey,
+            RemoteManagerProtocol.MaximumBody, () => journal);
+        using var tuning = new ProtectedWriterTuning(new(group.Owner, group.Group, enrollment), authority, target, client);
+        await using var app = ServerApp.Build([], null, config, clock, hostManager: host, ownedComposition: composition,
+            startDispatcher: false, protectedIngress: ingress, routerClock: clock, tuning: tuning);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        var credential = VerifiedDispatchCredential.Capture(engine, resolvedKey: null, epoch: 1);
+        var resident = new VerifiedDispatchResident(target, route, 32_768, 32_768, 1, target.Endpoint, credential, client);
+        Assert.True(host.Admission.PublishRemoteVerified(resident, () => true, duringTransition: false, null));
+        Assert.True(router.TryFenceTuning(lease, new(group, scope, PrivateDestinationCapability.Chat)));
+        Assert.True(journal.RegisterTuning(lease));
+        var cutoffMs = Math.Min(ingressMs, 2000);
+        var expectedCutoff = clock.GetUtcNow().AddMilliseconds(cutoffMs);
+        var enqueued = new TaskCompletionSource<RouterTicket>(TaskCreationOptions.RunContinuationsAsynchronously);
+        router.BeforeEnqueueEligibilityForTests = ticket =>
+        {
+            enqueued.TrySetResult(ticket);
+            if (expireBeforeHeaders) clock.AdvanceTo(cutoffMs);
+        };
+        await app.StartAsync(ct);
+
+        var writerPin = writerKey.GetCertHashString(HashAlgorithmName.SHA256);
+        using var handler = new SocketsHttpHandler { SslOptions = new()
+        {
+            RemoteCertificateValidationCallback = (_, cert, _, _) => cert?.GetCertHashString(HashAlgorithmName.SHA256) == writerPin,
+        } };
+        using var http = new HttpClient(handler, disposeHandler: false) { BaseAddress = new($"https://127.0.0.1:{directPort}") };
+        using var packet = new MemoryStream();
+        await BoundedJsonFrame.WriteAsync(packet,
+            new(WriterTuningAction.Start, lease.Id, target.Engine, target.Model, target.Tier, target.PlanDigest, Guid.Empty, original, body.Length),
+            TuningTransportJson.Default.WriterTuningRequest, RemoteManagerProtocol.MaximumMetadata, ct);
+        await packet.WriteAsync(body, ct);
+        using var request = new HttpRequestMessage(HttpMethod.Post, WriterTuningRequest.Path) { Content = new ByteArrayContent(packet.ToArray()) };
+        request.Content.Headers.ContentType = new("application/octet-stream");
+        using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, caller.Token);
+        var ticket = await enqueued.Task.WaitAsync(ct);
+        Assert.Equal(expectedCutoff, Assert.Single(journal.Read().Tickets).Deadline);
+        if (expireBeforeHeaders)
+        {
+            Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
+            using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+            Assert.Equal("deadline_exceeded", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+        else
+        {
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal(TicketState.Queued, ticket.State);
+            await using var stream = await response.Content.ReadAsStreamAsync(ct);
+            using var reader = new StreamReader(stream, leaveOpen: true);
+            Assert.StartsWith(": [router keepalive seq=0", await reader.ReadLineAsync(ct));
+            Assert.Equal("", await reader.ReadLineAsync(ct));
+            var remainingBody = reader.ReadToEndAsync(caller.Token);
+            var beforeCutoff = disconnect ? 500 : cutoffMs - 1;
+            clock.AdvanceTo(beforeCutoff);
+            Assert.False(remainingBody.IsCompleted);
+            if (disconnect)
+            {
+                await caller.CancelAsync();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => remainingBody);
+                response.Dispose();
+            }
+            else
+            {
+                clock.AdvanceTo(cutoffMs);
+                await Assert.ThrowsAnyAsync<IOException>(() => remainingBody.WaitAsync(ct));
+            }
+        }
+        _ = await Record.ExceptionAsync(() => ticket.CompletionTask.WaitAsync(ct));
+        var row = Assert.Single(journal.Read().Tickets);
+        Assert.Equal(TicketState.Cancelled, row.Terminal?.State);
+        Assert.Null(row.SelectedEvent);
+        Assert.Null(row.Dispatch);
+        Assert.Equal(0, service.Effects);
+        Assert.Equal(TuningOriginalPhase.Claimed, ledger.ReadTuningOriginal(lease, original)?.Phase);
+
+        ManagerTuningReply Claim(ManagerTuningRequest command, ReadOnlyMemory<byte> _)
+        {
+            Assert.Equal(ManagerTuningAction.Claim, command.Action);
+            Assert.Equal(original, command.Original);
+            Assert.Equal(bodyDigest, command.BodySha256);
+            var claim = ledger.ClaimTuningOriginal(lease, original, bodyDigest, command.OutputAllowance, now);
+            return new(TuningBrokerOutcome.Held, Original: Assert.IsType<TuningOriginal>(claim));
+        }
+    }
+
+    private sealed class TuningHttpClock(DateTimeOffset origin) : ReadinessDeadlineTests.ManualClock
+    {
+        public override DateTimeOffset GetUtcNow() => origin + TimeSpan.FromTicks(GetTimestamp());
     }
 
     [Theory(Timeout = 15_000)]

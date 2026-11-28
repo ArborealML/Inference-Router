@@ -197,7 +197,9 @@ internal sealed partial class ServingBrokerLedger
 
         var cancelling = action == OfferAction.Cancel;
         if (!cancelling && (!ManagedOperationDeadline.AllowsNew(offer, now, ManagedOperationTimeoutMs) ||
-            offer.Tuning is not null && !ManagedOperationDeadline.MatchesTuningPolicy(offer.HostDeadline?.TimeoutMs, ManagedOperationTimeoutMs) ||
+            offer.Tuning is not null &&
+                (!ManagedOperationDeadline.MatchesTuningPolicy(offer.HostDeadline?.TimeoutMs, ManagedOperationTimeoutMs) ||
+                current.Record.Tuning?.Current?.Acquire.Expires is not { } leaseCutoff || offer.Deadline > leaseCutoff) ||
             !HasManagerCapacity(current.Record, window, offer, now, includePending: true)))
             return new(ManagerReplyKind.Refused);
 

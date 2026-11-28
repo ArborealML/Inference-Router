@@ -5061,8 +5061,11 @@ exposes read-only disposition and keeps that domain fenced. The anchored broker 
 tuning state uses format 2, which older readers cannot open.
 
 A Tune sample keeps the original protected ingress cutoff established before authorization and
-claim. Its generation offer also respects the selected manager’s operation budget, the Tune
-caller’s own cancellation and the existing lease expiry. The writer and broker retain the
+claim. The HTTP request and queued ticket end at the earlier ingress or lease cutoff even
+when dispatch does not wake. Before response headers this returns `408 deadline_exceeded`.
+An expired response already underway is aborted. The broker refuses a new Tune offer past the
+lease expiry, including offers that omit the negotiated host policy. The generation offer also
+respects the selected manager’s operation budget and the Tune caller’s own cancellation. The writer and broker retain the
 host budget in the exact lease and refuse a fresh sample when that policy changes. Exact reads
 and release remain available for the existing lease. The versioned deadline fingerprint binds
 the backend policy, configured ingress limit, selected manager identity and host budget.
