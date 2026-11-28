@@ -5,7 +5,7 @@ status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T18:37:00Z'
+updated_date: '2026-11-28T19:15:40Z'
 labels: []
 milestone: m-17
 dependencies: []
@@ -49,5 +49,5 @@ Through the ordinary chat API exercise equal model names with incompatible conte
 
 [Provider progress](https://github.com/ArborealML/Inference-Router/pull/101) qualified real HTTP delivery on warm and cold local routes while the remote slot stayed held. DrainProbeIsPureAndTheOnlyAcceptedInterestRetiresBeforeReassignmentOrExpiry checks three pure probes, one accepted intent, and its removal before the same original reaches the alternative or expires. Header429WakesOnlyItsAccountAtTheMonotonicDueTime in the [commercial capacity tests](https://github.com/ArborealML/Inference-Router/blob/cb88217/tests/Arboreal.InferenceRouter.Tests/DirectChatTransportTests.CommercialCapacity.cs) measures both private and separate-account success before releasing the blocked alias. SharedLimitBlocksOnlyItsScopeAcrossAliases checks provider, account, model and key limits. [Integrated CI](https://github.com/ArborealML/Inference-Router/actions/runs/46175299257) exercised these cases.
 
-Operator diagnostics remain open. Existing ticket and event observations report model-scoped candidates. Qualify full profile eligibility and publication under unrelated engine changes before claiming those alternatives are available.
+The remaining diagnostic plan has been dispatched for independent review against 507746d. Operator diagnostics remain open. Existing ticket and event observations report model-scoped candidates. Qualify full profile eligibility and publication under unrelated engine changes before claiming those alternatives are available.
 <!-- SECTION:NOTES:END -->
