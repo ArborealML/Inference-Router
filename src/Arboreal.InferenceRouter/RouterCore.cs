@@ -588,8 +588,13 @@ public sealed partial class RouterCore : IInferenceRouter
         var infos = BuildEngineInfos(request, generation, comparison, evaluation);
         evaluation.Routes = infos;
         var routes = _scheduler is PrefixAwareScheduler ? PrefixAwareScheduler.RankRoutes(request, infos, generation.Settings) : null;
-        var custom = routes is null
-            ? _scheduler.SelectNext(request, new SchedulerView(infos, _clock.GetUtcNow()), generation.Settings) : null;
+        SchedulerDecision? custom = null;
+        if (routes is null)
+        {
+            var selectable = Array.Exists(infos, static route => route.TuningBlocked)
+                ? infos.Where(static route => !route.TuningBlocked).ToArray() : infos;
+            custom = _scheduler.SelectNext(request, new SchedulerView(selectable, _clock.GetUtcNow()), generation.Settings);
+        }
         if (custom is { Engine: null })
         {
             evaluation.RecordUnevaluated(infos);
@@ -1498,6 +1503,7 @@ public sealed partial class RouterCore : IInferenceRouter
         foreach (var engine in infos)
         {
             if (engine.WaitEvidence is null) continue;
+            if (engine.TuningBlocked) return TuningBlocker(request, engine.Name);
             if (engine.Switching)
             {
                 var group = LocalGroup(engine.Name);
@@ -1576,8 +1582,9 @@ public sealed partial class RouterCore : IInferenceRouter
         foreach (var engine in generation.Engines.Values)
         {
             ordinal++;
-            if (!AllowsOwnedRoute(request.Ticket, engine) ||
-                _admission?.AllowsTuning(engine.Name, request.Request.Tuning) == false) continue;
+            if (!AllowsOwnedRoute(request.Ticket, engine)) continue;
+            var tuning = ReadTuningAdvice(request, engine);
+            if (!tuning.Allowed && evaluation is null) continue;
             // The loaded roster, switch marker, and fit come from one published capability.
             var group = LocalGroup(engine.Name);
             var groupRevision = group?.Revision ?? 0;
@@ -1586,7 +1593,7 @@ public sealed partial class RouterCore : IInferenceRouter
             var inferenceUses = engine.InferenceUses;
             var fit = ReadRouteFit(request, engine, observation);
             var wait = evaluation is null ? null : ReadWaitEvidence(request, engine, generation.Settings, fit,
-                ordinal, groupRevision, fullThread: !evaluation.HasThreadCapacity);
+                ordinal, groupRevision, tuning, fullThread: !evaluation.HasThreadCapacity);
             var switching = observation.Capability.SwitchingToward;
             infos[index++] = new EngineRuntimeInfo
             {
@@ -1615,6 +1622,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 DefaultProfile = fit.DefaultProfile,
                 CommercialRank = inspectionOnly ? null : DescribeCommercialRank(request, engine),
                 WaitEvidence = wait,
+                TuningBlocked = !tuning.Allowed,
             };
         }
         return index == infos.Length ? infos : infos[..index];

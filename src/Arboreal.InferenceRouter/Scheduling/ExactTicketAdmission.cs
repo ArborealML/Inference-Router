@@ -47,6 +47,7 @@ internal sealed class ExactTicketAdmission(
         internal RouterTicket? ActivationOwner;
         internal RouteState? CommissionedIncumbent;
         internal TuningLocalFence? Tuning;
+        internal long TuningRevision;
     }
 
     private sealed class EngineAdmissionState(DomainState domain)
@@ -162,8 +163,10 @@ internal sealed class ExactTicketAdmission(
                 domain.Engines.Exists(static engine => engine.PhysicalUses != 0)))
                 return false;
             domain.Tuning = new(acquire, recovering);
-            return true;
+            domain.TuningRevision++;
         }
+        _wake?.Invoke();
+        return true;
     }
 
     internal TuningRefusalStage? TuningReservationRefusal(TuningAcquire acquire)
@@ -183,17 +186,21 @@ internal sealed class ExactTicketAdmission(
         lock (Gate)
         {
             if (!_domains.TryGetValue(new(acquire.Authority.Domain, acquire.Authority.Generation), out var domain) ||
-                domain.Tuning?.Acquire != acquire) return;
-            domain.Tuning = released ? null : domain.Tuning with { Draining = true };
+                domain.Tuning is not { } fence || fence.Acquire != acquire || !released && fence.Draining) return;
+            domain.Tuning = released ? null : fence with { Draining = true };
+            domain.TuningRevision++;
         }
-        if (released) _wake?.Invoke();
+        _wake?.Invoke();
     }
 
-    internal bool AllowsTuning(string engine, TuningAuthorizedSample? sample)
+    internal readonly record struct TuningAdvice(bool Allowed, long Revision);
+
+    internal TuningAdvice ReadTuningAdvice(string engine, TuningAuthorizedSample? sample)
     {
         lock (Gate)
-            return !_engines.TryGetValue(engine, out var state) ? sample is null :
-                AllowsTuning(state.Domain, sample, state.Domain.ActiveResident);
+            return _engines.TryGetValue(engine, out var state)
+                ? new(AllowsTuning(state.Domain, sample, state.Domain.ActiveResident), state.Domain.TuningRevision)
+                : new(sample is null, 0);
     }
 
     private static bool MatchesTuningResident(TuningAcquire acquire, VerifiedDispatchResident resident) =>
@@ -312,7 +319,10 @@ internal sealed class ExactTicketAdmission(
             };
             domain.RouteGeneration = key.RouteIncarnation;
             if (domain.Tuning is { ResidentChanged: false } fence && !MatchesTuningResident(fence.Acquire, resident))
+            {
                 domain.Tuning = fence with { ResidentChanged = true };
+                domain.TuningRevision++;
+            }
             if (!duringTransition) Volatile.Write(ref domain.ActiveResident, resident);
             foreach (var entry in _preparations.Values)
                 if (ReferenceEquals(entry.Domain, domain) && Retire(entry)) cleanup.Add(entry);

@@ -8,7 +8,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 ## 0. Revision log
 
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
-- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget. Include the current local Tune fence in scoped queue advice (§§10, 11.3, 12.1).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -4625,7 +4625,11 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
   managed recipe, and `blocked` can include its wait reason and scope. `route_preparing`
   identifies an accepted operation still pending in the reported scope.
   `route_preparation_wait` identifies a wait for exact preparation without a matching
-  accepted preparation. A final take refusal
+  accepted preparation. `tuning_domain_reserved` identifies a fitting authorized route
+  reserved for enrolled Tune work. `tuning_original_ineligible` identifies a Tune original
+  whose exact local reservation is unavailable. Independent eligible routes remain selectable.
+  A full thread still reports its own cap and leaves its authorized alternatives unevaluated.
+  A final take refusal
   reports `blocked` even when the route initially passed its probe. Older retained reports
   can contain `observed_ready`, which conveyed a probe only. A scheduler plugin that
   returns a wait reports `scheduler_wait` at scheduler scope. An advisory grants no access
@@ -4635,7 +4639,8 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
   The router validates a bounded witness before publishing advice and when reading live
   ticket status. It checks the queued entry, its deadline, its relevant observed contenders,
   owned policy and configuration, and the local routing facts for eligible destinations,
-  including those beyond the display limit. Health and capacity updates on unrelated
+  including those beyond the display limit. A change to an applicable local Tune fence
+  invalidates its witness, including when the thread cap still stops dispatch. Health and capacity updates on unrelated
   destinations leave advice current when this ticket's membership and shared resources
   stay the same. Reads use local evidence, so an unpublished backend or authority change
   becomes visible once the router observes it. The plugin's own wait remains its last

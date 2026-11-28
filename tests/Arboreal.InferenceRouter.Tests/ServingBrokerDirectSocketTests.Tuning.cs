@@ -216,7 +216,7 @@ public sealed partial class ServingBrokerDirectSocketTests
             $"The exact count was not forwarded after inventory withdrawal ({whileInventoryMissing.Outcome}, {whileInventoryMissing.RefusalStage}).");
         Assert.Equal(2, Volatile.Read(ref forwarded));
         Assert.Equal(2, Volatile.Read(ref nativeCounts));
-        Assert.False(host.Admission.AllowsTuning(target.Engine, sample: null));
+        Assert.False(host.Admission.ReadTuningAdvice(target.Engine, sample: null).Allowed);
 
         if (knownDrift)
         {
