@@ -77,6 +77,7 @@ public sealed partial class DockerResourceProjectionTests
     [InlineData("missing")]
     [InlineData("absent")]
     [InlineData("duplicate")]
+    [InlineData("reordered")]
     [InlineData("substitute")]
     [InlineData("host-path")]
     [InlineData("container-path")]
@@ -109,6 +110,11 @@ public sealed partial class DockerResourceProjectionTests
             case "missing": devices.RemoveAt(1); break;
             case "absent": host.Remove("Devices"); break;
             case "duplicate": devices[1] = devices[0]!.DeepClone(); break;
+            case "reordered":
+                var first = devices[0];
+                devices.RemoveAt(0);
+                devices.Add(first);
+                break;
             case "substitute":
                 devices[0]!["PathOnHost"] = "/dev/dri/renderD130";
                 devices[0]!["PathInContainer"] = "/dev/dri/renderD130";
