@@ -68,6 +68,7 @@ internal sealed partial class CommissionedManagerLeaf
             request.Original, request.BodySha256, request.BodyLength, DrainProbe: request.Action == ManagerTuningAction.Release);
 
         ManagerTuningReply reply;
+        var pollMilliseconds = 50;
         do
         {
             if (writerGate is not null && writerGate.Current != writer) return new(TuningBrokerOutcome.Refused);
@@ -77,12 +78,13 @@ internal sealed partial class CommissionedManagerLeaf
                 reply = read;
                 break;
             }
-            if (request.Action != ManagerTuningAction.Release) return new(ledger.ReadTuning(acquire).Outcome);
-            exchange = exchange with { Challenge = Guid.NewGuid() };
-            await Task.Delay(TimeSpan.FromMilliseconds(50), token).ConfigureAwait(false);
+            var outcome = ledger.ReadTuning(acquire).Outcome;
+            if (request.Action != ManagerTuningAction.Release || outcome != TuningBrokerOutcome.Draining) return new(outcome);
+            await Task.Delay(TimeSpan.FromMilliseconds(pollMilliseconds), token).ConfigureAwait(false);
+            pollMilliseconds = Math.Min(pollMilliseconds * 2, 500);
         } while (true);
         if (request.Action == ManagerTuningAction.Release)
-            return new(ledger.ReleaseTuning(acquire, exchange.Challenge, writer).Outcome);
+            return new(ledger.ReleaseTuning(acquire, reply.Observation!.Idle.Challenge, writer).Outcome);
         return reply;
     }
 
@@ -120,7 +122,7 @@ internal sealed partial class CommissionedManagerLeaf
             if (exchange.Kind == TuningExchangeKind.Count)
             {
                 if (JsonSerializer.Deserialize(bytes, TuningTransportJson.Default.TuningNativeCount) is { } evidence &&
-                    evidence.Lease == acquire.Id && evidence.Use == bound.Id && evidence.Challenge == exchange.Challenge &&
+                    evidence.Lease == acquire.Id && evidence.Use == bound.Id && evidence.Challenge == reserved.Tuning!.Challenge &&
                     evidence.CapabilitySha256 == acquire.CapabilitySha256 && evidence.ExclusionSha256 == connection.Accepted.ExclusionDigest &&
                     evidence.MediaInputs == 0 && evidence.ExactFinalPreparation &&
                     evidence.Count is { } measured && measured.Context == generation.Resident.MeasuredWindow)

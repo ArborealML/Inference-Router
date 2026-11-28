@@ -829,6 +829,8 @@ internal sealed class ExactTicketAdmission(
         if (ReferenceEquals(state.Domain.ActivationOwner, claim.Ticket)) state.Domain.ActivationOwner = null;
         if (state.OpeningOwner == claim) state.ClearOpeningOwner();
         state.PhysicalUses++;
+        if (claim.Ticket.WriterDurable && prepared.VerifiedSender?.IsRemote == true)
+            claim.Ticket.WriterManagedUseHeld = true;
         if (!detachedOwner) state.LogicalOverlap++;
         if (claim.Request.Request.Options?.Profile is not null) engine.RetainNamedUse();
         return new Invocation(this, claim, engine, prepared.FinishAsync, detachedOwner, prepared.VerifiedSender, uses);
@@ -882,6 +884,7 @@ internal sealed class ExactTicketAdmission(
                 if (uses is not null && --uses.Count == 0 && uses.Sealed) uses.Zero.TrySetResult();
                 if (claim.Request.Request.Options?.Profile is not null) runtime.ReleaseNamedUse();
                 admission._releases++;
+                if (IsRemote) claim.Ticket.WriterManagedUseHeld = false;
             }
             admission._wake?.Invoke();
             admission.AfterReleaseForTests?.Invoke();

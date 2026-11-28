@@ -107,8 +107,9 @@ internal sealed partial class ServingBrokerLedger
             ReadCurrent() is not { Record: { Tuning: { Current: { } lease } tuning } record } current ||
             lease.Acquire != acquire || record.IssuerEpoch != issuerEpoch || !record.Open || record.Close is not null ||
             !AllowsTuningControl(record, acquire, writer, now) || !exchange.DrainProbe && writer != acquire.OriginWriter ||
-            HasOutstandingUses(record) || lease.Challenges.Length >= TuningBrokerProtocol.ChallengeLimit ||
-            lease.Challenges.Contains(exchange.Challenge) || !MayBeginExchange(lease, exchange.DrainProbe, now))
+            HasOutstandingUses(record) || !MayBeginExchange(lease, exchange.DrainProbe, now) ||
+            !exchange.DrainProbe && (exchange.Challenge.Version == TuningBrokerProtocol.DrainChallengeVersion ||
+                lease.Challenges.Length >= TuningBrokerProtocol.ChallengeLimit || lease.Challenges.Contains(exchange.Challenge)))
             return null;
 
         Guid? originalUse = null;
@@ -122,7 +123,22 @@ internal sealed partial class ServingBrokerLedger
         var pending = record.ManagerOperations?.Records.Any(static operation => !operation.IsSettled) != false;
         if (pending) return null;
 
-        var next = lease with { Challenges = lease.Challenges.Add(exchange.Challenge), LastIdleChallenge = null, LastIdleWriter = null };
+        var next = lease with { LastIdleChallenge = null, LastIdleWriter = null };
+        var challenge = exchange.Challenge;
+        if (exchange.DrainProbe)
+        {
+            var sequence = lease.DrainProbeSequence;
+            do
+            {
+                if (sequence == TuningBrokerProtocol.DrainProbeSequenceLimit) return null;
+                challenge = TuningBrokerProtocol.DrainChallenge(acquire.Id, ++sequence);
+            } while (lease.Challenges.Contains(challenge));
+            next = next with { DrainProbeSequence = sequence };
+        }
+        else
+        {
+            next = next with { Challenges = lease.Challenges.Add(challenge) };
+        }
         if (exchange.Kind == TuningExchangeKind.Count)
         {
             if (lease.Phase != TuningLeasePhase.Held || acquire.Expires <= now || lease.CountCalls >= TuningBrokerProtocol.CountLimit ||
@@ -133,9 +149,9 @@ internal sealed partial class ServingBrokerLedger
         }
 
         var kind = exchange.Kind == TuningExchangeKind.Count ? ServingBrokerUseKind.TuningCount : ServingBrokerUseKind.TuningObserve;
-        var exact = new TuningSocketBinding(acquire.Id, exchange.Challenge, exchange.Original, exchange.BodySha256,
+        var exact = new TuningSocketBinding(acquire.Id, challenge, exchange.Original, exchange.BodySha256,
             exchange.BodyLength, originalUse, exchange.DrainProbe, Writer: writer);
-        var use = new ServingBrokerUse(Guid.NewGuid(), acquire.Route, kind, exchange.Challenge, null,
+        var use = new ServingBrokerUse(Guid.NewGuid(), acquire.Route, kind, challenge, null,
             ServingBrokerUsePhase.Reserved, Tuning: exact);
         return Write(current, record with { Uses = record.Uses.Add(use), Tuning = tuning with { Current = next } }) ? use : null;
     }

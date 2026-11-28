@@ -60,12 +60,15 @@ public sealed partial class ServingBrokerDirectSocketTests
         var malformed = JoinTune(ledger, fixture.Binding, winner, final, now);
         Assert.False(ledger.CompleteTuningExchange(malformed, Terminal(malformed.Accepted!),
             Idle(winner, final) with { Challenge = Guid.NewGuid() }, null, now));
-        Assert.Null(ledger.ReserveTuningExchange(winner, final, now));
-        final = final with { Challenge = Guid.NewGuid() };
+        var rejectedChallenge = malformed.Tuning!.Challenge;
         var releaseProof = JoinTune(ledger, fixture.Binding, winner, final, now);
-        Assert.Equal(TuningBrokerOutcome.Draining, ledger.ReleaseTuning(winner, final.Challenge).Outcome);
-        Assert.True(ledger.CompleteTuningExchange(releaseProof, Terminal(releaseProof.Accepted!), Idle(winner, final), null, now));
-        Assert.Equal(TuningBrokerOutcome.Released, ledger.ReleaseTuning(winner, final.Challenge).Outcome);
+        var releaseChallenge = releaseProof.Tuning!.Challenge;
+        Assert.NotEqual(rejectedChallenge, releaseChallenge);
+        Assert.Equal(TuningBrokerOutcome.Draining, ledger.ReleaseTuning(winner, releaseChallenge).Outcome);
+        Assert.True(ledger.CompleteTuningExchange(releaseProof, Terminal(releaseProof.Accepted!),
+            Idle(winner, final with { Challenge = releaseChallenge }), null, now));
+        Assert.Equal(TuningBrokerOutcome.Draining, ledger.ReleaseTuning(winner, rejectedChallenge).Outcome);
+        Assert.Equal(TuningBrokerOutcome.Released, ledger.ReleaseTuning(winner, releaseChallenge).Outcome);
         Assert.Equal(TuningBrokerOutcome.Released, fixture.Ledger().AcquireTuning(winner, now).Outcome);
         Assert.Equal(1, ledger.ReadManagerInventory(authority, fixture.Binding.Route)?.Slots);
         Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(late, now).Outcome);
@@ -250,8 +253,10 @@ public sealed partial class ServingBrokerDirectSocketTests
             var probe = new TuningExchange(acquisition.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0,
                 DrainProbe: draining);
             var use = JoinTune(ledger, fixture.Binding, acquisition, probe, now, writer);
-            Assert.True(ledger.CompleteTuningExchange(use, Terminal(use.Accepted!), Idle(acquisition, probe), null, now));
-            return probe.Challenge;
+            var challenge = use.Tuning!.Challenge;
+            Assert.True(ledger.CompleteTuningExchange(use, Terminal(use.Accepted!),
+                Idle(acquisition, probe with { Challenge = challenge }), null, now));
+            return challenge;
         }
 
         SignedManagerWriterGrant Signed(long epoch)
@@ -307,6 +312,50 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.True(fixture.Ledger().RetireUnboundTuningNoRequest(issued, exact));
         Assert.Equal(TuningBrokerOutcome.Draining, reopened.ReadTuning(lease).Outcome);
         Assert.Null(reopened.BeginInitialProof(fixture.Binding, observedOpen: true));
+    }
+
+    [Fact]
+    public void UnhealthyDrainBeyondTheReplayBudgetCanSettleAnExactAuxiliaryUseAfterReopening()
+    {
+        using var fixture = new BrokerDiskFixture(slots: 1);
+        var ledger = OpenManagerLedger(fixture, out var authority);
+        var now = DateTimeOffset.UtcNow;
+        var ordinary = ManagerUse(fixture.Binding, authority, 1, now);
+        var lease = Tune(ordinary, now);
+        Assert.Equal(TuningBrokerOutcome.Pending, ledger.AcquireTuning(lease, now).Outcome);
+        var probe = new TuningExchange(lease.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0);
+        var baseline = JoinTune(ledger, fixture.Binding, lease, probe, now);
+        Assert.True(ledger.CompleteTuningExchange(baseline, Terminal(baseline.Accepted!), Idle(lease, probe), null, now));
+        Assert.Equal(TuningBrokerOutcome.Draining, ledger.DrainTuning(lease).Outcome);
+        probe = probe with { DrainProbe = true };
+        var used = new HashSet<Guid> { baseline.Tuning!.Challenge };
+        for (var index = 0; index < TuningBrokerProtocol.ChallengeLimit + 1; index++)
+        {
+            probe = probe with { Challenge = Guid.NewGuid() };
+            var malformed = JoinTune(ledger, fixture.Binding, lease, probe, now);
+            Assert.True(used.Add(malformed.Tuning!.Challenge));
+            Assert.False(ledger.CompleteTuningExchange(malformed, Terminal(malformed.Accepted!), null, null, now));
+        }
+
+        var accepted = JoinTune(ledger, fixture.Binding, lease, probe with { Challenge = Guid.NewGuid() }, now);
+        Assert.True(used.Add(accepted.Tuning!.Challenge));
+        var reopened = fixture.Ledger();
+        Assert.Equal(TuningBrokerOutcome.Draining, reopened.ReadTuning(lease).Outcome);
+        Assert.Equal(ManagerReplyKind.Refused, reopened.OfferManager(ordinary, now).Outcome);
+        Assert.Null(reopened.ReserveTuningExchange(lease, probe, now));
+        Assert.False(reopened.CompleteTuningExchange(accepted, Terminal(baseline.Accepted!), null, null, now));
+        Assert.Equal(TuningBrokerOutcome.Draining, reopened.ReleaseTuning(lease, accepted.Tuning.Challenge).Outcome);
+        Assert.False(reopened.CompleteTuningExchange(accepted, Terminal(accepted.Accepted!), null, null, now));
+
+        var healthy = JoinTune(reopened, fixture.Binding, lease, probe, now);
+        var challenge = healthy.Tuning!.Challenge;
+        Assert.True(used.Add(challenge));
+        Assert.True(reopened.CompleteTuningExchange(healthy, Terminal(healthy.Accepted!),
+            Idle(lease, probe with { Challenge = challenge }), null, now));
+        Assert.Equal(TuningBrokerOutcome.Draining, reopened.ReleaseTuning(lease, accepted.Tuning.Challenge).Outcome);
+        Assert.Equal(TuningBrokerOutcome.Released, reopened.ReleaseTuning(lease, challenge).Outcome);
+        Assert.Equal(1, reopened.ReadManagerInventory(authority, fixture.Binding.Route)?.Slots);
+        Assert.Equal(ManagerReplyKind.Accepted, reopened.OfferManager(ordinary, now).Outcome);
     }
 
     [Fact]

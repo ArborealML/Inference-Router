@@ -317,7 +317,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 CommercialEvidence = t.CommercialEvidence,
                 CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
                 CommercialLiability = _commercialSpend?.ReadLiability(t.CommercialLiability),
-                WriterPhysicalState = t.WriterDurable ? ReadWriterPhysicalState(t.Id) : null,
+                WriterPhysicalState = t.WriterManagedUseHeld ? "pending" : t.WriterDurable ? ReadWriterPhysicalState(t.Id) : null,
             };
         }
     }

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Security.Cryptography;
@@ -82,7 +83,8 @@ internal sealed record TuningLease(TuningAcquire Acquire, TuningLeasePhase Phase
     ImmutableArray<Guid> Challenges, ImmutableArray<TuningCountReceipt> Counts, ImmutableArray<TuningOriginal> Originals,
     int CountCalls, long CountBytes, Guid? LastIdleChallenge = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerWriterIncarnation? LastIdleWriter = null,
-    int? BaselineReserve = null, long? BaselineContext = null);
+    int? BaselineReserve = null, long? BaselineContext = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long DrainProbeSequence = 0);
 internal sealed record TuningBrokerState(TuningLease? Current, ImmutableArray<TuningAcquire> Released,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long ReplayFloorMilliseconds = 0)
 {
@@ -98,7 +100,8 @@ internal sealed record TuningBrokerState(TuningLease? Current, ImmutableArray<Tu
             !Current.Counts.IsDefault && Current.Counts.Length <= TuningBrokerProtocol.CountLimit &&
             !Current.Originals.IsDefault && Current.Originals.Length <= TuningBrokerProtocol.OriginalLimit &&
             Current.CountCalls is >= 0 and <= TuningBrokerProtocol.CountLimit &&
-            Current.CountBytes is >= 0 and <= TuningBrokerProtocol.CountByteLimit);
+            Current.CountBytes is >= 0 and <= TuningBrokerProtocol.CountByteLimit &&
+            Current.DrainProbeSequence is >= 0 and <= TuningBrokerProtocol.DrainProbeSequenceLimit);
 }
 
 internal readonly record struct TuningBrokerReply(TuningBrokerOutcome Outcome);
@@ -179,6 +182,19 @@ internal static class TuningBrokerProtocol
     internal const int CountLimit = 96;
     internal const long CountByteLimit = 32L * 1024 * 1024;
     internal const int ChallengeLimit = CountLimit + 32;
+    internal const int DrainChallengeVersion = 8;
+    internal const long DrainProbeSequenceLimit = (1L << 62) - 1;
+
+    // One durable sequence per lease replaces the append-only release-probe replay list.
+    // Reserve the UUIDv8 namespace for broker-issued drain probes.
+    internal static Guid DrainChallenge(Guid lease, long sequence)
+    {
+        Span<byte> bytes = stackalloc byte[16];
+        _ = lease.TryWriteBytes(bytes, bigEndian: true, out _);
+        bytes[6] = (byte)((DrainChallengeVersion << 4) | (bytes[6] & 0x0f));
+        BinaryPrimitives.WriteUInt64BigEndian(bytes[8..], (1UL << 63) | (ulong)sequence);
+        return new(bytes, bigEndian: true);
+    }
     internal const int ReleasedLimit = 16;
     internal static readonly TimeSpan LeaseLifetime = TimeSpan.FromMinutes(10);
     internal static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(2);

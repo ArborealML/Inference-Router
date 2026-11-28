@@ -268,7 +268,7 @@ public sealed partial class HostClosedRouteStagingTests
         var routerAuthority = await PrepareRoleAsync("router-role", 0, null, ct);
         var startup = new CommissionedServerBootstrap(new(seed.Catalog.Scope, catalogSource.CatalogPeer, catalogHead.CatalogPeer),
             seed.Claim, seed.CheckpointPath, new(observationSocket, observerKey.Pin), headPeer, headPeer, held.SuccessorPeer,
-            issuer, 15000, terminalSocket, BackendUid, 10000,
+            issuer, 15000, terminalSocket, BackendUid, manager?.TerminalTimeoutMs ?? 10000,
             manager is null ? null : new(new(manager.Identity, seed.Scope.Commission.Head.Partition,
                 seed.Scope.Commission.Head.Generation, manager.Writer), "127.0.0.1", manager.Port, manager.RouterLeaf,
                 AdoptionSignerSha256: manager.AdoptionKey is { } key ? ManagerProofAuthentication.KeyDigest(key.Certificate) : null,
@@ -327,7 +327,7 @@ public sealed partial class HostClosedRouteStagingTests
 
     private sealed record StockManagerRole(Guid Identity, Guid Writer, int Port, string RouterLeaf, StockPeerKey Key,
         StockPeerKey? AdoptionKey = null, ManagerDelegationAuthority? Delegation = null, StockPeerKey? DelegationKey = null,
-        string? TuningCapability = null);
+        string? TuningCapability = null, int? TerminalTimeoutMs = null);
 
     private string StockPath(string name) => Path.Combine(_directory.FullName, name);
 }

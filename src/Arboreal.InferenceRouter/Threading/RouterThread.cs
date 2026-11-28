@@ -102,6 +102,7 @@ public sealed class RouterTicket
     internal DateTimeOffset? WriterDeadline { get; init; }
     internal volatile bool WriterDurable;
     internal volatile bool WriterTerminalUnavailable;
+    internal volatile bool WriterManagedUseHeld;
     internal WriterDirectUse? WriterDirectUse;
     internal TaskCompletionSource<bool>? WriterStreamFlush { get; set; }
     internal volatile bool WriterStreamDone;

@@ -148,8 +148,11 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                             "pid": os.getpid(), "inode": inode, "cookie": accepted_cookie,
                             "use": use.hex(), "sha256": hashlib.sha256(application).hexdigest()
                         }) + "\n")
-                held_response = application is not None and (b"hold-inference-response" in application or
-                                                               (tune_sample and tuning_mode() == "stall"))
+                held_count = kind == 6 and tuning_mode() == "hold-count"
+                held_response = held_count or (application is not None and
+                    (b"hold-inference-response" in application or (tune_sample and tuning_mode() == "stall")))
+                if held_count:
+                    log_tuning("count-held", native_id, {"sha256": ""})
                 if tune_sample:
                     measured = render(application)
                     with native_lock:

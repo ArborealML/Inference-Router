@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters (§11.3).
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget (§§11.3, 12.1).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, selected destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -4972,7 +4972,10 @@ The count, initial idle observation and native sample must agree on the context 
 A sample also needs a verified final-render match. A proven no-effect connection clears
 only after the original issuer establishes that connect never started or verifies that no
 write started and the joined descriptor retired. An uncorrelated accepted socket remains
-fenced. A release probe retries with a fresh challenge after a rejected observation.
+fenced. The broker advances one durable sequence for release probes. Each probe receives a fresh
+challenge and uses the same exact socket and worker retirement requirements. Rejected probes do
+not consume the bounded measurement challenge list, including across broker reopen. An
+outstanding accepted use still prevents another probe and blocks release until exact retirement.
 
 Release stops new work and drains outstanding exchanges. The writer reopens admission only
 after it receives confirmed broker release following fresh same-generation idle evidence and
@@ -5192,7 +5195,8 @@ If the acknowledgment was lost and the adopted proof was evicted, an authenticat
 same sealed settlement at or below the floor returns `AdoptionCompacted`. The writer can finish
 the acknowledgment only against the same exact proof already committed in its journal. This
 outcome grants no physical credit. A missing, fenced or unrelated receipt leaves any unproved
-physical liability unresolved.
+physical liability unresolved. A live managed ticket reports physical state `pending` while its
+writer still holds the counted invocation, even if the broker has recorded retirement.
 
 #### 12.1.1 Protected fixed-placement ingress
 
