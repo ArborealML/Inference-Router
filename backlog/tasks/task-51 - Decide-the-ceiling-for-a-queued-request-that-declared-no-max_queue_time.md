@@ -1,9 +1,9 @@
 ---
 id: TASK-51
 title: Bound queue admission when a caller supplies no deadline
-status: Waiting
+status: Preparing
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-17T19:15:00Z'
 updated_date: '2026-11-19T23:21:09Z'
 labels:
@@ -11,14 +11,14 @@ labels:
   - wire
 milestone: m-3
 dependencies: []
-priority: medium
+priority: high
 ordinal: 51000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Waiting for the lead to release a finite queue deadline after the current native swap priorities. The next lead priority review after the pair plan handoff wakes this item. The bounded preparation is preserved. Decision-25 requires every request to leave the queue within a finite time. Use measured switch and admission timings to specify a default bound when the caller supplies none. Cover both a declared engine that stays unhealthy and a healthy forwarding-only engine that never reports the requested model. Define the refusal and test the bound with a controlled clock.
+Every accepted request needs a finite queue wait, including requests through the ordinary HTTP endpoint with no deadline option. The fixed-placement rollout depends on this guarantee. Decision 25 applies equally when a configured engine stays unhealthy and when a healthy forwarding engine never loads a declared model.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -32,11 +32,15 @@ Waiting for the lead to release a finite queue deadline after the current native
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Trace the public no-deadline queue path and measured timing evidence under decision 25. Propose the finite default, explicit caller override behavior, and the smallest controlled-clock check covering an unhealthy engine and a healthy forwarding-only engine with the model absent.
+Resolve an omitted queue budget to five minutes at admission and anchor it to the original monotonic enqueue timestamp. An explicit finite SDK budget keeps its current meaning. The HTTP adapter already omits the option. Keep the narrower protected ingress lifetime and running inference, switch and response timeouts independent. Preserve fast refusal of an impossible model.
+
+Use the same effective duration in the ordinary timer, queue scan, exact dispatch and settlement. Compare elapsed time at or beyond the boundary consistently. Use the injected clock for timer scheduling as well as elapsed time. Preserve explicit zero/negative behavior after checking existing callers. Never grant a fresh queue window on a scan, priority change or forwarded retry.
+
+Exercise the HTTP no-option path with a controlled clock and both unavailable-engine conditions. Pin queued just before expiry, one 408 deadline_exceeded at the boundary, one terminal event, zero upstream POSTs and returned capacity. Race expiry with exact dispatch and cancellation, verify that an already streaming request survives the queue deadline, and preserve a longer explicit SDK window.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Second trigger for the same permanent-wait path, measured 17:34-17:36Z on a live loopback router: engine **healthy**, model **declared** in the engine's config catalog, not reported loaded, `auto_switch = false`. The request was enqueued and answered nothing for the full 90 s of the probe — past `switch_wait_timeout_ms = 60000`, with no refusal of any kind — while a name nothing declares answered 503 `model_unavailable` immediately. So the admission fast-refuse rule (a model nothing here can serve) does not cover the case where a catalog declares a model that no switch will ever load, and the ceiling in this row is the only thing that would.
+The finite deadline plan is in independent review. The recorded healthy, forwarding-only case waited beyond 90 seconds with a 60-second switch timeout. Current HTTP intake sets no MaxQueueTime. On 31e4476, omitted windows skip timer registration and both independent expiry checks. Existing timer callback expires at equality while queue scan and exact-dispatch checks use strict greater-than. Five minutes is a proposed queue policy matching the requested model-operation timescale, not a measured maximum model launch time. Separate protected ingress may expire earlier.
 <!-- SECTION:NOTES:END -->
