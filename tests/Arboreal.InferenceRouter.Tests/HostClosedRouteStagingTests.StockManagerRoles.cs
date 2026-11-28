@@ -133,11 +133,14 @@ public sealed partial class HostClosedRouteStagingTests
                 throw new Xunit.Sdk.XunitException(FormattableString.Invariant($"The standalone incumbent returned {(int)replyA.StatusCode}. {evidence}"));
             }
             await ValidateStockBufferedAsync(replyA, first.A.Key.Model, ct);
-            var aUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker()).Record.Uses,
-                use => use is { Kind: ServingBrokerUseKind.Application, Phase: ServingBrokerUsePhase.Issued });
+            var initialBroker = await ReadStockBrokerAsync(first, record => HasIssuedUse(record, ticketA),
+                "anchored incumbent application use", ct, firstManager, router);
+            var aUse = Assert.Single(initialBroker.Record.Uses, IsIssuedApplication);
             ValidateReceipt(first.ReceiptsA, bodyA, first.Initial, aUse);
-            Assert.True(Assert.Single(Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker()).Record.ManagerOperations!.Records,
-                state => state.Offer.Ticket == ticketA).Offer.Sequence > delayed.Sequence);
+            var aOffer = Assert.Single(initialBroker.Record.ManagerOperations!.Records, state => state.Offer.Ticket == ticketA).Offer;
+            Assert.True(aOffer.Sequence > delayed.Sequence);
+            Assert.Equal(aOffer.Operation, aUse.ExchangeId);
+            Assert.Equal(aOffer.Operation, aUse.Invocation?.Id);
 
             var bodyB = StockBody(first.B, "queued-original", stream: true);
             using var replyB = await PostStockAsync(http, first.B, bodyB, ct);
@@ -167,9 +170,9 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal(HttpStatusCode.OK, independent.StatusCode);
             await ValidateStockBufferedAsync(independent, second.A.Key.Model, ct);
             var independentTicket = Assert.Single(independent.Headers.GetValues("X-Inference-Ticket"));
-            var independentBroker = Assert.IsType<ServingBrokerSnapshot>(second.ReadBroker());
-            var independentUse = Assert.Single(independentBroker.Record.Uses,
-                use => use is { Kind: ServingBrokerUseKind.Application, Phase: ServingBrokerUsePhase.Issued });
+            var independentBroker = await ReadStockBrokerAsync(second, record => HasIssuedUse(record, independentTicket),
+                "anchored independent application use", ct, secondManager, router);
+            var independentUse = Assert.Single(independentBroker.Record.Uses, IsIssuedApplication);
             var independentOffer = Assert.Single(independentBroker.Record.ManagerOperations!.Records, disposition =>
                 disposition.Offer.Ticket == independentTicket && disposition.Offer.Kind == ManagerOfferKind.Dispatch).Offer;
             Assert.Equal(independentOffer.Operation, independentUse.ExchangeId);
@@ -195,7 +198,8 @@ public sealed partial class HostClosedRouteStagingTests
 
             if (crash is not null)
             {
-                var anchored = Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker());
+                var anchored = await ReadStockBrokerAsync(first, static _ => true, "stable recovered manager broker", ct,
+                    crash.Restarted, router);
                 Assert.Equal(crash.Broker.Digest, anchored.Digest);
                 Assert.Equal(aUse, Assert.Single(anchored.Record.Uses, use => use.Kind == ServingBrokerUseKind.Application));
                 Assert.True(anchored.Record.Close is { Conclusive: false });
@@ -235,20 +239,18 @@ public sealed partial class HostClosedRouteStagingTests
             }
             Assert.Equal(StockExpectedEffects, first.Daemon.Effects);
             var finalBackend = Assert.IsType<StockBackend>(first.Daemon.Successor);
-            var bUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker()).Record.Uses,
-                use => use is { Kind: ServingBrokerUseKind.Application, Phase: ServingBrokerUsePhase.Issued });
+            var successorBroker = await ReadStockBrokerAsync(first, record => HasIssuedUse(record, ticketB),
+                "anchored successor application use", ct, firstManager, router);
+            var bUse = Assert.Single(successorBroker.Record.Uses, IsIssuedApplication);
             ValidateReceipt(first.ReceiptsB, bodyB, finalBackend, bUse);
             await File.WriteAllBytesAsync(first.ReleaseSuccessor, [], ct);
             await streamed.WaitAsync(ct);
             var cutoff = await AssertRequestDispositionsAsync(http, ticketA, ticketB, ct);
 
-            ManagerDisposition? retired = null;
-            await WaitAsync(() => (retired = first.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(state =>
-                    state.Offer.Ticket == ticketB && state.Offer.Kind == ManagerOfferKind.Dispatch)) is
-                    { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Retired, IsSettled: true },
+            var splitHead = await ReadStockBrokerAsync(first, record => FindDispatch(record, ticketB) is
+                { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Retired, IsSettled: true },
                 "anchored successor delivery and physical retirement", ct, firstManager, router);
-            var completed = Assert.IsType<ManagerDisposition>(retired);
-            var splitHead = Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker());
+            var completed = Assert.IsType<ManagerDisposition>(FindDispatch(splitHead.Record, ticketB));
             Assert.Equal(ticketB, Assert.Single(splitHead.Record.ManagerOperations!.Records, state =>
                 state.Offer.Kind == ManagerOfferKind.Activate && state.Effect == ManagerEffect.Ready).Offer.Ticket);
             Assert.Equal(bUse.ExchangeId, completed.Offer.Operation);
@@ -260,7 +262,8 @@ public sealed partial class HostClosedRouteStagingTests
             await using var restarted = StartManager(first);
             await WaitForManagerAsync(firstControl, restarted, first, accepts: false, ct);
             Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Known, completed), await firstControl.ReconcileAsync(completed.Offer, ct));
-            Assert.Equal(splitHead.Digest, first.ReadBroker()?.Digest);
+            var reopened = await ReadStockBrokerAsync(first, static _ => true, "stable restarted successor broker", ct, restarted, router);
+            Assert.Equal(splitHead.Digest, reopened.Digest);
             Assert.Single(File.ReadAllLines(first.ReceiptsB));
             Assert.Equal(StockExpectedEffects, first.Daemon.Effects);
             await File.WriteAllLinesAsync(Path.Combine(artifacts, "manager-roles.proof"),
@@ -276,10 +279,9 @@ public sealed partial class HostClosedRouteStagingTests
 
             async Task<StockManagerCrashCut> RestartWithUnconfirmedUseAsync()
             {
-                await WaitAsync(() => first.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(record =>
-                        record.Offer.Ticket == ticketA) is { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Pending },
+                var committed = await ReadStockBrokerAsync(first, record => FindDispatch(record, ticketA) is
+                        { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Pending } && HasIssuedUse(record, ticketA),
                     "accepted incumbent delivery with physical use still pending", ct, firstManager, router);
-                var committed = Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker());
                 var window = Assert.IsType<ManagerOperationWindow>(committed.Record.ManagerOperations);
                 var application = Assert.Single(window.Records, record => record.Offer.Ticket == ticketA);
                 var activation = Assert.Single(window.Records, record => record.Offer.Ticket == ticketB);
@@ -309,7 +311,9 @@ public sealed partial class HostClosedRouteStagingTests
                         firstPeer.Endpoint, firstPeer.ManagerLeafSha256, routerKey.Certificate, application.Offer, bodyA, ct));
                     Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Known, activation),
                         await firstControl.OfferActivationAsync(activation.Offer, ct));
-                    Assert.Equal(committed.Digest, first.ReadBroker()?.Digest);
+                    var crashReadback = await ReadStockBrokerAsync(first, static _ => true, "stable reopened cutoff broker", ct,
+                        restartedManager, router);
+                    Assert.Equal(committed.Digest, crashReadback.Digest);
                     return new(committed, application, activation, identity, restartedManager);
                 }
                 catch
@@ -329,6 +333,33 @@ public sealed partial class HostClosedRouteStagingTests
 
     private sealed record StockManagerCrashCut(ServingBrokerSnapshot Broker, ManagerDisposition Application,
         ManagerDisposition Activation, string KilledIdentity, StockChild Restarted);
+
+    private static ManagerDisposition? FindDispatch(ServingBrokerRecord record, string ticket) =>
+        record.ManagerOperations?.Records.SingleOrDefault(state => state.Offer.Ticket == ticket && state.Offer.Kind == ManagerOfferKind.Dispatch);
+
+    private static bool IsIssuedApplication(ServingBrokerUse use) =>
+        use is { Kind: ServingBrokerUseKind.Application, Phase: ServingBrokerUsePhase.Issued, Accepted: not null };
+
+    private static bool HasIssuedUse(ServingBrokerRecord record, string ticket) => FindDispatch(record, ticket) is { Offer.Operation: var operation } &&
+        record.Uses.Any(use => IsIssuedApplication(use) && use.ExchangeId == operation && use.Invocation?.Id == operation);
+
+    private static async Task<ServingBrokerSnapshot> ReadStockBrokerAsync(StockInstalledHost host,
+        Func<ServingBrokerRecord, bool> matches, string step, CancellationToken ct, params StockChild[] processes)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(8));
+        ServingBrokerSnapshot? snapshot = null;
+        try
+        {
+            await WaitAsync(() => (snapshot = host.ReadBroker()) is { } current && current.Record.Scope == host.Seed.Scope.Reservation &&
+                current.Record.ManagerOperations?.Authority == host.Manager?.Authority && matches(current.Record), step, deadline.Token, processes);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new Xunit.Sdk.XunitException($"No anchored evidence was read for {step}.");
+        }
+        return Assert.IsType<ServingBrokerSnapshot>(snapshot);
+    }
 
     private static async Task WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager,
         StockInstalledHost host, bool accepts, CancellationToken ct)
