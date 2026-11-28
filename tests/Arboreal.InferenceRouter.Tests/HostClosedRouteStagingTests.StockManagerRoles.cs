@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
@@ -10,9 +11,54 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class HostClosedRouteStagingTests
 {
+    [Fact]
+    public async Task StockProcessRouterConfigurationBindsTheExactInstalledRecipes()
+    {
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var secondary = new HostClosedRouteStagingTests();
+        var first = await SeedStockProcessAsync(StockPath("ingress"), guard.Token);
+        var second = await secondary.SeedStockProcessAsync(secondary.StockPath("ingress"), guard.Token, alternate: true);
+        var primaryRecipes = first.Configuration.Catalog.Targets;
+        var independent = Assert.Single(second.Configuration.Catalog.Targets, target => target.Plan == second.Initial.Plan);
+        var writerFence = HostReservation.ProvisionEnrolled(StockPath("router-writer.reservation"), new("fixture-router-writer", 1));
+        using var reservation = HostReservation.OpenEnrolled(writerFence);
+        using var routerKey = new StockPeerKey("router-only");
+        using var firstKey = new StockPeerKey("first-manager");
+        using var secondKey = new StockPeerKey("second-manager");
+        var firstPeer = PeerFor(first, firstKey, 29191, [.. primaryRecipes]);
+        var secondPeer = PeerFor(second, secondKey, 29192, independent);
+        var bootstrap = new RemoteRouterBootstrap(1, writerFence, [firstPeer, secondPeer]);
+        var snapshot = JsonSerializer.Deserialize(JsonSerializer.SerializeToUtf8Bytes(bootstrap, RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap),
+            RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap);
+        Assert.True(snapshot?.IsValid());
+        var targets = primaryRecipes.Select(target => (target, first.ProfileFor(target))).Append((independent, second.ProfileFor(independent)));
+        var config = RouterConfigLoader.Load(RouterToml(targets));
+        Assert.All(config.Engines.Values, engine => Assert.Equal(EngineLifecycleOwner.External, engine.ResolveLifecycleOwner()));
+        using var firstClient = new AuthenticatedRemoteHostClient(firstPeer.Endpoint, firstPeer.ManagerLeafSha256, firstPeer.Authority, routerKey.Certificate);
+        using var secondClient = new AuthenticatedRemoteHostClient(secondPeer.Endpoint, secondPeer.ManagerLeafSha256, secondPeer.Authority, routerKey.Certificate);
+        var host = new InProcessHostManager([], remotes:
+            [new(firstPeer.Authority, firstPeer.Recipes, firstClient), new(secondPeer.Authority, secondPeer.Recipes, secondClient)]);
+        Assert.Equal(3, host.Validate(config).Count);
+
+        RemoteManagerEndpoint PeerFor(StockSeed seed, StockPeerKey key, int port, params CheckedEnrolledTarget[] targets)
+        {
+            var enrollment = seed.Scope.Reservation.Enrollment!;
+            return new(new(Guid.NewGuid(), enrollment.Group, enrollment.Generation, writerFence.Identity),
+                new UriBuilder("https", "127.0.0.1", port).Uri, key.Pin, [.. targets.Select(target => target.Target)]);
+        }
+    }
+
     [StockProcessTheory(Timeout = 165_000)]
     [InlineData("air")]
-    public async Task StockProcessRoutesThroughTwoIndependentManagerLeaves(string executable)
+    public Task StockProcessRoutesThroughTwoIndependentManagerLeaves(string executable) =>
+        WithStockManagerRolesAsync(executable, crashDuringUse: false);
+
+    [StockProcessTheory(Timeout = 165_000)]
+    [InlineData("air")]
+    public Task StockProcessPreservesUnconfirmedManagerUseAcrossRestart(string executable) =>
+        WithStockManagerRolesAsync(executable, crashDuringUse: true);
+
+    private async Task WithStockManagerRolesAsync(string executable, bool crashDuringUse)
     {
         Assert.True(OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64);
         Assert.Equal(0U, HeadReadV1Tests.EffectiveUid());
@@ -37,7 +83,8 @@ public sealed partial class HostClosedRouteStagingTests
             var routerDirectory = await PrepareRoleAsync("router-only", 0, null, ct);
             await WritePrivateAsync(routerDirectory, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
                 new RemoteRouterBootstrap(1, writerFence, [firstPeer, secondPeer]), RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap), 0, ct);
-            await WritePrivateAsync(routerDirectory, "router.toml", Encoding.UTF8.GetBytes(RouterToml(first, second)), 0, ct);
+            await WritePrivateAsync(routerDirectory, "router.toml", Encoding.UTF8.GetBytes(RouterToml(
+                [(first.A, first.Seed.ProfileFor(first.A)), (first.B, first.Seed.ProfileFor(first.B)), (second.A, second.Seed.ProfileFor(second.A))])), 0, ct);
             await WritePrivateAsync(routerDirectory, "router-certificate.pem", Encoding.UTF8.GetBytes(routerKey.Certificate.ExportCertificatePem()), 0, ct);
             await WritePrivateAsync(routerDirectory, "router-key.pem", Encoding.UTF8.GetBytes(routerKey.PrivateKey), 0, ct);
 
@@ -97,7 +144,8 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal(HttpStatusCode.OK, replyB.StatusCode);
             Assert.Equal("text/event-stream", replyB.Content.Headers.ContentType?.MediaType);
             var firstPayload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var streamed = ValidateStockStreamAsync(replyB, first.B.Key.Model, firstPayload, ct);
+            using var streamLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var streamed = ValidateStockStreamAsync(replyB, first.B.Key.Model, firstPayload, streamLifetime.Token);
             var ticketB = await ReadQueuedTicketAsync(http, first.B, ct);
             Assert.Equal(ticketB, Assert.Single(replyB.Headers.GetValues("X-Inference-Ticket")));
             await WaitAsync(() => first.ReadBroker()?.Record.Close is { Conclusive: false },
@@ -105,6 +153,9 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Empty(first.Daemon.Effects);
             Assert.Empty(File.ReadAllLines(first.ReceiptsB));
             Assert.False(firstPayload.Task.IsCompleted);
+
+            var crash = crashDuringUse ? await RestartWithUnconfirmedUseAsync() : null;
+            await using var recoveringManager = crash?.Restarted;
 
             // Start the other manager only once the first backend is independently
             // known to be sealed. Both residents have the same canonical model.
@@ -141,6 +192,35 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal("fixture-ok", forwarded.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
             Assert.Empty(first.Daemon.Effects);
             Assert.Empty(second.Daemon.Effects);
+
+            if (crash is not null)
+            {
+                var anchored = Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker());
+                Assert.Equal(crash.Broker.Digest, anchored.Digest);
+                Assert.Equal(aUse, Assert.Single(anchored.Record.Uses, use => use.Kind == ServingBrokerUseKind.Application));
+                Assert.True(anchored.Record.Close is { Conclusive: false });
+                Assert.Equal(first.Seed.Checkpoint, HostEffectCheckpoint.ReadInstalledCommitment(first.Seed.CheckpointPath));
+                Assert.Equal(first.Seed.OperationHead, first.Operation.Read(first.Seed.Scope.Reservation));
+                first.Initial.RequireKernelWitness(BackendUid);
+                Assert.Equal(0, first.Daemon.MutationAttempts);
+                Assert.False(File.Exists(first.Release));
+                Assert.Empty(File.ReadAllLines(first.ReceiptsB));
+                Assert.Single(File.ReadAllLines(first.ReceiptsA));
+                Assert.False(firstPayload.Task.IsCompleted);
+                await File.WriteAllLinesAsync(Path.Combine(artifacts, "manager-crash-cut.proof"),
+                [
+                    "router " + router.Identity(0), "killed_manager " + crash.KilledIdentity,
+                    "reopened_manager " + crash.Restarted.Identity(0), "independent_manager " + secondManager.Identity(0),
+                    FormattableString.Invariant($"held={ticketA} queued={ticketB} independent={independentTicket} terminal_seq={independentCutoff}"),
+                    FormattableString.Invariant($"use={aUse.Id} operation={crash.Application.Offer.Operation} activation={crash.Activation.Offer.Operation} broker_revision={anchored.Record.Revision}"),
+                    "incumbent " + Assert.Single(File.ReadAllLines(first.ReceiptsA)),
+                    "independent " + Assert.Single(File.ReadAllLines(second.ReceiptsA)),
+                    "incumbent_posts=1 successor_posts=0 cutoff=unconfirmed daemon_effects=0 exact_replay=known changed_body=refused",
+                ], ct);
+                await streamLifetime.CancelAsync();
+                await streamed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                return;
+            }
 
             await File.WriteAllBytesAsync(first.Release, [], ct);
             try
@@ -193,6 +273,51 @@ public sealed partial class HostClosedRouteStagingTests
                 "independent " + Assert.Single(File.ReadAllLines(second.ReceiptsA)),
                 "effects_a=" + string.Join(',', first.Daemon.Effects) + " effects_b=0 disposition=delivered_and_retired replay=0",
             ], ct);
+
+            async Task<StockManagerCrashCut> RestartWithUnconfirmedUseAsync()
+            {
+                await WaitAsync(() => first.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(record =>
+                        record.Offer.Ticket == ticketA) is { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Pending },
+                    "accepted incumbent delivery with physical use still pending", ct, firstManager, router);
+                var committed = Assert.IsType<ServingBrokerSnapshot>(first.ReadBroker());
+                var window = Assert.IsType<ManagerOperationWindow>(committed.Record.ManagerOperations);
+                var application = Assert.Single(window.Records, record => record.Offer.Ticket == ticketA);
+                var activation = Assert.Single(window.Records, record => record.Offer.Ticket == ticketB);
+                Assert.Equal(aUse.ExchangeId, application.Offer.Operation);
+                Assert.Equal(Convert.ToHexString(SHA256.HashData(bodyA)), application.Offer.BodyDigest);
+                Assert.Equal(ManagerDelivery.Delivered, application.Delivery);
+                Assert.False(application.IsSettled);
+                Assert.Equal(ManagerRetirement.Pending, application.Retirement);
+                Assert.Equal(ManagerOfferKind.Activate, activation.Offer.Kind);
+                Assert.Equal(ManagerEffect.Possible, activation.Effect);
+                Assert.True(committed.Record.Close is { Conclusive: false });
+                first.Initial.RequireKernelWitness(BackendUid);
+                var identity = firstManager.Identity(0);
+                await firstManager.StopAsync();
+                File.Delete(first.TerminalSocket);
+                var restartedManager = StartManager(first);
+                try
+                {
+                    await WaitForManagerAsync(firstControl, restartedManager, first, accepts: false, ct);
+                    var expected = new ManagerOfferReply(ManagerReplyKind.Known, application);
+                    Assert.Equal(expected, await firstControl.ReconcileAsync(application.Offer, ct));
+                    var changedBody = StockBody(first.A, "held-replayed");
+                    Assert.Equal(bodyA.Length, changedBody.Length);
+                    Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Refused), await ManagerDispatchWireFixture.OfferAsync(
+                        firstPeer.Endpoint, firstPeer.ManagerLeafSha256, routerKey.Certificate, application.Offer, changedBody, ct));
+                    Assert.Equal(expected, await ManagerDispatchWireFixture.OfferAsync(
+                        firstPeer.Endpoint, firstPeer.ManagerLeafSha256, routerKey.Certificate, application.Offer, bodyA, ct));
+                    Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Known, activation),
+                        await firstControl.OfferActivationAsync(activation.Offer, ct));
+                    Assert.Equal(committed.Digest, first.ReadBroker()?.Digest);
+                    return new(committed, application, activation, identity, restartedManager);
+                }
+                catch
+                {
+                    await restartedManager.DisposeAsync();
+                    throw;
+                }
+            }
         }
 
         StockChild StartManager(StockInstalledHost host) => StockChild.Activate(0, [host.TerminalSocket], binary,
@@ -201,6 +326,9 @@ public sealed partial class HostClosedRouteStagingTests
         AuthenticatedRemoteHostClient OpenControl(RemoteManagerEndpoint peer) =>
             new(peer.Endpoint, peer.ManagerLeafSha256, peer.Authority, routerKey.Certificate);
     }
+
+    private sealed record StockManagerCrashCut(ServingBrokerSnapshot Broker, ManagerDisposition Application,
+        ManagerDisposition Activation, string KilledIdentity, StockChild Restarted);
 
     private static async Task WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager,
         StockInstalledHost host, bool accepts, CancellationToken ct)
@@ -229,14 +357,13 @@ public sealed partial class HostClosedRouteStagingTests
             [.. targets.Select(target => target.Target)]);
     }
 
-    private static string RouterToml(StockInstalledHost first, StockInstalledHost second)
+    private static string RouterToml(IEnumerable<(CheckedEnrolledTarget Target, ServingBackendProfile Profile)> targets)
     {
         var toml = new StringBuilder("auto_switch = true\n");
-        Append(first.A, first.Seed.ProfileFor(first.A));
-        Append(first.B, first.Seed.ProfileFor(first.B));
-        Append(second.A, second.Seed.ProfileFor(second.A));
+        foreach (var (target, profile) in targets) Append(target, profile);
         toml.AppendLine("""
             [engine.fixture]
+            kind = "openai-compatible"
             endpoint = "http://127.0.0.1:18123/v1"
             remote = true
             models_endpoint = "/v1/models"
@@ -249,7 +376,7 @@ public sealed partial class HostClosedRouteStagingTests
         {
             var path = $"engine.{target.Key.Engine}.catalog.\"{target.Key.Model}\"";
             toml.AppendLine(CultureInfo.InvariantCulture, $"[engine.{target.Key.Engine}]");
-            toml.AppendLine(CultureInfo.InvariantCulture, $"endpoint = \"{target.Endpoint.AbsoluteUri}\"\nlifecycle_owner = \"external\"");
+            toml.AppendLine(CultureInfo.InvariantCulture, $"kind = \"openai-compatible\"\nendpoint = \"{target.Endpoint.AbsoluteUri}\"\nlifecycle_owner = \"external\"");
             toml.AppendLine(CultureInfo.InvariantCulture, $"[{path}]\ndefault_profile = \"{profile.Profile}\"");
             toml.AppendLine(CultureInfo.InvariantCulture, $"[[{path}.serving]]\nname = \"{profile.Profile}\"");
             toml.AppendLine(CultureInfo.InvariantCulture, $"max_context = {profile.Context}\nmax_slots = {profile.Slots}");

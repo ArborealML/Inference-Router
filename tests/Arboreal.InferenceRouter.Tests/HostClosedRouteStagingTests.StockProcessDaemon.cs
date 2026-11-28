@@ -22,12 +22,14 @@ public sealed partial class HostClosedRouteStagingTests
         private readonly Lock _state = new();
         private readonly List<string> _effects = [];
         private readonly Queue<string> _requests = new(16);
+        private int _mutationAttempts;
         private StockResident? _resident = new(seed.Initial, first, initial);
         private WebApplication? _writer;
         private WebApplication? _reader;
         internal StockBackend? Successor { get; private set; }
         internal string? CreatedBytesDigest { get; private set; }
         internal Guid? StopOperation { get; private set; }
+        internal int MutationAttempts => Volatile.Read(ref _mutationAttempts);
 
         internal string[] Effects
         {
@@ -65,6 +67,7 @@ public sealed partial class HostClosedRouteStagingTests
         private async Task HandleAsync(HttpContext ctx, bool allowsEffects)
         {
             var path = ctx.Request.Path.Value!.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (allowsEffects && HttpMethods.IsPost(ctx.Request.Method)) Interlocked.Increment(ref _mutationAttempts);
             var kind = path switch
             {
                 [_, "containers", "json"] => "census",

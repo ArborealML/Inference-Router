@@ -36,6 +36,9 @@ internal sealed record ManagerOffer(ManagerAuthorityBinding Authority, Guid Oper
     internal bool Fits(VerifiedInstanceRoute route) => Recipe.Matches(route) && route.HostGroup == Authority.Domain &&
         route.EnrollmentGeneration == Authority.Generation && route.ContainerId.Length <= 128 &&
         route.ServingIncarnation.Length <= 128;
+
+    internal bool BindsDispatchBody(ReadOnlySpan<byte> body) => Kind == ManagerOfferKind.Dispatch && body.Length == BodyLength &&
+        Convert.ToHexString(SHA256.HashData(body)).Equals(BodyDigest, StringComparison.Ordinal);
 }
 
 internal sealed record ManagerDisposition(ManagerOffer Offer, ManagerEffect Effect, ManagerDelivery Delivery,

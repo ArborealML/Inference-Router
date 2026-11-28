@@ -154,7 +154,12 @@ public sealed partial class ServingBrokerDirectSocketTests
         var ledger = OpenManagerLedger(fixture, out var authority);
         using var time = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var now = DateTimeOffset.UtcNow;
-        var offer = ManagerUse(fixture.Binding, authority, 1, now);
+        var body = "original"u8.ToArray();
+        var offer = ManagerUse(fixture.Binding, authority, 1, now) with
+        {
+            BodyLength = body.Length,
+            BodyDigest = Convert.ToHexString(SHA256.HashData(body)),
+        };
         Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
         Assert.True(ledger.TryBeginManagerEffect(offer, now));
         var anchored = Assert.IsType<ServingBrokerSnapshot>(fixture.Store.Read());
@@ -174,6 +179,9 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.True(inventory is { Authority: { } bound, AcceptingOperations: false, Route: null } && bound == authority);
         var reconciled = await client.ReconcileAsync(offer, time.Token);
         Assert.True(reconciled is { Outcome: ManagerReplyKind.Known, Disposition.Effect: ManagerEffect.Possible });
+        Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Refused), await ManagerDispatchWireFixture.OfferAsync(
+            endpoint, pin, routerCertificate, offer, "Original"u8.ToArray(), time.Token));
+        Assert.Equal(reconciled, await ManagerDispatchWireFixture.OfferAsync(endpoint, pin, routerCertificate, offer, body, time.Token));
         Assert.Null(await client.ActivateAsync(offer.Recipe, ticket: null, request: null, time.Token));
         Assert.Equal(anchored.Digest, fixture.Store.Read()?.Digest);
 
@@ -288,5 +296,35 @@ public sealed partial class ServingBrokerDirectSocketTests
         return new(authority, RemoteManagerProtocol.OperationFor(authority, sequence), sequence, "ticket", ManagerOfferKind.Dispatch,
             new(plan.Engine, plan.Model, plan.Tier!, plan.Digest(), new("http://127.0.0.1/v1")), binding.Route,
             CredentialEpoch: 1, BodyLength: 1, new string('D', 64), now.AddMinutes(1));
+    }
+}
+
+internal static class ManagerDispatchWireFixture
+{
+    internal static async Task<ManagerOfferReply> OfferAsync(Uri endpoint, string pin, X509Certificate2 certificate,
+        ManagerOffer offer, byte[] body, CancellationToken ct)
+    {
+        using var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            SslOptions = new()
+            {
+                ClientCertificates = [certificate],
+                RemoteCertificateValidationCallback = (_, leaf, _, _) => leaf is not null &&
+                    leaf.GetCertHashString(HashAlgorithmName.SHA256) == pin,
+            },
+        };
+        using var http = new HttpClient(handler, disposeHandler: false) { BaseAddress = endpoint };
+        using var packet = new MemoryStream();
+        await BoundedJsonFrame.WriteAsync(packet, offer, RemoteManagerJson.Default.ManagerOffer, RemoteManagerProtocol.MaximumMetadata, ct);
+        await packet.WriteAsync(body, ct);
+        using var content = new ByteArrayContent(packet.ToArray());
+        using var response = await http.PostAsync(ManagerTransportServer.Prefix + "/dispatch", content, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("disposition", Assert.Single(response.Headers.GetValues(ManagerTransportServer.ResponseMarker)));
+        using var returned = await response.Content.ReadAsStreamAsync(ct);
+        return await BoundedJsonFrame.ReadAsync(returned, RemoteManagerJson.Default.ManagerOfferReply,
+            RemoteManagerProtocol.MaximumMetadata, ct);
     }
 }
