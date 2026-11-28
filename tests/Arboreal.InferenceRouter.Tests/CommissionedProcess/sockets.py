@@ -56,7 +56,7 @@ def exact(peer, count):
     return data
 
 
-def backend(port, model, context, slots, terminal, release, receipts):
+def backend(port, model, context, slots, terminal, release, receipts, stop):
     port, context, slots = map(int, (port, context, slots))
     # This CPU child stands in for one completed worker leg. It never receives weights.
     dispatch, compute = socket.socketpair()
@@ -76,8 +76,12 @@ def backend(port, model, context, slots, terminal, release, receipts):
         def log_message(self, *args):
             pass
 
-        def answer(self, kind, value, application=None):
-            result = json.dumps(value, separators=(",", ":")).encode()
+        def answer(self, kind, value, application=None, stream=False):
+            if stream:
+                result = b"\n".join(b"data: " + line for line in json.dumps(value, indent=2).encode().splitlines())
+                result += b"\n\ndata: [DONE]\n\n"
+            else:
+                result = json.dumps(value, separators=(",", ":")).encode()
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
                 peer.settimeout(30)
                 inode = os.fstat(self.connection.fileno()).st_ino
@@ -92,7 +96,7 @@ def backend(port, model, context, slots, terminal, release, receipts):
                             "use": use.hex(), "sha256": hashlib.sha256(application).hexdigest()
                         }) + "\n")
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
                 self.send_header("Content-Length", str(len(result)))
                 self.send_header("Connection", "close")
                 self.end_headers()
@@ -123,9 +127,14 @@ def backend(port, model, context, slots, terminal, release, receipts):
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
-            self.answer(4, {"id": "fixture", "object": "chat.completion", "model": model,
-                            "choices": [{"index": 0, "message": {"role": "assistant", "content": "fixture"},
-                                         "finish_reason": "stop"}]}, body)
+            if json.loads(body).get("stream"):
+                self.answer(4, {"id": "fixture-successor", "object": "chat.completion.chunk", "model": model,
+                                "choices": [{"index": 0, "delta": {"content": "successor-only"},
+                                             "finish_reason": "stop"}]}, body, stream=True)
+            else:
+                self.answer(4, {"id": "fixture-incumbent", "object": "chat.completion", "model": model,
+                                "choices": [{"index": 0, "message": {"role": "assistant", "content": "incumbent-only"},
+                                             "finish_reason": "stop"}]}, body)
 
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         ns = os.stat("/proc/self/ns/net")
@@ -136,7 +145,13 @@ def backend(port, model, context, slots, terminal, release, receipts):
                          "Inode": os.fstat(server.socket.fileno()).st_ino, "Cookie": cookie(server.socket)}
         }
         print(json.dumps(identity), flush=True)
-        server.serve_forever()
+        server.timeout = 0.1
+        try:
+            while not Path(stop).exists():
+                server.handle_request()
+        finally:
+            dispatch.close()
+            os.waitpid(worker, 0)
 
 
 def stale_listener(port, receipts):

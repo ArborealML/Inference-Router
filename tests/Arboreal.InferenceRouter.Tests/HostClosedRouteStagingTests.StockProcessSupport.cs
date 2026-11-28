@@ -82,8 +82,127 @@ public sealed partial class HostClosedRouteStagingTests
         }
     }
 
-    private static byte[] StockBody(CheckedEnrolledTarget target, string marker) => Encoding.UTF8.GetBytes(
-        $$"""{"model":"{{target.Key.Model}}","messages":[{"role":"user","content":"{{marker}}"}]}""");
+    private static byte[] StockBody(CheckedEnrolledTarget target, string marker, bool stream = false) => Encoding.UTF8.GetBytes(
+        $$"""{"model":"{{target.Key.Model}}","stream":{{(stream ? "true" : "false")}},"messages":[{"role":"user","content":"{{marker}}"}]}""");
+
+    private static async Task ValidateStockBufferedAsync(HttpResponseMessage response, string expectedModel, CancellationToken ct)
+    {
+        using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+        var root = json.RootElement;
+        Assert.Equal("fixture-incumbent", root.GetProperty("id").GetString());
+        Assert.Equal(expectedModel, root.GetProperty("model").GetString());
+        Assert.Equal("incumbent-only", root.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task StockProcessStreamWitnessRequiresDelimitedDataEvents()
+    {
+        const string payload = "data: {\"id\":\"fixture-successor\",\"model\":\"model\",\n" +
+            "data:\"choices\":[{\"delta\":{\"content\":\"successor-only\"}}]}\n";
+        const string terminal = "data: [DONE]\n\n";
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var ct = guard.Token;
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var complete = new HttpResponseMessage { Content = new StringContent(": keepalive\n\n" + payload + "\n" + terminal) };
+        await ValidateStockStreamAsync(complete, "model", delivered, ct);
+        Assert.True(delivered.Task.IsCompletedSuccessfully);
+
+        using var missingTerminalDelimiter = new HttpResponseMessage { Content = new StringContent(payload + "\n" + terminal[..^1]) };
+        await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(() => ValidateStockStreamAsync(missingTerminalDelimiter, "model", delivered, ct));
+        using var merged = new HttpResponseMessage { Content = new StringContent(payload + terminal) };
+        await Assert.ThrowsAnyAsync<JsonException>(() => ValidateStockStreamAsync(merged, "model", delivered, ct));
+        using var repeated = new HttpResponseMessage { Content = new StringContent(payload + "\n" + terminal + terminal) };
+        await Assert.ThrowsAnyAsync<Xunit.Sdk.XunitException>(() => ValidateStockStreamAsync(repeated, "model", delivered, ct));
+    }
+
+    private static async Task ValidateStockStreamAsync(HttpResponseMessage response, string expectedModel,
+        TaskCompletionSource firstPayload, CancellationToken ct)
+    {
+        using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
+        var data = new List<string>();
+        var chunks = 0;
+        var terminals = 0;
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (line.Length != 0)
+            {
+                if (line == "data") data.Add(string.Empty);
+                else if (line.StartsWith("data:", StringComparison.Ordinal))
+                    data.Add(line.StartsWith("data: ", StringComparison.Ordinal) ? line[6..] : line[5..]);
+                continue;
+            }
+            if (data.Count == 0) continue;
+            var frame = string.Join('\n', data);
+            data.Clear();
+            if (frame == "[DONE]")
+            {
+                Assert.Equal(1, chunks);
+                Assert.Equal(1, ++terminals);
+                continue;
+            }
+
+            Assert.Equal(0, terminals);
+            using var json = JsonDocument.Parse(frame);
+            var root = json.RootElement;
+            if (root.TryGetProperty("error", out var error))
+                throw new Xunit.Sdk.XunitException("Successor stream error code " + StockStatusField(error, "code"));
+            Assert.Equal("fixture-successor", root.GetProperty("id").GetString());
+            Assert.Equal(expectedModel, root.GetProperty("model").GetString());
+            Assert.Equal("successor-only", root.GetProperty("choices")[0].GetProperty("delta").GetProperty("content").GetString());
+            Assert.Equal(1, ++chunks);
+            firstPayload.TrySetResult();
+        }
+        Assert.Empty(data);
+        Assert.Equal(1, chunks);
+        Assert.Equal(1, terminals);
+    }
+
+    private static async Task<string> DescribeStockTransitionAsync(HttpClient http, string ticket, StockSeed seed,
+        OperationHeadClient operation, EnrolledSuccessorFileJournal journal, Func<ServingBrokerSnapshot?> readBroker,
+        StockDaemon daemon)
+    {
+        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var status = "unavailable";
+        try
+        {
+            using var reply = await http.GetAsync("/admin/tickets/" + ticket, budget.Token);
+            status = FormattableString.Invariant($"http={(int)reply.StatusCode}");
+            if (reply.IsSuccessStatusCode)
+            {
+                using var body = JsonDocument.Parse(await reply.Content.ReadAsByteArrayAsync(budget.Token));
+                status += $" state={StockStatusField(body.RootElement, "State")} error={StockStatusField(body.RootElement, "ErrorCode")}";
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException or JsonException) { }
+
+        var checkpoint = ReadStockDiagnostic(() =>
+        {
+            var state = HostEffectCheckpoint.ReadInstalledState(seed.CheckpointPath);
+            return FormattableString.Invariant($"{state.Phase}/{state.Revision}/{state.Epoch}");
+        });
+        var head = ReadStockDiagnostic(() => operation.Read(seed.Scope.Reservation)?.Revision.ToString(CultureInfo.InvariantCulture));
+        var issue = ReadStockDiagnostic(() =>
+        {
+            using var fence = journal.TryEnter(seed.Scope.Reservation);
+            var record = fence?.ReadHead();
+            return record is null ? null : FormattableString.Invariant($"{record.Revision}/{record.Current?.Phase}");
+        });
+        var broker = ReadStockDiagnostic(() => readBroker()?.Record is { } record
+            ? FormattableString.Invariant($"{record.Revision}/open={record.Open}/conclusive={record.Close?.Conclusive}/uses={record.Uses.Length}")
+            : null);
+        return $"{status} checkpoint={checkpoint} operation_head={head} journal={issue} broker={broker} {daemon.Describe()}";
+    }
+
+    private static string ReadStockDiagnostic(Func<string?> read)
+    {
+        try { return read() ?? "unavailable"; }
+        catch (Exception error) when (OperationHeadTransport.IsUnavailable(error)) { return error.GetType().Name; }
+    }
+
+    private static string StockStatusField(JsonElement body, string name) =>
+        body.ValueKind == JsonValueKind.Object && body.TryGetProperty(name, out var field) &&
+        field.ValueKind == JsonValueKind.String && field.GetString() is { Length: > 0 and <= 64 } value &&
+        value.All(character => char.IsAsciiLetterOrDigit(character) || character == '_') ? value : "none";
 
     private static async Task<HttpResponseMessage> PostStockAsync(HttpClient client, CheckedEnrolledTarget target,
         byte[] body, CancellationToken ct)
@@ -110,27 +229,66 @@ public sealed partial class HostClosedRouteStagingTests
         throw new InvalidOperationException("The original successor did not reach the queue.");
     }
 
-    private static async Task AssertOneCompletionAsync(HttpClient http, string ticket, CancellationToken ct)
+    private static async Task<long> AssertRequestDispositionsAsync(HttpClient http, string incumbent, string successor,
+        CancellationToken ct)
     {
-        using var replay = await http.GetAsync("/admin/events?ticket=" + ticket, HttpCompletionOption.ResponseHeadersRead, ct);
+        const string marker = "stock-proof-cutoff";
+        using var replay = await http.GetAsync("/admin/events?since=0", HttpCompletionOption.ResponseHeadersRead, ct);
         replay.EnsureSuccessStatusCode();
         using var events = new StreamReader(await replay.Content.ReadAsStreamAsync(ct));
-        var queued = 0;
-        var selected = 0;
+        var a = new StockTicketEvidence();
+        var b = new StockTicketEvidence();
+        var markerSent = false;
         while (await events.ReadLineAsync(ct) is { } line)
         {
             if (!line.StartsWith("data: ", StringComparison.Ordinal)) continue;
             using var json = JsonDocument.Parse(line[6..]);
-            if (json.RootElement.GetProperty("Kind").GetString() is "request.enqueued") queued++;
-            if (json.RootElement.GetProperty("Kind").GetString() is "request.selected") selected++;
-            if (json.RootElement.GetProperty("Kind").GetString() is "request.completed")
+            var row = json.RootElement;
+            var kind = row.GetProperty("Kind").GetString();
+            if (kind == "thread.registered" && row.GetProperty("ThreadId").ValueEquals(marker))
             {
-                Assert.Equal(1, queued);
-                Assert.Equal(1, selected);
-                return;
+                Assert.True(markerSent);
+                a.Verify();
+                b.Verify();
+                return row.GetProperty("Seq").GetInt64();
+            }
+
+            if (row.TryGetProperty("TicketId", out var ticket))
+            {
+                if (ticket.ValueEquals(incumbent)) a.Observe(kind);
+                if (ticket.ValueEquals(successor)) b.Observe(kind);
+            }
+            if (markerSent || a.Terminals.Count == 0 || b.Terminals.Count == 0) continue;
+            markerSent = true;
+            using var body = new StringContent("""{"threadId":"stock-proof-cutoff"}""", Encoding.UTF8, "application/json");
+            using var sentinel = await http.PostAsync("/admin/threads", body, ct);
+            sentinel.EnsureSuccessStatusCode();
+        }
+        throw new InvalidOperationException("The request event stream ended before the proof cutoff.");
+    }
+
+    private sealed class StockTicketEvidence
+    {
+        private int _queued;
+        private int _selected;
+        internal List<string> Terminals { get; } = [];
+
+        internal void Observe(string? kind)
+        {
+            switch (kind)
+            {
+                case "request.enqueued": _queued++; break;
+                case "request.selected": _selected++; break;
+                case "request.completed" or "request.cancelled" or "request.failed": Terminals.Add(kind); break;
             }
         }
-        throw new InvalidOperationException("The original ticket did not deliver a terminal event.");
+
+        internal void Verify()
+        {
+            Assert.Equal(1, _queued);
+            Assert.Equal(1, _selected);
+            Assert.Equal("request.completed", Assert.Single(Terminals));
+        }
     }
 
     private static void ValidateReceipt(string receiptPath, byte[] body, StockBackend backend, ServingBrokerUse? expected = null)
@@ -152,6 +310,13 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal(accepted.AcceptedCookie, cookie);
         }
         Console.WriteLine(FormattableString.Invariant($"application pid={backend.Identity.Handler.ProcessId} inode={inode} cookie={cookie} use={use} sha256={receipt.GetProperty("sha256").GetString()}"));
+    }
+
+    private static uint ReadEffectiveUid(int pid)
+    {
+        var uid = File.ReadLines(FormattableString.Invariant($"/proc/{pid}/status"))
+            .Single(line => line.StartsWith("Uid:", StringComparison.Ordinal));
+        return uint.Parse(uid.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[2], CultureInfo.InvariantCulture);
     }
 
     private sealed class StockPeerKey : IDisposable
@@ -236,6 +401,17 @@ public sealed partial class HostClosedRouteStagingTests
             _errors = _process.StandardError.ReadToEndAsync();
         }
 
+        internal string Identity(uint expectedUid)
+        {
+            var pid = _process.Id;
+            var root = FormattableString.Invariant($"/proc/{pid}");
+            var statLine = File.ReadAllText(Path.Combine(root, "stat"));
+            var fields = statLine[(statLine.AsSpan().LastIndexOf(')') + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var uid = ReadEffectiveUid(pid);
+            Assert.Equal(expectedUid, uid);
+            return FormattableString.Invariant($"pid={pid} start={fields[19]} uid={uid}");
+        }
+
         internal static string SocketScript => Path.Combine(
             Environment.GetEnvironmentVariable("AIR_STOCK_PROCESS_BINARIES") ?? AppContext.BaseDirectory, "sockets.py");
 
@@ -296,23 +472,23 @@ public sealed partial class HostClosedRouteStagingTests
     internal sealed record StockBackendIdentity(ServingHostLifetime Handler, ServingHostLifetime Worker,
         ServingHostNamespace Namespace, ServingHostListenerDescriptor Listener);
 
-    private sealed class StockBackend(StockChild child, StockBackendIdentity identity, ServingBackendProfile profile) : IAsyncDisposable
+    private sealed class StockBackend(StockChild child, StockBackendIdentity identity, ServingBackendProfile profile, string stop) : IAsyncDisposable
     {
         internal StockBackendIdentity Identity { get; } = identity;
         internal ServingBackendProfile Profile { get; } = profile;
 
-        internal static async Task<StockBackend> StartAsync(CheckedEnrolledTarget target, int slots, string terminal,
+        internal static async Task<StockBackend> StartAsync(CheckedEnrolledTarget target, ServingBackendProfile profile, string terminal,
             string release, string receipts, CancellationToken ct)
         {
-            var window = target.Key.Engine == DeepSeekEngineName ? 32768 : 262144;
+            var stop = receipts + ".stop";
             var process = StockChild.StartRole(BackendUid, "python3", "-I", StockChild.SocketScript, "backend",
-                target.Endpoint.Port.ToString(CultureInfo.InvariantCulture), target.Key.Model, window.ToString(CultureInfo.InvariantCulture),
-                slots.ToString(CultureInfo.InvariantCulture), terminal, release, receipts);
+                target.Endpoint.Port.ToString(CultureInfo.InvariantCulture), profile.CanonicalModel, profile.Context.ToString(CultureInfo.InvariantCulture),
+                profile.Slots.ToString(CultureInfo.InvariantCulture), terminal, release, receipts, stop);
             try
             {
                 var witness = Assert.IsType<StockBackendIdentity>(
                     JsonSerializer.Deserialize(await process.ReadReadyAsync(ct), StockBackendJson.Default.StockBackendIdentity));
-                return new StockBackend(process, witness, new(target.Key.Model, target.Key.Profile, window, slots));
+                return new StockBackend(process, witness, profile, stop);
             }
             catch
             {
@@ -323,9 +499,8 @@ public sealed partial class HostClosedRouteStagingTests
 
         internal void RequireKernelWitness(uint expectedUid)
         {
-            var uid = File.ReadLines(FormattableString.Invariant($"/proc/{Identity.Handler.ProcessId}/status"))
-                .Single(line => line.StartsWith("Uid:", StringComparison.Ordinal));
-            Assert.Equal(expectedUid, uint.Parse(uid.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)[2], CultureInfo.InvariantCulture));
+            Assert.Equal(expectedUid, ReadEffectiveUid(Identity.Handler.ProcessId));
+            Assert.Equal(expectedUid, ReadEffectiveUid(Identity.Worker.ProcessId));
             using var pin = CommissionedServingPins.TryPin(Identity.Handler);
             Assert.NotNull(pin);
             Assert.True(LinuxServingAcceptedSocket.MatchesListener(Identity.Listener, pin),
@@ -365,7 +540,14 @@ public sealed partial class HostClosedRouteStagingTests
             new(new(ServingBrokerIssuer.ServingIdentity(binding), Identity.Namespace, Identity.Handler, Identity.Worker,
                 Identity.Listener.Bound, Identity.Listener, binding.Applied.State.Revision, binding.Route.ServingIncarnation), Profile);
 
-        internal Task StopAsync() => child.StopAsync();
+        internal async Task StopAsync()
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+            await File.WriteAllBytesAsync(stop, [], cleanup.Token);
+            Assert.Equal(0, await child.WaitForExitAsync(cleanup.Token));
+            using var survivingWorker = CommissionedServingPins.TryPin(Identity.Worker);
+            Assert.Null(survivingWorker);
+        }
 
         public ValueTask DisposeAsync() => child.DisposeAsync();
     }
