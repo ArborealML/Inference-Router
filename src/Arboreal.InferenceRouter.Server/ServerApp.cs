@@ -20,8 +20,10 @@ public static partial class ServerApp
         path = null;
         foreach (var arg in args)
         {
-            if (arg != "--commissioned" && !arg.StartsWith("--commissioned=", StringComparison.Ordinal)) continue;
-            Console.Error.WriteLine("error: --commissioned must be handled by protected startup");
+            if (arg is not ("--commissioned" or "--manager-router") &&
+                !arg.StartsWith("--commissioned=", StringComparison.Ordinal) &&
+                !arg.StartsWith("--manager-router=", StringComparison.Ordinal)) continue;
+            Console.Error.WriteLine("error: commissioned and manager-router modes require protected startup");
             return false;
         }
         for (var i = 0; i < args.Length; i++)
@@ -274,16 +276,23 @@ public static partial class ServerApp
         }
         else
         {
+            var delivered = false;
             try
             {
                 var result = await ticket.CompletionTask.WaitAsync(ct).ConfigureAwait(false);
                 ctx.Response.Headers.ContentType = "application/json";
                 await ctx.Response.Body.WriteAsync(result.AsMemory(), ct).ConfigureAwait(false);
+                if (ticket.RemoteBufferedDelivery is not null)
+                {
+                    await ctx.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+                    delivered = !ct.IsCancellationRequested;
+                }
             }
             catch (RouterRequestException ex)
             {
                 await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             }
+            finally { ticket.RemoteBufferedDelivery?.TrySetResult(delivered); }
         }
     }
 

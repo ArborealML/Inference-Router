@@ -95,7 +95,8 @@ internal sealed record ServingBrokerApplicationReplay(long HighWater, ImmutableA
 internal sealed record ServingBrokerRecord(int FormatVersion, HostReservationScope Scope, long Revision, string? Predecessor,
     Guid IssuerEpoch, ServingBrokerBinding Binding, bool Open, ServingBrokerClose? Close, ImmutableArray<ServingBrokerUse> Uses,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServingBrokerApplicationReplay? ApplicationReplay = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid ApplicationWriter = default)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid ApplicationWriter = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerOperationWindow? ManagerOperations = null)
 {
     internal const int CurrentFormat = 1;
 }

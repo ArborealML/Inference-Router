@@ -182,16 +182,17 @@ public sealed partial class RouterCore
     public ValueTask<RouterTicket> EnqueueAsync(string threadId, InferenceRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(threadId);
-        return EnqueueAsync(threadId, request, httpStream: false, ct);
+        return EnqueueAsync(threadId, request, httpRequest: false, ct);
     }
 
     internal ValueTask<RouterTicket> EnqueueHttpAsync(string? threadId, InferenceRequest request, CancellationToken ct) =>
-        EnqueueAsync(threadId, request, request.Stream, ct);
+        EnqueueAsync(threadId, request, httpRequest: true, ct);
 
-    private ValueTask<RouterTicket> EnqueueAsync(string? threadId, InferenceRequest request, bool httpStream, CancellationToken ct,
+    private ValueTask<RouterTicket> EnqueueAsync(string? threadId, InferenceRequest request, bool httpRequest, CancellationToken ct,
         OwnedTicketPolicy? policy = null)
     {
         if (OwnedPolicyEnabled != (policy is not null)) throw ScopeRequired();
+        var httpStream = httpRequest && request.Stream;
         var displayId = threadId;
         if (policy is not null && threadId is not null) threadId = ScopedThreadKey(policy.Key, threadId);
         var opts = request.Options;
@@ -219,7 +220,7 @@ public sealed partial class RouterCore
                 : explicitContext > 0 ? explicitContext : estimated;
             var profileFits = opts?.Profile is not { } profile || generation.Engines.Values.Any(engine =>
                 (policy is null || AllowsOwnedRoute(policy, engine.Name)) &&
-                engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && engine.SupportsNamedProfile(model, tier));
+                engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
             var hopeless = CapabilityScan.DefinitelyHopeless(generation.Capabilities, model);
             var noFit = policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler
                 ? LargestInsufficientConfiguredTier(generation, model, explicitContext)
@@ -258,6 +259,7 @@ public sealed partial class RouterCore
                     OwnedPolicy = policy,
                     ScopedThreadKey = policy is null ? null : threadId,
                     IsStreamingRequest = request.Stream,
+                    IsHttpRequest = httpRequest,
                     IsHttpStream = httpStream,
                     HttpDelivery = httpStream && bufferLimit > 0 ? new HttpStreamDelivery(bufferLimit, ct, _shutdownToken) : null,
                 };

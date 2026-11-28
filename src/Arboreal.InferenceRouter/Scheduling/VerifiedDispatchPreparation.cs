@@ -17,7 +17,8 @@ internal sealed class VerifiedPreparedSender : IAsyncDisposable
 {
     private readonly ExactTicketAdmission.Claim _claim;
     private readonly VerifiedDispatchEnvelope _envelope;
-    private readonly VerifiedInstanceTransport _transport;
+    private readonly VerifiedInstanceTransport? _transport;
+    private readonly IRemoteHostClient? _remote;
     private readonly Func<ValueTask>? _cleanup;
 
     private VerifiedPreparedSender(ExactTicketAdmission.Claim claim, VerifiedDispatchEnvelope envelope,
@@ -25,7 +26,8 @@ internal sealed class VerifiedPreparedSender : IAsyncDisposable
     {
         _claim = claim;
         _envelope = envelope;
-        _transport = new VerifiedInstanceTransport(envelope.Invocation, issuer);
+        _remote = issuer as IRemoteHostClient;
+        if (_remote is null) _transport = new VerifiedInstanceTransport(envelope.Invocation, issuer);
         _cleanup = cleanup;
     }
 
@@ -66,6 +68,8 @@ internal sealed class VerifiedPreparedSender : IAsyncDisposable
     internal bool Matches(ExactTicketAdmission.Claim claim) =>
         _claim == claim && ReferenceEquals(_claim.Resident, claim.Resident);
 
+    internal bool IsRemote => _remote is not null;
+
     internal Func<Task>? AfterOfferValidatedForTests { get; set; }
 
     // A null operation means the local serving observation changed before checkout. Offer
@@ -76,7 +80,9 @@ internal sealed class VerifiedPreparedSender : IAsyncDisposable
         await _envelope.CheckOfferAsync(_envelope.Invocation, request, credentialEpoch, ct).ConfigureAwait(false);
         if (AfterOfferValidatedForTests is { } after) await after().ConfigureAwait(false);
         ct.ThrowIfCancellationRequested();
-        return offerIsCurrent() && runtime.RequestedProfileReady(_claim.Request) ? _transport.SendVerified(_envelope, ct) : null;
+        if (!offerIsCurrent() || !runtime.RequestedProfileReady(_claim.Request)) return null;
+        return _remote is { } remote ? remote.Dispatch(_claim.Resident!.Target, _envelope, _claim.Ticket, ct)
+            : _transport!.SendVerified(_envelope, ct);
     }
 
     public ValueTask DisposeAsync() => _cleanup?.Invoke() ?? ValueTask.CompletedTask;

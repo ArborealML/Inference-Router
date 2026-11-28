@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.178)
+Status: draft, continuously revised (v0.12.180)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.180 — split commissioned serving into router and manager roles with mutually authenticated control, exact operation dispositions and separate downstream delivery and physical retirement (§12.1).
 - v0.12.178 — permit separate authenticated operation-head readers for mutation ingress and serving registration. Both successor readers are read-only (§12.1).
 - v0.12.177 — authorize durable owned-group sensitivity escalation and order it with private HTTP handoff (§§5.6, 6, 13, 14).
 - v0.12.176 — connect the executable to the protected catalog, operation head, serving broker, and exact native terminal sources. Attach a checked resident before dispatch and bind the successor before closing its incumbent. The original issuer epoch confirms the cutoff and the anchored journal checks the frozen recipe on replay. Bounded broker snapshots and an authenticated writer generation preserve replay fences through initial-resident restart (§§4, 7.6, 12.1).
@@ -4478,6 +4479,51 @@ successor binding. The operation-head v2 bootstrap accepts distinct reader UIDs 
 (`SuccessorReaderUid`) and automatic serving registration (`RegistrarReaderUid`). Each can read
 the anchored successor history. Only the producer can advance that history. The server and peers attach to existing commissioning. Installation,
 end-to-end qualification of the installed roles, and automatic post-crash recovery remain open.
+
+**Standalone serving roles.** Either binary accepts `serve --manager-router <protected-authority-directory>`
+for one public router queue with externally owned engines. That directory contains `router.toml`,
+`bootstrap.json`, `router-certificate.pem`, `router-key.pem` and the stable `router.lock`. The
+router holds the lock for its lifetime. Bootstrap version 1 lists the
+manager HTTPS origins, pinned certificate digests, domain and writer bindings, and approved exact
+recipe commitments. A managed router-side engine declares `lifecycle_owner = "external"` and keeps
+its canonical catalog and profile gauges. Its logical inference endpoint identifies the approved
+route. Only the manager connects to the managed backend and supplies its credentials. Forward-only
+legacy engines use their ordinary inference path and must use distinct managed destinations.
+
+The commissioned bootstrap may include `Manager` with its exact `Authority`, `BindAddress`, `Port`
+and `RouterLeafSha256`. It reads `manager-certificate.pem` and `manager-key.pem` from the same
+protected directory. This starts a mutually authenticated HTTPS leaf with only `/manager/v1`
+inventory, activate, dispatch, reconcile and signal endpoints. The leaf has one physical operation
+owner and no pending inference queue. Removing the optional field selects combined mode with the
+queue and physical owner in one process. TLS authenticates the configured peer. The protected catalog,
+checkpoint, broker and physical issuer still determine whether that peer can perform each operation.
+
+The router offers an activation for its original pending ticket. Ready is a durable operation result
+and is followed by a fresh resident observation and the router’s ordinary priority, thread, capacity
+and exact-recipe check. Only the router can then offer a dispatch. The manager anchors each offer in
+the existing serving broker before acknowledging acceptance or permitting effects. The commitment
+includes the manager and writer, domain generation, sequence-derived operation, original ticket,
+approved recipe, credential epoch, deadline and rewritten body size and digest. Dispatch also binds
+the exact serving route. Duplicate offers can read the same disposition. Changed commitments refuse.
+An accepted activation and an accepted dispatch have independent outcomes.
+
+Metadata uses a four-byte big-endian length and a JSON payload of at most 16 KiB. A dispatch adds
+the committed body bytes, up to 2 MiB, and the leaf limits concurrent uploads and relays to 16.
+The router gives new operations a two-minute absolute deadline and limits individual control and
+first-answer waits. Reconciliation reads the original operation without extending its deadline.
+Before any upstream request bytes, the manager rechecks the accepted operation and obtains the
+current instance’s local first-write permit. The HTTPS response is relayed with a bounded copy and
+the public router uses its commissioned SSE byte credit. The manager records response end before
+delivery acknowledgment. Public flush or departure and exact physical retirement are separate
+durable facts. A stop still requires the exact conclusive cutoff and independent vacancy evidence.
+
+Cancellation can leave a tombstone before a delayed offer arrives. An unknown response remains
+assigned to the same operation and manager. The broker retains unresolved operation records and
+limits the window to 128 records per domain. Settled records can be compacted after ten minutes
+behind a durable sequence floor. After a restart that cannot reattach safely, the manager can
+serve exact readbacks from its anchored window with no advertised serving route or new acceptance.
+Installed multi-host deployment and physical recovery of an unresolved operation require their
+separate evidence.
 
 ### 12.2 Cross-host prefix prioritization
 Scheduler gains a peer-level trie: prefer the peer whose trie already holds

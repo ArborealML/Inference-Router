@@ -1,0 +1,84 @@
+using System.Collections.Immutable;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Arboreal.InferenceRouter.Lifecycle;
+
+namespace Arboreal.InferenceRouter.Server;
+
+internal sealed record RemoteRouterBootstrap(int Version, ImmutableArray<RemoteManagerEndpoint> Managers)
+{
+    internal bool IsValid() => Version == 1 && Managers is { IsDefault: false, Length: > 0 and <= 16 } &&
+        Managers.All(manager => manager is not null && manager.IsValid()) &&
+        Managers.Select(manager => manager.Authority.Manager).Distinct().Count() == Managers.Length &&
+        Managers.Select(manager => manager.ManagerLeafSha256).Distinct(StringComparer.Ordinal).Count() == Managers.Length &&
+        Managers.Select(manager => manager.Endpoint).Distinct().Count() == Managers.Length;
+}
+
+internal sealed record RemoteManagerEndpoint(ManagerAuthorityBinding Authority, Uri Endpoint, string ManagerLeafSha256,
+    ImmutableArray<VerifiedDispatchTarget> Recipes)
+{
+    internal bool IsValid() => Authority is { } authority && authority.IsValid() &&
+        Endpoint is { Scheme: "https", AbsolutePath: "/", Query.Length: 0 } && VerifiedDispatchEnvelope.IsHttpEndpoint(Endpoint) &&
+        OperationHeadProtocol.IsCanonicalDigest(ManagerLeafSha256) && Recipes is { IsDefault: false, Length: > 0 and <= 128 } &&
+        Recipes.All(recipe => recipe is not null && HeadReadScope.IsName(recipe.Engine) && HeadReadScope.IsName(recipe.Model) &&
+            HeadReadScope.IsName(recipe.Tier) && OperationHeadProtocol.IsCanonicalDigest(recipe.PlanDigest) &&
+            VerifiedDispatchEnvelope.IsHttpEndpoint(recipe.Endpoint));
+}
+
+[JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    AllowDuplicateProperties = false, RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
+[JsonSerializable(typeof(RemoteRouterBootstrap))]
+internal sealed partial class RemoteRouterBootstrapJson : JsonSerializerContext;
+
+internal static class RemoteRouterProgram
+{
+    internal static async Task<int> RunAsync(string[] args, string directory, CancellationToken ct)
+    {
+        using var activeWriter = ProtectedServingFiles.HoldRouter(directory);
+        var (bootstrap, config, routerCertificate) = ProtectedServingFiles.Read(directory, read =>
+        {
+            var bootstrap = JsonSerializer.Deserialize(read("bootstrap.json"), RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap);
+            if (bootstrap is null || !bootstrap.IsValid()) throw Unavailable();
+            var text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(read("router.toml"));
+            var router = RouterConfigLoader.Load(text);
+            if (router.OwnedPrivatePolicy || router.Engines.Values.Any(engine => engine.ResolveLifecycleOwner() != EngineLifecycleOwner.External))
+                throw Unavailable();
+            var identity = X509Certificate2.CreateFromPem(Encoding.UTF8.GetString(read("router-certificate.pem")),
+                Encoding.UTF8.GetString(read("router-key.pem")));
+            return (bootstrap, router, identity);
+        });
+        using var certificate = routerCertificate;
+        var clients = new List<AuthenticatedRemoteHostClient>(bootstrap.Managers.Length);
+        try
+        {
+            var enrollments = new List<RemoteHostEnrollment>(bootstrap.Managers.Length);
+            foreach (var manager in bootstrap.Managers)
+            {
+                var client = new AuthenticatedRemoteHostClient(manager.Endpoint, manager.ManagerLeafSha256, manager.Authority, certificate);
+                clients.Add(client);
+                enrollments.Add(new(manager.Authority, manager.Recipes, client));
+            }
+            var host = new InProcessHostManager([], remotes: enrollments);
+            var app = ServerApp.Build(args, configPath: null, config, TimeProvider.System, hostManager: host);
+            try
+            {
+                await app.StartAsync(ct).ConfigureAwait(false);
+                await app.WaitForShutdownAsync(ct).ConfigureAwait(false);
+                return 0;
+            }
+            finally
+            {
+                foreach (var client in clients) client.Stop();
+                await app.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            foreach (var client in clients) client.Dispose();
+        }
+    }
+
+    private static InvalidOperationException Unavailable() => new("The standalone router could not bind its approved remote managers.");
+}
