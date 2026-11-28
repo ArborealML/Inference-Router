@@ -4611,8 +4611,8 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
 
 - `thread.registered`, `thread.priority_changed`
 - `request.enqueued {thread, ticket, model, priority, promptChars}`
-- `request.waiting {ticket, thread, model, reason}` — a changed queue blocker. The event
-  and queued ticket expose the same optional PascalCase `QueueDispatch` object with an
+- `request.waiting {ticket, thread, model, reason}` — a changed queue blocker. The ordinary
+  feed and queued ticket expose the same optional PascalCase `QueueDispatch` object with an
   `ObservationId`, classified `Reason`, optional `Scope` and `AcceptedDrainScope`, and up to
   eight `Alternatives`. The list uses the admitted model, strict profile and context
   constraints, and authorized destinations. Engines can qualify through their catalog or
@@ -4642,6 +4642,10 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
   Equivalent later passes refresh the witness and reuse the observation ID. Events retain
   their historical payloads. The `engine` event filter matches the event's top-level
   `Engine` field. Use the ticket, thread or unfiltered feed to see wait alternatives.
+  A protected writer backed by an anchored request journal exposes current advice through
+  scoped `GET /admin/tickets/{id}`. Its scoped event feed carries the journal's committed
+  enqueue, selection and terminal records, with their original sequence numbers on restart.
+  Queue advice does not enter that journal or its event cursor.
 - `request.selected {ticket, engine, model, reason}` — the chosen route and, when one was skipped,
   the first observed higher-ranked blocker
 - `request.streaming_first_token {ticket, engine, msFromEnqueue}`

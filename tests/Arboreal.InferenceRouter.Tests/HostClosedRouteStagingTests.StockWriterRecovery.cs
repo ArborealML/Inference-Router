@@ -94,6 +94,27 @@ public sealed partial class HostClosedRouteStagingTests
                 var queuedStatus = await TicketAsync(direct, caller, queuedId);
                 Assert.Equal("Queued", queuedStatus.State);
                 Assert.Equal(sharedThread, queuedStatus.ThreadId);
+                using (var adviceDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    adviceDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+                    while (queuedStatus.QueueDispatch is null)
+                    {
+                        await Task.Delay(TimeSpan.FromMilliseconds(20), adviceDeadline.Token);
+                        queuedStatus = await TicketAsync(direct, caller, queuedId, adviceDeadline.Token);
+                    }
+                }
+                Assert.Equal("Queued", queuedStatus.State);
+                var advice = Assert.IsType<QueueDispatchObservation>(queuedStatus.QueueDispatch);
+                Assert.Equal("thread_concurrency_limit", advice.Reason);
+                Assert.Equal(sharedThread, advice.Scope);
+                var candidate = Assert.Single(advice.Alternatives);
+                Assert.Equal(first.A.Target.Engine, candidate.Engine);
+                Assert.Equal("not_evaluated", candidate.State);
+                var mirrored = await TicketAsync(forwarded, caller, queuedId);
+                Assert.Equal(advice.ObservationId, mirrored.QueueDispatch?.ObservationId);
+                Assert.Equal(advice.Alternatives.ToArray(), mirrored.QueueDispatch?.Alternatives.ToArray());
+                using var hiddenQueued = await IngressSendAsync(direct, HttpMethod.Get, "/admin/tickets/" + queuedId, other, ct);
+                Assert.Equal(HttpStatusCode.NotFound, hiddenQueued.StatusCode);
                 await WaitAsync(() => journal()?.Tickets.Single(row => row.Id == queuedId) is
                     { SelectedEvent: null, Activation: null, Dispatch: null, Terminal: null },
                     "the accepted original behind the held thread with no possible effect", ct, roles.Writer, head);
@@ -105,6 +126,8 @@ public sealed partial class HostClosedRouteStagingTests
                 await ValidateStockStreamAsync(completed, second.A.Key.Model, new(), ct);
                 var before = await ReadIngressEventsAsync(direct, caller, completedId, ct);
                 var committedTerminal = Assert.Single(before, row => row.Ticket == completedId && row.Kind == "request.completed");
+                var queuedEnqueue = Assert.Single(before, row => row.Ticket == queuedId);
+                Assert.Equal("request.enqueued", queuedEnqueue.Kind);
                 await WaitAsync(() => journal()?.Tickets.Single(row => row.Id == completedId).Terminal?.Event == committedTerminal.Sequence,
                     "the original writer's committed logical terminal", ct, roles.Writer, head);
                 Assert.Single(File.ReadAllLines(first.ReceiptsA));
@@ -139,7 +162,9 @@ public sealed partial class HostClosedRouteStagingTests
                 var unresolved = await TicketAsync(direct, caller, heldId);
                 Assert.Equal("writer_outcome_indeterminate", unresolved.ErrorCode);
                 Assert.Equal("pending", unresolved.WriterPhysicalState);
-                Assert.Equal("Cancelled", (await TicketAsync(direct, caller, queuedId)).State);
+                var cancelled = await TicketAsync(direct, caller, queuedId);
+                Assert.Equal("Cancelled", cancelled.State);
+                Assert.Null(cancelled.QueueDispatch);
                 Assert.Equal("Completed", (await TicketAsync(direct, caller, completedId)).State);
                 using var hidden = await IngressSendAsync(direct, HttpMethod.Get, "/admin/tickets/" + heldId, other, ct);
                 Assert.Equal(HttpStatusCode.NotFound, hidden.StatusCode);
@@ -202,6 +227,8 @@ public sealed partial class HostClosedRouteStagingTests
                 RequireIngressTicket(after, independentId, "request.completed", 1);
                 RequireIngressTicket(after, freshA, "request.completed", 1);
                 Assert.Contains(committedTerminal, after);
+                Assert.Contains(queuedEnqueue, after);
+                Assert.DoesNotContain(after, row => row.Kind == "request.waiting");
                 Assert.Equal(after.Length, after.Select(row => row.Sequence).Distinct().Count());
                 Assert.Equal(3, File.ReadAllLines(second.ReceiptsA).Length);
                 await File.WriteAllLinesAsync(Path.Combine(artifacts, originalsForwarded ? "writer-restart-forwarded.proof" : "writer-restart-direct.proof"),
@@ -211,11 +238,12 @@ public sealed partial class HostClosedRouteStagingTests
                         FormattableString.Invariant($"original logical terminal sequence={committedTerminal.Sequence}"), File.ReadLines(first.ReceiptsA).First()], ct);
             }
 
-            async Task<TicketSnapshot> TicketAsync(HttpClient ingress, IngressCaller caller, string id)
+            async Task<TicketSnapshot> TicketAsync(HttpClient ingress, IngressCaller caller, string id, CancellationToken lookup = default)
             {
-                using var result = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/tickets/" + id, caller, ct);
+                var token = lookup.CanBeCanceled ? lookup : ct;
+                using var result = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/tickets/" + id, caller, token);
                 Assert.Equal(HttpStatusCode.OK, result.StatusCode);
-                return Assert.IsType<TicketSnapshot>(JsonSerializer.Deserialize(await result.Content.ReadAsByteArrayAsync(ct),
+                return Assert.IsType<TicketSnapshot>(JsonSerializer.Deserialize(await result.Content.ReadAsByteArrayAsync(token),
                     AirServerJson.AirServerContext.Default.TicketSnapshot));
             }
         }
