@@ -216,7 +216,7 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal(0, proof.Read("example").Subscription!.Windows.Single(row =>
                 row.Observation.Window.Meter == SubscriptionMeter.WeeklyOutput).Observation.Window.Remaining);
             var receipt = new SubscriptionSettlement(first.Attempt, first.BindingStamp, SubscriptionDisposition.Included,
-                [new(SubscriptionMeter.WeeklyOutput, responseStart.Window.Epoch, 12)], CachedInputTokens: 0, FeesMicroUsd: 0);
+                [new(SubscriptionMeter.WeeklyOutput, responseStart.Window.Epoch, 12, CompleteExclusive: true)], CachedInputTokens: 0, FeesMicroUsd: 0);
             var apply = new SubscriptionUpdate("example", "exact-but-not-reflected", Settlement: receipt);
             proof.Authority.AnnounceSubscription(apply);
             await core.ApplyCommercialSubscriptionAsync(apply, ct);
@@ -241,7 +241,7 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal(newest, proof.Read("example").Sequence);
             var conflicting = apply with { EvidenceId = "conflicting-usage", Settlement = receipt with
             {
-                Usage = [new(SubscriptionMeter.WeeklyOutput, responseStart.Window.Epoch, 11)],
+                Usage = [new(SubscriptionMeter.WeeklyOutput, responseStart.Window.Epoch, 11, CompleteExclusive: true)],
             } };
             proof.Authority.AnnounceSubscription(conflicting);
             await Assert.ThrowsAsync<RouterRequestException>(() => core.ApplyCommercialSubscriptionAsync(conflicting, ct));

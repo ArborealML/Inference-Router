@@ -62,8 +62,8 @@ internal sealed partial class CommercialSpendStore
             // Epoch at arming predicts where this would fall. Only verified request evidence
             // can exclude a possible submission from the currently open period.
             if (row.Subscription is not { } subscription) return false;
-            var usage = subscription.Settlement?.Usage.FirstOrDefault(item => item.Meter == meter);
-            if (usage is { CompleteExclusive: true } actual)
+            var usage = subscription.Settlement?.Usage.FirstOrDefault(item => item.Meter == meter && item.CompleteExclusive);
+            if (usage is { } actual)
             {
                 if (actual.Epoch == epoch) exposure += (ulong)actual.Consumed;
                 continue;
@@ -173,8 +173,9 @@ internal sealed partial class CommercialSpendStore
         if (prior.SettlementStamp == stamp) return before;
         // An enriched receipt can fill absent components. It cannot rewrite a known outcome.
         var merged = prior.Settlement is { } known ? MergeSettlement(known, evidence) : evidence;
+        if (!merged.Valid || !UsageFits(prior.Quote, merged)) throw InvalidReceipt();
         if (prior.Settlement is { } previous && previous == (merged with { Usage = previous.Usage }) &&
-            previous.Usage.Length == merged.Usage.Length && previous.Usage.OrderBy(static row => row.Meter).SequenceEqual(merged.Usage)) return before;
+            OrderUsage(previous.Usage).SequenceEqual(merged.Usage)) return before;
         var rows = before.Attempts.ToArray();
         rows[index] = row with { Subscription = prior with { Settlement = merged, SettlementStamp = stamp } };
         return before with { Attempts = rows };
@@ -184,13 +185,28 @@ internal sealed partial class CommercialSpendStore
     {
         if (known.Disposition != SubscriptionDisposition.Unknown && proposed.Disposition != SubscriptionDisposition.Unknown &&
             known.Disposition != proposed.Disposition) throw InvalidReceipt();
-        var meters = known.Usage.ToDictionary(static row => row.Meter);
-        foreach (var row in proposed.Usage)
-            meters[row.Meter] = meters.TryGetValue(row.Meter, out var prior) ? MergeUsage(prior, row) : row;
+        var usage = new List<SubscriptionUsage>();
+        foreach (var meter in known.Usage.Concat(proposed.Usage).GroupBy(static row => row.Meter))
+        {
+            var complete = meter.Where(static row => row.CompleteExclusive).Distinct().ToArray();
+            if (complete.Length == 0)
+            {
+                // Partial receipts are lower bounds. Keep the greatest bound for each
+                // observed epoch and retain the full possible exposure in every epoch.
+                foreach (var epoch in meter.GroupBy(static row => row.Epoch, StringComparer.Ordinal))
+                    usage.Add(epoch.MaxBy(static row => row.Consumed)!);
+            }
+            else if (complete is [var whole] && meter.All(row => row == whole || row.Consumed == 0 ||
+                row.Epoch == whole.Epoch && row.Consumed <= whole.Consumed))
+            {
+                usage.Add(whole);
+            }
+            else throw InvalidReceipt();
+        }
         return known with
         {
             Disposition = known.Disposition == SubscriptionDisposition.Unknown ? proposed.Disposition : known.Disposition,
-            Usage = meters.Values.OrderBy(static row => row.Meter).ToArray(),
+            Usage = OrderUsage(usage).ToArray(),
             CachedInputTokens = KeepKnown(known.CachedInputTokens, proposed.CachedInputTokens),
             ReasoningTokens = KeepKnown(known.ReasoningTokens, proposed.ReasoningTokens),
             FeesMicroUsd = KeepKnown(known.FeesMicroUsd, proposed.FeesMicroUsd),
@@ -200,21 +216,14 @@ internal sealed partial class CommercialSpendStore
             ? throw InvalidReceipt() : before ?? after;
     }
 
-    private static SubscriptionUsage MergeUsage(SubscriptionUsage before, SubscriptionUsage after)
-    {
-        if (before == after) return before;
-        if (before.CompleteExclusive == after.CompleteExclusive) throw InvalidReceipt();
-        var complete = before.CompleteExclusive ? before : after;
-        var partial = before.CompleteExclusive ? after : before;
-        if (partial.Consumed == 0 || partial.Epoch == complete.Epoch && partial.Consumed <= complete.Consumed)
-            return complete;
-        throw InvalidReceipt();
-    }
+    private static IOrderedEnumerable<SubscriptionUsage> OrderUsage(IEnumerable<SubscriptionUsage> usage) =>
+        usage.OrderBy(static row => row.Meter).ThenBy(static row => row.Epoch, StringComparer.Ordinal);
 
     private static bool UsageFits(SubscriptionQuote quote, SubscriptionSettlement settlement) =>
         !(settlement.CachedInputTokens > quote.InputTokens || settlement.ReasoningTokens > quote.OutputTokens ||
             settlement.FeesMicroUsd > quote.MaximumFeesMicroUsd) &&
-        settlement.Usage.All(usage => usage.Consumed <= quote.MaximumFor(usage.Meter));
+        settlement.Usage.GroupBy(static usage => usage.Meter).All(meter =>
+            meter.Aggregate((UInt128)0, static (sum, usage) => sum + (ulong)usage.Consumed) <= (ulong)quote.MaximumFor(meter.Key));
 
     private bool ValidSubscriptionIngress(SubscriptionIngress? ingress) => ingress is { } received &&
         _accounts.ContainsKey(received.Account) && _enrollment.Subscription(received.Account) is not null && HexDigest(received.Stamp);

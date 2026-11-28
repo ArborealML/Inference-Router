@@ -60,8 +60,11 @@ internal sealed record SubscriptionSettlement(Guid Attempt, string BindingStamp,
     SubscriptionUsage[] Usage, long? CachedInputTokens = null, long? ReasoningTokens = null, long? FeesMicroUsd = null)
 {
     internal bool Valid => Attempt != Guid.Empty && CommercialSubscription.IsDigest(BindingStamp) && Enum.IsDefined(Disposition) &&
-        Usage is { Length: <= 5 } && Usage.All(static row => row is { Valid: true }) &&
-        Usage.Select(static row => row.Meter).Distinct().Count() == Usage.Length && CachedInputTokens is not < 0 &&
+        Usage is { Length: <= 10 } && Usage.All(static row => row is { Valid: true }) &&
+        Usage.GroupBy(static row => row.Meter).All(meter => meter.Count() <= 2 &&
+            (meter.Count() == 1 || meter.All(static row => !row.CompleteExclusive) &&
+                meter.Select(static row => row.Epoch).Distinct(StringComparer.Ordinal).Count() == meter.Count())) &&
+        CachedInputTokens is not < 0 &&
         ReasoningTokens is not < 0 && FeesMicroUsd is not < 0 &&
         (Disposition switch
         {
@@ -82,7 +85,8 @@ internal sealed record SubscriptionIngress(string Account, string Stamp);
 internal interface ICommercialSubscriptionWriter
 {
     // The protected session publishes restrictive ingress before accepting another write.
-    bool IsSubscriptionCurrent(string account) => true;
+    // TryConsumeForCredential also checks it atomically under the authority's credential gate.
+    bool IsSubscriptionCurrent(string account);
     ValueTask<IReadOnlyList<SubscriptionIngress>> ReadPendingSubscriptionsAsync(CancellationToken cancellationToken);
     ValueTask<bool> VerifySubscriptionAsync(SubscriptionUpdate update, CancellationToken cancellationToken);
     ValueTask<bool> AcknowledgeSubscriptionAsync(SubscriptionIngress ingress, CommercialSpendHead confirmed,
