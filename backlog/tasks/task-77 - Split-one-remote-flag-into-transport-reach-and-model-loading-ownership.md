@@ -1,11 +1,11 @@
 ---
 id: TASK-77
 title: Split one remote flag into transport reach and model-loading ownership
-status: In Progress
+status: Waiting
 assignee:
-  - '@gpt-6.2-sol-release'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-18T02:37:00Z'
-updated_date: '2026-11-28T14:18:17Z'
+updated_date: '2026-11-28T15:57:00Z'
 labels:
   - lifecycle
   - scheduling
@@ -24,7 +24,7 @@ ordinal: 77000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement the authenticated router and host-manager roles on the protected serving path. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
+The coordinator resumes only after the [four-case executable run](https://github.com/ArborealML/Inference-Router/actions/runs/46162362037) and independent crash review at add71b5 finish. The router owns admission and placement. Each manager owns its domain’s physical execution and recovery. Integrated private transport and process qualification supply the local boundary. Multi-host deployment remains a separate acceptance measurement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -57,5 +57,5 @@ Preserve incumbents on definite pre-mutation refusal. Withdraw readiness after u
 
 Prior [authority/recovery](https://github.com/ArborealML/Inference-Router/commit/2f04f2b) passed 365 Release tests and Native AOT.
 
-Reviews at 42f2369/d84dccc identified replay risks. Seven admission, authentication and recovery checks passed at 8e4f5e0. Review at 8e4f5e0 identified four failures. At 09f43a4, 256 settled operations preserve an older unresolved use, duplicate domains refuse, inference headers use the operation deadline, and copied router directories share the external reservation. Twelve focused checks passed. [Combined startup](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) failed at 55420eb. Fix d51ed44 restored both executables. The [three-process run](https://github.com/ArborealML/Inference-Router/actions/runs/46160004284) on 83e03d1 refused the first manager: its runtime omitted commissioned enrollment when checking Docker recipes. Qualify the corrected manager and installed domains.
+At 09f43a4, twelve checks cover replay beyond 256 completions, domain uniqueness, inference deadlines and a shared writer reservation. The [combined startup regression](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) at 55420eb was corrected at d51ed44. The [manager startup failure](https://github.com/ArborealML/Inference-Router/actions/runs/46160004284) at 83e03d1 exposed missing commissioned enrollment. The [next run](https://github.com/ArborealML/Inference-Router/actions/runs/46161003437) at bd9aedf reached authenticated manager readiness and passed both combined cases. The standalone router exited before admission. At 6a9f5b0 the fixture declares the required engine kind and recovery verifies the original body. Fourteen focused checks passed. Installed domains remain open.
 <!-- SECTION:NOTES:END -->
