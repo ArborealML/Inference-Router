@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-28T17:47:00Z'
-updated_date: '2026-11-28T20:16:00Z'
+updated_date: '2026-11-28T21:46:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -42,7 +42,5 @@ Qualify the shipped singleton CLI, writer and manager with an instrumented dispo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [stock Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) at 779ed8a passed 182 runnable Release and 50 native checks. The [first isolated run](https://github.com/ArborealML/Inference-Router/actions/runs/46180926441) refused admission after challenge exhaustion. The recovery correction at eea02b2 passed 90 runnable focused and 40 published-client checks.
-
-The [isolated run](https://github.com/ArborealML/Inference-Router/actions/runs/46182893075) recorded zero manager counts. The exact native CLI sent 174,239 bytes to a writer with a 131,072-byte ceiling and received HTTP 413 before count work. Count fitting now respects the enrolled byte ceiling. The correction at ef95f01 passed 138 focused cases and 40 published-client checks. The [stock run](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) passed reserve drift. Its successful singleton control instead terminated inconclusive after four count receipts, zero generation starts and three drain observations. An isolated peer reproduced ef95f01 after nine count receipts. The diagnostic build confirmed eight counts; its ninth returned writer_refused with zero generation starts. A controlled withdrawal of the writer’s cached resident independently reproduced count refusal under a live lease. The corrected case passed on the isolated peer at 8054a4a and b60dbbc. The [integrated run](https://github.com/ArborealML/Inference-Router/actions/runs/46189726816) passed nine of ten cases. The original waiting successor got HTTP 502 after the Tune lease drained (StockTuning line 171). The mixed case independently reproduced HTTP 502 on the peer. Qualify both and retain known generation drift across inventory loss. Hardware measurements remain open.
+The [stock Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) now fits the enrolled count body limit and retains lease ownership across temporary inventory loss. A known changed resident invalidates the lease. The [previous integrated run](https://github.com/ArborealML/Inference-Router/actions/runs/46189726816) at b60dbbc returned HTTP 502 on the ordinary request after Tune release. On an isolated peer, an independent mixed case refused the held-partition observation before a second native request. A controlled authenticated journal interleaving reproduced a lost read. At c9c0537 the corrected reader passed 96 focused tests. Matching native CLI and observer passed both stock successor scenarios in one isolated run. Hosted [qualification](https://github.com/ArborealML/Inference-Router/actions/runs/46193102876) and machine measurements are separate gates.
 <!-- SECTION:NOTES:END -->
