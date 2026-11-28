@@ -198,6 +198,84 @@ public sealed partial class DirectChatTransportTests
         Assert.Null(capacity.Probe(provider, model));
     }
 
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InBandRateErrorWithMappedZeroKeepsTheLongerStandardRetry(bool stream)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var limited = new Capture(string.Empty, stream)
+        {
+            Write = context =>
+            {
+                context.Response.Headers.RetryAfter = "2";
+                const string error = "{\"error\":{\"code\":\"quota\",\"retry_ms\":0}}";
+                return context.Response.WriteAsync(stream ? "data: " + error + "\n\n" : error, context.RequestAborted);
+            },
+        };
+        var alias = new Capture(Standard);
+        await using var limitedApp = await limited.StartAsync(ct);
+        await using var aliasApp = await alias.StartAsync(ct);
+        var text = Declaration(new(limitedApp.Urls.Single())) + """
+
+            [commercial_provider.fixture.response.codes]
+            quota = "rate_limited"
+            [commercial_provider.fixture.response.retry_after]
+            source = "json"
+            name = "error.retry_ms"
+            unit = "milliseconds"
+            """ + Declaration(new(aliasApp.Urls.Single()), name: "alias", model: "copy", root: false);
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        await using var app = await RouterAsync(RouterConfigLoader.Load(text), CapacityPermit(CommercialRecovery.EmptyFixture(), clock), ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        using var handler = DirectHandler();
+        using var client = ClientAt(app, handler);
+        using var refused = await SendAsync(client, Chat, Request("public", stream), ct);
+        Assert.Contains("commercial_rate_limited", await refused.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        var evidence = await TicketAsync(client, refused, ct);
+        Assert.Equal(2000, Metric(evidence, "RetryAfterMilliseconds").GetProperty("Value").GetInt64());
+        var next = StatelessAsync(client, "copy", ct);
+        await WaitForCommercialBlockAsync(router, "copy", "commercial_rate_backoff", ct);
+        clock.AdvanceTo(1999);
+        Assert.Empty(alias.Requests);
+        clock.AdvanceTo(2000);
+        using var accepted = await next.WaitAsync(ct);
+        Assert.Equal(HttpStatusCode.OK, accepted.StatusCode);
+        Assert.Single(alias.Requests);
+    }
+
+    [Theory]
+    [InlineData("Sun, 06 Nov 1994 08:49:37 GMT")]
+    [InlineData("Sunday, 06-Nov-94 08:49:37 GMT")]
+    [InlineData("Sun Nov  6 08:49:37 1994")]
+    public void StandardAndLegacyHttpDatesShareTheRetryParser(string date)
+    {
+        using var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        Assert.True(response.Headers.TryAddWithoutValidation("Retry-After", date));
+        var observed = DirectChatRetryAfter.ReadHeaders(response.Headers, mapped: null,
+            new DateTimeOffset(1994, 11, 6, 8, 49, 36, TimeSpan.Zero));
+        Assert.Equal(new DirectChatMetric("available", 1000), observed);
+    }
+
+    [Fact]
+    public async Task ThrowingMixedEngineFactoryLeavesRecoveryForOneSuccessfulOpening()
+    {
+        var origin = new Uri("http://127.0.0.1:14141");
+        var config = RouterConfigLoader.Load(Declaration(origin) + PrivateEngine(origin, "private-model"));
+        var recovery = CommercialRecovery.EmptyFixture();
+        var capacities = new ReadinessDeadlineTests.ManualClock();
+        var prepared = CapacityPermit(recovery, capacities, routing: new(CommercialFallback.PaidNow, TimeSpan.Zero));
+        config.HttpHandlerFactory = static _ => throw new IOException("fixture factory failed during construction");
+        Assert.Throws<IOException>(() => new RouterCore(config, null, null, capacities, directChat: prepared));
+        Assert.False(recovery.IsClaimed);
+        config.HttpHandlerFactory = static _ => new FakeEngineHandler { LoadedModels = ["private-model"] };
+        await using var router = new RouterCore(config, null, null, capacities, directChat: prepared);
+        router.Start();
+        Assert.True(recovery.IsClaimed);
+        Assert.Throws<RouterConfigException>(() => new RouterCore(config, null, null, capacities, directChat: prepared));
+    }
+
     [Fact]
     public void TheRecoveryVectorIsValidatedBeforeItsOneUseClaim()
     {
