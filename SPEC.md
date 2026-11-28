@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.182)
+Status: draft, continuously revised (v0.12.183)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.183 — compose protected commercial HTTPS serving through the ordinary owned inference endpoint and durable spend guard. Require external writer, caller, endpoint, credential and tariff enrollment, with rate ingress recovery before dispatch (§§5.7, 6–7, 10, 14).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
 - v0.12.180 — split commissioned serving into router and manager roles with mutually authenticated control, body-bound dispatch replay and separate downstream delivery and physical retirement (§12.1).
@@ -2995,12 +2996,12 @@ A private policy verifier or a local `Administer` permission cannot grant that a
 `commercial_provider` declarations describe OpenAI Chat Completions destinations and
 are disabled unless explicitly marked enabled. A disabled provider has no runtime
 engine, discovery or background probes, credential resolution, count/tokenize or request
-egress. The stock router refuses any enabled provider. An internal fixture composition
-permits direct chat against literal HTTP loopback only. It refuses to join ordinary
-engine routes, owned private policy, commissioned host authority or an exact managed
-admission port. Disabled declarations can coexist with those routes.
-Owned private engines continue to require positive enrollment and current policy (§5.6).
-Commercial and mixed paid routing require the durable spending and policy authority.
+egress. Ordinary unprotected startup refuses enabled providers. The protected
+commercial serve composition requires a complete external enrollment (§5.7.3).
+An internal fixture composition can qualify literal HTTP loopback without the
+external serve entry point. Owned private engines require positive enrollment and
+current policy (§5.6). Commercial and mixed routing require durable spending and
+policy authority.
 
 A declared public model binds an exact outgoing ID, an expected served ID and an
 explicit equivalence label. Providers sharing a public model must agree on its spelling
@@ -3073,9 +3074,9 @@ The capacity-only fixture enters with a one-use recovery grant. It imports unkno
 attempts and conservatively retains recovered scope restrictions. The router validates
 declarations, route names and the complete recovery vector first. It claims the proof
 only after successful engine construction and final startup validation. The metered
-fixture uses verified journal recovery as described below. Stock paid and owned mixed
-routing stay closed. A controlled composition can exercise forward-only loopback
-private and commercial destinations in the same dispatcher. A mixed route for the
+fixture uses verified journal recovery as described below. A controlled composition
+can exercise forward-only loopback private and commercial destinations in the same
+dispatcher. A mixed route for the
 same reported model requires an explicitly verified private model equivalence matching
 the configured commercial model equivalence.
 
@@ -3165,12 +3166,70 @@ retains confirmed and unresolved records within its fixed record limits. At capa
 account requires external reconciliation and approved archival.
 
 The first-write, restart and settlement evidence comes from loopback qualification. A
-production adapter still has to supply verified caller scope and enrollment, a proven
-exclusive writer lease through revocation and recovery, provider-enforced billing bounds,
-trustworthy final receipts and protected rate authority. The stock process cannot enable
-paid or owned mixed routes. Direct legacy completions, count/tokenize and unclassified
-metered destinations remain closed. Any eventual deployment rollback must fence provider
-credentials or egress outside AIR before reintroducing an older binary.
+deployment supplies the actual verified caller scope and enrollment, exclusive external
+writer fence through revocation and recovery, provider-enforced billing bounds,
+trustworthy final receipts and protected rate authority. Direct legacy completions,
+count/tokenize and unclassified metered destinations remain closed.
+
+#### 5.7.3 Protected commercial serve
+
+On Linux x64, `air serve --commercial-authority DIRECTORY` uses the same inference,
+ticket and queue handlers as ordinary serve. AIR reads `commercial.json` and
+`router.toml` from a protected directory owned by the serving user. The directory
+requires mode `0700` and each input requires a regular single-link `0600` file.
+AIR pins those inputs while reading and checks the TOML digest. This invocation
+binds the exact configured literal loopback HTTP listener. It accepts no argument
+overrides or live configuration reload. The same protected option is available
+in the standalone server. The [protected enrollment record](src/Arboreal.InferenceRouter.Server/CommercialServer.cs)
+defines the manifest fields.
+
+The installation must provide a separate Unix-socket authority whose TLS leaf
+hash is pinned by the protected manifest. The authority authenticates the writer's
+local peer and checks the exact domain and manifest digest before issuing a
+singleton session. The [authority frames](src/Arboreal.InferenceRouter.Server/CommercialAuthorityProtocol.cs)
+bind each exchange to a fresh nonce, the manifest and the writer epoch. The
+authority supplies an exact spend enrollment commitment, current credential epochs,
+external roots and group heads, account heads and the complete unacknowledged
+rate ingress set. It may explicitly commission blank spend journals. Policy roots
+and groups must already be enrolled and recover against their external heads.
+The authority must fence old writers and any remaining provider egress before
+granting exclusive replacement authority.
+
+The protected caller verifier binds each accepted bearer proof to an existing
+owner and group and to explicit operation permissions. Only one group can accrue
+commercial liability per composition. Paid inference additionally requires the
+`CommercialInference` permission, the current nonsensitive group and an allowed
+commercial route. Explicit private destination restrictions cannot widen paid
+permission. Shared private and public model names require an enrolled equivalence.
+An already sensitive or unauthorized request has no provider credential read,
+DNS lookup, connection or HTTP payload. A sensitivity change or credential
+revocation that wins the final write fence prevents application bytes for an
+earlier authorized attempt even if that attempt had started TLS. An authorized
+handoff may have sent and is never replayed.
+
+Each enabled commercial alias binds the exact HTTPS URI, allowed resolved
+addresses, credential authority and tariff to the externally approved manifest.
+The connector selects one approved address, checks hostname and certificate
+chain, and hands the authenticated stream to the one-use HTTP serializer.
+The platform trust store is used unless the protected enrollment supplies a
+specific CA. The connector disables certificate downloads, redirects and
+proxies. It omits caller authentication and private thread or group metadata.
+Commercial aliases have no startup, discovery or health connections. The exact
+provider credential is fetched only for an eligible attempt. All private
+transports remain independently enrolled.
+
+The authority publishes credential changes and lease liveness on its
+authenticated control stream. The router orders an acknowledged credential
+removal against first-write permission for that epoch. The authority keeps
+unacknowledged rate ingress and redelivers the full receipt over this stream.
+A control-frame acknowledgment confirms delivery of the frame. The account
+head acknowledgment confirms durable disposition. Commercial and private
+first writes both require a current writer lease. Restart verifies the enrolled
+configuration against its accounting obligations and leaves all earlier send
+permissions spent or fenced.
+An operator must fence credentials or provider egress before starting an older
+binary. Production provisioning, provider tariff behavior and real settlement
+require independent qualification.
 
 ## 6. HTTP surface (server project)
 
@@ -3189,7 +3248,7 @@ sensitivity, admission state and unresolved intent count. The scoped ticket dist
 `PolicyAdmissionState` and `PrivateAttemptMayHaveSent`. Status describes observed policy
 and authorization independently of physical send or cancellation settlement.
 
-For controlled direct chat, `commercial_request_unsupported` and
+For configured direct chat, `commercial_request_unsupported` and
 `commercial_provider_bad_request` and `commercial_charge_unbounded` return 400.
 `commercial_provider_billing` and `commercial_budget_exhausted` return 402. `commercial_provider_model_unavailable`
 returns 404. `commercial_rate_limited` returns 429.
@@ -3653,9 +3712,9 @@ cooldown. The same parser accepts current and legacy HTTP-date formats. Qualifie
 in-band JSON and SSE rate errors apply the greatest valid delay from the standard
 header and configured header or body observations. One monotonic due timer wakes the existing dispatcher for reevaluation.
 
-Spending enrollment is an internal verified composition. File declarations describe tariff
-inputs and scope identities but cannot grant metered authority. The protected journal and
-external writer, policy and billing evidence are supplied together (§5.7.2).
+File declarations describe tariff inputs and scope identities. Protected serve checks
+the exact declarations against external writer, policy and billing enrollment before
+any metered dispatch (§§5.7.2–5.7.3).
 
 Unknown fields and duplicate provider declarations fail
 validation. The authenticated reload endpoint validates both formats. Changing provider
@@ -4293,7 +4352,7 @@ Status: **0 warnings / 0 errors with warnings-as-errors, and an AOT publish with
 
 ## 10. Observability
 
-On the controlled commercial composition, `/admin/status`, `air status` and `air top`
+On commercial compositions, `/admin/status`, `air status` and `air top`
 report aggregate configured caps, reserved, possible and unknown attempts, cooling,
 observed and uncertain rate scope counts, and the next scheduled reevaluation. Ticket status
 reports its own `CommercialAttemptState`. Existing queue waits and the event feed show
@@ -4304,7 +4363,9 @@ when an applicable scope lacks confirmed rate evidence. The metered fixture addi
 aggregate `CommercialLiability` in integer microdollars and a ticket's own maximum and
 observed disposition. The account journal preserves liabilities beyond ticket eviction and
 events carry the disposition without requests, credentials or raw billing receipts. The
-controlled reconciliation adapter emits one event for a newly confirmed disposition.
+reconciliation adapter emits one event for a newly confirmed disposition. Protected
+serve exposes commercial aggregates only to the enrolled paying group with verified
+read and commercial permissions. Other owned scopes keep their own status and tickets.
 
 Controlled direct chat tickets report `CommercialMayHaveSent` after permit consumption
 and a separate `CommercialEvidence` with token count availability, retry delay, verified
@@ -5041,6 +5102,15 @@ corrected billing without replacing earlier evidence. They hold acknowledgement 
 rate increase while testing a queued alias in a different account in the same provider scope.
 Recovery tests cover loss before receipt intake, on either side of the head comparison,
 and progress on an unaffected account while the alias waits.
+
+The protected serve process fixture uses an independent loopback HTTPS capture and a
+separate authenticated authority. It verifies the projected request bytes for two
+aliases, distinguishes TLS handshakes from provider HTTP requests, and exercises
+hostname failure, redirects, duplicate writers, forged caller scope, credential
+revocation at handoff and sensitive private routing. It kills and reopens the
+serving process against the same external heads and redelivers an unacknowledged
+rate restriction. The process fixture can select the published Linux x64 AOT
+executable with `AIR_COMMERCIAL_TEST_NATIVE`.
 
 The reverse-provider HTTP fixture holds one delegated remote slot while the original request
 reaches a router-managed local backend. It covers resident reuse and cold activation, each for

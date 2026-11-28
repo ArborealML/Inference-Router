@@ -32,14 +32,25 @@ public sealed partial class OwnedPolicyStore
     private readonly ConcurrentDictionary<PolicyGroupKey, GroupJournal> _journals = new();
     private readonly object _grantGate = new();
     private IOwnedPolicyGroupHeadAuthority? _groupAuthority;
+    private WriterFence? _writerFence;
 
     internal bool UsesGroupJournals => _groupAuthority is not null;
-    private bool AuthorityAvailable => Volatile.Read(ref _unavailable) == 0;
+    private bool AuthorityAvailable => Volatile.Read(ref _unavailable) == 0 && (Volatile.Read(ref _writerFence)?.IsCurrent() ?? true);
     internal bool Available => AuthorityAvailable && !Volatile.Read(ref _disposing);
 
     // A prepared queued request owns this lease until its final retirement, even if the
     // router or its external store owner stops before the retirement worker runs.
     internal IDisposable? RetainWriterForRetirement() => EnterOperation();
+
+    // Checked inside both first-write gates. The externally enrolled session must
+    // answer locally and may only transition toward closure for this store.
+    internal void BindWriterFence(Func<bool> isCurrent, Func<Func<bool>, bool> tryConsume)
+    {
+        if (Interlocked.CompareExchange(ref _writerFence, new(isCurrent, tryConsume), null) is not null)
+            throw new InvalidOperationException("The owned writer fence is already bound.");
+    }
+
+    private sealed record WriterFence(Func<bool> IsCurrent, Func<Func<bool>, bool> TryConsume);
 
     /// <summary>Opens an owned store with independently confirmed, mutable policy groups.</summary>
     public static Task<OwnedPolicyStore> OpenWithGroupAuthorityAsync(string path, IOwnedPolicyHeadAuthority rootAuthority,
@@ -186,7 +197,7 @@ public sealed partial class OwnedPolicyStore
         finally { journal.Writer.Release(); }
     }
 
-    // Commercial fixtures only: the caller already holds a durable, independently
+    // The caller already holds a durable, independently
     // scoped reservation. The callback is a local one-use decision with no I/O.
     internal bool TryConsumeCommercialAuthorization(OwnedPolicyGroup group, Func<bool> consume)
     {
@@ -206,7 +217,14 @@ public sealed partial class OwnedPolicyStore
             if (!IsCurrent(attempt.Policy.Group) || !ReferenceEquals(journal.Active.GetValueOrDefault(attempt.Record.Attempt), attempt) ||
                 journal.View?.Intents.Any(intent => intent.Attempt == attempt.Record.Attempt) != true || attempt.Consumed)
                 throw GroupUnavailable();
+            if (!(Volatile.Read(ref _writerFence)?.TryConsume(Consume) ?? Consume())) throw GroupUnavailable();
+        }
+
+        bool Consume()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             attempt.Consume();
+            return true;
         }
     }
 

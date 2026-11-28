@@ -25,6 +25,7 @@ public sealed partial class OwnedPolicyStore : IDisposable
     private State _current;
     private int _unavailable;
     private readonly object _operationGate = new();
+    private readonly TaskCompletionSource _writerReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _operations;
     private bool _disposing;
 
@@ -154,6 +155,12 @@ public sealed partial class OwnedPolicyStore : IDisposable
         if (release) ReleaseWriter();
     }
 
+    internal Task DisposeAndWaitForWriterAsync()
+    {
+        Dispose();
+        return _writerReleased.Task;
+    }
+
     private StoreOperation? EnterOperation()
     {
         lock (_operationGate)
@@ -173,9 +180,18 @@ public sealed partial class OwnedPolicyStore : IDisposable
 
     private void ReleaseWriter()
     {
-        foreach (var journal in _journals.Values) journal.Dispose();
-        _updates.Dispose();
-        _writer.Dispose();
+        try
+        {
+            foreach (var journal in _journals.Values) journal.Dispose();
+            _updates.Dispose();
+            _writer.Dispose();
+            _writerReleased.TrySetResult();
+        }
+        catch (Exception error)
+        {
+            _writerReleased.TrySetException(error);
+            throw;
+        }
     }
 
     private sealed class StoreOperation(OwnedPolicyStore owner) : IDisposable

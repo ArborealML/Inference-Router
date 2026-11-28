@@ -400,10 +400,9 @@ internal sealed class CommercialCapacity : IDisposable
         }
 
         internal bool TryAuthorize(DirectChatBinding binding, ControlledChatPermit permit, CancellationToken ct) =>
-            TryAuthorize(binding, permit, authorize: null, ct);
+            TryAuthorizeWrite(binding, () => !ct.IsCancellationRequested && permit.TryConsume(binding), ct);
 
-        internal bool TryAuthorize(DirectChatBinding binding, ControlledChatPermit permit, Func<Func<bool>, bool>? authorize,
-            CancellationToken ct)
+        internal bool TryAuthorizeWrite(DirectChatBinding binding, Func<bool> consume, CancellationToken ct)
         {
             lock (owner.Gate)
             {
@@ -417,8 +416,7 @@ internal sealed class CommercialCapacity : IDisposable
                     scope.Rate?.Expire(owner._clock, now);
                     if (scope.Rate?.ProviderAllowance?.Remaining == 0) return false;
                 }
-                if (authorize is null ? !permit.TryConsume(binding) : !authorize(() => !ct.IsCancellationRequested && permit.TryConsume(binding)))
-                    return false;
+                if (ct.IsCancellationRequested || !consume()) return false;
                 _submissionAt = now;
                 foreach (var scope in states)
                     if (scope.Rate is { } rate)
