@@ -309,22 +309,38 @@ internal sealed class CommercialCapacity : IDisposable
 
     private int TotalLimits(CommercialScopeKind kind) => _scopes.Values.Where(s => s.Kind == kind).Sum(static s => s.Cap ?? 0);
 
-    internal bool ConfirmRetired(Guid writer, Guid id) => ConfirmReconciled(writer, id, retired: true, rateHold: null);
+    internal bool ConfirmRetired(Guid writer, Guid id) => ConfirmReconciled(writer, id, retired: true, confirmRate: false);
 
-    internal bool ConfirmReconciled(Guid writer, Guid id, bool retired, TimeSpan? rateHold)
+    internal void StageRateIngress(Guid writer, Guid id, CommercialScope[] scopes)
+    {
+        lock (Gate)
+        {
+            if (_closed || _writer != writer || _rateFences.ContainsKey(id)) return;
+            FenceRate(id, scopes.Select(scope => _scopes[scope]).ToArray());
+        }
+        _wake();
+    }
+
+    internal void ObserveVerifiedRate(Guid writer, CommercialScope[] scopes, TimeSpan delay)
+    {
+        lock (Gate)
+        {
+            if (_closed || _writer != writer) return;
+            var now = _clock.GetTimestamp();
+            foreach (var scope in scopes) RecordCooldown(_scopes[scope], delay, now);
+        }
+        _wake();
+    }
+
+    internal bool ConfirmReconciled(Guid writer, Guid id, bool retired, bool confirmRate)
     {
         var changed = false;
         lock (Gate)
         {
             if (_closed || _writer != writer) return false;
-            if (rateHold is { } delay && _rateFences.Remove(id, out var scopes))
+            if (confirmRate && _rateFences.Remove(id, out var scopes))
             {
-                var now = _clock.GetTimestamp();
-                foreach (var scope in scopes)
-                {
-                    scope.RateFences--;
-                    RecordCooldown(scope, delay, now);
-                }
+                foreach (var scope in scopes) scope.RateFences--;
                 changed = true;
             }
             if (retired && _active.TryGetValue(id, out var attempt) && attempt.State == CommercialAttemptState.Unknown)
