@@ -106,6 +106,7 @@ public sealed partial class HostClosedRouteStagingTests
                     Assert.Equal("application/json", refusedStream.Content.Headers.ContentType?.MediaType);
                     Assert.True(refusedStream.Headers.Contains(ProtectedIngressProtocol.Ticket));
                     Assert.False(refusedStream.Headers.Contains(ProtectedIngressProtocol.Accepted));
+                    Assert.False(refusedStream.Headers.Contains(ProtectedIngressProtocol.Refused));
                 }
                 using var wrongCancel = await IngressSendAsync(forwarded, HttpMethod.Delete, "/admin/tickets/" + queued, other, ct);
                 Assert.Equal(HttpStatusCode.NotFound, wrongCancel.StatusCode);
@@ -167,11 +168,19 @@ public sealed partial class HostClosedRouteStagingTests
                 var forwardedDeadline = await RequireForwardedQueueDeadlineAsync(direct, forwarded, caller, blocked, link, roles, ct);
                 await roles.RequirePeerReceiptAndTruncationAsync(runner, caller, ct);
                 await RequireBoundedIngressConnectionsAsync(direct, forwarded, caller, first, second, link, roles, ct);
+                var beforeRejectedAnswer = second.Posts;
+                using var rejectedAnswer = await IngressPostAsync(forwarded, "fixed-b", "backend-error", caller, ct);
+                Assert.Equal(HttpStatusCode.BadGateway, rejectedAnswer.StatusCode);
+                Assert.True(rejectedAnswer.Headers.Contains(ProtectedIngressProtocol.Ticket));
+                Assert.False(rejectedAnswer.Headers.Contains(ProtectedIngressProtocol.Accepted));
+                using var upstreamError = JsonDocument.Parse(await rejectedAnswer.Content.ReadAsByteArrayAsync(ct));
+                Assert.Equal("engine_error", upstreamError.RootElement.GetProperty("error").GetProperty("code").GetString());
+                Assert.Equal(beforeRejectedAnswer + 1, second.Posts);
                 await File.WriteAllLinesAsync(Path.Combine(StockProcessBinaries(), "protected-ingress.proof"),
                     [roles.Writer.Identity(HeadReadV1Tests.EffectiveUid()), roles.Forwarder.Identity(HeadReadV1Tests.EffectiveUid()), "direct=" + original, "forwarded=" + independent,
                         "lost=" + cancelled.Ticket, "ambiguous_peer_connections=1 incumbent_posts=2 independent_posts=2",
                         "chunked_413=both scoped_cancel=both partial_upload_posts=0 pre_protocol_timeouts=both slow_reader_cancelled=true",
-                        "idle_reuse=both invalid_success_receipts_refused=true started_truncation_aborted=true", forwardedDeadline], ct);
+                        "idle_reuse=both ambiguous_response_dispositions_refused=true started_truncation_aborted=true", forwardedDeadline], ct);
             }, ct);
     }
 
