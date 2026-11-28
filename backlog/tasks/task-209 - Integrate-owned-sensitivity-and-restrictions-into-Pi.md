@@ -36,5 +36,9 @@ Pi remains an AIR client. Associate ordinary and auxiliary calls with the extern
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Consume 183/184's migrated numeric API and 207/208's policy contract. Test fake external identity/privilege, no sandbox implementation. The client/orchestrator supplies session associations; AIR validates them. Keep de-escalation disabled until externally authorized. Coordinate existing TASK-186/188; do not require live Pi rollout to qualify direct non-Pi inference. Keep offline work independent of integrated commercial delivery.
+Use the writer’s existing caller verifier for inference, scoped catalog, status, ticket events and cancellation. Treat X-Inference-Policy-Group as a lookup key. Start with preprovisioned groups. Discovery requires an existing verified group, so handle missing or stale enrollment before registering a provider. A new root requires separate external authority. Read sensitivity and revision from scoped status.
+
+Bind the group to the verified session or branch independently of Pi’s routing thread. A summary keeps its own routing ID. A fork, restored session or inherited callback must obtain its authorized association before any transcript leaves Pi. Preserve the selected model across tool continuations and retries. Revalidate capability, policy and context before transport, including direct registry calls and manual or automatic summaries. Keep authorization material out of request bodies and session history.
+
+Escalate using the existing operation ID and expected-revision API. Hold dependent inference through durable acknowledgment. On lost acknowledgment, resolve the original operation and read current policy before release. Lowering stays unavailable to inference credentials. Refresh eligible models and numeric context after a policy change. Exercise the pinned Pi RPC fixture with two independent groups, concurrent branches, fake private/commercial capture and zero unauthorized writes. TASK-188 verifies the generated install artifact and TASK-186 qualifies near-window turns before deployment.
 <!-- SECTION:PLAN:END -->
