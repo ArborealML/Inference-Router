@@ -160,7 +160,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _events.Append(new RouterEvent { Kind = "engine.registered", Engine = e.Name });
         }
         _events.Subscribe(_wakeOnEngineState);
-        _hostManager?.StartRemoteObservations(shutdownToken);
+        _hostManager?.StartRemoteObservations(SignalDispatch, shutdownToken);
         _ = Task.Run(DispatchLoop, shutdownToken);
     }
 
@@ -1365,7 +1365,7 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private bool CanSwitchEngine(EngineRuntime engine, string model) => engine.CanSwitchTo(model) ||
-        _hostManager?.OwnsRemote(engine.Name) == true && _hostManager.SupportedProfiles(engine.Name, model).Count > 0;
+        _hostManager?.CanReachRemote(engine.Name) == true && _hostManager.SupportedProfiles(engine.Name, model).Count > 0;
 
     private bool SupportsNamedEngineProfile(EngineRuntime engine, string model, ServingProfile profile) =>
         _hostManager?.OwnsRemote(engine.Name) == true ? _hostManager.Recipe(engine.Name, model, profile.Name) is not null

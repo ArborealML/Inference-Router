@@ -19,6 +19,7 @@ cp "src/Arboreal.InferenceRouter.OperationHead/$publish_dir/air-operation-head" 
 cp "src/Arboreal.InferenceRouter.SuccessorObserver/$publish_dir/air-successor-observer" "$scratch/"
 cp "$test_dir/Arboreal.InferenceRouter.HostReservationProbe."{dll,deps.json,runtimeconfig.json} "$scratch/"
 cp "$test_dir/Arboreal.InferenceRouter.dll" "$test_dir/CommissionedProcess/sockets.py" "$scratch/"
+cp tools/ci/fake-upstream.py "$scratch/"
 sha256sum "$scratch/"{air,Arboreal.InferenceRouter.Server,air-operation-head,air-successor-observer}
 git rev-parse HEAD
 
@@ -28,7 +29,7 @@ sudo -n unshare --net -- bash -euc '
   for uid in 1 2 3 4 65534; do getent passwd "$uid" >/dev/null; done
   export AIR_REQUIRE_STOCK_PROCESS_PROOF=1 AIR_STOCK_PROCESS_BINARIES="$2" DOTNET_HOST_PATH="$1"
   exec "$1" test tests/Arboreal.InferenceRouter.Tests -c Release --no-build \
-    --filter "FullyQualifiedName~StockProcessRoutesTheOriginalQueuedSuccessor" \
+    --filter "FullyQualifiedName~StockProcessRoutesTheOriginalQueuedSuccessor|FullyQualifiedName~StockProcessRoutesThroughTwoIndependentManagerLeaves" \
     --logger "trx;LogFileName=stock-process.trx" --results-directory "$2"
 ' bash "$dotnet_path" "$scratch"
 
@@ -39,13 +40,14 @@ import xml.etree.ElementTree as ET
 
 path = Path(sys.argv[1])
 results = ET.parse(path).findall(".//{*}UnitTestResult")
-assert len(results) == 2, f"expected both stock process cases, got {len(results)}"
+combined = [result for result in results if "StockProcessRoutesTheOriginalQueuedSuccessor" in result.attrib["testName"]]
+separate = [result for result in results if "StockProcessRoutesThroughTwoIndependentManagerLeaves" in result.attrib["testName"]]
+assert len(combined) == 2 and len(separate) == 1 and len(results) == 3, "expected two combined and one standalone role case"
 for result in results:
-    assert "StockProcessRoutesTheOriginalQueuedSuccessor" in result.attrib["testName"]
     assert result.attrib["outcome"] == "Passed", result.attrib
     for output in result.findall(".//{*}StdOut"):
         if output.text:
             print(output.text)
 PY
 
-cat "$scratch/air.proof" "$scratch/standalone.proof"
+cat "$scratch/air.proof" "$scratch/standalone.proof" "$scratch/manager-roles.proof"

@@ -38,15 +38,122 @@ public sealed partial class HostClosedRouteStagingTests
         var artifacts = Environment.GetEnvironmentVariable("AIR_STOCK_PROCESS_BINARIES") ??
             throw new InvalidOperationException("The required stock proof must point to published executables.");
         var binary = Path.Combine(artifacts, standalone ? "Arboreal.InferenceRouter.Server" : "air");
+        await WithStockHostAsync(artifacts, alternate: false, manager: null, async host =>
+        {
+            var (seed, a, b, terminalSocket, routerAuthority, release, releaseSuccessor, receiptsA, receiptsB,
+                initial, readBroker, operation, journal, daemon, head, ingress, observer, retirement, headPin, _) = host;
+            var routeUrl = "http://127.0.0.1:28992";
+            await using var router = StockChild.Activate(0, [terminalSocket], binary, "serve", "--commissioned", routerAuthority, "--urls", routeUrl);
+            using var http = new HttpClient { BaseAddress = new Uri(routeUrl), Timeout = Timeout.InfiniteTimeSpan };
+            await WaitForRouterAsync(http, router, ct);
+            Assert.Empty(daemon.Effects);
+            Assert.Equal(2, Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Uses.Count(use => use.Phase == ServingBrokerUsePhase.ProbeCompleted));
+
+            var bodyA = StockBody(a, "held-original");
+            using var replyA = await PostStockAsync(http, a, bodyA, ct);
+            Assert.Equal(HttpStatusCode.OK, replyA.StatusCode);
+            await ValidateStockBufferedAsync(replyA, a.Key.Model, ct);
+            var ticketA = Assert.Single(replyA.Headers.GetValues("X-Inference-Ticket"));
+            var aUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Uses,
+                use => use.Kind == ServingBrokerUseKind.Application && use.Phase == ServingBrokerUsePhase.Issued);
+            Assert.NotNull(aUse.Accepted);
+
+            var bodyB = StockBody(b, "queued-original", stream: true);
+            using var replyB = await PostStockAsync(http, b, bodyB, ct);
+            Assert.Equal(HttpStatusCode.OK, replyB.StatusCode);
+            Assert.Equal("text/event-stream", replyB.Content.Headers.ContentType?.MediaType);
+            var firstPayload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var streamed = ValidateStockStreamAsync(replyB, b.Key.Model, firstPayload, ct);
+            var ticketB = await ReadQueuedTicketAsync(http, b, ct);
+            Assert.Equal(ticketB, Assert.Single(replyB.Headers.GetValues("X-Inference-Ticket")));
+            await WaitAsync(() => readBroker()?.Record.Close is { Conclusive: false }, "sealed cutoff with A still held", ct, router);
+            Assert.Empty(daemon.Effects);
+            Assert.False(firstPayload.Task.IsCompleted);
+            Assert.False(streamed.IsCompleted);
+            Assert.Empty(File.ReadAllLines(receiptsB));
+            await File.WriteAllBytesAsync(release, [], ct);
+
+            try
+            {
+                var firstResult = await Task.WhenAny(firstPayload.Task, streamed).WaitAsync(ct);
+                if (firstResult == streamed) await streamed;
+            }
+            catch (Exception error)
+            {
+                var state = await DescribeStockTransitionAsync(http, ticketB, seed, operation, journal, readBroker, daemon);
+                throw new Xunit.Sdk.XunitException($"The original queued successor did not deliver a payload ({error.GetType().Name}). {state}");
+            }
+            Assert.Equal(StockExpectedEffects, daemon.Effects);
+            Assert.Equal(seed.Scope.Commission.Approvals.Single(approval => approval.Plan.Key == b.Key).Launch.Intent.CreateDigest,
+                daemon.CreatedBytesDigest);
+            ValidateReceipt(receiptsA, bodyA, initial, aUse);
+            var finalBackend = Assert.IsType<StockBackend>(daemon.Successor);
+            var bUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Uses,
+                use => use.Kind == ServingBrokerUseKind.Application && use.Phase == ServingBrokerUsePhase.Issued);
+            ValidateReceipt(receiptsB, bodyB, finalBackend, bUse);
+            await File.WriteAllBytesAsync(releaseSuccessor, [], ct);
+            await streamed.WaitAsync(ct);
+            Assert.True(operation.Read(seed.Scope.Reservation)?.Revision > seed.OperationHead.Revision);
+            await WaitAsync(() => readBroker()?.Record.Uses.All(use => use.Kind != ServingBrokerUseKind.Application) == true,
+                "successor terminal retirement", ct, router);
+            var terminalCutoff = await AssertRequestDispositionsAsync(http, ticketA, ticketB, ct);
+            var ready = Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Binding;
+            Assert.Equal(finalBackend.Identity.Listener.Bound.Port, b.Endpoint.Port);
+            using var oldHandler = CommissionedServingPins.TryPin(finalBackend.Identity.Handler);
+            Assert.NotNull(oldHandler);
+            Assert.True(LinuxServingAcceptedSocket.MatchesListener(finalBackend.Identity.Listener, oldHandler));
+
+            await finalBackend.StopAsync();
+            Assert.False(LinuxServingAcceptedSocket.MatchesListener(finalBackend.Identity.Listener, oldHandler));
+            var staleBytes = await PrepareReceiptAsync("stale-bytes", ct);
+            await using var replacement = StockChild.StartRole(BackendUid, "python3", StockChild.SocketScript, "stale",
+                b.Endpoint.Port.ToString(CultureInfo.InvariantCulture), staleBytes);
+            _ = await replacement.ReadReadyAsync(ct);
+            using (var reachable = new TcpClient())
+                await reachable.ConnectAsync(IPAddress.Loopback, b.Endpoint.Port, ct);
+            using var stale = await PostStockAsync(http, b, StockBody(b, "must-not-reach-replacement"), ct);
+            Assert.Equal(HttpStatusCode.BadGateway, stale.StatusCode);
+            using var refusal = JsonDocument.Parse(await stale.Content.ReadAsByteArrayAsync(ct));
+            Assert.Equal("engine_unreachable", refusal.RootElement.GetProperty("error").GetProperty("code").GetString());
+            Assert.Empty(File.ReadAllLines(staleBytes));
+            Assert.Equal(StockExpectedEffects, daemon.Effects);
+            var anchored = Assert.IsType<ServingBrokerSnapshot>(readBroker());
+            Assert.Equal(ready, anchored.Record.Binding);
+            var refusedCheckout = Assert.Single(anchored.Record.Uses, use => use.Kind == ServingBrokerUseKind.Application);
+            Assert.Equal(ready.Route, refusedCheckout.Route);
+            Assert.Equal(ServingBrokerUsePhase.Issued, refusedCheckout.Phase);
+            Assert.Null(refusedCheckout.Accepted);
+            await File.WriteAllLinesAsync(Path.Combine(artifacts, standalone ? "standalone.proof" : "air.proof"),
+            [
+                "router=" + Path.GetFileName(binary) + " " + router.Identity(0),
+                "operation_head " + head.Identity(HeadUid) + " pin=" + headPin,
+                "ingress " + ingress.Identity(IngressUid),
+                "observer " + observer.Identity(ObserverUid),
+                "retirement " + retirement.Identity(RegistrarUid),
+                FormattableString.Invariant($"initial uid={BackendUid} handler={initial.Identity.Handler} worker={initial.Identity.Worker} listener={initial.Identity.Listener.Inode}/{initial.Identity.Listener.Cookie}"),
+                FormattableString.Invariant($"successor uid={BackendUid} handler={finalBackend.Identity.Handler} worker={finalBackend.Identity.Worker} listener={finalBackend.Identity.Listener.Inode}/{finalBackend.Identity.Listener.Cookie}"),
+                "replacement " + replacement.Identity(BackendUid),
+                FormattableString.Invariant($"before={seed.OperationHead.Revision} after={operation.Read(seed.Scope.Reservation)!.Revision} broker={anchored.Record.Revision} route={anchored.Record.Binding.Route.RouteIncarnation}"),
+                FormattableString.Invariant($"ticket_a={ticketA} ticket_b={ticketB} sealed_use={aUse.Id} successor_use={bUse.Id} cutoff_stop={daemon.StopOperation} terminal_seq={terminalCutoff} refused_use={refusedCheckout.Id}"),
+                "initial " + Assert.Single(File.ReadAllLines(receiptsA)),
+                "successor " + Assert.Single(File.ReadAllLines(receiptsB)),
+                "effects=" + string.Join(',', daemon.Effects) + " stale_bytes=0 workers_reaped=2",
+            ], ct);
+        }, ct);
+    }
+
+    private async Task WithStockHostAsync(string artifacts, bool alternate, StockManagerRole? manager,
+        Func<StockInstalledHost, Task> run, CancellationToken ct)
+    {
         var terminalSocket = StockPath("terminal.sock");
         var ingressSocket = StockPath("ingress.sock");
         // The independently running retirement reader needs group access to newly created
         // broker slots, including the inactive slot written after this genesis.
         await SetStockOwnerAsync(_directory.FullName, 0, ct);
         StockSetMode(_directory.FullName, ScratchMode | UnixFileMode.SetGroup);
-        var seed = await SeedStockProcessAsync(ingressSocket, ct);
-        var a = Assert.Single(seed.Configuration.Catalog.Targets, target => target.Key.Engine == DeepSeekEngineName);
-        var b = Assert.Single(seed.Configuration.Catalog.Targets, target => target.Key.Engine == QwenEngineName);
+        var seed = await SeedStockProcessAsync(ingressSocket, ct, alternate);
+        var a = Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan == seed.Initial.Plan);
+        var b = Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan != seed.Initial.Plan);
         var issuer = Guid.NewGuid();
         var release = StockPath("release-a");
         var releaseSuccessor = StockPath("release-b");
@@ -155,107 +262,20 @@ public sealed partial class HostClosedRouteStagingTests
         var routerAuthority = await PrepareRoleAsync("router-role", 0, null, ct);
         var startup = new CommissionedServerBootstrap(new(seed.Catalog.Scope, catalogSource.CatalogPeer, catalogHead.CatalogPeer),
             seed.Claim, seed.CheckpointPath, new(observationSocket, observerKey.Pin), headPeer, headPeer, held.SuccessorPeer,
-            issuer, 15000, terminalSocket, BackendUid, 10000);
+            issuer, 15000, terminalSocket, BackendUid, 10000,
+            manager is null ? null : new(new(manager.Identity, seed.Scope.Commission.Head.Partition,
+                seed.Scope.Commission.Head.Generation, manager.Writer), "127.0.0.1", manager.Port, manager.RouterLeaf));
         await WritePrivateAsync(routerAuthority, "bootstrap.json",
             JsonSerializer.SerializeToUtf8Bytes(startup, CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap), 0, ct);
         await WritePrivateAsync(routerAuthority, "router.toml", Encoding.UTF8.GetBytes(seed.Toml), 0, ct);
-        var routeUrl = "http://127.0.0.1:28992";
-        await using var router = StockChild.Activate(0, [terminalSocket], binary, "serve", "--commissioned", routerAuthority, "--urls", routeUrl);
-        using var http = new HttpClient { BaseAddress = new Uri(routeUrl), Timeout = Timeout.InfiniteTimeSpan };
-        await WaitForRouterAsync(http, router, ct);
-        Assert.Empty(daemon.Effects);
-        Assert.Equal(2, Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Uses.Count(use => use.Phase == ServingBrokerUsePhase.ProbeCompleted));
-
-        var bodyA = StockBody(a, "held-original");
-        using var replyA = await PostStockAsync(http, a, bodyA, ct);
-        Assert.Equal(HttpStatusCode.OK, replyA.StatusCode);
-        await ValidateStockBufferedAsync(replyA, a.Key.Model, ct);
-        var ticketA = Assert.Single(replyA.Headers.GetValues("X-Inference-Ticket"));
-        var aUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Uses,
-            use => use.Kind == ServingBrokerUseKind.Application && use.Phase == ServingBrokerUsePhase.Issued);
-        Assert.NotNull(aUse.Accepted);
-
-        var bodyB = StockBody(b, "queued-original", stream: true);
-        using var replyB = await PostStockAsync(http, b, bodyB, ct);
-        Assert.Equal(HttpStatusCode.OK, replyB.StatusCode);
-        Assert.Equal("text/event-stream", replyB.Content.Headers.ContentType?.MediaType);
-        var firstPayload = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var streamed = ValidateStockStreamAsync(replyB, b.Key.Model, firstPayload, ct);
-        var ticketB = await ReadQueuedTicketAsync(http, b, ct);
-        Assert.Equal(ticketB, Assert.Single(replyB.Headers.GetValues("X-Inference-Ticket")));
-        await WaitAsync(() => readBroker()?.Record.Close is { Conclusive: false }, "sealed cutoff with A still held", ct, router);
-        Assert.Empty(daemon.Effects);
-        Assert.False(firstPayload.Task.IsCompleted);
-        Assert.False(streamed.IsCompleted);
-        Assert.Empty(File.ReadAllLines(receiptsB));
-        await File.WriteAllBytesAsync(release, [], ct);
-
-        try
+        if (manager is not null)
         {
-            var firstResult = await Task.WhenAny(firstPayload.Task, streamed).WaitAsync(ct);
-            if (firstResult == streamed) await streamed;
+            await WritePrivateAsync(routerAuthority, "manager-certificate.pem",
+                Encoding.UTF8.GetBytes(manager.Key.Certificate.ExportCertificatePem()), 0, ct);
+            await WritePrivateAsync(routerAuthority, "manager-key.pem", Encoding.UTF8.GetBytes(manager.Key.PrivateKey), 0, ct);
         }
-        catch (Exception error)
-        {
-            var state = await DescribeStockTransitionAsync(http, ticketB, seed, operation, journal, readBroker, daemon);
-            throw new Xunit.Sdk.XunitException($"The original queued successor did not deliver a payload ({error.GetType().Name}). {state}");
-        }
-        Assert.Equal(StockExpectedEffects, daemon.Effects);
-        Assert.Equal(seed.Scope.Commission.Approvals.Single(approval => approval.Plan.Key == b.Key).Launch.Intent.CreateDigest,
-            daemon.CreatedBytesDigest);
-        ValidateReceipt(receiptsA, bodyA, initial, aUse);
-        var finalBackend = Assert.IsType<StockBackend>(daemon.Successor);
-        var bUse = Assert.Single(Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Uses,
-            use => use.Kind == ServingBrokerUseKind.Application && use.Phase == ServingBrokerUsePhase.Issued);
-        ValidateReceipt(receiptsB, bodyB, finalBackend, bUse);
-        await File.WriteAllBytesAsync(releaseSuccessor, [], ct);
-        await streamed.WaitAsync(ct);
-        Assert.True(operation.Read(seed.Scope.Reservation)?.Revision > seed.OperationHead.Revision);
-        await WaitAsync(() => readBroker()?.Record.Uses.All(use => use.Kind != ServingBrokerUseKind.Application) == true,
-            "successor terminal retirement", ct, router);
-        var terminalCutoff = await AssertRequestDispositionsAsync(http, ticketA, ticketB, ct);
-        var ready = Assert.IsType<ServingBrokerSnapshot>(readBroker()).Record.Binding;
-        Assert.Equal(finalBackend.Identity.Listener.Bound.Port, b.Endpoint.Port);
-        using var oldHandler = CommissionedServingPins.TryPin(finalBackend.Identity.Handler);
-        Assert.NotNull(oldHandler);
-        Assert.True(LinuxServingAcceptedSocket.MatchesListener(finalBackend.Identity.Listener, oldHandler));
-
-        await finalBackend.StopAsync();
-        Assert.False(LinuxServingAcceptedSocket.MatchesListener(finalBackend.Identity.Listener, oldHandler));
-        var staleBytes = await PrepareReceiptAsync("stale-bytes", ct);
-        await using var replacement = StockChild.StartRole(BackendUid, "python3", StockChild.SocketScript, "stale",
-            b.Endpoint.Port.ToString(CultureInfo.InvariantCulture), staleBytes);
-        _ = await replacement.ReadReadyAsync(ct);
-        using (var reachable = new TcpClient())
-            await reachable.ConnectAsync(IPAddress.Loopback, b.Endpoint.Port, ct);
-        using var stale = await PostStockAsync(http, b, StockBody(b, "must-not-reach-replacement"), ct);
-        Assert.Equal(HttpStatusCode.BadGateway, stale.StatusCode);
-        using var refusal = JsonDocument.Parse(await stale.Content.ReadAsByteArrayAsync(ct));
-        Assert.Equal("engine_unreachable", refusal.RootElement.GetProperty("error").GetProperty("code").GetString());
-        Assert.Empty(File.ReadAllLines(staleBytes));
-        Assert.Equal(StockExpectedEffects, daemon.Effects);
-        var anchored = Assert.IsType<ServingBrokerSnapshot>(readBroker());
-        Assert.Equal(ready, anchored.Record.Binding);
-        var refusedCheckout = Assert.Single(anchored.Record.Uses, use => use.Kind == ServingBrokerUseKind.Application);
-        Assert.Equal(ready.Route, refusedCheckout.Route);
-        Assert.Equal(ServingBrokerUsePhase.Issued, refusedCheckout.Phase);
-        Assert.Null(refusedCheckout.Accepted);
-        await File.WriteAllLinesAsync(Path.Combine(artifacts, standalone ? "standalone.proof" : "air.proof"),
-        [
-            "router=" + Path.GetFileName(binary) + " " + router.Identity(0),
-            "operation_head " + head.Identity(HeadUid) + " pin=" + headKey.Pin,
-            "ingress " + ingress.Identity(IngressUid),
-            "observer " + observer.Identity(ObserverUid),
-            "retirement " + retirement.Identity(RegistrarUid),
-            FormattableString.Invariant($"initial uid={BackendUid} handler={initial.Identity.Handler} worker={initial.Identity.Worker} listener={initial.Identity.Listener.Inode}/{initial.Identity.Listener.Cookie}"),
-            FormattableString.Invariant($"successor uid={BackendUid} handler={finalBackend.Identity.Handler} worker={finalBackend.Identity.Worker} listener={finalBackend.Identity.Listener.Inode}/{finalBackend.Identity.Listener.Cookie}"),
-            "replacement " + replacement.Identity(BackendUid),
-            FormattableString.Invariant($"before={seed.OperationHead.Revision} after={operation.Read(seed.Scope.Reservation)!.Revision} broker={anchored.Record.Revision} route={anchored.Record.Binding.Route.RouteIncarnation}"),
-            FormattableString.Invariant($"ticket_a={ticketA} ticket_b={ticketB} sealed_use={aUse.Id} successor_use={bUse.Id} cutoff_stop={daemon.StopOperation} terminal_seq={terminalCutoff} refused_use={refusedCheckout.Id}"),
-            "initial " + Assert.Single(File.ReadAllLines(receiptsA)),
-            "successor " + Assert.Single(File.ReadAllLines(receiptsB)),
-            "effects=" + string.Join(',', daemon.Effects) + " stale_bytes=0 workers_reaped=2",
-        ], ct);
+        await run(new(seed, a, b, terminalSocket, routerAuthority, release, releaseSuccessor, receiptsA, receiptsB,
+            initial, readBroker, operation, journal, daemon, head, ingress, observer, retirement, headKey.Pin, startup.Manager));
 
         Task WriteHeadBootstrapAsync(Head.OperationHeadBootstrap boot) => WritePrivateAsync(headAuthority, Head.Program.BootstrapName,
             JsonSerializer.SerializeToUtf8Bytes(boot, Head.OperationHeadBootstrapJson.Default.OperationHeadBootstrap), HeadUid, ct);
@@ -279,6 +299,14 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal(0, await role.WaitForExitAsync(ct));
         }
     }
+
+    private sealed record StockInstalledHost(StockSeed Seed, CheckedEnrolledTarget A, CheckedEnrolledTarget B,
+        string TerminalSocket, string Authority, string Release, string ReleaseSuccessor, string ReceiptsA, string ReceiptsB,
+        StockBackend Initial, Func<ServingBrokerSnapshot?> ReadBroker, OperationHeadClient Operation,
+        EnrolledSuccessorFileJournal Journal, StockDaemon Daemon, StockChild Head, StockChild Ingress, StockChild Observer,
+        StockChild Retirement, string HeadPin, ManagerServingSettings? Manager);
+
+    private sealed record StockManagerRole(Guid Identity, Guid Writer, int Port, string RouterLeaf, StockPeerKey Key);
 
     private string StockPath(string name) => Path.Combine(_directory.FullName, name);
 }

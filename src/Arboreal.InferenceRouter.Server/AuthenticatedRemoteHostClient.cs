@@ -95,7 +95,7 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         var ready = false;
         try
         {
-            var reply = await SendOfferAsync("/activate", offer, budget.Token).ConfigureAwait(false);
+            var reply = await OfferActivationAsync(offer, budget.Token).ConfigureAwait(false);
             while (!budget.IsCancellationRequested)
             {
                 if (reply is { Disposition: { Effect: ManagerEffect.Ready, ReadyRoute: { } route } })
@@ -204,17 +204,20 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         return VerifiedRetirement.Unconfirmed;
     }
 
-    private async Task<ManagerOfferReply?> ReportAsync(ManagerOffer offer, ManagerDelivery? delivery)
-    {
-        return await SendMetadataAsync("/signal", new ManagerSignal(offer, delivery), RemoteManagerJson.Default.ManagerSignal,
-            offer, _shutdownToken).ConfigureAwait(false);
-    }
+    private Task<ManagerOfferReply?> ReportAsync(ManagerOffer offer, ManagerDelivery? delivery) =>
+        SignalAsync(new(offer, delivery), _shutdownToken);
+
+    internal Task<ManagerOfferReply?> SignalAsync(ManagerSignal signal, CancellationToken ct) =>
+        SendMetadataAsync("/signal", signal, RemoteManagerJson.Default.ManagerSignal, signal.Offer, ct);
 
     private Task<ManagerOfferReply?> SendOfferAsync(string path, ManagerOffer offer, CancellationToken ct) =>
         SendMetadataAsync(path, offer, RemoteManagerJson.Default.ManagerOffer, offer, ct);
 
     internal Task<ManagerOfferReply?> ReconcileAsync(ManagerOffer offer, CancellationToken ct) =>
         SendOfferAsync("/reconcile", offer, ct);
+
+    internal Task<ManagerOfferReply?> OfferActivationAsync(ManagerOffer offer, CancellationToken ct) =>
+        SendOfferAsync("/activate", offer, ct);
 
     private async Task<ManagerOfferReply?> SendMetadataAsync<T>(string path, T message, JsonTypeInfo<T> type,
         ManagerOffer offer, CancellationToken ct)

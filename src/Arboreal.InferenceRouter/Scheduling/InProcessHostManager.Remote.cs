@@ -1,12 +1,17 @@
 using Arboreal.InferenceRouter.Lifecycle;
+using System.Collections.Concurrent;
 
 namespace Arboreal.InferenceRouter;
 
 internal sealed partial class InProcessHostManager
 {
     private readonly Dictionary<string, RemoteHostEnrollment> _remoteEngines = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<ExactTicketAdmission.DomainIdentity, bool> _remoteOnline = new();
 
     internal bool OwnsRemote(string engine) => _remoteEngines.ContainsKey(engine);
+
+    internal bool CanReachRemote(string engine) => _remoteEngines.GetValueOrDefault(engine) is { } remote &&
+        _remoteOnline.TryGetValue(remote.Domain, out var online) && online;
 
     private void ValidateRemote(RouterConfig config, Dictionary<string, ExactTicketAdmission.DomainIdentity> domains)
     {
@@ -33,12 +38,12 @@ internal sealed partial class InProcessHostManager
         }
     }
 
-    internal void StartRemoteObservations(CancellationToken ct)
+    internal void StartRemoteObservations(Action wake, CancellationToken ct)
     {
-        foreach (var remote in _remoteEngines.Values.Distinct()) _ = ObserveRemoteAsync(remote, ct);
+        foreach (var remote in _remoteEngines.Values.Distinct()) _ = ObserveRemoteAsync(remote, wake, ct);
     }
 
-    private async Task ObserveRemoteAsync(RemoteHostEnrollment remote, CancellationToken ct)
+    private async Task ObserveRemoteAsync(RemoteHostEnrollment remote, Action wake, CancellationToken ct)
     {
         using var clock = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
         try
@@ -48,6 +53,12 @@ internal sealed partial class InProcessHostManager
                 if (Admission.Snapshot(remote.Domain) is { Transitioning: false } observed)
                 {
                     var inventory = await remote.Client.ReadInventoryAsync(ct).ConfigureAwait(false);
+                    var online = inventory?.Authority == remote.Authority && inventory.AcceptingOperations;
+                    if (_remoteOnline.GetValueOrDefault(remote.Domain) != online)
+                    {
+                        _remoteOnline[remote.Domain] = online;
+                        wake();
+                    }
                     if (!PublishRemote(remote, inventory, duringTransition: false, observed.TransitionRevision, ct))
                         WithdrawRemote(remote, observed.TransitionRevision);
                 }
