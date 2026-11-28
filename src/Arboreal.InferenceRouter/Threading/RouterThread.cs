@@ -98,6 +98,13 @@ public sealed class RouterTicket
     public string ThreadId { get; }
     internal string? ScopedThreadKey { get; init; }
     internal bool AcceptedByQueue { get; set; }
+    internal TaskCompletionSource<RouterTicket>? WriterAdmission { get; set; }
+    internal DateTimeOffset? WriterDeadline { get; init; }
+    internal volatile bool WriterDurable;
+    internal volatile bool WriterTerminalUnavailable;
+    internal WriterDirectUse? WriterDirectUse;
+    internal TaskCompletionSource<bool>? WriterStreamFlush { get; set; }
+    internal volatile bool WriterStreamDone;
     internal OwnedTicketPolicy? OwnedPolicy { get; init; }
     internal OwnedPrivateAttempt? PrivateAttempt;
     internal OwnedPrivatePreparation? PrivatePreparation;

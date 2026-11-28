@@ -20,11 +20,14 @@ internal sealed record RemoteRouterBootstrap(int Version, HostReservationScope W
 }
 
 internal sealed record RemoteManagerEndpoint(ManagerAuthorityBinding Authority, Uri Endpoint, string ManagerLeafSha256,
-    ImmutableArray<VerifiedDispatchTarget> Recipes)
+    ImmutableArray<VerifiedDispatchTarget> Recipes,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null)
 {
     internal bool IsValid() => Authority is { } authority && authority.IsValid() &&
         Endpoint is { Scheme: "https", AbsolutePath: "/", Query.Length: 0 } && VerifiedDispatchEnvelope.IsHttpEndpoint(Endpoint) &&
-        OperationHeadProtocol.IsCanonicalDigest(ManagerLeafSha256) && Recipes is { IsDefault: false, Length: > 0 and <= 128 } &&
+        OperationHeadProtocol.IsCanonicalDigest(ManagerLeafSha256) &&
+        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256)) &&
+        Recipes is { IsDefault: false, Length: > 0 and <= 128 } &&
         Recipes.All(recipe => recipe is not null && HeadReadScope.IsName(recipe.Engine) && HeadReadScope.IsName(recipe.Model) &&
             HeadReadScope.IsName(recipe.Tier) && OperationHeadProtocol.IsCanonicalDigest(recipe.PlanDigest) &&
             VerifiedDispatchEnvelope.IsHttpEndpoint(recipe.Endpoint));
@@ -68,15 +71,24 @@ internal static class RemoteRouterProgram
             var enrollments = new List<RemoteHostEnrollment>(managers.Length);
             foreach (var manager in managers)
             {
-                var client = new AuthenticatedRemoteHostClient(manager.Endpoint, manager.ManagerLeafSha256, manager.Authority, certificate);
+                var client = new AuthenticatedRemoteHostClient(manager.Endpoint, manager.ManagerLeafSha256, manager.Authority,
+                    certificate, manager.AdoptionSignerSha256);
                 clients.Add(client);
                 enrollments.Add(new(manager.Authority, manager.Recipes, client));
             }
             var host = new InProcessHostManager([], remotes: enrollments);
             var app = ServerApp.Build(args, configPath: null, config, TimeProvider.System, ownedComposition: owned,
-                hostManager: host, protectedIngress: ingress);
+                hostManager: host, protectedIngress: ingress, startDispatcher: false);
+            Task[] reconciliation = [];
             try
             {
+                var router = app.Services.GetRequiredService<RouterCore>();
+                if (ingress?.Journal is { } journal)
+                {
+                    foreach (var client in clients) client.AttachWriterJournal(journal);
+                    reconciliation = clients.Select(client => client.ReconcileWriterAsync(router.WakeWriterDispatch)).ToArray();
+                }
+                router.Start();
                 await app.StartAsync(ct).ConfigureAwait(false);
                 await app.WaitForShutdownAsync(ct).ConfigureAwait(false);
                 return 0;
@@ -84,6 +96,7 @@ internal static class RemoteRouterProgram
             finally
             {
                 foreach (var client in clients) client.Stop();
+                await Task.WhenAll(reconciliation).ConfigureAwait(false);
                 await app.DisposeAsync().ConfigureAwait(false);
             }
         }

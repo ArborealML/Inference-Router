@@ -20,14 +20,17 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal(new ServingBackendProfile(successor.Key.Model, "256k-4", 256000, 4), seed.ProfileFor(successor));
     }
 
-    [Fact]
-    public async Task StockProcessSeedCanCommissionASecondDisjointDomain()
+    [Theory]
+    [InlineData(DeepSeekPairModel, DeepSeekEngineName, 29195)]
+    [InlineData(QwenPairModel, QwenEngineName, 29196)]
+    public async Task StockProcessSeedCanCommissionASecondDisjointDomain(string model, string engine, int port)
     {
         using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var seed = await SeedStockProcessAsync(Path.Combine(_directory.FullName, "ingress"), guard.Token, alternate: true);
+        var seed = await SeedStockProcessAsync(Path.Combine(_directory.FullName, "ingress"), guard.Token, alternate: true, initialModel: model);
         Assert.Equal("fixture-partition-secondary", seed.Scope.Commission.Head.Partition);
-        Assert.Equal("secondary-" + DeepSeekEngineName, seed.Initial.Plan.Engine);
-        Assert.Equal(29195, Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan == seed.Initial.Plan).Endpoint.Port);
+        Assert.Equal("secondary-" + engine, seed.Initial.Plan.Engine);
+        Assert.Equal(model, seed.Initial.Plan.Model);
+        Assert.Equal(port, Assert.Single(seed.Configuration.Catalog.Targets, target => target.Plan == seed.Initial.Plan).Endpoint.Port);
     }
 
     [Fact]
@@ -57,7 +60,8 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal(0, host.Creates);
     }
 
-    private async Task<StockSeed> SeedStockProcessAsync(string ingress, CancellationToken ct, bool alternate = false)
+    private async Task<StockSeed> SeedStockProcessAsync(string ingress, CancellationToken ct, bool alternate = false,
+        string initialModel = DeepSeekPairModel)
     {
         var (original, pairClaim, grants) = alternate ? SecondaryStockPair(ingress) : EnrolledPairTopologyFixture(ingress);
         var document = ReadDeepSeekQwenDocument(original);
@@ -81,7 +85,7 @@ public sealed partial class HostClosedRouteStagingTests
             member.Image, SupervisedApiVersion)).ToImmutableArray() : FixtureCommissionApprovals(pair);
         var scope = HostReservation.ProvisionEnrolled(ReservationPath, new(grants.Head.Partition, grants.Head.Generation));
         var commission = new SupervisedLaunchCommission(scope, grants, approvals);
-        var first = Assert.Single(pair.Members, member => member.Plan.Model == DeepSeekPairModel);
+        var first = Assert.Single(pair.Members, member => member.Plan.Model == initialModel);
         var frozen = Assert.IsType<SupervisedLaunchApproval>(commission.Approval(first.Plan.Engine));
         var raw = Convert.FromBase64String(frozen.Intent.CreateBytes);
         var create = Assert.IsType<DockerCreateRequest>(JsonSerializer.Deserialize(raw, DockerJsonContext.Default.DockerCreateRequest));

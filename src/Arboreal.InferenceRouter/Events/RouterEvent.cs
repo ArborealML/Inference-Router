@@ -63,6 +63,7 @@ public sealed class EventRing
     private readonly List<Action<RouterEvent>> _subscribers = [];
     private readonly TimeSpan _retention = TimeSpan.FromMinutes(30);
     private readonly int _maxSubscribers;
+    private readonly Func<long, int, IReadOnlyList<RouterEvent>>? _readRecorded;
 
     // Faults counted, never rethrown: one observer's exception is not allowed to reach the code that produced the
     // event (decision-34: a claimed switch is completed, not rolled back, and a readiness task stranded by a
@@ -78,10 +79,34 @@ public sealed class EventRing
         _maxSubscribers = maxLiveSubscribers;
     }
 
+    internal EventRing(long restoredSequence, int maxLiveSubscribers, Func<long, int, IReadOnlyList<RouterEvent>> readRecorded)
+    {
+        _ring = [];
+        _maxSubscribers = maxLiveSubscribers;
+        _head = restoredSequence;
+        _readRecorded = readRecorded;
+    }
+
+    internal void PublishRecorded(RouterEvent value, Action publishSnapshot)
+    {
+        lock (_lock)
+        {
+            publishSnapshot();
+            _head = value.Seq;
+            NotifySubscribers(value);
+        }
+    }
+
+    internal void RestoreRecordedHead(long value)
+    {
+        lock (_lock) _head = value;
+    }
+
     public long Append(RouterEvent @event)
     {
         lock (_lock)
         {
+            if (_readRecorded is not null) throw new InvalidOperationException("The recorded feed requires a committed event.");
             // Identifiers and reason text are stored at reporting length. A model id, an engine name, a thread id
             // and a reason arrive here from several producers, and more than one of them starts in a request body,
             // so the caps belong at the single funnel rather than in each writer: the ring stops being a way for a
@@ -111,18 +136,17 @@ public sealed class EventRing
             // must cost that observer its own event and nothing else — the append has already happened, the rest of
             // the subscribers still get it, and the emitter finishes the work it came to do. The fault is counted,
             // not logged here: a feed callback runs under the ring lock, so this path may not do I/O (§6.1).
-            foreach (var s in _subscribers.ToArray())
-            {
-                try
-                {
-                    s(@event);
-                }
-                catch (Exception)
-                {
-                    Interlocked.Increment(ref _subscriberFaults);
-                }
-            }
+            NotifySubscribers(@event);
             return @event.Seq;
+        }
+    }
+
+    private void NotifySubscribers(RouterEvent @event)
+    {
+        foreach (var subscriber in _subscribers.ToArray())
+        {
+            try { subscriber(@event); }
+            catch (Exception) { Interlocked.Increment(ref _subscriberFaults); }
         }
     }
 
@@ -143,7 +167,15 @@ public sealed class EventRing
     /// <summary>Oldest Seq still replayable (1 once anything has been appended).</summary>
     public long OldestSeq
     {
-        get { lock (_lock) return Math.Max(1, _head + 1 - _ring.Length); }
+        get
+        {
+            lock (_lock)
+            {
+                if (_readRecorded is null) return Math.Max(1, _head + 1 - _ring.Length);
+                var recorded = _readRecorded(0, 1);
+                return recorded.Count == 0 ? 1 : recorded[0].Seq;
+            }
+        }
     }
 
     /// <summary>Replay everything after <paramref name="sinceSeq"/> that the ring still holds.
@@ -153,11 +185,12 @@ public sealed class EventRing
     /// never silently truncated — the retention boundary is the only place events disappear.</summary>
     public IReadOnlyList<RouterEvent> Replay(long sinceSeq, int? max = null)
     {
-        lock (_lock) return ReplayLocked(sinceSeq, max ?? _ring.Length);
+        lock (_lock) return ReplayLocked(sinceSeq, max ?? int.MaxValue);
     }
 
     private IReadOnlyList<RouterEvent> ReplayLocked(long sinceSeq, int max)
     {
+        if (_readRecorded is not null) return _readRecorded(sinceSeq, max);
         // SinceSeq is exclusive, the same way RouterEventFilter reads it: the caller has already seen
         // that Seq and asking for what came after it. A cursor at or ahead of the head yields nothing,
         // and it must be checked before the addition: the build is checked-arithmetic, and a client can
@@ -186,7 +219,7 @@ public sealed class EventRing
                 replayed = Array.Empty<RouterEvent>();
                 return false;
             }
-            replayed = ReplayLocked(sinceSeq, max ?? _ring.Length);
+            replayed = ReplayLocked(sinceSeq, max ?? int.MaxValue);
             _subscribers.Add(handler);
             return true;
         }

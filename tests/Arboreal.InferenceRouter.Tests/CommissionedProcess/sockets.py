@@ -70,6 +70,13 @@ def backend(port, model, context, slots, terminal, release, receipts, stop):
     worker_identity = process_identity(worker)
     worker_lock = threading.Lock()
 
+    def wait_for_release():
+        for _ in range(3000):
+            if Path(release).exists():
+                return True
+            threading.Event().wait(0.01)
+        return False
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -95,19 +102,22 @@ def backend(port, model, context, slots, terminal, release, receipts, stop):
                             "pid": os.getpid(), "inode": inode, "cookie": accepted_cookie,
                             "use": use.hex(), "sha256": hashlib.sha256(application).hexdigest()
                         }) + "\n")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
-                self.send_header("Content-Length", str(len(result)))
-                self.send_header("Connection", "close")
-                self.end_headers()
-                self.wfile.write(result)
-                self.wfile.flush()
+                held_response = application is not None and b"hold-inference-response" in application
+                if held_response and not wait_for_release():
+                    return
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
+                    self.send_header("Content-Length", str(len(result)))
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.wfile.write(result)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError):
+                    if not held_response:
+                        raise
                 if application is not None and (b"held-original" in application or b"queued-original" in application):
-                    for _ in range(3000):
-                        if Path(release).exists():
-                            break
-                        threading.Event().wait(0.01)
-                    else:
+                    if not wait_for_release():
                         return
                 if kind == 4:
                     with worker_lock:
