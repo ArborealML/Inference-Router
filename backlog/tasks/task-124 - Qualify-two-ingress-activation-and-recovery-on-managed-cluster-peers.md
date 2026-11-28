@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@gpt-6.2-sol'
 created_date: '2026-11-18T20:32:00Z'
+updated_date: '2026-11-28T18:18:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -31,6 +32,16 @@ Qualify the first useful fixed-placement pair of managed hosts, with one authori
 - [ ] #6 Keep primary DeepSeek resident and streaming while the peer serves both qualified Qwen models in turn through either ingress; verify simultaneous progress, configured fallback and no silent primary eviction.
 - [ ] #7 Record actual host/model fit, manager access boundary, protected ingress, external singleton writer and authorized cutover/rollback; failed prerequisites leave deployment unqualified.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Pin the installed router and manager binaries, applied catalog, writer grant and both physical domains. Select each peer recipe from measured context and slots. Capture the initial manager inventories and the primary DeepSeek worker identity. Use ordinary streaming POST /v1/chat/completions, recording ingress, X-Inference-Ticket, stream deltas and terminal for each original. Keep prompts and credentials out of the shared evidence.
+
+Keep the DeepSeek stream open. Submit Qwen 27B through one ingress and Flash Next through the other after the first has started. Correlate each original with the authoritative queue, manager operation, broker use and responding peer worker. Observe DeepSeek deltas on both sides of the peer switch and the same primary worker throughout. Reverse which domain has a held request. Read the original ticket from either ingress. Count backend requests to distinguish independent progress from replay.
+
+During the authorized maintenance window exercise unavailable peer, unknown occupancy, failed activation and restart with an outstanding use. Record the configured fallback result and whether any launch occurred. Compare original ticket and terminal counts against physical uses and backend receipts. Verify other eligible work finishes before lifting the fault. Restore the recorded placement and recheck both managers before releasing the hosts. Retain controlled-process results separately from measurements on the installed pair.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

@@ -1,11 +1,11 @@
 ---
 id: TASK-122
 title: Admit requests from either ingress into one fleet queue
-status: In Progress
+status: Testing
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T17:07:00Z'
+updated_date: '2026-11-28T18:22:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -48,7 +48,9 @@ Crash before and after admission and possible-use commits. Exercise both ingress
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Protected forwarding](https://github.com/ArborealML/Inference-Router/pull/109) qualified the original forwarded request over the managed socket and five-second admission expiry. [Writer recovery](https://github.com/ArborealML/Inference-Router/pull/114) passed 94 focused integrated checks and two Native AOT request paths. [Hosted recovery qualification](https://github.com/ArborealML/Inference-Router/actions/runs/46171274027) at fc3dfd4 failed before killing the writer on both ingresses. The second original was executing when the fixture expected it queued. Establish actual admission capacity and observe one durably accepted, unissued original before the kill. Keep the manager and worker alive.
+[Protected forwarding](https://github.com/ArborealML/Inference-Router/pull/109) qualified original delivery and five-second admission expiry. A named thread and disjoint models corrected two crash-fixture errors in [writer recovery](https://github.com/ArborealML/Inference-Router/pull/114).
 
-Review of fc3dfd4 confirmed a lost acknowledgment can pin one of the 64 journal slots after manager compaction. Kill the writer between the manager acknowledgment and local persistence, compact the manager record, then prove the replacement admits new work. Only a previously recorded exact settlement can release this obligation. An unknown offer, sequence floor or conflicting response cannot establish retirement. TASK-124 owns physical two-host qualification.
+[CI at c744e8a](https://github.com/ArborealML/Inference-Router/actions/runs/46174201677) passed 2,715 standard and eight isolated cases. Through either ingress the queued original was cancelled, possible use remained indeterminate and completed work kept its terminal. An independent host served after writer replacement before the original use retired. Exact retirement was adopted without replay. TASK-124 owns physical two-host qualification.
+
+The issuer-bound signer preserves proofs across TLS rotation and lost acknowledgment. Review at 21ce711 found an unavailable signer could strand protected offers. Correction 88f8995 checks the live enrolled signer before recording activation or dispatch. Later expiry requires exact signed no-effect proof. All 27 focused cases passed, including past the 64-slot limit. Native AOT published without warnings. Independent review and [corrected CI](https://github.com/ArborealML/Inference-Router/actions/runs/46175299257) cover integrated 22fb802.
 <!-- SECTION:NOTES:END -->

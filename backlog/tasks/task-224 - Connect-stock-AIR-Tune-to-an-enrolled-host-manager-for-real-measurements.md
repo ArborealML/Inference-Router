@@ -1,10 +1,11 @@
 ---
 id: TASK-224
 title: Connect stock AIR Tune to an enrolled host manager for real measurements
-status: Waiting
+status: To Do
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-28T17:47:00Z'
+updated_date: '2026-11-28T18:20:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -16,9 +17,7 @@ ordinal: 223000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Independent plan review wakes implementation.
-
-Connect the production path from the released Tune command to an exclusively reserved, observed engine on one physical host. The existing runner and progressive search accept controlled adapters. This task supplies the production adapter. TASK-154 owns the real measurements.
+Connect the released Tune command to an exclusively reserved, observed engine on one physical host. The existing runner and progressive search accept controlled adapters. Start with one already-resident single-lane Maya recipe. TASK-154 owns measurements on installed hardware.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -33,5 +32,15 @@ Connect the production path from the released Tune command to an exclusively res
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Start with the singleton command and an idle, already resident Maya recipe. The router admits one exclusive tuning request to the responsible host manager. The manager gates ordinary work in that domain, binds the actual process, verifies rendered counts and associates backend measurement with each original. Confirm retirement before reopening admission. Use the released CLI, writer and manager in a disposable same-host test. Qualify other backend count dialects and mixed occupancy with their own evidence.
+Authorize a domain and exact recipe on the direct protected writer. Record the original acquisition before its first RPC. Fence preparations and first writes locally and reserve exclusion at the broker before checking idle inventory. Issue bounded counts and leased observations with tracked uses. Drain both during release. Ambiguous replies retain the original claim across restart.
+
+Bind each count to final native prompt preparation. Verify token parity, actual output allowance and every native begin, retry, completion and cleanup against the original generation request. Keep service output, SSE usage and native decode work separate. A passing run sends one warmup and three measured originals. A retry, clamp, missing native evidence or unaccounted instrumentation loss invalidates that sample. Persist physical cleanup independently of metrics. Require exact descriptor retirement or both original processes exiting with no inheritor.
+
+Qualify the shipped singleton CLI, writer and manager with an instrumented disposable backend. Interrupt the actual CLI and verify release. Cover count/release races, lost replies, budget exhaustion, worker replacement, withheld evidence and independent domain progress. Retain existing request limits. Verify stock backend instrumentation and actual machine fit before hardware measurement.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Plan review against fd4d526 accepted the one-lane Maya design. Singleton signal handling, final-token parity and native attempt accounting still need executable evidence. Strata counting via the Anthropic prompt path cannot establish OpenAI request parity.
+<!-- SECTION:NOTES:END -->
