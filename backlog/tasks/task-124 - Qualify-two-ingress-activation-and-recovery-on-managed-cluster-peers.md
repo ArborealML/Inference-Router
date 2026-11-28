@@ -1,11 +1,11 @@
 ---
 id: TASK-124
 title: Qualify two-ingress activation and recovery on managed cluster peers
-status: To Do
+status: Preparing
 assignee:
-  - '@gpt-6.2-sol'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T18:18:00Z'
+updated_date: '2026-11-28T19:04:45Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -19,7 +19,7 @@ ordinal: 122000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Qualify the first useful fixed-placement pair of managed hosts, with one authoritative router. Either ingress reaches its queue. Keep primary inference resident and active while a peer activates another model; no prerequisite for measured placement optimization.
+Qualify the first fixed-placement pair of managed hosts. The coordinator is checking the installed catalog, peer runtime and model fit against the deployment requirements. Either ingress must reach one queue while each manager retains exclusive execution on its host.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -46,7 +46,9 @@ During the authorized maintenance window exercise unavailable peer, unknown occu
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-An offline planner pass against the saved primary catalog reproduced all 13 configured tiers for the three target models. Select exact numeric context and slots during commissioning. One tier labeled 256k declares 256000 tokens, while others declare 262144. Manifests establish configured intent only. Peer residency and fit still need measurements on that host.
+The primary answered its health and catalog endpoints. Its installed generation listed all three targets on primary engines. The saved configuration projects thirteen tiers. One tier labeled 256k declares 256000 tokens. Others declare 262144.
 
-TASK-219 incident diagnosis is independent; verify actual release pins here without requiring reproduction of an unrelated old deployment. Live commissioning is an operator prerequisite, not provisioning implementation. Private-only cluster release does not require full agent policy or commercial integration; positively trusted egress and external protected ingress are required.
+Read-only inspection on the peer found Linux, about 30 GiB system memory, an 8 GiB NVIDIA device and a 16 GiB AMD device with a local HIP image. The primary 27B recipe requests two NVIDIA devices. Copying it unchanged cannot qualify that allocation. The peer’s older HIP and Flash measurements concern different weights or settings. The two exact payloads, peer recipe, manager enrollment and simultaneous residency remain unverified. Standard manager service and executable locations checked on the peer held no installation. No host changes were made.
+
+TASK-219 completed the independent installed-router control. Physical acceptance still requires scoped cutover, rollback, two protected ingresses, verified host inventory and an external singleton writer.
 <!-- SECTION:NOTES:END -->
