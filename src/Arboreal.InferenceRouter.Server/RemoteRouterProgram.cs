@@ -55,18 +55,26 @@ internal static class RemoteRouterProgram
         // Every copy of this router configuration uses the same independently supplied
         // reservation. The configuration directory itself is outside the writer fence.
         using var activeWriter = HostReservation.OpenEnrolled(bootstrap.WriterFence);
-        var clients = new List<AuthenticatedRemoteHostClient>(bootstrap.Managers.Length);
+        return await ServeAsync(args, config, bootstrap.Managers, certificate, ct).ConfigureAwait(false);
+    }
+
+    internal static async Task<int> ServeAsync(string[] args, RouterConfig config, ImmutableArray<RemoteManagerEndpoint> managers,
+        X509Certificate2 certificate, CancellationToken ct, OwnedPrivateServerComposition? owned = null,
+        ProtectedIngressWriter? ingress = null)
+    {
+        var clients = new List<AuthenticatedRemoteHostClient>(managers.Length);
         try
         {
-            var enrollments = new List<RemoteHostEnrollment>(bootstrap.Managers.Length);
-            foreach (var manager in bootstrap.Managers)
+            var enrollments = new List<RemoteHostEnrollment>(managers.Length);
+            foreach (var manager in managers)
             {
                 var client = new AuthenticatedRemoteHostClient(manager.Endpoint, manager.ManagerLeafSha256, manager.Authority, certificate);
                 clients.Add(client);
                 enrollments.Add(new(manager.Authority, manager.Recipes, client));
             }
             var host = new InProcessHostManager([], remotes: enrollments);
-            var app = ServerApp.Build(args, configPath: null, config, TimeProvider.System, hostManager: host);
+            var app = ServerApp.Build(args, configPath: null, config, TimeProvider.System, ownedComposition: owned,
+                hostManager: host, protectedIngress: ingress);
             try
             {
                 await app.StartAsync(ct).ConfigureAwait(false);

@@ -73,6 +73,7 @@ public sealed partial class RouterCore
         {
             try
             {
+                RequireOwnedDispatchRoute(candidate, engine);
                 using var transport = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken, execution, candidate.CallerToken);
                 using var gate = engine.ResponseTimeout is { } ceiling ?
                     new ResponseGate(ceiling, ResponseTimeoutClockForTests) : null;
@@ -157,6 +158,7 @@ public sealed partial class RouterCore
             var suffix = CompletionSuffix(candidate);
             if (invocation is not null)
             {
+                RequireOwnedDispatchRoute(candidate, engine);
                 using var request = MakeUpstreamRequest(engine, body, suffix, ticket);
                 using var verifiedGate = invocation.IsCommissioned && engine.ResponseTimeout is { } ceiling ?
                     new ResponseGate(ceiling, ResponseTimeoutClockForTests) : null;
