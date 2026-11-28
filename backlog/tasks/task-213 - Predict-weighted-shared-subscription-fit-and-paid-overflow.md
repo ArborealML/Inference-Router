@@ -1,9 +1,9 @@
 ---
 id: TASK-213
 title: "Predict weighted shared subscription fit and paid overflow"
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
 updated_date: '2026-11-28T11:08:00Z'
 labels: []

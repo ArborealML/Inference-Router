@@ -10,6 +10,7 @@ labels: []
 milestone: m-20
 dependencies:
   - TASK-187
+  - TASK-122
 priority: high
 ordinal: 210000
 ---
@@ -17,7 +18,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Qualification of durable writer recovery in TASK-122 wakes combined serving.
+Qualification of durable writer recovery in TASK-122 wakes combined serving through the existing relay and spend guard.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
