@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.181)
+Status: draft, continuously revised (v0.12.182)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Restore unresolved occupancy, liability and rate debits for potentially submitted attempts (§§5.7, 6–7, 10, 14).
 - v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries, and retain the greatest valid delay across headers and bodies through the controlled dispatcher (§§5.7, 6–7, 10, 14).
 - v0.12.179 — describe inert direct chat providers and qualify loopback-only exact first-write authorization and served-identity relay with sanitized provider refusals, separate first-output and stream deadlines, verified stream choice indexes, and atomic bounded terminal publication (§§5.7, 6–7, 9–10, 14).
 - v0.12.177 — authorize durable owned-group sensitivity escalation and order it with private HTTP handoff (§§5.6, 6, 13, 14).
@@ -3066,17 +3067,15 @@ unknown attempt keeps its scope commitments until an authoritative reconciliatio
 Rate window expiry cannot retire an attempt. The controller stops granting new
 attempts when its bounded record store fills.
 
-The isolated fixture enters with a one-use recovery grant. It imports outstanding
-unknown attempts and conservatively retains recovered scope restrictions. Missing,
-invalid or reused recovery evidence refuses startup. The router validates declarations,
-route names and the complete recovery vector first. It claims the proof only after
-successful engine construction and the final startup validation. A durable singleton writer,
-crash recovery of the rate and attempt frontiers, and proof of maximum financial
-liability belong to the shared attempt and spending authority. Stock paid and owned
-mixed routing remain disabled. A controlled in-process composition can exercise
-forward-only loopback private and commercial destinations in the same dispatcher.
-A controlled mixed route for the same reported model requires an explicitly verified
-private model equivalence matching the configured commercial model equivalence.
+The capacity-only fixture enters with a one-use recovery grant. It imports unknown
+attempts and conservatively retains recovered scope restrictions. The router validates
+declarations, route names and the complete recovery vector first. It claims the proof
+only after successful engine construction and final startup validation. The metered
+fixture uses verified journal recovery as described below. Stock paid and owned mixed
+routing stay closed. A controlled composition can exercise forward-only loopback
+private and commercial destinations in the same dispatcher. A mixed route for the
+same reported model requires an explicitly verified private model equivalence matching
+the configured commercial model equivalence.
 
 Controlled routing first applies request shape, serving fit and the permitted fallback
 policy. A private-only policy grants no commercial route. A wait policy delays
@@ -3085,7 +3084,71 @@ can consider both choices immediately. Among ready valid choices, lower configur
 preference and then lower known estimated price lead, followed by existing affinity
 and load ordering and ordinal route ID. Missing output bounds with a nonzero output
 price leave estimated cost unknown. Priority changes competing ticket order and
-grant no route permission. Price and liability remain descriptive in the fixture.
+grant no route permission. The capacity-only fixture uses prices as ranking metadata.
+
+#### 5.7.2 Durable controlled commercial spend
+
+The internal metered composition supplies a verified enrollment and a protected Linux
+journal directory. The enrollment binds one owned policy group, a fixed billing period,
+the exact provider declarations and credentials' authority, tariff envelopes,
+and typed budget scopes. Every account requires a cap. Additional canonical provider,
+model, key or group-wide caps can share the same attempt. A restart must verify the same
+enrollment against an exclusive external writer grant and all external account heads outside
+the journal's restore domain. A missing, stale or mismatched head leaves startup closed.
+Period rollover, provider removal and tariff changes require an audited migration that
+carries existing obligations. The metered composition refuses live reload while the enrolled ledger is open.
+
+The first metered envelope supports text, a single choice and an explicit provider-enforced
+aggregate completion limit. Verified enrollment bounds charged input using a certified
+projected-byte envelope and template overhead. It also certifies the output limits, unit
+prices and maximum cache and fixed charges. AIR rounds each scaled token charge up in
+integer microdollars, adds the maximum extra charges and rejects an unknown or over-limit
+sum. Tools, reasoning and unbounded controls are outside this envelope. The exact frozen
+projection must fit the same envelope before its reservation can be published.
+
+Before exact queue take, the dispatcher reserves one attempt ID and all applicable budget
+and capacity scopes, or lets another eligible route compete. Each budget counts confirmed
+charges, unresolved maxima, provisional holds and the proposed maximum. Preparation and
+publication occupy neither physical engine capacity nor a thread slot. Account publications
+serialize independently, with no journal I/O under the queue or budget gates. The controlled
+prepare wait ends after ten seconds if publication has yet to settle. The old writer and its
+provisional commitment remain held until the outstanding operation physically retires.
+
+The journal writes an account proposal with the entire reservation vector, policy revision,
+maximum and keyed binding of the exact projected request. File flush, rename and directory
+sync precede external compare-and-commit. Promotion to the confirmed path also synchronizes
+the directory. Recovery accepts only the exact anchored proposed or confirmed snapshot.
+The local exclusive file lock supplements the external singleton grant. Both remain held
+through late publication and retirement. A failed acknowledgment grants no send and keeps
+its liability until recovery or authoritative reconciliation establishes a disposition.
+
+The same attempt ID reaches the HTTP serializer. At the first application write, the
+protected connector checks the frozen body, exact durable binding, capacity and budget
+reservations, current writer and credential fence, and current nonsensitive policy. It
+consumes a one-use permit through the same policy fence that orders sensitivity escalation.
+An armed record alone restores as possible exposure. Recovery never restores its permission.
+A fenced non-send or verified final billing receipt can change the obligation only through
+another durable confirmation. A complete provider response can retire occupancy while the
+maximum remains unresolved. A lost response, timeout or partial stream cannot reduce it.
+A verified amount above the maximum quarantines affected budgets and preserves the exact
+billing components. One authorized correction can replace that disputed receipt while
+retaining the original evidence. Receipt replay is idempotent. A separately authorized
+replacement has its own attempt and reservation.
+
+On reopen the router conservatively restores rate debits for every potentially submitted
+row, including completed and settled attempts, for one full configured monotonic window.
+It cannot infer cross-process elapsed time from the local clock. Positive, conclusively
+fenced non-sends restore no debit. The journal retains confirmed and unresolved records
+within its fixed record limits. At capacity the account requires external reconciliation and
+approved archival. Restart neither drops records nor returns unknown money or occupancy.
+
+The first-write, restart and settlement evidence comes from loopback qualification. A
+production adapter still has to supply verified caller scope and enrollment, a proven
+exclusive writer lease through revocation and recovery, provider-enforced billing bounds,
+trustworthy final receipts and protected rate authority. The stock process cannot enable
+paid or owned mixed routes. Direct legacy completions, count/tokenize and unclassified
+metered destinations remain closed. Any eventual deployment rollback must fence provider
+credentials or egress outside AIR before reintroducing an older binary.
 
 ## 6. HTTP surface (server project)
 
@@ -3105,9 +3168,11 @@ sensitivity, admission state and unresolved intent count. The scoped ticket dist
 and authorization independently of physical send or cancellation settlement.
 
 For controlled direct chat, `commercial_request_unsupported` and
-`commercial_provider_bad_request` return 400. `commercial_provider_billing` returns 402. `commercial_provider_model_unavailable`
+`commercial_provider_bad_request` and `commercial_charge_unbounded` return 400.
+`commercial_provider_billing` and `commercial_budget_exhausted` return 402. `commercial_provider_model_unavailable`
 returns 404. `commercial_rate_limited` returns 429.
-`commercial_transport_unavailable` and `commercial_provider_unavailable` return 503.
+`commercial_transport_unavailable`, `commercial_provider_unavailable`,
+`commercial_spend_authority_unavailable` and `commercial_spend_reconciliation_required` return 503.
 `commercial_identity_timeout`, `commercial_stream_idle_timeout` and
 `commercial_stream_deadline` return 504. `commercial_identity_invalid` and
 `commercial_exchange_failed` and `commercial_provider_authorization` return 502. These statuses apply before response headers
@@ -3565,6 +3630,10 @@ and elapsed dates permit immediate reevaluation while preserving any longer exis
 cooldown. The same parser accepts current and legacy HTTP-date formats. Qualified
 in-band JSON and SSE rate errors apply the greatest valid delay from the standard
 header and configured header or body observations. One monotonic due timer wakes the existing dispatcher for reevaluation.
+
+Spending enrollment is an internal verified composition. File declarations describe tariff
+inputs and scope identities but cannot grant metered authority. The protected journal and
+external writer, policy and billing evidence are supplied together (§5.7.2).
 
 Unknown fields and duplicate provider declarations fail
 validation. The authenticated reload endpoint validates both formats. Changing provider
@@ -4208,7 +4277,11 @@ and observed-rate scope counts, and the next scheduled reevaluation. Ticket stat
 reports its own `CommercialAttemptState`. Existing queue waits and the event feed show
 the sanitized blocker category and candidate route without account, key, credential
 or other ticket identifiers. These reports describe observed state, including the need
-for external reconciliation of unknown attempts.
+for external reconciliation of unknown attempts. The metered fixture additionally reports
+aggregate `CommercialLiability` in integer microdollars and a ticket's own maximum and
+observed disposition. The account journal preserves liabilities beyond ticket eviction and
+events carry the disposition without requests, credentials or raw billing receipts. The
+controlled reconciliation adapter emits one event for a newly confirmed disposition.
 
 Controlled direct chat tickets report `CommercialMayHaveSent` after permit consumption
 and a separate `CommercialEvidence` with token count availability, retry delay, verified
@@ -4874,6 +4947,12 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   controlled recovery, precedence of header-time backoff, restrictive rate evidence
   and progress on other scopes. The real dispatcher and its read surfaces carry the
   sanitized blockers and aggregate attempt evidence.
+
+The durable spend fixtures drive the normal chat ingress. They hold account publication
+while another account and a private loopback engine serve, order sensitivity and credential
+revocation against the first socket write, and distinguish confirmed retirement from unknown
+billing. They reopen after a lost acknowledgment or response, retain a completed attempt's
+rate debit, reject duplicate writers and verify duplicate and corrected billing receipts.
 
 The reverse-provider HTTP fixture holds one delegated remote slot while the original request
 reaches a router-managed local backend. It covers resident reuse and cold activation, each for

@@ -269,7 +269,7 @@ public sealed partial class OwnedPrivatePolicyTests
         return body.RootElement.Clone();
     }
 
-    private sealed class GroupAuthority : IOwnedPolicyGroupHeadAuthority
+    internal sealed class GroupAuthority : IOwnedPolicyGroupHeadAuthority
     {
         private readonly ConcurrentDictionary<string, OwnedPolicyHead> _heads = new(StringComparer.Ordinal);
         private readonly ConcurrentDictionary<string, (TaskCompletionSource Entered, TaskCompletionSource Release, bool IgnoreCancellation)> _holds =

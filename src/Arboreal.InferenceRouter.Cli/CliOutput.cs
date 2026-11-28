@@ -97,6 +97,11 @@ internal static class CliOutput
             Console.WriteLine($"  {Text(thread, "ThreadId")}  priority: {Priority(Field(thread, "Priority"))}  weight: {Text(thread, "Weight")}" +
                 $"  enqueued: {Text(thread, "Enqueued")}  completed: {Text(thread, "Completed")}");
         Console.WriteLine($"Feed subscriber faults: {Text(root, "FeedSubscriberFaults")}");
+        if (Field(root, "CommercialLiability") is { ValueKind: JsonValueKind.Object } liability)
+        {
+            Console.WriteLine($"Commercial liability in microdollars  limit {Text(liability, "LimitMicroUsd")}  provisional {Text(liability, "ProvisionalMicroUsd")}  unresolved {Text(liability, "UnresolvedMicroUsd")}  settled {Text(liability, "SettledMicroUsd")}");
+            Console.WriteLine($"  Uncertain accounts {Text(liability, "UncertainAccounts")}  current writer {Text(liability, "WriterCurrent")}");
+        }
         if (Field(root, "CommercialCapacity") is { ValueKind: JsonValueKind.Object } commercial)
         {
             Console.WriteLine($"Commercial capacity  reserved {Text(commercial, "ReservedAttempts")}  possible {Text(commercial, "PossibleAttempts")}  unknown {Text(commercial, "UnknownAttempts")}");

@@ -603,7 +603,7 @@ public sealed partial class OwnedPrivatePolicyTests : IDisposable
             ValueTask.FromResult(Scopes.GetValueOrDefault(context.Request.Headers["X-Fixture-Authority"].ToString()));
     }
 
-    private sealed class Authority : IOwnedPolicyHeadAuthority
+    internal sealed class Authority : IOwnedPolicyHeadAuthority
     {
         internal OwnedPolicyHead? Current { get; set; }
         internal bool ThrowOnCommit { get; set; }
