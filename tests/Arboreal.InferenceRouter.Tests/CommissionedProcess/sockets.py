@@ -73,7 +73,15 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
     worker = os.fork()
     if worker == 0:
         dispatch.close()
-        while compute.recv(1):
+        while command := compute.recv(1):
+            if command == b"H":
+                compute.sendall(b"A")
+                for _ in range(3000):
+                    if Path(release).exists():
+                        break
+                    threading.Event().wait(0.01)
+                else:
+                    os._exit(1)
             compute.sendall(b"R")
         os._exit(0)
     compute.close()
@@ -127,6 +135,10 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
             threading.Event().wait(0.01)
         return False
 
+    def mark_terminal_cut(stage, use, inode, accepted_cookie):
+        path = Path(receipts + ".terminal-cut")
+        path.write_bytes(json.dumps({"Stage": stage, "Use": use, "Inode": inode, "Cookie": accepted_cookie}).encode())
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -150,8 +162,15 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                             "use": use.hex(), "sha256": hashlib.sha256(application).hexdigest()
                         }) + "\n")
                 held_count = kind == 6 and tuning_mode() == "hold-count"
+                terminal_cut = next((mode for mode in ("fd-first", "native-first", "cancel")
+                                     if application and ("terminal-cut-" + mode).encode() in application), None)
                 held_response = held_count or (application is not None and
                     (b"hold-inference-response" in application or (tune_sample and tuning_mode() == "stall")))
+                if terminal_cut in ("fd-first", "cancel"):
+                    with worker_lock:
+                        dispatch.sendall(b"H")
+                        if exact(dispatch, 1) != b"A":
+                            raise OSError("fixture worker did not enter its controlled leg")
                 if held_count:
                     log_tuning("count-held", native_id, {"sha256": ""})
                 if tune_sample:
@@ -179,13 +198,14 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                     value = value(native_id)
                 if stream:
                     result = b"\n".join(b"data: " + line for line in json.dumps(value, indent=2).encode().splitlines())
-                    result += b"\n\ndata: [DONE]\n\n"
+                    result += b"\n\n" if terminal_cut == "cancel" else b"\n\ndata: [DONE]\n\n"
                 else:
                     result = json.dumps(value, separators=(",", ":")).encode()
                 try:
                     self.send_response(200)
                     self.send_header("Content-Type", "text/event-stream" if stream else "application/json")
-                    self.send_header("Content-Length", str(len(result)))
+                    if terminal_cut != "cancel":
+                        self.send_header("Content-Length", str(len(result)))
                     self.send_header("Connection", "close")
                     self.end_headers()
                     self.wfile.write(result)
@@ -195,6 +215,30 @@ def backend(port, model, context, slots, terminal, release, receipts, stop, tuni
                 except (BrokenPipeError, ConnectionResetError):
                     if not held_response:
                         raise
+                if terminal_cut is not None:
+                    if terminal_cut != "native-first":
+                        if terminal_cut == "cancel":
+                            self.connection.settimeout(15)
+                            try:
+                                if self.connection.recv(1, socket.MSG_PEEK) != b"":
+                                    raise OSError("controlled client had not departed")
+                            except ConnectionResetError:
+                                pass
+                        self.rfile.close()
+                        self.connection.close()
+                        mark_terminal_cut("fd-closed", native_id, inode, accepted_cookie)
+                        with worker_lock:
+                            if exact(dispatch, 1) != b"R":
+                                raise OSError("fixture worker did not finish the controlled leg")
+                    else:
+                        native_leg()
+                    peer.sendall(use + struct.pack(">IQI", worker, worker_identity["StartTicks"], 1))
+                    if terminal_cut == "native-first":
+                        mark_terminal_cut("native-sent", native_id, inode, accepted_cookie)
+                        if not wait_for_release():
+                            return
+                    self.close_connection = True
+                    return
                 if application is not None and (b"held-original" in application or b"queued-original" in application):
                     if not wait_for_release():
                         return

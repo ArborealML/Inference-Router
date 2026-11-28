@@ -21,6 +21,12 @@ commissioning path.
 | Vulkan | `tools/server/server-context.cpp` | `bc44c602e3638f81ce0ea2300f6f3dc1ea4599f42dc9f32bd3e555de214c6ee3` |
 | Vulkan | `tools/server/server-http.cpp` | `aad15b757323f36b81235182c4a0a35d448399012ae3ef4fed9902b716fa17ea` |
 
+All three Strata manifest files matched Strata commit
+`1a937829a591cd1a5a70f7da014ad052917df1ca`. All thirteen Vulkan manifest
+files matched llama.cpp commit `9309bf1bcfe8d52b0fb7ef906474db94041a5e0c`.
+The measured Vulkan launch identified its build as `46c152a1`. Record the
+actual checkout and resolved runtime separately when commissioning a rebuild.
+
 From the approved backend source root, verify the matching `*.sources.sha256`
 manifest with `sha256sum --check` and apply the matching patch with
 `git apply --check` and `git apply`. For Strata, copy
@@ -58,7 +64,94 @@ g++ -std=c++17 -Wall -Wextra -Werror -pthread tools/serving-terminal/test_air_na
 /tmp/air-native-terminal-test
 ```
 
-Device qualification must separately hold actual request-attributable work
-after visible output or a client disconnect, confirm no retirement while the
-native barrier or accepted descriptor is outstanding, and prove the original
-successor resumes only after the confirmed retirement.
+## Stock broker controls
+
+Build the Release tests and stage the stock artifacts listed in
+[`stock-process-proof.sh`](../ci/stock-process-proof.sh). Use a fresh staging
+directory for each run. The focused launcher needs a disposable Linux x64
+network namespace and the same kernel and account prerequisites as the stock
+process proof.
+
+```sh
+sudo -n unshare --net -- bash -euc '
+  ip link set lo up
+  export DOTNET_HOST_PATH="$1"
+  exec tools/serving-terminal/qualify-controlled.sh "$2" "$3"
+' bash "$(command -v dotnet)" \
+  tests/Arboreal.InferenceRouter.Tests/bin/Release/net11.0/Arboreal.InferenceRouter.Tests.dll \
+  /path/to/staged-stock-artifacts
+```
+
+The controlled cases use the shipped terminal receiver, anchored broker,
+manager, router and actual TCP descriptors. A disposable CPU worker holds one
+prerequisite at a time. The original successor remains queued while either
+prerequisite is outstanding, including after cancellation. A separate manager
+can complete on its own resident before the release. Each case records the
+original and successor receipts and checks delivery, durable retirement and
+one send of the original successor. The launcher retains the inputs, case
+receipts and TRX under the staging directory.
+
+## Disposable native backend trials
+
+Use one isolated Linux x64 loopback namespace per trial. Provision a private
+short Unix path for the terminal listener and a fresh directory writable by
+the disposable backend UID. Start the exact candidate with
+`AIR_SERVING_TERMINAL_SOCKET` pointing to that path. Supply its real handler
+and worker PIDs to the witness command. The operator controls the disposable
+backend lifetime. Use the same PID for both Vulkan roles when the renderer
+and HTTP handler share one process.
+
+Run `baseline-buffered`, `baseline` and `retirement-held` against the
+uninstrumented rebuilt bundle. The retirement trial pauses the test anchor
+after the exact native proof and descriptor absence and before the successor
+can proceed. For the other controls, apply the helper to a **separate
+disposable copy** of the patched source and rebuild the affected components.
+
+```sh
+tools/serving-terminal/prepare-physical-overlay.py hip /path/to/disposable/hip-source
+tools/serving-terminal/prepare-physical-overlay.py vulkan /path/to/disposable/vulkan-source
+```
+
+Give the separately built handler and worker
+`AIR_TERMINAL_QUALIFICATION_DIR` pointing to the control directory. Strata
+needs the rebuilt worker and the instrumented `serve/` directory. Vulkan
+needs the rebuilt server implementation. In the isolated namespace, with
+the backend ready and before issuing other HTTP traffic, run the following
+with the effective model ID, profile, context, port and PIDs for that trial.
+
+```sh
+tools/serving-terminal/physical-witness.py native-held "$handler_pid" "$worker_pid" \
+  "$port" "$model" "$profile" "$context" "$control" "$terminal" "$witness"
+tools/serving-terminal/qualify-physical.sh "$test_assembly" "$witness" "$receipt_directory"
+```
+
+The real broker first joins roster and state GETs to separate accepted
+sockets. The test then keeps the same original successor invocation and bytes
+across a refused reservation and later send. In `native-held`, the disposable
+build stops an attributable submitted leg at the checked release path after
+the caller sees output. In `cancel`, the caller disconnects after output and
+the test observes the exact accepted descriptor disappear before allowing
+native completion. In `fd-held`, the handler retains a duplicate of the exact
+accepted descriptor after the valid native completion frame reaches the AIR
+receiver. Each held trial requires pending broker occupancy before release
+and proven device release plus descriptor absence before retirement. It then
+observes one successor application and refuses reuse of the original
+invocation identities. Keep the per-use stage files and the TRX.
+
+The Vulkan `prefill-cancel` mode pauses in a successfully submitted batch
+with no output while the queue is yielded. It disconnects the original
+caller before allowing the batch to advance through cancellation and checked
+release. `bad-worker` and `lost-proof` send a changed worker start time or
+drop the completion frame after the native check. Both leave the original
+use held after the descriptor goes away, with zero successor sends. These
+are terminal transport faults. A driver error requires separate evidence.
+
+These tests use the production terminal receiver, socket evidence and broker
+file store with a local test-issued exclusion and anchor. The held cases
+prove the release path was paused on an actually submitted backend leg.
+Kernel activity at the pause, checked HIP deferred-producer activity and
+Vulkan draft or transfer-only activity need specific observations. The stock
+broker controls cover the real writer and manager queue. A final installed
+run must also verify the actual external role and runtime closure and observe
+progress on a physically independent accelerator domain. The two measured
+recipes share one device, so exercise them in separate runs.
