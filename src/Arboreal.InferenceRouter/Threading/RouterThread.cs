@@ -113,6 +113,7 @@ public sealed class RouterTicket
     internal DateTimeOffset? WriterDeadline { get; init; }
     internal volatile bool WriterDurable;
     internal volatile bool WriterTerminalUnavailable;
+    internal volatile bool WriterManagedUseHeld;
     internal WriterDirectUse? WriterDirectUse;
     internal TaskCompletionSource<bool>? WriterStreamFlush { get; set; }
     internal volatile bool WriterStreamDone;
@@ -330,6 +331,7 @@ public sealed class RouterTicket
 public sealed class InferenceRequest
 {
     internal bool IsLegacyCompletionHttp { get; init; }
+    internal Lifecycle.TuningAuthorizedSample? Tuning { get; init; }
     /// <summary>Requested model (OpenAI alias or canonical id); null falls back to thread
     /// affinity, then the router default.</summary>
     public string? Model { get; init; }

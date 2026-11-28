@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-28T17:47:00Z'
-updated_date: '2026-11-28T19:50:00Z'
+updated_date: '2026-11-28T21:46:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -42,7 +42,5 @@ Qualify the shipped singleton CLI, writer and manager with an instrumented dispo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [combined Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) at 779ed8a passed 182 runnable Release and 50 native checks. The [isolated Linux job](https://github.com/ArborealML/Inference-Router/actions/runs/46180926441) passed nine of ten stock cases. StockProcessTunesOneEnrolledResident line 104 expected measurement_evidence_unavailable and received admission_refused. The broker’s settled state can precede writer-local retirement. The implementer is tracing the precise admission gate and keeping the original reserve-drift check. Verify the controlled release after challenge exhaustion and after writer replacement on the same physical use, then rerun the ten-case gate. Physical hardware measurements remain open.
-
-Candidate eea02b2 restores a bounded recovery probe after challenge exhaustion. The unfixed exhaustion test failed. The correction passed 90 runnable focused cases and 40 published-client cases. The actual privileged job must still confirm the reserve-drift and restart paths.
+The [stock Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) now fits the enrolled count body limit and retains lease ownership across temporary inventory loss. A known changed resident invalidates the lease. The [previous integrated run](https://github.com/ArborealML/Inference-Router/actions/runs/46189726816) at b60dbbc returned HTTP 502 on the ordinary request after Tune release. On an isolated peer, an independent mixed case refused the held-partition observation before a second native request. A controlled authenticated journal interleaving reproduced a lost read. At c9c0537 the corrected reader passed 96 focused tests. Matching native CLI and observer passed both stock successor scenarios in one isolated run. Hosted [qualification](https://github.com/ArborealML/Inference-Router/actions/runs/46193102876) and machine measurements are separate gates.
 <!-- SECTION:NOTES:END -->

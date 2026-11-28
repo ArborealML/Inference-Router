@@ -67,7 +67,9 @@ internal static class CommercialServer
         var (routes, tariffs) = EnrollRoutes(enrollment, enabled);
         var destinations = enrollment.Private.Select(static item => new PrivateDestinationEnrollment(item.Engine,
             new Uri(item.Endpoint, UriKind.Absolute), item.ModelsPath, item.ServingProbePath, item.Capabilities)).ToArray();
-        var verifier = new ProtectedCallerVerifier(enrollment.Callers, Permissions);
+        var tuning = enrollment.Managed?.Ingress.Tuning;
+        var verifier = new ProtectedCallerVerifier(enrollment.Callers, tuning is null ? Permissions : Permissions | OwnedInferencePermission.Tune);
+        if (tuning is not null && !tuning.MatchesCallers(verifier.Scopes)) throw InvalidEnrollment();
         var subscriptionAccounts = (enrollment.Subscriptions ?? []).Select(row => row?.Account ?? throw InvalidEnrollment())
             .ToHashSet(StringComparer.Ordinal);
         var managedWriter = enrollment.Managed?.Ingress.Recovery is { } recovery ? enrollment.Managed.OpenFor(recovery) : null;
@@ -109,7 +111,7 @@ internal static class CommercialServer
                     () => combined.Ingress.OpenJournal(next, config, spend), combinedCommercial: true);
                 return await RemoteRouterProgram.ServeAsync([], config, combined.Ingress.Managers, managerIdentity, ct, owned, ingress,
                     dispatch, (app, router, shutdown) => RunApplicationAsync(app, router, authority, policy, combined.SensitivityGrants, shutdown),
-                    authority).ConfigureAwait(false);
+                    authority, tuning: combined.Ingress.Tuning).ConfigureAwait(false);
             }
             await using var app = ServerApp.Build([], null, config, TimeProvider.System, ownedComposition: owned, directChat: dispatch,
                 protectedListen: listen);

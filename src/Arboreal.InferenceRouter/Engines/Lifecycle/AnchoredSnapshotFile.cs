@@ -20,7 +20,7 @@ internal sealed class AnchoredSnapshotFile<T>(HostReservationScope scope, string
     private const UnixFileMode SnapshotMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead;
     private readonly Lock _access = new();
 
-    internal AnchoredSnapshot<T>? Read()
+    internal AnchoredSnapshot<T>? Read(bool followNewerHead = false)
     {
         lock (_access)
         {
@@ -28,7 +28,7 @@ internal sealed class AnchoredSnapshotFile<T>(HostReservationScope scope, string
             {
                 // A reader authenticates the pointer before and after reading its slot.
                 using var fence = readOnly ? null : enterFence();
-                return ReadAnchored();
+                return readOnly && followNewerHead ? ReadFollowingAdvance() : ReadAnchored();
             }
             catch (Exception error) when (OperationHeadTransport.IsUnavailable(error)) { return null; }
         }
@@ -99,13 +99,34 @@ internal sealed class AnchoredSnapshotFile<T>(HostReservationScope scope, string
         if (ReadSlot(next) is null) throw new IOException("The snapshot could not be read before anchoring.");
     }
 
-    private AnchoredSnapshot<T>? ReadAnchored()
+    private AnchoredSnapshot<T>? ReadAnchored() =>
+        ReadValidHead() is { } current ? ReadConfirmed(current) : null;
+
+    private AnchoredSnapshot<T>? ReadFollowingAdvance()
     {
-        if (anchor.Read(scope) is not { Revision: >= 0 } current || current.Scope != scope ||
-            !OperationHeadProtocol.IsCanonicalDigest(current.Digest)) return null;
-        var snapshot = ReadSlot(current) ?? ReadInstalledPrefix(current);
+        if (ReadValidHead() is not { } current) return null;
+        AnchoredSnapshot<T>? snapshot;
+        try { snapshot = ReadAt(current); }
+        catch (Exception error) when (OperationHeadTransport.IsUnavailable(error)) { snapshot = null; }
+
+        // A concurrent writer can publish a new head or rotate the old slot. Follow
+        // one positively observed advance in this scope, with fresh confirmation.
+        if (ReadValidHead() is not { } observed) return null;
+        if (observed == current) return snapshot;
+        return observed.Revision > current.Revision ? ReadConfirmed(observed) : null;
+    }
+
+    private ServingBrokerHead? ReadValidHead() =>
+        anchor.Read(scope) is { Revision: >= 0 } head && head.Scope == scope &&
+            OperationHeadProtocol.IsCanonicalDigest(head.Digest) ? head : null;
+
+    private AnchoredSnapshot<T>? ReadConfirmed(ServingBrokerHead current)
+    {
+        var snapshot = ReadAt(current);
         return snapshot is not null && anchor.Read(scope) == current ? snapshot : null;
     }
+
+    private AnchoredSnapshot<T>? ReadAt(ServingBrokerHead head) => ReadSlot(head) ?? ReadInstalledPrefix(head);
 
     private string SlotPath(long revision) => recordsPath + (revision % 2 == 0 ? ".0" : ".1");
 

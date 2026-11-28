@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Cli;
 
@@ -21,6 +22,9 @@ internal static class AirTuneSingleModel
         var workload = new List<TuneRequestEvidence>();
         var samples = new List<TuneSampleEvidence>();
         TuneWitness? resident = null;
+        TuneCountFailure? countFailure = null;
+        var countAttempts = 0;
+        var confirmedCounts = 0;
 
         bool? released = null;
 
@@ -78,7 +82,7 @@ internal static class AirTuneSingleModel
                     coordinate.Wave, coordinate.Worker);
                 var prompt = await AirTunePromptFit.FitAsync(generator, manifest.Model, policy.TargetOutputTokens,
                     checked((int)tier.NominalPromptMin), checked((int)tier.NominalPromptMax),
-                    (body, token) => CountAsync(lease, body, token), work.Token)
+                    (body, token) => CountAsync(lease, body, token), work.Token, lease.MaximumBodyBytes)
                     .ConfigureAwait(false);
                 if (prompt is null || prompt.Tokens + (long)policy.TargetOutputTokens > tier.ConfiguredContext - initial.ContextReserve)
                     return ("refused", "invalid_workload");
@@ -99,7 +103,8 @@ internal static class AirTuneSingleModel
                 var exchange = await ReadSampleAsync(lease, request, manifest.Model, bodies[index], policy, null, work.Token)
                     .ConfigureAwait(false);
                 var after = await ObserveAsync(lease, request, deadline.Token).ConfigureAwait(false);
-                var settled = SameIdleResident(after, initial, target) && after?.Sample is { Settled: true } native && native.Request == request;
+                var settled = SameIdleResident(after, initial, target) && (after?.PhysicalRetiredRequest == request ||
+                    after?.Sample is { Settled: true } native && native.Request == request);
                 bool? stableHardware = after is null ? null : SameStableHardware(after.Hardware, hardware);
                 var settlement = new TuneSettlementEvidence(settled, after?.Generation, after?.Exclusive, after?.Active,
                     after?.Queued, stableHardware);
@@ -115,7 +120,55 @@ internal static class AirTuneSingleModel
         TuneRunEvidence Finish(string status, string? reason)
         {
             return new(runId, manifest.Engine, manifest.Model, tier.Profile, manifest.Seed, status, reason, resident, released,
-                [.. workload], [.. samples], resident is null ? null : BuildSummary(runId, resident, manifest, workload, samples, status));
+                [.. workload], [.. samples], resident is null ? null : BuildSummary(runId, resident, manifest, workload, samples, status),
+                countFailure);
+        }
+
+        async Task<int> CountAsync(ITuneResident lease, byte[] body, CancellationToken cancellationToken)
+        {
+            using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            time.CancelAfter(WitnessTime);
+            var started = Clock.GetTimestamp();
+            countAttempts++;
+            try
+            {
+                var count = await lease.CountAsync(body, time.Token).ConfigureAwait(false);
+                time.Token.ThrowIfCancellationRequested();
+                if (count > 0) confirmedCounts++;
+                else Record("evidence_missing");
+                return count;
+            }
+            catch (Exception error) when (IsRecoverableAdapterFailure(error))
+            {
+                switch (error)
+                {
+                    case OperationCanceledException:
+                        Record(cancellationToken.IsCancellationRequested ? "cancelled" : time.IsCancellationRequested ? "timed_out" : "exchange_cancelled");
+                        break;
+                    case HttpRequestException { StatusCode: { } status }:
+                        Record("writer_http_error", (int)status);
+                        break;
+                    case TuneCountDispositionException { Outcome: TuningBrokerOutcome.Refused or TuningBrokerOutcome.Conflict } refused:
+                        Record("writer_refused", refusalStage: refused.RefusalStage);
+                        break;
+                    case TuneCountDispositionException:
+                        Record("writer_outcome_unavailable");
+                        break;
+                    case JsonException or InvalidDataException:
+                        Record("invalid_evidence");
+                        break;
+                    default:
+                        Record("exchange_unavailable");
+                        break;
+                }
+                throw;
+            }
+
+            void Record(string reason, int? status = null, string? refusalStage = null)
+            {
+                countFailure = new(countAttempts, confirmedCounts, body.Length,
+                    (long)Clock.GetElapsedTime(started).TotalMilliseconds, reason, status, refusalStage);
+            }
         }
     }
 
@@ -134,14 +187,14 @@ internal static class AirTuneSingleModel
                 return ("inconclusive", "settlement_unproved");
             if (settlement.StableHardware != true)
                 return ("inconclusive", "resident_hardware_changed");
-            if (native.Attempts > 1 || native.Errors != 0 || native.ReusedTokens is < 0 or > 64 ||
+            if (native.NativeRenderMatchesCount == false || native.Attempts > 1 || native.Errors != 0 || native.ReusedTokens is < 0 or > 64 ||
                 native.PromptTokens > 0 && native.PromptTokens != promptTokens ||
                 native.ServedOutputTokens is { } served && exchange.Observation.CompletionTokens is { } streamed && served != streamed ||
                 native.OutputAllowance > 0 && native.OutputAllowance != outputAllowance)
                 return ("failed", "native_workload_mismatch");
             if (exchange.Reason is { } streamFailure)
                 return ("failed", streamFailure);
-            if (!native.Admitted || native.Attempts != 1 || native.PromptTokens <= 0 || native.OutputAllowance <= 0 ||
+            if (native.NativeRenderMatchesCount != true || !native.Admitted || native.Attempts != 1 || native.PromptTokens <= 0 || native.OutputAllowance <= 0 ||
                 native.ReusedTokens is null || native.ServedOutputTokens is not > 0 || native.DecodeWorkTokens is not > 0 ||
                 native.PrefillMicroseconds is not > 0 || native.DecodeMicroseconds is not > 0)
                 return ("inconclusive", "native_evidence_unavailable");
@@ -181,15 +234,6 @@ internal static class AirTuneSingleModel
         AggregateException aggregate => aggregate.InnerExceptions.All(IsRecoverableAdapterFailure),
         _ => error.InnerException is not { } inner || IsRecoverableAdapterFailure(inner),
     };
-
-    private static async Task<int> CountAsync(ITuneResident lease, byte[] body, CancellationToken cancellationToken)
-    {
-        using var time = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        time.CancelAfter(WitnessTime);
-        var count = await lease.CountAsync(body, time.Token).ConfigureAwait(false);
-        time.Token.ThrowIfCancellationRequested();
-        return count;
-    }
 
     private static async Task<TuneWitness?> ObserveAsync(ITuneResident lease, Guid? sample, CancellationToken cancellationToken)
     {

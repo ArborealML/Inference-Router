@@ -135,14 +135,19 @@ public sealed partial class HostClosedRouteStagingTests
 
             await File.WriteAllBytesAsync(host.Release, [], ct);
             await ValidateStockStreamAsync(held, host.A.Key.Model, new(), ct);
-            await ReadStockBrokerAsync(host, record => FindDispatch(record, firstId) is { Retirement: ManagerRetirement.Retired },
+            var retiredFirst = await ReadStockBrokerAsync(host,
+                record => FindDispatch(record, firstId) is { Retirement: ManagerRetirement.Retired },
                 "first manager retirement while paid tail held", ct, manager, writer);
+            var heldPaid = RequireHeldPaidAttempt();
             var secondBody = StockBody(host.A, "manager-progress-while-paid-held");
             using var second = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, secondBody, profileA.Profile);
-            await RequireRecoveryOkAsync(second, "manager request while metered use held", ct);
+            const string secondPhase = "manager request while metered use held";
+            await RequireRecoveryOkAsync(second, second.StatusCode == HttpStatusCode.OK
+                ? secondPhase : await DescribeSecondFailureAsync(second, secondPhase), ct);
             await ValidateStockBufferedAsync(second, host.A.Key.Model, ct);
             var secondId = Ticket(second);
-            Assert.False(provider.ReleaseTail.Task.IsCompleted);
+            Assert.Equal(heldPaid.Attempt, RequireHeldPaidAttempt().Attempt);
+            Assert.Equal(2, File.ReadAllLines(host.ReceiptsA).Length);
             Volatile.Write(ref terminalCut.Ticket, paidId);
             var paidTerminal = ReadPaidEventAsync(paidStream, terminal: true, ct);
             try
@@ -290,6 +295,40 @@ public sealed partial class HostClosedRouteStagingTests
                     "manager=" + firstId, "paid=" + paidId, "manager_during_paid=" + secondId,
                     "writer_cut=" + cutId, "armed_paid_cut=" + orphanId,
                     "metered account retirement transferred", "stale activation, dispatch and cancellation fenced"], ct);
+
+            WriterCommercialUse RequireHeldPaidAttempt()
+            {
+                Assert.False(provider.ReleaseTail.Task.IsCompleted);
+                Assert.Single(provider.Requests);
+                var paidRecord = Assert.IsType<WriterTicketRecord>(readJournal()?.Tickets.SingleOrDefault(row => row.Id == paidId));
+                Assert.Null(paidRecord.Terminal);
+                var use = Assert.IsType<WriterCommercialUse>(paidRecord.Commercial);
+                var account = Assert.Single(DirectChatTransportTests.ReadCommercialJournal(root, "example").Attempts,
+                    row => row.Attempt == use.Attempt && row.BindingStamp == use.BindingStamp);
+                Assert.False(account.UpstreamRetired);
+                return use;
+            }
+
+            async Task<string> DescribeSecondFailureAsync(HttpResponseMessage response, string phase)
+            {
+                var ticket = response.Headers.TryGetValues(ProtectedIngressProtocol.Ticket, out var values)
+                    ? values.SingleOrDefault() : null;
+                var record = readJournal()?.Tickets.SingleOrDefault(row => row.Id == ticket);
+                var broker = ReadStockDiagnostic(() =>
+                {
+                    if (host.ReadBroker()?.Record is not { } snapshot) return null;
+                    var row = ticket is null ? null : FindDispatch(snapshot, ticket);
+                    var exact = record?.Dispatch?.Offer;
+                    var socket = exact is not null && snapshot.Uses.Any(use => use.ExchangeId == exact.Operation && use.Accepted is not null);
+                    return FormattableString.Invariant(
+                        $"revision={snapshot.Revision} first_retirement={FindDispatch(snapshot, firstId)?.Retirement} effect={row?.Effect} retirement={row?.Retirement} delivery={row?.Delivery} cancelled={row?.CancelRequested} accepted_socket={socket} grant_current={snapshot.ManagerOperations?.WriterGrant?.Incarnation == oldSigned.Grant.Incarnation}");
+                });
+                var inventory = await control.ReadInventoryAsync(ct);
+                var paidLiability = readJournal()?.Tickets.SingleOrDefault(row => row.Id == paidId)?.Commercial;
+                var nativeApplicationCount = File.ReadLines(host.ReceiptsA).Count();
+                return FormattableString.Invariant(
+                    $"{phase} ticket={ticket} selected={record?.SelectedEvent is not null} writer_offer={record?.Dispatch?.Offer.Operation} sequence={record?.Dispatch?.Offer.Sequence} writer_proof={record?.Dispatch?.Proof?.Retirement} destination_private={record?.Engine == host.A.Key.Engine} first_anchor={retiredFirst.Record.Revision} broker[{broker}] manager_route_matches={inventory?.Route == firstUse.Route} manager_slots={inventory?.AvailableSlots} native_requests={nativeApplicationCount} paid_attempt={paidLiability?.Attempt} same_paid_attempt={paidLiability?.Attempt == heldPaid.Attempt} paid_http_requests={provider.Requests.Count}");
+            }
 
             async Task<string> QualifySensitivityAsync(StockChild replacement, StockChild manager)
             {

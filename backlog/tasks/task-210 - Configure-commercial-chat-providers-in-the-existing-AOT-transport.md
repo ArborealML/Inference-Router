@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T19:15:40Z'
+updated_date: '2026-11-28T21:30:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -18,7 +18,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement one authoritative writer for managed private and metered inference. Durable writer recovery is qualified.
+Writer restart passed in isolation. Mixed private and metered delivery failed hosted qualification.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -50,5 +50,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) and the [protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) landed. The latter passed 164 integrated checks and native HTTPS revocation before HTTP. The [combined writer](https://github.com/ArborealML/Inference-Router/pull/122) at 0f1a855 passed 222 focused checks with subscription accounting. Hosted process qualification still needs both ingresses, worker and paid first-write fences, external terminal ordering and independent physical retirement. TASK-214 retains live account and deployment qualification.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105), [protected serving](https://github.com/ArborealML/Inference-Router/pull/110) and [combined routing](https://github.com/ArborealML/Inference-Router/pull/122) landed. Older readers can mislabel unknown mixed selections on downgrade. [Integrated CI](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) at ef95f01 received 502. At b60dbbc the second private offer reached the broker without an accepted socket or another paid attempt. At b822b86 [stock CI](https://github.com/ArborealML/Inference-Router/actions/runs/46191057895) received engine_unreachable in the private successor stream at StockCommercialWriter line 324. The Tune implementer is tracing both successors and qualifying both ingresses.
 <!-- SECTION:NOTES:END -->

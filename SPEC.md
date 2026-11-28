@@ -10,6 +10,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 - v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
+- v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget. Include the current local Tune fence in scoped queue advice. Let the read-only serving broker observer confirm one newly observed anchored head when publication overlaps a read (§§10, 11.3, 12.1).
 - v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts, confirmed destination trust and terminal outcomes across restart (§§5.6, 5.7.3, 12.1–12.1.1).
 - v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
@@ -4633,7 +4634,11 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
   managed recipe, and `blocked` can include its wait reason and scope. `route_preparing`
   identifies an accepted operation still pending in the reported scope.
   `route_preparation_wait` identifies a wait for exact preparation without a matching
-  accepted preparation. A final take refusal
+  accepted preparation. `tuning_domain_reserved` identifies a fitting authorized route
+  reserved for enrolled Tune work. `tuning_original_ineligible` identifies a Tune original
+  whose exact local reservation is unavailable. Independent eligible routes remain selectable.
+  A full thread still reports its own cap and leaves its authorized alternatives unevaluated.
+  A final take refusal
   reports `blocked` even when the route initially passed its probe. Older retained reports
   can contain `observed_ready`, which conveyed a probe only. A scheduler plugin that
   returns a wait reports `scheduler_wait` at scheduler scope. An advisory grants no access
@@ -4643,7 +4648,8 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
   The router validates a bounded witness before publishing advice and when reading live
   ticket status. It checks the queued entry, its deadline, its relevant observed contenders,
   owned policy and configuration, and the local routing facts for eligible destinations,
-  including those beyond the display limit. Health and capacity updates on unrelated
+  including those beyond the display limit. A change to an applicable local Tune fence
+  invalidates its witness, including when the thread cap still stops dispatch. Health and capacity updates on unrelated
   destinations leave advice current when this ticket's membership and shared resources
   stay the same. Reads use local evidence, so an unpublished backend or authority change
   becomes visible once the router observes it. The plugin's own wait remains its last
@@ -4706,7 +4712,7 @@ air tickets id [--server url]
 air config [--config f.toml]
 air tune compare --baseline FILE --candidate FILE
 air tune plan [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N [--profile TIER]
-air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE
+air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE [--admission FILE]
 air tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N --host-record FILE --out FILE
 ```
 
@@ -4914,8 +4920,8 @@ JSON object containing `schema_version` (1) and the expected `recipe_sha256` dig
 The digest selects the operator's intended launch. An enrolled authority must supply
 the current resident's identity, capacity and exclusive generation admission for that
 exact recipe. The host record, an idle gauge or a direct backend URL alone supplies no
-authority. Until production enrolment, the shipped CLI saves an `admission_unavailable`
-refusal with zero count or generation requests.
+authority. An omitted or invalid `--admission` file leaves the command offline. It saves an
+`admission_unavailable` refusal with zero connections, count or generation requests.
 
 The controlled adapter uses the same command dispatch with a private resident lease.
 It requires a fresh challenge response for identity, context, physical lane count,
@@ -4952,7 +4958,10 @@ Run output uses a new Linux x64 file path in a directory that supports anonymous
 files and atomic publication. The CLI publishes complete records without replacing any
 existing path. A run record includes the canonical selection, seed, redacted resident
 evidence where available, each frozen count and corpus/body digest, and the sample or
-refusal outcomes. When admission supplied a verified resident, the same file carries
+refusal outcomes. When a count exchange fails, the run may also report its attempted
+and confirmed count totals, body size in bytes, monotonic elapsed milliseconds and the
+sanitized failure category. A writer HTTP refusal additionally records its numeric status.
+The protected adapter can report a fixed writer or manager refusal stage for a validated count. When admission supplied a verified resident, the same file carries
 the validated comparison summary. `air tune compare` can read it under §11.1's
 observational rules. The runner validates the complete artifact before linking it.
 A publication collision preserves the existing output path. If the directory sync
@@ -4960,6 +4969,81 @@ fails after linking, the complete file can be visible with crash durability unco
 The command reports that disposition and exits 1. Run bytes go to the output file.
 A durably saved passing run exits 0, measurement and file refusals exit 1, and usage
 errors exit 2.
+
+#### 11.3.1 Enrolled singleton tuning
+
+Use `--admission FILE` with a version-1 JSON record containing `Writer` (the direct HTTPS
+writer origin), `LeafSha256` (its uppercase leaf certificate digest) and `BearerProof` (the
+43-character enrolled bearer proof). Set `Version` to `1`. The CLI validates the
+enrolled certificate and hostname and disables redirects, cookies and proxies. The benchmark
+never connects to the endpoint from the workload's engine configuration. Ctrl+C cancels the
+live sample and leaves time for the release exchange and artifact publication.
+
+The protected writer requires an anchored writer recovery journal and a `Tuning` enrollment
+binding one existing owner and group to an approved manager recipe and capability digest.
+The externally verified caller needs both inference and Tune permission for that group.
+Forwarded ingress has no tuning control surface. The manager independently enrolls the same
+engine, canonical model, profile, recipe digest and `maya-openai-native-v1` capability on
+its existing authenticated channel. Only an already resident, certified one-lane route can
+acquire. The writer fences the domain before it journals the original acquisition and asks
+the manager. At the broker, pending acquisition and ordinary offer acceptance share the
+anchored record. An active physical use, unfinished preparation or conflicting queued work
+refuses acquisition. Ordinary work can proceed in independent domains. After acquisition,
+the writer checks its exact held fence, durable lease and current private route policy before
+forwarding a count, observation or claim to the enrolled manager. A missed writer inventory poll
+can withdraw the ordinary route without ending the lease. A verified resident or credential
+change fences further work for the held lease even if later inventory is unavailable. The
+manager independently verifies the exact current lease and
+generation before effects. The normal inference queue requires a verified exact resident
+for generation.
+
+The authenticated manager joins each count and observation to an issued use of the enrolled
+handler and worker. The backend has fixed `/_air/tuning/v1/count` and `/_air/tuning/v1/observe`
+paths. It must attest exact final native text preparation, zero media inputs and the observed
+context and allowance. A successful writer acquisition reports `MaximumBodyBytes`, the smaller
+of the writer's configured request-body limit and the manager transport body limit. The singleton
+fitter caps every submitted count and fitted generation body at that limit. A missing, invalid or
+too-small limit prevents fitting and the runner still attempts to release the lease. A run has at
+most 96 count calls, 32 MiB of count input and four generation originals. Each generation uses the counted canonical body and receives a
+durable one-use claim before entering the ordinary inference queue. Checkout and first write
+recheck the lease, recipe and generation. Duplicate or ambiguous claims cannot enqueue a
+new original. An authenticated status read can report the original claim and manager disposition. The manager binds the original ticket and accepted socket to a separate native
+report. It checks the final rendered-token digest, actual output allowance, complete attempt
+and error coverage, service output count, native decode work and native intervals. Missing
+reports leave measurements unavailable. Physical retirement uses the existing terminal and
+descriptor or pinned-process proof independently of these reports.
+
+A combined managed and commercial writer needs both the private Tune grant and its current
+signed manager delegation. The durable lease records the origin writer incarnation. Each
+operation also names the current writer incarnation. Pending acquisition, count, observation
+and generation check both at the broker. The manager orders the actual socket connect and
+first write against writer replacement. A new writer can read and drain the old original.
+Its release uses fresh idle evidence gathered under its own current grant.
+
+The count, initial idle observation and native sample must agree on the context reserve.
+A sample also needs a verified final-render match. A proven no-effect connection clears
+only after the original issuer establishes that connect never started or verifies that no
+write started and the joined descriptor retired. An uncorrelated accepted socket remains
+fenced. The broker advances one durable sequence for release probes. Each probe receives a fresh
+challenge and uses the same exact socket and worker retirement requirements. Rejected probes do
+not consume the bounded measurement challenge list, including across broker reopen. An
+outstanding accepted use still prevents another probe and blocks release until exact retirement.
+
+Release stops new work and drains outstanding exchanges. The writer reopens admission only
+after it receives confirmed broker release following fresh same-generation idle evidence and
+anchors the disposition. The broker records an absent acquisition's release before permitting
+a late request to reach the domain. An expired or unresolved lease remains fenced. A writer
+restart restores the domain fence before scheduling and reconciles the original with the
+manager. A manager restart that cannot reattach the exact resident and settle recorded uses
+exposes read-only disposition and keeps that domain fenced. The anchored broker record with
+tuning state uses format 2, which older readers cannot open.
+
+This path uses the two-minute manager operation deadline, the five-minute offer horizon and
+the 2 MiB body ceiling. The deadline fingerprint binds the backend's deadline policy to the
+configured protected ingress and manager operation limits. Installed Maya final-preparation and native-counter certification and
+an authorized hardware measurement window remain separate qualifications. Strata, HY4,
+multi-lane admission, progressive hardware measurement and the long-decode cell still need
+their own backend and workload evidence.
 
 ### 11.4 Progressive single-model tuning
 
@@ -5159,6 +5243,13 @@ the exact serving route. Duplicate offers can read the same disposition. The dis
 requires matching body bytes in both serving and recovery mode. Changed commitments refuse.
 An accepted activation and an accepted dispatch have independent outcomes.
 
+A read-only serving broker observer that sees the authenticated head advance during a read
+can follow one newly observed head in the same scope, even when it reflects several anchored
+commits. It must validate its committed bytes and confirm the head again.
+If this read encounters missing, conflicting, or further advanced
+evidence, it reports the state as unknown. This observation neither resubmits an inference
+offer nor opens an application connection.
+
 Metadata uses a four-byte big-endian length and a JSON payload of at most 16 KiB. A dispatch adds
 the committed body bytes, up to 2 MiB, and the leaf limits concurrent uploads and relays to 16.
 The router gives new operations a two-minute absolute deadline and limits control, upload and
@@ -5202,7 +5293,11 @@ If the acknowledgment was lost and the adopted proof was evicted, an authenticat
 same sealed settlement at or below the floor returns `AdoptionCompacted`. The writer can finish
 the acknowledgment only against the same exact proof already committed in its journal. This
 outcome grants no physical credit. A missing, fenced or unrelated receipt leaves any unproved
-physical liability unresolved.
+physical liability unresolved. A delegated manager reports its interrupted delivery under the
+original writer incarnation while that delegation remains current. A conclusive local no-use
+proof can be anchored before the authorized delivery disposition arrives. The operation remains
+unsettled until both facts are recorded. A live managed ticket reports physical state `pending`
+while its writer still holds the counted invocation, even if the broker has recorded retirement.
 
 #### 12.1.1 Protected fixed-placement ingress
 

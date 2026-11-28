@@ -26,7 +26,7 @@ internal sealed record ServingHostExclusion(ServingBackendIdentity Binding, Serv
         Worker == request.Worker && Endpoint == request.Listener;
 }
 
-internal enum ServingHostTerminalKind { WorkTerminal = 1, BothProcessesExited }
+internal enum ServingHostTerminalKind { WorkTerminal = 1, BothProcessesExited, NoRequestWritten }
 
 internal sealed record ServingHostTerminalProof(ServingHostAcceptedSocket Socket, long AuthorityRevision,
     string AuthorityDigest, ServingHostTerminalKind Kind)
@@ -138,6 +138,27 @@ internal sealed class LinuxServingHostSocketEvidence(ServingHostPinnedProcess ha
         {
             return null;
         }
+    }
+
+    // Called by the exclusive creator after it has closed its only application
+    // descriptor without starting a write. Verify disappearance in the exact live
+    // handler generation before a broker can retire the connection as no effect.
+    public async ValueTask<ServingHostTerminalProof?> ConfirmNoRequestAsync(ServingHostAcceptedSocket accepted, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux() || accepted.Request.Tuning is null || !Binds(accepted)) return null;
+        try
+        {
+            while (IsLive(accepted) && MatchesLifetimes(accepted.Request.Namespace))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (!HoldsSocket(ProcessPath(accepted.Request.Handler.ProcessId), accepted.AcceptedInode))
+                    return IsLive(accepted) && MatchesLifetimes(accepted.Request.Namespace)
+                        ? new(accepted, exclusion.Revision, exclusion.Digest, ServingHostTerminalKind.NoRequestWritten) : null;
+                await Task.Delay(RetryAcceptance, ct).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error) when (OperationHeadTransport.IsUnavailable(error)) { }
+        return null;
     }
 
     private static bool HoldsSocket(string processPath, ulong inode)

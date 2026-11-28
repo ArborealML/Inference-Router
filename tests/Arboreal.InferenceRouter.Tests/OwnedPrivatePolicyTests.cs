@@ -207,8 +207,10 @@ public sealed partial class OwnedPrivatePolicyTests : IDisposable
         finally { capture.AllowInference.TrySetResult(); }
     }
 
-    [Fact(Timeout = 35_000)]
-    public async Task QueuedOwnedHttpDiagnosticsStayWithTheCurrentOwnerAndAllowedRoute()
+    [Theory(Timeout = 35_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QueuedOwnedHttpDiagnosticsStayWithTheCurrentOwnerAndAllowedRoute(bool confirmPolicyRevision)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -220,7 +222,9 @@ public sealed partial class OwnedPrivatePolicyTests : IDisposable
         await allowedServer.StartAsync(ct);
         await deniedServer.StartAsync(ct);
         var authority = new Authority();
-        using var store = await OwnedPolicyStore.OpenAsync(StatePath, authority, initialize: true, ct);
+        using var store = confirmPolicyRevision
+            ? await OwnedPolicyStore.OpenWithGroupAuthorityAsync(StatePath, authority, new GroupAuthority(), initialize: true, ct)
+            : await OwnedPolicyStore.OpenAsync(StatePath, authority, initialize: true, ct);
         var verifier = new Verifier();
         verifier.Scopes["alpha"] = new("alpha", FullScope, newRootIntent: "root", deny: ["restricted"]);
         verifier.Scopes["beta"] = new("beta", FullScope, newRootIntent: "root", allow: ["restricted"]);
@@ -251,6 +255,8 @@ public sealed partial class OwnedPrivatePolicyTests : IDisposable
         try
         {
             await allowed.InferenceEntered.Task.WaitAsync(ct);
+            var earlierTickets = router.EventFeed.Replay(0).Where(evt => evt.Kind == "request.enqueued")
+                .Select(evt => evt.TicketId).ToHashSet(StringComparer.Ordinal);
             var pending = Send(client, HttpMethod.Post, inference, "alpha", null, thread, Chat, ct);
             using var feed = await Send(client, HttpMethod.Get, "/admin/events?kinds=request.waiting", "alpha", null, null, null, ct,
                 completion: HttpCompletionOption.ResponseHeadersRead);
@@ -258,8 +264,12 @@ public sealed partial class OwnedPrivatePolicyTests : IDisposable
             await using var stream = await feed.Content.ReadAsStreamAsync(ct);
             using var lines = new StreamReader(stream);
             string? line;
-            do { line = await lines.ReadLineAsync(ct); }
-            while (line is not null && !line.StartsWith("data: ", StringComparison.Ordinal));
+            while ((line = await lines.ReadLineAsync(ct)) is not null)
+            {
+                if (!line.StartsWith("data: ", StringComparison.Ordinal)) continue;
+                using var candidate = JsonDocument.Parse(line.AsMemory(6));
+                if (!earlierTickets.Contains(candidate.RootElement.GetProperty("TicketId").GetString())) break;
+            }
             using var waiting = JsonDocument.Parse(Assert.IsType<string>(line)[6..]);
             var item = waiting.RootElement;
             Assert.Equal("request.waiting", item.GetProperty("Kind").GetString());
@@ -281,6 +291,35 @@ public sealed partial class OwnedPrivatePolicyTests : IDisposable
             using var foreignFeed = await Send(client, HttpMethod.Get, ticketPath + "/events", "beta", null, null, null, ct,
                 completion: HttpCompletionOption.ResponseHeadersRead);
             Assert.Equal(HttpStatusCode.NotFound, foreignFeed.StatusCode);
+            if (confirmPolicyRevision)
+            {
+                var oldScope = verifier.Scopes["alpha"];
+                var oldGroup = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(oldScope, null, mayCreate: true, ct));
+                var oldPolicy = new OwnedTicketPolicy(oldGroup, oldScope, PrivateDestinationCapability.Chat);
+                var upgraded = await router.EscalateOwnedSensitivityAsync(oldGroup, "fixture-escalation", oldGroup.Revision, ct);
+                Assert.Equal(oldGroup.Revision + 1, upgraded.CurrentRevision);
+                Assert.True(upgraded.CurrentSensitive);
+                Assert.False(store.IsCurrent(oldGroup));
+                var current = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(oldScope, null, mayCreate: true, ct));
+                Assert.Equal(oldGroup.Key, current.Key);
+                Assert.Equal(upgraded.CurrentRevision, current.Revision);
+                using var updated = await Send(client, HttpMethod.Get, ticketPath, "alpha", null, null, null, ct);
+                Assert.Equal(HttpStatusCode.OK, updated.StatusCode);
+                using var status = JsonDocument.Parse(await updated.Content.ReadAsByteArrayAsync(ct));
+                Assert.False(status.RootElement.TryGetProperty("QueueDispatch", out _));
+                var staleAdmission = await Assert.ThrowsAsync<RouterRequestException>(() =>
+                    router.EnqueueOwnedHttpAsync(thread, new() { Model = "alias", Body = Encoding.UTF8.GetBytes(Chat), Options = new() },
+                        oldPolicy, ct).AsTask());
+                Assert.Equal("policy_route_denied", staleAdmission.Code);
+                allowed.AllowInference.TrySetResult();
+                using var invalidatedPending = await pending;
+                Assert.Equal(HttpStatusCode.Forbidden, invalidatedPending.StatusCode);
+                Assert.Contains("policy_group_unavailable", await invalidatedPending.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+                using var invalidatedIncumbent = await incumbent;
+                Assert.Single(allowed.Inferences);
+                Assert.Single(denied.Inferences);
+                return;
+            }
             using var cancel = await Send(client, HttpMethod.Delete, ticketPath, "alpha", null, null, null, ct);
             Assert.Equal(HttpStatusCode.NoContent, cancel.StatusCode);
             using var canceled = await pending;

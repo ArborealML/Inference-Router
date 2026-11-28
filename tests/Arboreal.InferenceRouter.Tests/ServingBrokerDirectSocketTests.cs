@@ -259,6 +259,13 @@ public sealed partial class ServingBrokerDirectSocketTests
             }
 
             Assert.Null(observerRead(Guid.NewGuid()));
+            using var nextCommission = new BrokerDiskFixture();
+            var nextScope = nextCommission.Binding.Scope;
+            var nextObserver = ServingBrokerFileStore.OpenRetirementReader(nextScope, nextCommission.Head);
+            Assert.Equal(close.Retirement, observerRead(close.Retirement.CloseId));
+            Assert.Null(nextObserver(close.Retirement.CloseId));
+            Assert.Null(ServingBrokerLedger.ReadRetirement(nextScope, ServingBrokerFileStore.OpenReader(binding.Scope, anchor),
+                close.Retirement.CloseId));
             Assert.Null(restarted.Reserve(binding, ServingBrokerUseKind.Application, invocation.Id, invocation));
 
             ServingBrokerFileStore OpenStore() => ServingBrokerFileStore.OpenWriter(binding.Scope, anchor);
@@ -266,10 +273,10 @@ public sealed partial class ServingBrokerDirectSocketTests
         finally { scratch.Delete(recursive: true); }
     }
 
-    private static ServingBrokerBinding FixtureBinding(string path)
+    private static ServingBrokerBinding FixtureBinding(string path, long enrollmentGeneration = 1)
     {
-        var scope = new HostReservationScope(path, Guid.NewGuid(), new("partition", 1));
-        var head = new EnrolledPairHead("slot", "partition", "daemon", "router", 1, 0, new string('A', 64));
+        var scope = new HostReservationScope(path, Guid.NewGuid(), new("partition", enrollmentGeneration));
+        var head = new EnrolledPairHead("slot", "partition", "daemon", "router", enrollmentGeneration, 0, new string('A', 64));
         var plan = new HostCheckpointPlan("managed", "model", "tier", "config", 1_000, "route", new string('B', 64));
         var launch = new HostMutation(1, Guid.NewGuid(), HostMutationKind.Launch, plan.Engine, plan.Model,
             plan.Tier, plan.Digest());
@@ -277,7 +284,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         var resident = new HostEffectCheckpointState(HostEffectCheckpointState.FormatVersion, 3, 1,
             HostCheckpointPhase.Resident, effect);
         return new(scope, head, new(resident, new string('E', 64)),
-            new("partition", 1, launch.Engine, plan.Digest(), effect.InstanceId, "serving-lifetime", 1, 1),
+            new("partition", enrollmentGeneration, launch.Engine, plan.Digest(), effect.InstanceId, "serving-lifetime", 1, 1),
             new string('F', 64), TotalSlots: 1);
     }
 

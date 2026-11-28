@@ -14,7 +14,11 @@ internal sealed class ServingBrokerIssuer(ServingBrokerLedger ledger, ServingBro
     public ValueTask<VerifiedInstanceGrant?> CheckoutAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
         ValueTask.FromException<VerifiedInstanceGrant?>(new InvalidOperationException("Certified checkout is required."));
 
-    public async ValueTask<VerifiedCheckout> CheckoutVerifiedAsync(VerifiedInstanceInvocation invocation, CancellationToken ct)
+    public ValueTask<VerifiedCheckout> CheckoutVerifiedAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
+        CheckoutVerifiedAsync(invocation, null, ct);
+
+    internal async ValueTask<VerifiedCheckout> CheckoutVerifiedAsync(VerifiedInstanceInvocation invocation,
+        Func<Func<ValueTask>, ValueTask>? startConnect, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         lock (issuerGate)
@@ -34,7 +38,15 @@ internal sealed class ServingBrokerIssuer(ServingBrokerLedger ledger, ServingBro
         // A failed accepted-socket join leaves the issued use fenced. Neither cancellation nor
         // the local close proves the handler has retired that exact use.
         var identity = ServingIdentity(binding);
-        var connection = await ServingBackendConnection.OpenAsync(backend, identity, issued, deadline: null, ct).ConfigureAwait(false);
+        ServingBackendConnection connection;
+        try
+        {
+            connection = await ServingBackendConnection.OpenAsync(backend, identity, issued, deadline: null, startConnect, ct).ConfigureAwait(false);
+        }
+        catch (ServingBeforeConnectException) when (startConnect is not null)
+        {
+            return new(ledger.CancelBeforeConnect(issued) ? VerifiedCheckoutDisposition.ConfirmedRetired : VerifiedCheckoutDisposition.Unknown);
+        }
         var ownsConnection = true;
         try
         {
