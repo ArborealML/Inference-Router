@@ -29,7 +29,7 @@ sudo -n unshare --net -- bash -euc '
   for uid in 1 2 3 4 65534; do getent passwd "$uid" >/dev/null; done
   export AIR_REQUIRE_STOCK_PROCESS_PROOF=1 AIR_STOCK_PROCESS_BINARIES="$2" DOTNET_HOST_PATH="$1"
   exec "$1" test tests/Arboreal.InferenceRouter.Tests -c Release --no-build \
-    --filter "FullyQualifiedName~StockProcessRoutesTheOriginalQueuedSuccessor|FullyQualifiedName~StockProcessRoutesThroughTwoIndependentManagerLeaves" \
+    --filter "FullyQualifiedName~StockProcessRoutesTheOriginalQueuedSuccessor|FullyQualifiedName~StockProcessRoutesThroughTwoIndependentManagerLeaves|FullyQualifiedName~StockProcessPreservesUnconfirmedManagerUseAcrossRestart" \
     --logger "trx;LogFileName=stock-process.trx" --results-directory "$2"
 ' bash "$dotnet_path" "$scratch"
 
@@ -42,7 +42,8 @@ path = Path(sys.argv[1])
 results = ET.parse(path).findall(".//{*}UnitTestResult")
 combined = [result for result in results if "StockProcessRoutesTheOriginalQueuedSuccessor" in result.attrib["testName"]]
 separate = [result for result in results if "StockProcessRoutesThroughTwoIndependentManagerLeaves" in result.attrib["testName"]]
-assert len(combined) == 2 and len(separate) == 1 and len(results) == 3, "expected two combined and one standalone role case"
+crash = [result for result in results if "StockProcessPreservesUnconfirmedManagerUseAcrossRestart" in result.attrib["testName"]]
+assert len(combined) == 2 and len(separate) == 1 and len(crash) == 1 and len(results) == 4, "expected two combined, one standalone role and one in-flight crash case"
 for result in results:
     assert result.attrib["outcome"] == "Passed", result.attrib
     for output in result.findall(".//{*}StdOut"):
@@ -50,4 +51,4 @@ for result in results:
             print(output.text)
 PY
 
-cat "$scratch/air.proof" "$scratch/standalone.proof" "$scratch/manager-roles.proof"
+cat "$scratch/air.proof" "$scratch/standalone.proof" "$scratch/manager-roles.proof" "$scratch/manager-crash-cut.proof"
