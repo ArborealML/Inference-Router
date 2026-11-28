@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T22:21:00Z'
-updated_date: '2026-11-28T23:40:00Z'
+updated_date: '2026-11-28T23:57:00Z'
 labels: []
 milestone: m-18
 dependencies: []
@@ -38,7 +38,5 @@ Preserve the original ingress cutoff in Tune and bind the selected host policy i
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [hosted build and test job](https://github.com/ArborealML/Inference-Router/actions/runs/46201638922/job/141154950694) at 15d1239 observed two listener polls where CatalogFirstLaunchWaitsOnlyForItsOwnAppliedListener expected one at the deadline. A held authority read also allowed a poll after expiry. The assigned lifecycle implementer reproduced both and corrected the deadline checks at 9d5f2c7. Verify both cases locally and in hosted CI before closure.
-
-All 49 focused Release checks passed on the correction. Hosted verification is running on the existing feature pull request.
+The [first hosted failure](https://github.com/ArborealML/Inference-Router/actions/runs/46201638922/job/141154950694) at 15d1239 and [board run](https://github.com/ArborealML/Inference-Router/actions/runs/46203419122/job/141160600246) at 340b342 both observed two readiness polls instead of one. The original deadline and authority recheck at 9d5f2c7 passed 49 focused checks and the [full hosted job](https://github.com/ArborealML/Inference-Router/actions/runs/46202752461/job/141158448011). Independent final review identified two remaining HTTP cuts: stalled payload after valid Tune start metadata can exceed the shorter lease; delayed timer notification at absolute expiry can open SSE with 200 before headers. Test held TLS upload and manual-clock expiry before first SSE flush; preserve earlier client cancellation and ordinary queue timeout. Verify in CI before merge.
 <!-- SECTION:NOTES:END -->

@@ -1,17 +1,20 @@
 ---
 id: TASK-209
 title: Integrate owned sensitivity and restrictions into Pi
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T23:38:00Z'
+updated_date: '2026-11-28T23:53:00Z'
 labels: []
 milestone: m-19
 dependencies:
   - TASK-184
   - TASK-207
   - TASK-208
+references:
+  - tools/pi-air/index.mjs
+  - src/Arboreal.InferenceRouter/RouterCore.OwnedPolicy.cs
 priority: high
 ordinal: 209000
 ---
@@ -49,7 +52,5 @@ Exercise real Pi RPC against private and commercial capture servers, including r
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at eaa31f6 found group discovery needs existing authority, the private text dialect rejects Pi tools, and hook exceptions alone cannot prevent fallback. TASK-188 records the generated and deployed bundle comparison. TASK-186 covers near-window isolation. Direct API qualification remains independent of Pi rollout.
-
-Second Pi extension delivery priority, immediately after separating context from parallelism. Deliver a documented read-only current-session query for peer extensions as the first sensitivity integration. The complete policy rollout retains its existing release gates.
+Second Pi priority. Implement the independent read-only extension query first. Use the existing, externally bound group and read permission against scoped protected status. Return only confirmed Policy.Effective sensitivity and revision. Missing authority, a different session, unconfirmed state or a late reply yields unknown. An isolated Pi 1.3 RPC probe exercised both extension load orders and session changes. Full policy rollout retains its existing dependencies, including installed parity and near-window isolation.
 <!-- SECTION:NOTES:END -->
