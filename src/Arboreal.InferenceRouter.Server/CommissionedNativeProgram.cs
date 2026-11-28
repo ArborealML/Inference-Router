@@ -43,8 +43,11 @@ internal sealed partial class CommissionedNativeProgram(CommissionedServerBootst
             hostManager: connection.Manager, startDispatcher: false);
         try
         {
+            // Resolving the router creates and attaches the engine runtimes. The verified
+            // resident can publish only against that attached admission owner.
+            var router = app.Services.GetRequiredService<RouterCore>();
             await connection.AttachAsync(token).ConfigureAwait(false);
-            app.Services.GetRequiredService<RouterCore>().Start();
+            router.Start();
             return app;
         }
         catch
