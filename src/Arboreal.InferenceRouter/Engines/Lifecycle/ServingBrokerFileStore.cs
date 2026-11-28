@@ -52,7 +52,7 @@ internal sealed class ServingBrokerFileStore(HostReservationScope scope, string 
             () => new FileStream(fencePath, FileMode.Open, access, FileShare.None), readOnly: access == FileAccess.Read);
     }
 
-    public ServingBrokerSnapshot? Read() => _snapshots.Read() is { } snapshot
+    public ServingBrokerSnapshot? Read() => _snapshots.Read(followNewerHead: true) is { } snapshot
         ? new(snapshot.Record, snapshot.Head.Digest) : null;
 
     public bool TryAdvance(ServingBrokerSnapshot predecessor, ServingBrokerRecord next) =>

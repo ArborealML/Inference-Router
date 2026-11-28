@@ -9,6 +9,68 @@ namespace Arboreal.InferenceRouter.Tests;
 public sealed partial class ServingBrokerDirectSocketTests
 {
     [Fact]
+    public void ReadOnlyBrokerObserverTracksAConfirmedAdvanceDuringItsRead()
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = fixture.Ledger();
+        var prior = Assert.IsType<ServingBrokerSnapshot>(fixture.Store.Read());
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), fixture.Binding.Route.HostGroup,
+            fixture.Binding.Route.EnrollmentGeneration, Guid.NewGuid());
+        var head = new InterleavedReadAnchor(read =>
+        {
+            if (read == 2) Assert.True(ledger.BindManager(authority));
+            return fixture.Head.Read(fixture.Binding.Scope);
+        });
+        var observer = ServingBrokerFileStore.OpenSnapshotReader(fixture.Binding.Scope, head);
+        var after = Assert.IsType<ServingBrokerSnapshot>(observer());
+        Assert.Equal(prior.Record.Revision + 1, after.Record.Revision);
+        Assert.Equal(prior.Record.Binding, after.Record.Binding);
+        Assert.Equal(authority, after.Record.ManagerOperations?.Authority);
+        Assert.Equal(3, head.Reads);
+    }
+
+    [Theory]
+    [InlineData("unavailable", 2)]
+    [InlineData("same_revision_conflict", 2)]
+    [InlineData("wrong_scope", 2)]
+    [InlineData("second_advance", 3)]
+    public void ReadOnlyBrokerObserverRequiresABoundedSameScopeConfirmedHead(string interleaving, int reads)
+    {
+        using var fixture = new BrokerDiskFixture();
+        var ledger = fixture.Ledger();
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), fixture.Binding.Route.HostGroup,
+            fixture.Binding.Route.EnrollmentGeneration, Guid.NewGuid());
+        var head = new InterleavedReadAnchor(read =>
+        {
+            if (interleaving == "second_advance")
+            {
+                if (read == 2) Assert.True(ledger.BindManager(authority));
+                if (read == 3) Assert.NotNull(ledger.BeginInitialProof(fixture.Binding, observedOpen: false));
+            }
+
+            var current = Assert.IsType<ServingBrokerHead>(fixture.Head.Read(fixture.Binding.Scope));
+            if (read != 2) return current;
+            return interleaving switch
+            {
+                "unavailable" => null,
+                "same_revision_conflict" => current with { Digest = new string('A', 64) },
+                "wrong_scope" => current with { Revision = current.Revision + 1, Scope = current.Scope with { Identity = Guid.NewGuid() } },
+                _ => current,
+            };
+        });
+        var observer = ServingBrokerFileStore.OpenSnapshotReader(fixture.Binding.Scope, head);
+        Assert.Null(observer());
+        Assert.Equal(reads, head.Reads);
+    }
+
+    private sealed class InterleavedReadAnchor(Func<int, ServingBrokerHead?> read) : IServingBrokerAnchor
+    {
+        internal int Reads { get; private set; }
+        public ServingBrokerHead? Read(HostReservationScope scope) => read(++Reads);
+        public bool TryAdvance(ServingBrokerHead predecessor, ServingBrokerHead next) => throw new InvalidOperationException();
+    }
+
+    [Fact]
     public void BrokerReadsOnlyTheAnchoredSlotAfterRefusalAndLostReadback()
     {
         using var fixture = new BrokerDiskFixture();
