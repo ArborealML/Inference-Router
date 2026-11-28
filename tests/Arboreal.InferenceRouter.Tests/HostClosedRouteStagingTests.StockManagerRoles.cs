@@ -48,6 +48,45 @@ public sealed partial class HostClosedRouteStagingTests
         }
     }
 
+    [Fact]
+    public async Task StockProcessManagerEvidenceRejectsSwappedAcceptedSocketsRoutesAndBodies()
+    {
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var seed = await SeedStockProcessAsync(StockPath("ingress"), guard.Token);
+        var target = Assert.Single(seed.Configuration.Catalog.Targets, candidate => candidate.Plan == seed.Initial.Plan).Target;
+        var scope = seed.Scope.Reservation;
+        var enrollment = scope.Enrollment!;
+        var route = new VerifiedInstanceRoute(enrollment.Group, enrollment.Generation, target.Engine, target.PlanDigest,
+            seed.Initial.InstanceId, new string('A', 64), seed.Checkpoint.State.Epoch, RouteIncarnation: 1);
+        var binding = new ServingBrokerBinding(scope, seed.Scope.Commission.Head, seed.Checkpoint, route, new string('B', 64), 1);
+        var backend = new StockBackendIdentity(new(10, 20), new(11, 21), new(1, 2), new(3, new("127.0.0.1", 1234), 5, 6));
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), enrollment.Group, enrollment.Generation, Guid.NewGuid());
+        var operation = RemoteManagerProtocol.OperationFor(authority, 1);
+        const string ticket = "fixture-ticket";
+        var body = "original"u8.ToArray();
+        var offer = new ManagerOffer(authority, operation, 1, ticket, ManagerOfferKind.Dispatch, target, route, 1, body.Length,
+            Convert.ToHexString(SHA256.HashData(body)), DateTimeOffset.UtcNow.AddMinutes(1));
+        var disposition = new ManagerDisposition(offer, ManagerEffect.Ended, ManagerDelivery.Delivered, ManagerRetirement.Pending, false, null, null);
+        var invocation = new VerifiedInstanceInvocation(route, operation, target.Endpoint, 1, Guid.NewGuid());
+        var exclusion = StockExclusion(binding, backend);
+        var id = Guid.NewGuid();
+        var accepted = new ServingHostAcceptedSocket(new(exclusion.Binding, id, ServingBrokerUseKind.Application, invocation,
+            backend.Namespace, backend.Handler, backend.Worker, new("127.0.0.1", 1235), backend.Listener.Bound), 41, 42, exclusion.Digest);
+        var use = new ServingBrokerUse(id, route, ServingBrokerUseKind.Application, operation, invocation, ServingBrokerUsePhase.Issued, accepted);
+        var record = new ServingBrokerRecord(ServingBrokerRecord.CurrentFormat, scope, 1, null, Guid.NewGuid(), binding, Open: true,
+            Close: null, [use], ManagerOperations: new(authority, 0, 1, [disposition]));
+        Assert.Equal(use, RequireIssuedApplication(record, ticket, target, body, backend));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => RequireIssuedApplication(record, ticket, target, "Original"u8, backend));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => RequireIssuedApplication(record with
+        {
+            ManagerOperations = new(authority, 0, 1, [disposition with { Offer = offer with { Route = route with { RouteIncarnation = 2 } } }]),
+        }, ticket, target, body, backend));
+        Assert.ThrowsAny<Xunit.Sdk.XunitException>(() => RequireIssuedApplication(record with
+        {
+            Uses = [use with { Accepted = accepted with { Request = accepted.Request with { Invocation = invocation with { Id = Guid.NewGuid() } } } }],
+        }, ticket, target, body, backend));
+    }
+
     [StockProcessTheory(Timeout = 165_000)]
     [InlineData("air")]
     public Task StockProcessRoutesThroughTwoIndependentManagerLeaves(string executable) =>
@@ -135,12 +174,10 @@ public sealed partial class HostClosedRouteStagingTests
             await ValidateStockBufferedAsync(replyA, first.A.Key.Model, ct);
             var initialBroker = await ReadStockBrokerAsync(first, record => HasIssuedUse(record, ticketA),
                 "anchored incumbent application use", ct, firstManager, router);
-            var aUse = Assert.Single(initialBroker.Record.Uses, IsIssuedApplication);
+            var aUse = RequireIssuedApplication(initialBroker.Record, ticketA, first.A.Target, bodyA, first.Initial.Identity);
             ValidateReceipt(first.ReceiptsA, bodyA, first.Initial, aUse);
             var aOffer = Assert.Single(initialBroker.Record.ManagerOperations!.Records, state => state.Offer.Ticket == ticketA).Offer;
             Assert.True(aOffer.Sequence > delayed.Sequence);
-            Assert.Equal(aOffer.Operation, aUse.ExchangeId);
-            Assert.Equal(aOffer.Operation, aUse.Invocation?.Id);
 
             var bodyB = StockBody(first.B, "queued-original", stream: true);
             using var replyB = await PostStockAsync(http, first.B, bodyB, ct);
@@ -172,11 +209,10 @@ public sealed partial class HostClosedRouteStagingTests
             var independentTicket = Assert.Single(independent.Headers.GetValues("X-Inference-Ticket"));
             var independentBroker = await ReadStockBrokerAsync(second, record => HasIssuedUse(record, independentTicket),
                 "anchored independent application use", ct, secondManager, router);
-            var independentUse = Assert.Single(independentBroker.Record.Uses, IsIssuedApplication);
+            var independentUse = RequireIssuedApplication(independentBroker.Record, independentTicket, second.A.Target,
+                independentBody, second.Initial.Identity);
             var independentOffer = Assert.Single(independentBroker.Record.ManagerOperations!.Records, disposition =>
                 disposition.Offer.Ticket == independentTicket && disposition.Offer.Kind == ManagerOfferKind.Dispatch).Offer;
-            Assert.Equal(independentOffer.Operation, independentUse.ExchangeId);
-            Assert.Equal(independentOffer.Operation, independentUse.Invocation?.Id);
             ValidateReceipt(second.ReceiptsA, independentBody, second.Initial, independentUse);
             await File.WriteAllBytesAsync(second.Release, [], ct);
             await WaitAsync(() => second.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(disposition =>
@@ -241,7 +277,7 @@ public sealed partial class HostClosedRouteStagingTests
             var finalBackend = Assert.IsType<StockBackend>(first.Daemon.Successor);
             var successorBroker = await ReadStockBrokerAsync(first, record => HasIssuedUse(record, ticketB),
                 "anchored successor application use", ct, firstManager, router);
-            var bUse = Assert.Single(successorBroker.Record.Uses, IsIssuedApplication);
+            var bUse = RequireIssuedApplication(successorBroker.Record, ticketB, first.B.Target, bodyB, finalBackend.Identity);
             ValidateReceipt(first.ReceiptsB, bodyB, finalBackend, bUse);
             await File.WriteAllBytesAsync(first.ReleaseSuccessor, [], ct);
             await streamed.WaitAsync(ct);
@@ -285,8 +321,7 @@ public sealed partial class HostClosedRouteStagingTests
                 var window = Assert.IsType<ManagerOperationWindow>(committed.Record.ManagerOperations);
                 var application = Assert.Single(window.Records, record => record.Offer.Ticket == ticketA);
                 var activation = Assert.Single(window.Records, record => record.Offer.Ticket == ticketB);
-                Assert.Equal(aUse.ExchangeId, application.Offer.Operation);
-                Assert.Equal(Convert.ToHexString(SHA256.HashData(bodyA)), application.Offer.BodyDigest);
+                Assert.Equal(aUse, RequireIssuedApplication(committed.Record, ticketA, first.A.Target, bodyA, first.Initial.Identity));
                 Assert.Equal(ManagerDelivery.Delivered, application.Delivery);
                 Assert.False(application.IsSettled);
                 Assert.Equal(ManagerRetirement.Pending, application.Retirement);
@@ -342,6 +377,41 @@ public sealed partial class HostClosedRouteStagingTests
 
     private static bool HasIssuedUse(ServingBrokerRecord record, string ticket) => FindDispatch(record, ticket) is { Offer.Operation: var operation } &&
         record.Uses.Any(use => IsIssuedApplication(use) && use.ExchangeId == operation && use.Invocation?.Id == operation);
+
+    private static ServingBrokerUse RequireIssuedApplication(ServingBrokerRecord record, string ticket,
+        VerifiedDispatchTarget expectedRecipe, ReadOnlySpan<byte> body, StockBackendIdentity backend)
+    {
+        var offer = Assert.IsType<ManagerDisposition>(FindDispatch(record, ticket)).Offer;
+        Assert.Equal(expectedRecipe, offer.Recipe);
+        Assert.Equal(body.Length, offer.BodyLength);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(body)), offer.BodyDigest);
+        var use = Assert.Single(record.Uses, IsIssuedApplication);
+        var invocation = Assert.IsType<VerifiedInstanceInvocation>(use.Invocation);
+        Assert.Equal(offer.Operation, use.ExchangeId);
+        Assert.Equal(offer.Operation, invocation.Id);
+        Assert.Equal(record.Binding.Route, use.Route);
+        Assert.Equal(use.Route, invocation.Route);
+        Assert.Equal(use.Route, offer.Route);
+        Assert.Null(use.Terminal);
+
+        var accepted = Assert.IsType<ServingHostAcceptedSocket>(use.Accepted);
+        Assert.NotEqual(0UL, accepted.AcceptedInode);
+        Assert.True(accepted.AcceptedCookie is > 0 and < ulong.MaxValue);
+        Assert.Single(record.Uses, candidate => candidate.Accepted?.AcceptedCookie == accepted.AcceptedCookie);
+        Assert.Equal(use.Id, accepted.Request.UseId);
+        Assert.Equal(use.Kind, accepted.Request.Kind);
+        Assert.Equal(invocation, accepted.Request.Invocation);
+        var exclusion = StockExclusion(record.Binding, backend);
+        Assert.True(exclusion.IsValid());
+        Assert.Equal(exclusion.Binding, accepted.Request.Binding);
+        Assert.Equal(exclusion.Digest, accepted.ExclusionDigest);
+        Assert.True(exclusion.Binds(accepted.Request));
+        return use;
+    }
+
+    private static ServingHostExclusion StockExclusion(ServingBrokerBinding binding, StockBackendIdentity backend) =>
+        new(ServingBrokerIssuer.ServingIdentity(binding), backend.Namespace, backend.Handler, backend.Worker, backend.Listener.Bound,
+            backend.Listener, binding.Applied.State.Revision, binding.Route.ServingIncarnation);
 
     private static async Task<ServingBrokerSnapshot> ReadStockBrokerAsync(StockInstalledHost host,
         Func<ServingBrokerRecord, bool> matches, string step, CancellationToken ct, params StockChild[] processes)
