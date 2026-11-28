@@ -10,6 +10,8 @@ namespace Arboreal.InferenceRouter.Lifecycle;
 internal enum TuningLeasePhase { Pending = 1, Held, Draining }
 internal enum TuningExchangeKind { Observe = 1, Count }
 internal enum TuningBrokerOutcome { Refused = 1, Unknown, Conflict, Pending, Held, Draining, Released }
+internal enum TuningRefusalStage { WriterLease = 1, WriterResidentUnavailable, WriterResidentChanged, WriterCountShape,
+    ManagerEnrollment, ManagerWriter, ManagerEffectAuthority }
 internal enum TuningOriginalPhase { Claimed = 1, Accepted, NoUse, Retired }
 
 internal sealed record TuningAcquire(Guid Id, string OwnerSha256, ManagerAuthorityBinding Authority,
@@ -130,7 +132,8 @@ internal sealed record ManagerTuningRequest(ManagerTuningAction Action, TuningAc
 
 internal sealed record ManagerTuningReply(TuningBrokerOutcome Outcome, TuningCountReceipt? Count = null,
     TuningNativeObservation? Observation = null, TuningOriginal? Original = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaximumBodyBytes = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? MaximumBodyBytes = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningRefusalStage? RefusalStage = null);
 
 internal sealed record TuningNativeCount(Guid Lease, Guid Challenge, Guid Use, string CapabilitySha256,
     string ExclusionSha256, int MediaInputs, bool ExactFinalPreparation, TuningCountReceipt Count);

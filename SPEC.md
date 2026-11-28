@@ -4924,7 +4924,8 @@ existing path. A run record includes the canonical selection, seed, redacted res
 evidence where available, each frozen count and corpus/body digest, and the sample or
 refusal outcomes. When a count exchange fails, the run may also report its attempted
 and confirmed count totals, body size in bytes, monotonic elapsed milliseconds and the
-sanitized failure category. A writer HTTP refusal additionally records its numeric status. When admission supplied a verified resident, the same file carries
+sanitized failure category. A writer HTTP refusal additionally records its numeric status.
+The protected adapter can report a fixed writer or manager refusal stage for a validated count. When admission supplied a verified resident, the same file carries
 the validated comparison summary. `air tune compare` can read it under §11.1's
 observational rules. The runner validates the complete artifact before linking it.
 A publication collision preserves the existing output path. If the directory sync

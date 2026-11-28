@@ -69,7 +69,7 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
         }
 
         if (journal.Read().Tuning is not { } reservation || reservation.Acquire.Id != request.Lease)
-            return new(TuningBrokerOutcome.Refused);
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterLease);
         var acquire = reservation.Acquire;
         if (reservation.Released) return new(TuningBrokerOutcome.Released);
         if (request.Action == WriterTuningAction.Release)
@@ -82,14 +82,18 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
         if (request.Action == WriterTuningAction.Read)
             return await manager.TuneAsync(new(ManagerTuningAction.Read, acquire, Guid.Empty, request.Original), default, token).ConfigureAwait(false) ??
                 new(TuningBrokerOutcome.Unknown);
-        if (reservation.Draining || reservation.Epoch != journal.Read().Epoch || acquire.Expires <= DateTimeOffset.UtcNow ||
-            router.ReadTuningResident(target, policy) is not { } resident || resident.Route != acquire.Route ||
-            resident.Credential.Epoch != acquire.CredentialEpoch) return new(TuningBrokerOutcome.Refused);
+        if (reservation.Draining || reservation.Epoch != journal.Read().Epoch || acquire.Expires <= DateTimeOffset.UtcNow)
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterLease);
+        if (router.ReadTuningResident(target, policy) is not { } resident)
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterResidentUnavailable);
+        if (resident.Route != acquire.Route || resident.Credential.Epoch != acquire.CredentialEpoch)
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterResidentChanged);
 
         switch (request.Action)
         {
             case WriterTuningAction.Count:
-                if (TuningBrokerProtocol.ReadTextAllowance(body, target.Model) == 0) return new(TuningBrokerOutcome.Refused);
+                if (TuningBrokerProtocol.ReadTextAllowance(body, target.Model) == 0)
+                    return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterCountShape);
                 return await manager.TuneAsync(new(ManagerTuningAction.Count, acquire, request.Challenge,
                     BodySha256: TuningBrokerProtocol.Digest(body), BodyLength: body.Length), body, token).ConfigureAwait(false) ??
                     new(TuningBrokerOutcome.Unknown);

@@ -148,8 +148,8 @@ internal static class AirTuneSingleModel
                     case HttpRequestException { StatusCode: { } status }:
                         Record("writer_http_error", (int)status);
                         break;
-                    case TuneCountDispositionException { Outcome: TuningBrokerOutcome.Refused or TuningBrokerOutcome.Conflict }:
-                        Record("writer_refused");
+                    case TuneCountDispositionException { Outcome: TuningBrokerOutcome.Refused or TuningBrokerOutcome.Conflict } refused:
+                        Record("writer_refused", refusalStage: refused.RefusalStage);
                         break;
                     case TuneCountDispositionException:
                         Record("writer_outcome_unavailable");
@@ -164,10 +164,10 @@ internal static class AirTuneSingleModel
                 throw;
             }
 
-            void Record(string reason, int? status = null)
+            void Record(string reason, int? status = null, string? refusalStage = null)
             {
                 countFailure = new(countAttempts, confirmedCounts, body.Length,
-                    (long)Clock.GetElapsedTime(started).TotalMilliseconds, reason, status);
+                    (long)Clock.GetElapsedTime(started).TotalMilliseconds, reason, status, refusalStage);
             }
         }
     }

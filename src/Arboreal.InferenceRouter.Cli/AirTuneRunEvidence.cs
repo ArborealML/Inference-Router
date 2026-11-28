@@ -45,7 +45,7 @@ internal sealed record TuneSampleEvidence(Guid Request, WorkloadRequest Coordina
     long? PromptTokens, long? CompletionTokens, TuneNativeSample? Native, TuneSettlementEvidence Settlement);
 
 internal sealed record TuneCountFailure(int Attempted, int Confirmed, int BodyBytes, long ElapsedMs, string Reason,
-    int? HttpStatus = null);
+    int? HttpStatus = null, string? RefusalStage = null);
 
 internal sealed record TuneRunEvidence(string RunId, string Engine, string Model, string Profile, string Seed,
     string Status, string? Reason, TuneWitness? Resident, bool? LeaseReleased, TuneRequestEvidence[] Workload,

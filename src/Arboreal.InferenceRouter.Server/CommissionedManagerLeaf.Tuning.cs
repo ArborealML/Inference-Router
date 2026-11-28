@@ -12,12 +12,12 @@ internal sealed partial class CommissionedManagerLeaf
             request.Acquire.CapabilitySha256 != tuning.CapabilitySha256 || request.BodyLength != body.Length ||
             request.Action == ManagerTuningAction.Count && (TuningBrokerProtocol.Digest(body.Span) != request.BodySha256 ||
                 TuningBrokerProtocol.ReadTextAllowance(body, request.Acquire.Target.Model) == 0))
-            return new(TuningBrokerOutcome.Refused);
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.ManagerEnrollment);
 
         var writer = request.CurrentWriter;
         if ((writerGate is null ? writer is not null || request.Acquire.OriginWriter is not null : writerGate.Current != writer || writer is null) ||
             request.Action is not (ManagerTuningAction.Release or ManagerTuningAction.Read) && writer != request.Acquire.OriginWriter)
-            return new(TuningBrokerOutcome.Refused);
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.ManagerWriter);
 
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(shutdown, cancellationToken);
         var token = lifetime.Token;
@@ -40,7 +40,8 @@ internal sealed partial class CommissionedManagerLeaf
         if (request.Action == ManagerTuningAction.Acquire && prior != TuningBrokerOutcome.Refused)
             return new(prior);
         if (!AllowsTuningEffect())
-            return new(request.Action == ManagerTuningAction.Release ? TuningBrokerOutcome.Draining : TuningBrokerOutcome.Refused);
+            return request.Action == ManagerTuningAction.Release ? new(TuningBrokerOutcome.Draining) :
+                new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.ManagerEffectAuthority);
         if (await native.ReadTuningGenerationAsync(acquire, token).ConfigureAwait(false) is not { } generation)
             return new(prior == TuningBrokerOutcome.Refused ? TuningBrokerOutcome.Refused : prior);
 
@@ -71,7 +72,8 @@ internal sealed partial class CommissionedManagerLeaf
         var pollMilliseconds = 50;
         do
         {
-            if (writerGate is not null && writerGate.Current != writer) return new(TuningBrokerOutcome.Refused);
+            if (writerGate is not null && writerGate.Current != writer)
+                return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.ManagerWriter);
             var read = await ReadNativeAsync(generation, acquire, exchange, body, writer, token).ConfigureAwait(false);
             if (read is not null)
             {
