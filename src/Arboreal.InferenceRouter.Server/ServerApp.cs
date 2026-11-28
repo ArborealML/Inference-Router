@@ -66,7 +66,7 @@ public static partial class ServerApp
         Func<string?>? readTargetResetOptInForTests = null, TimeProvider? adminSwitchClockForTests = null,
         OwnedPrivateServerComposition? ownedComposition = null, InProcessHostManager? hostManager = null,
         bool startDispatcher = true,
-        ControlledDirectChat? directChat = null)
+        ControlledDirectChat? directChat = null, TimeProvider? routerClock = null)
     {
         configPath = RouterConfigLoader.ResolveFilePath(configPath);
         var credential = configOverride is null && hostManager is null
@@ -93,7 +93,7 @@ public static partial class ServerApp
         ownedComposition?.Policy.ValidateTopology(config, lifecycleFactory is not null || targetResetInstance is not null || hostManager is not null);
 
         var builder = WebApplication.CreateSlimBuilder(args);
-        builder.Services.AddSingleton(_ => new RouterCore(config, null, null, TimeProvider.System,
+        builder.Services.AddSingleton(_ => new RouterCore(config, null, null, routerClock ?? TimeProvider.System,
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat));
         builder.Services.AddSingleton(streamClock);

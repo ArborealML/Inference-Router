@@ -700,9 +700,9 @@ public sealed class ExactTicketAdmissionTests
             ValueTask.FromResult<IAsyncDisposable?>(new Resource(() => Interlocked.Increment(ref disposed))));
         rig.Admission.AfterPreparationCleanupForTests = (_, error) => retired.TrySetResult(error);
         await rig.ProbeAsync();
-        var ticket = await rig.EnqueueAsync("a", "expired", deadline: TimeSpan.FromHours(1));
+        var ticket = await rig.EnqueueAsync("a", "expired");
         await rig.PrepareAsync(ticket);
-        rig.Router.BeforeAdmissionCommitForTests = _ => rig.Clock.Timestamp = TimeSpan.FromHours(2).Ticks;
+        rig.Router.BeforeQueueTakeForTests = _ => rig.Clock.Timestamp = TimeSpan.FromSeconds(300).Ticks;
 
         Assert.False(rig.Router.TryDispatchOnce());
         await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(rig.Token));
@@ -715,7 +715,7 @@ public sealed class ExactTicketAdmissionTests
         Assert.Equal(1, Volatile.Read(ref disposed));
         Assert.Equal(0, rig.Admission.PreparationCount);
 
-        rig.Router.BeforeAdmissionCommitForTests = null;
+        rig.Router.BeforeQueueTakeForTests = null;
         var successor = await rig.EnqueueAsync("a", "after-expiry");
         await rig.PrepareAsync(successor);
         Assert.True(rig.Router.TryDispatchOnce());
@@ -922,7 +922,7 @@ public sealed class ExactTicketAdmissionTests
                 ? new HeldResource(cleanup, cleanupLifetime.Token)
                 : new Resource()));
         await rig.ProbeAsync();
-        var joiner = await rig.EnqueueAsync("a", "handoff");
+        var joiner = await rig.EnqueueAsync("a", "handoff", deadline: TimeSpan.FromHours(3));
         await rig.PrepareAsync(joiner);
         rig.Publish("a", generation: 1, open: false);
         var owner = await rig.StageOwnerAsync();
@@ -1472,6 +1472,7 @@ public sealed class ExactTicketAdmissionTests
                 PriorityNode = new PrioritizedRequest(ticket, thread.Priority, 0),
                 EnqueuedSeq = 0,
                 EnqueuedAtTimestamp = Clock.GetTimestamp(),
+                QueueTime = TimeSpan.FromHours(1),
                 PromptChars = 5,
                 Request = new InferenceRequest
                 {

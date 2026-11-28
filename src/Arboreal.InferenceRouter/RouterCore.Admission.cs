@@ -200,6 +200,7 @@ public sealed partial class RouterCore
         var promptChars = PromptCharsProbe(request.Body);
         var createdAt = _clock.GetUtcNow();
         var timestamp = ReadQueueTimestamp();
+        var queueTime = opts?.MaxQueueTime ?? QueuedRequest.DefaultQueueTime;
         while (true)
         {
             ConfigurationGeneration generation;
@@ -279,6 +280,7 @@ public sealed partial class RouterCore
                     Thread = thread,
                     EnqueuedSeq = node.Sequence,
                     EnqueuedAtTimestamp = timestamp,
+                    QueueTime = queueTime,
                     CallerToken = ct,
                     PromptChars = promptChars,
                     RequiredContextTokens = required,
@@ -406,7 +408,7 @@ public sealed partial class RouterCore
             }
         }
 
-        if (end is not null) SettleQueueEnd(ticket, end, queued.Request.Options?.MaxQueueTime);
+        if (end is not null) SettleQueueEnd(ticket, end, queued.QueueTime);
         else SignalDispatch();
     }
 
@@ -419,34 +421,30 @@ public sealed partial class RouterCore
         if (queued.CallerToken.CanBeCanceled)
             ticket.InstallCallerLink(queued.CallerToken.UnsafeRegister(_ => CancelTicket(ticket), null));
 
-        if (queued.Request.Options?.MaxQueueTime is { } window && window > TimeSpan.Zero)
+        if (queued.QueueTime > TimeSpan.Zero)
         {
-            var remaining = window - ReadQueueElapsed(queued);
-            var due = remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining;
-            // Timer accepts at most UInt32.MaxValue - 1 milliseconds; use the same absolute
-            // deadline if a long window has to be checked and armed again.
-            var maxDue = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
-            if (due > maxDue) due = maxDue;
-            var timer = new Timer(_ => OnQueueDeadline(queued, window), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            // A callback can only run after the ticket owns its timer.
+            var timer = _clock.CreateTimer(_ => OnQueueDeadline(queued), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
             ticket.InstallQueueTimer(timer);
-            ticket.ChangeQueueTimer(due);
+            ArmQueueTimer(queued);
         }
     }
 
-    private void OnQueueDeadline(QueuedRequest queued, TimeSpan window)
+    private void OnQueueDeadline(QueuedRequest queued)
     {
-        if (ReadQueueElapsed(queued) < window)
+        if (!queued.QueueExpired(ReadQueueElapsed(queued)))
         {
-            ReArmQueueTimer(queued, window);
+            ArmQueueTimer(queued);
             return;
         }
         if (ClaimQueuedEnd(queued.Ticket, "deadline_exceeded") == QueueEndClaim.Removed)
-            SettleQueueEnd(queued.Ticket, "deadline_exceeded", window);
+            SettleQueueEnd(queued.Ticket, "deadline_exceeded", queued.QueueTime);
     }
 
-    private void ReArmQueueTimer(QueuedRequest queued, TimeSpan window)
+    private void ArmQueueTimer(QueuedRequest queued)
     {
-        var remaining = window - ReadQueueElapsed(queued);
+        // System timers have a finite maximum delay. Later checks retain the original enqueue time.
+        var remaining = queued.QueueTime - ReadQueueElapsed(queued);
         var maxDue = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
         queued.Ticket.ChangeQueueTimer(remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining > maxDue ? maxDue : remaining);
     }
@@ -487,8 +485,6 @@ public sealed partial class RouterCore
         if (ticket.IsTerminal || ticket.HttpDelivery is not { } delivery) return;
         var execution = ticket.ExecCts;
         BeforeSlowStreamDecisionForTests?.Invoke();
-        if (delivery.Decide(HttpStreamOutcome.SlowConsumer, execution, caller).Code != "slow_consumer") return;
-
         switch (ClaimQueuedEnd(ticket, "slow_consumer"))
         {
             case QueueEndClaim.Deferred:
@@ -499,6 +495,7 @@ public sealed partial class RouterCore
                 return;
         }
 
+        if (delivery.Decide(HttpStreamOutcome.SlowConsumer, execution, observedCaller: caller).Code != "slow_consumer") return;
         if (execution is null) return;
         // The dispatch owner settles an admitted ticket using the already selected outcome.
         try { _ = execution.CancelAsync(); }
@@ -520,6 +517,7 @@ public sealed partial class RouterCore
             lock (queue.Gate)
             {
                 if (!queue.TryRemove(ticket)) return QueueEndClaim.Absent;
+                ticket.DeferredQueueEnd = code;
                 ClearQueuedScheduling(ticket);
                 RetireQueueIfEmpty(queue);
                 return QueueEndClaim.Removed;
@@ -530,7 +528,7 @@ public sealed partial class RouterCore
     private void MaybeFailDeadline(QueuedRequest head)
     {
         if (ReadQueueEnd(head) is { } end && ClaimQueuedEnd(head.Ticket, end) == QueueEndClaim.Removed)
-            SettleQueueEnd(head.Ticket, end, head.Request.Options?.MaxQueueTime);
+            SettleQueueEnd(head.Ticket, end, head.QueueTime);
     }
 
     private void SettleQueueEnd(RouterTicket ticket, string code, TimeSpan? window, string? failureReason = null)
@@ -550,7 +548,7 @@ public sealed partial class RouterCore
             "policy_journal_quarantined" => "the owned attempt journal is quarantined pending external reconciliation",
             _ => $"queue wait exceeded {window}",
         };
-        Fail(ticket, code, reason);
+        Fail(ticket, code, reason, queueEndClaimed: true);
         RetireOwnedPreparation(ticket, queued: true);
         RetireCommercialPreparation(ticket);
         ReleaseExecutionCancellation(ticket);
@@ -583,7 +581,7 @@ public sealed partial class RouterCore
     private string? ReadQueueEnd(QueuedRequest request)
     {
         if (request.CallerToken.IsCancellationRequested) return "cancelled";
-        return request.Request.Options?.MaxQueueTime is { } window && ReadQueueElapsed(request) > window
+        return request.QueueExpired(ReadQueueElapsed(request))
             ? "deadline_exceeded" : null;
     }
 }

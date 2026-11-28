@@ -49,6 +49,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal Action? BeforeCostCommitForTests;
     internal Action<string, EngineRuntime.SwitchOutcome>? AfterModelReadinessForTests;
     internal Action<RouterTicket>? BeforeAdmissionCommitForTests;
+    internal Action<RouterTicket>? BeforeQueueTakeForTests;
     internal Action<RouterTicket>? BeforeSelectedExecutionForTests;
     internal Action<RouterTicket>? BeforeAdmissionPreparationForTests;
     internal Action<bool>? BeforeDispatchParkForTests;
@@ -644,7 +645,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             if (take.Result == TakeResult.Terminal)
             {
-                SettleQueueEnd(candidate.Ticket, take.TerminalCode!, candidate.Request.Options?.MaxQueueTime);
+                SettleQueueEnd(candidate.Ticket, take.TerminalCode!, candidate.QueueTime);
                 return DispatchResult.Parked;
             }
             if (take.Result == TakeResult.QueueChanged) return DispatchResult.StateChanged;
@@ -877,11 +878,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 var terminal = ReadQueueEnd(candidate);
                 var index = queue.FindExactTakeIndexUnderGate(candidate, Competes);
                 if (index < 0) return new(TakeResult.Ineligible);
-                if (terminal is not null)
-                {
-                    RemoveDispatchCandidate(queue, index, candidate);
-                    return new(TakeResult.Terminal, TerminalCode: terminal);
-                }
+                if (terminal is not null) return RemoveTerminalCandidate(queue, index, candidate, terminal);
                 if (!HasThreadCapacity(candidate.Thread)) return new(TakeResult.Ineligible);
                 var observation = engine.ReadDispatchObservation();
                 if (claim is { } stamped && (!observation.HasCapacity || !CanTakePrepared(stamped, engine, observation, requiredWindow)))
@@ -925,6 +922,19 @@ public sealed partial class RouterCore : IInferenceRouter
                         if (attempt is null) return new(TakeResult.Ineligible);
                         candidate.CommercialAttempt = attempt;
                     }
+                }
+
+                BeforeQueueTakeForTests?.Invoke(candidate.Ticket);
+                if (ReadQueueEnd(candidate) is { } end)
+                {
+                    // These use reservations have never started. Prepared commercial or exact
+                    // attempts keep their existing retirement paths in SettleQueueEnd.
+                    if (named) engine.ReleaseNamedUse();
+                    candidate.LocalLease?.Release();
+                    candidate.LocalLease = null;
+                    if (_commercialSpend is null) candidate.CommercialAttempt?.Finish(upstreamRetired: false);
+                    candidate.CommercialAttempt = null;
+                    return RemoveTerminalCandidate(queue, index, candidate, end);
                 }
                 RemoveDispatchCandidate(queue, index, candidate);
 
@@ -1116,6 +1126,13 @@ public sealed partial class RouterCore : IInferenceRouter
         RetireQueueIfEmpty(queue);
     }
 
+    private AdmissionTake RemoveTerminalCandidate(ModelQueue queue, int index, QueuedRequest request, string code)
+    {
+        request.Ticket.DeferredQueueEnd = code;
+        RemoveDispatchCandidate(queue, index, request);
+        return new(TakeResult.Terminal, TerminalCode: code);
+    }
+
     private static void ClearQueuedScheduling(RouterTicket ticket)
     {
         Volatile.Write(ref ticket.DispatchWait, null);
@@ -1152,7 +1169,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private void RejectVerifiedBinding(ExactTicketAdmission.Claim claim, VerifiedDispatchRefusal refusal)
     {
         var admission = _admission!;
-        bool expired;
+        string code;
         lock (admission.Gate)
         lock (_gate)
         {
@@ -1161,19 +1178,16 @@ public sealed partial class RouterCore : IInferenceRouter
                 return;
             lock (queue.Gate)
             {
-                if (!queue.TryRemoveById(claim.Ticket.Id)) return;
+                code = ReadQueueEnd(claim.Request) ?? "engine_unreachable";
+                if (!queue.TryRemove(claim.Ticket)) return;
+                claim.Ticket.DeferredQueueEnd = code;
                 RetireQueueIfEmpty(queue);
             }
-            expired = claim.Request.QueueExpired(_clock);
             ClearQueuedScheduling(claim.Ticket);
             claim.Ticket.RevokeAdmission();
         }
-        if (expired)
-            Fail(claim.Ticket, "deadline_exceeded", "The queued request expired before verified admission.");
-        else
-            Fail(claim.Ticket, "engine_unreachable", new VerifiedDispatchBindingException(refusal).Message);
-        admission.Invalidate(claim.Ticket);
-        SignalDispatch();
+        SettleQueueEnd(claim.Ticket, code, claim.Request.QueueTime, code == "engine_unreachable"
+            ? new VerifiedDispatchBindingException(refusal).Message : null);
     }
 
     private void StartSelected(QueuedRequest candidate, EngineRuntime engine, RouterConfig settings, bool requiresSwitch,
@@ -2158,16 +2172,20 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private void Fail(RouterTicket ticket, string code, string message, bool suppressTerminalFrame = false,
-        bool defaultStreamReadShutdown = false)
+        bool defaultStreamReadShutdown = false, bool queueEndClaimed = false)
     {
         if (ticket.HttpDelivery is { } delivery)
         {
             if (ticket.IsTerminal) return;
-            var outcome = delivery.Decide(new HttpStreamOutcome(code, message, suppressTerminalFrame), execution: ticket.ExecCts);
-            if (outcome.Code is not { } chosenCode) return;
-            code = chosenCode;
-            message = outcome.Message;
-            suppressTerminalFrame = outcome.SuppressTerminalFrame;
+            var outcome = delivery.Decide(new HttpStreamOutcome(code, message, suppressTerminalFrame), execution: ticket.ExecCts,
+                queueEndClaimed: queueEndClaimed);
+            if (!queueEndClaimed)
+            {
+                if (outcome.Code is not { } chosenCode) return;
+                code = chosenCode;
+                message = outcome.Message;
+                suppressTerminalFrame = outcome.SuppressTerminalFrame;
+            }
         }
         if (!ticket.TryEnterTerminal()) return;
         ticket.SuppressTerminalFrame = suppressTerminalFrame;
@@ -2345,8 +2363,7 @@ public sealed partial class RouterCore : IInferenceRouter
             foreach (var queued in pending)
             {
                 ClearQueuedScheduling(queued.Ticket);
-                if (queued.Ticket.PendingEnqueuePublication)
-                    queued.Ticket.DeferredQueueEnd ??= "cancelled";
+                queued.Ticket.DeferredQueueEnd ??= "cancelled";
             }
             pending.RemoveAll(queued => queued.Ticket.PendingEnqueuePublication);
         }
@@ -2366,7 +2383,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _shutdown.Cancel();
             foreach (var queued in pending)
             {
-                Fail(queued.Ticket, "cancelled", "router shutting down");
+                Fail(queued.Ticket, "cancelled", "router shutting down", queueEndClaimed: true);
                 RetireOwnedPreparation(queued.Ticket, queued: true);
                 RetireCommercialPreparation(queued.Ticket);
                 ReleaseExecutionCancellation(queued.Ticket);
