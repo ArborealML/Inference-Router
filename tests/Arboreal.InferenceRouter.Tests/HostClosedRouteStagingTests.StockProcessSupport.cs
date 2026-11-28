@@ -296,8 +296,10 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     private static void ValidateReceipt(string receiptPath, byte[] body, StockBackend backend, ServingBrokerUse? expected = null)
+        => ValidateReceiptLine(Assert.Single(File.ReadAllLines(receiptPath)), body, backend, expected);
+
+    private static void ValidateReceiptLine(string line, byte[] body, StockBackend backend, ServingBrokerUse? expected)
     {
-        var line = Assert.Single(File.ReadAllLines(receiptPath));
         using var parsed = JsonDocument.Parse(line);
         var receipt = parsed.RootElement;
         Assert.Equal(backend.Identity.Handler.ProcessId, receipt.GetProperty("pid").GetInt32());

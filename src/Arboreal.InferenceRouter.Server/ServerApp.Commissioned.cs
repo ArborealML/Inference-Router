@@ -4,29 +4,31 @@ namespace Arboreal.InferenceRouter.Server;
 
 public static partial class ServerApp
 {
-    /// <summary>Run the protected in-process host when selected. Both executables retain their own inherited listener.</summary>
+    private enum ProtectedRole { Combined, ManagerRouter, IngressWriter, IngressForwarder }
+
+    /// <summary>Run the selected protected role before ordinary router startup.</summary>
     public static async Task<int?> TryRunCommissionedAsync(string[] args)
     {
         string? directory = null;
-        var routerOnly = false;
+        var role = ProtectedRole.Combined;
         var hostArgs = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             var arg = args[i];
-            var managerRouter = arg == "--manager-router" || arg.StartsWith("--manager-router=", StringComparison.Ordinal);
-            if (managerRouter || arg == "--commissioned" || arg.StartsWith("--commissioned=", StringComparison.Ordinal))
+            if (ReadRole(arg) is { } selected)
             {
                 if (directory is not null) return Usage();
                 var equal = arg.IndexOf('=', StringComparison.Ordinal);
                 if (equal < 0 && (i + 1 == args.Length || IsOption(args[i + 1]))) return Usage();
                 directory = equal < 0 ? args[++i] : arg[(equal + 1)..];
                 if (string.IsNullOrWhiteSpace(directory)) return Usage();
-                routerOnly = managerRouter;
+                role = selected;
             }
             else hostArgs.Add(arg);
         }
 
         if (directory is null) return null;
+        if (role is ProtectedRole.IngressWriter or ProtectedRole.IngressForwarder && hostArgs.Count != 0) return Usage();
         if (hostArgs.Exists(static arg => arg is "--config" or "-c" || arg.StartsWith("--config=", StringComparison.Ordinal)))
             return Usage();
         for (var i = 0; i < hostArgs.Count; i++)
@@ -41,8 +43,13 @@ public static partial class ServerApp
         Console.CancelKeyPress += Cancel;
         try
         {
-            return routerOnly ? await RemoteRouterProgram.RunAsync([.. hostArgs], directory, stop.Token).ConfigureAwait(false)
-                : await CommissionedServer.RunAsync([.. hostArgs], directory, stop.Token).ConfigureAwait(false);
+            return await (role switch
+            {
+                ProtectedRole.IngressWriter => ProtectedIngressStartup.RunWriterAsync(directory, stop.Token),
+                ProtectedRole.IngressForwarder => ProtectedIngressStartup.RunForwarderAsync(directory, stop.Token),
+                ProtectedRole.ManagerRouter => RemoteRouterProgram.RunAsync([.. hostArgs], directory, stop.Token),
+                _ => CommissionedServer.RunAsync([.. hostArgs], directory, stop.Token),
+            }).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
         catch (Exception error) when (OperationHeadTransport.IsUnavailable(error) ||
@@ -64,8 +71,21 @@ public static partial class ServerApp
 
         static int Usage()
         {
-            Console.Error.WriteLine("Usage: serve [--commissioned | --manager-router] <protected-authority-directory>.");
+            Console.Error.WriteLine("Usage: serve [--commissioned | --manager-router | --ingress-writer | --ingress-forwarder] <protected-authority-directory>.");
             return 2;
         }
+    }
+
+    private static ProtectedRole? ReadRole(string arg)
+    {
+        var equal = arg.IndexOf('=', StringComparison.Ordinal);
+        return (equal < 0 ? arg.AsSpan() : arg.AsSpan(0, equal)) switch
+        {
+            "--commissioned" => ProtectedRole.Combined,
+            "--manager-router" => ProtectedRole.ManagerRouter,
+            "--ingress-writer" => ProtectedRole.IngressWriter,
+            "--ingress-forwarder" => ProtectedRole.IngressForwarder,
+            _ => null,
+        };
     }
 }
