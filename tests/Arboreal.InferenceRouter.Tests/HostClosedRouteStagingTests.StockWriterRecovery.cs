@@ -28,9 +28,9 @@ public sealed partial class HostClosedRouteStagingTests
         var managerPorts = IngressPorts(2);
         var firstRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, managerPorts[0], routerKey.Pin, firstKey);
         var secondRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, managerPorts[1], routerKey.Pin, secondKey);
-        await WithStockWriterHeadAsync(writerFence, (recovery, journal, head) =>
-            WithStockHostAsync(artifacts, alternate: false, firstRole, first =>
-                secondary.WithStockHostAsync(artifacts, alternate: true, secondRole, second =>
+        await WithStockHostAsync(artifacts, alternate: false, firstRole, first =>
+            secondary.WithStockHostAsync(artifacts, alternate: true, secondRole, second =>
+                WithStockWriterHeadAsync(writerFence, (recovery, journal, head) =>
                     ExerciseAsync(first, second, recovery, journal, head), ct), ct), ct);
 
         async Task ExerciseAsync(StockInstalledHost first, StockInstalledHost second, ProtectedWriterRecovery recovery,
