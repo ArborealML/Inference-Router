@@ -114,9 +114,11 @@ public sealed partial class HostClosedRouteStagingTests
             ValidateReceipt(host.ReceiptsA, heldBody, host.Initial, firstUse);
             var paid = IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody());
             await authority.AccountCommitEntered.Task.WaitAsync(ct);
-            await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Commercial is { } use && row.SelectedEvent is null &&
-                use.Session == oldSigned.Grant.Incarnation.CommercialEpoch && use.Account == "example" && use.Provider == "fixture") == true,
+            WriterTicketRecord? prepared = null;
+            await WaitAsync(() => (prepared = readJournal()?.Tickets.SingleOrDefault(row => row.Commercial is { } use && row.SelectedEvent is null &&
+                use.Session == oldSigned.Grant.Incarnation.CommercialEpoch && use.Account == "example" && use.Provider == "fixture")) is not null,
                 "anchored paid original before account arm", ct, writer, head);
+            Assert.Null((await ReadCombinedTicketAsync(direct, prepared!.Id)).DestinationTrust);
             Assert.False(File.Exists(host.Release));
             Assert.Empty(provider.Requests);
             authority.ReleaseAccountCommit.SetResult();
@@ -125,6 +127,8 @@ public sealed partial class HostClosedRouteStagingTests
             using var paidStream = new StreamReader(await paidResponse.Content.ReadAsStreamAsync(ct));
             await ReadPaidEventAsync(paidStream, terminal: false, ct);
             var paidId = Ticket(paidResponse);
+            Assert.Equal("commercial", (await ReadCombinedTicketAsync(direct, paidId)).DestinationTrust);
+            Assert.Equal("private", (await ReadCombinedTicketAsync(forwarded, firstId)).DestinationTrust);
             await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == paidId && row.Commercial is not null && row.Terminal is null) == true,
                 "paid prefix without a logical terminal", ct, writer, head);
             Assert.False(File.Exists(host.Release));
@@ -251,7 +255,10 @@ public sealed partial class HostClosedRouteStagingTests
             var oldStatus = await ReadCombinedTicketAsync(direct, cutId);
             Assert.Equal("writer_outcome_indeterminate", oldStatus.ErrorCode);
             Assert.Equal("pending", oldStatus.WriterPhysicalState);
-            Assert.Equal("Completed", (await ReadCombinedTicketAsync(direct, paidId)).State);
+            Assert.Equal("private", oldStatus.DestinationTrust);
+            var paidCompleted = await ReadCombinedTicketAsync(direct, paidId);
+            Assert.Equal("Completed", paidCompleted.State);
+            Assert.Equal("commercial", paidCompleted.DestinationTrust);
             var paidUnknown = await ReadCombinedTicketAsync(direct, orphanId);
             Assert.Equal("writer_outcome_indeterminate", paidUnknown.ErrorCode);
             Assert.Equal("quarantined", paidUnknown.WriterPhysicalState);

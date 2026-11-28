@@ -23,11 +23,13 @@ public sealed partial class RouterCore
                 _ => null,
             },
             PrivateAttemptMayHaveSent = ticket.Dispatch is not null || ticket.Direct is not null,
-            DestinationTrust = ticket.Engine is null ? null : CurrentGeneration.Engines.GetValueOrDefault(ticket.Engine)?.DirectChat is not null
-                ? "commercial" : "private",
+            DestinationTrust = SelectedDestinationTrust(ticket.Engine, ticket.SelectedCommercial),
             WriterPhysicalState = ReadWriterPhysicalState(ticket),
         };
     }
+
+    private static string? SelectedDestinationTrust(string? engine, bool commercial) =>
+        engine is null ? null : commercial ? "commercial" : "private";
 
     private bool WriterCancellationPending(string id, PolicyGroupKey? scope) => scope is not null &&
         _writerJournal?.Read().Tickets.Any(row => row.Id == id && row.Group == scope &&
