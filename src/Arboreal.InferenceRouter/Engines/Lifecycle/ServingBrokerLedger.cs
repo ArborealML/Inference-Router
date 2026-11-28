@@ -26,7 +26,10 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
         var use = new ServingBrokerUse(Guid.NewGuid(), binding.Route, kind, exchangeId, invocation,
             ServingBrokerUsePhase.Reserved);
         var uses = kind == ServingBrokerUseKind.Models ? current.Record.Uses.Clear() : current.Record.Uses;
-        return Write(current, current.Record with { Uses = uses.Add(use), ApplicationReplay = replay }) ? use : null;
+        var record = current.Record with { Uses = uses.Add(use), ApplicationReplay = replay };
+        if (invocation?.Tuning is { } tuning)
+            record = ChangeTuningOriginal(record, tuning, original => original with { Use = use.Id });
+        return Write(current, record) ? use : null;
     }
 
     internal ServingBrokerUse? Issue(ServingBrokerUse expected)
@@ -48,7 +51,7 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
             current.Record.Close is { Conclusive: true } || accepted.AcceptedInode == 0 || accepted.AcceptedCookie is 0 or ulong.MaxValue ||
             !HostMutation.IsPlanDigest(accepted.ExclusionDigest) ||
             accepted.Request.UseId != expected.Id || accepted.Request.Kind != expected.Kind ||
-            accepted.Request.Invocation != expected.Invocation ||
+            accepted.Request.Invocation != expected.Invocation || accepted.Request.Tuning != expected.Tuning ||
             accepted.Request.Binding != ServingBrokerIssuer.ServingIdentity(current.Record.Binding) ||
             current.Record.Uses.Any(use => use.Accepted?.AcceptedCookie == accepted.AcceptedCookie) ||
             expected.Kind == ServingBrokerUseKind.State && !current.Record.Uses.Any(use =>
@@ -104,7 +107,7 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
                 continue;
             if (match is not null || use.Phase != ServingBrokerUsePhase.Issued || use.Terminal is not null ||
                 accepted.Request.UseId != use.Id || accepted.Request.Kind != use.Kind ||
-                accepted.Request.Invocation != use.Invocation || use.Route != binding.Route || accepted.Request.Binding != binding ||
+                accepted.Request.Invocation != use.Invocation || accepted.Request.Tuning != use.Tuning || use.Route != binding.Route || accepted.Request.Binding != binding ||
                 !HostMutation.IsPlanDigest(accepted.ExclusionDigest))
                 return null;
             match = accepted;
@@ -115,13 +118,13 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
 
     internal bool IsCurrentClosed(ServingBrokerBinding binding) =>
         ReadCurrent()?.Record is { Open: false, Close: null } record &&
-        record.IssuerEpoch == issuerEpoch && record.Binding == binding && !HasOutstandingUses(record);
+        record.IssuerEpoch == issuerEpoch && record.Binding == binding && record.Tuning?.Current is null && !HasOutstandingUses(record);
 
     internal Guid? BeginInitialProof(ServingBrokerBinding binding, bool observedOpen)
     {
         using var mutation = _mutate.EnterScope();
         if (ReadCurrent() is not { Record: { Close: null } record } current ||
-            record.IssuerEpoch != issuerEpoch || record.Binding != binding || record.Open != observedOpen ||
+            record.IssuerEpoch != issuerEpoch || record.Binding != binding || record.Open != observedOpen || record.Tuning?.Current is not null ||
             binding.Applied.State.Epoch != 1 || binding.AppliedJournalDigest is not null ||
             HasOutstandingUses(record) || record.ApplicationReplay?.HighWater == long.MaxValue)
             return null;
@@ -141,7 +144,7 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
     // Startup consumes a delegation earned by ordered probes in this exact issuer epoch.
     internal bool CanAttachInitial(ServingBrokerBinding binding) =>
         ReadCurrent()?.Record is { Open: true, Close: null } record &&
-        record.IssuerEpoch == issuerEpoch && record.Binding == binding && !HasOutstandingUses(record) &&
+        record.IssuerEpoch == issuerEpoch && record.Binding == binding && record.Tuning?.Current is null && !HasOutstandingUses(record) &&
         binding.Applied.State.Epoch == 1 && binding.AppliedJournalDigest is null;
 
     internal bool InstallClosedSuccessor(ServingBrokerBinding binding, EnrolledSuccessorApplied applied,
@@ -206,7 +209,7 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
             return prior.Retirement.OwnerGeneration == ownerGeneration && prior.Retirement.IngressGeneration == ingressGeneration &&
                 prior.Matches(query, checkpoint) ? prior : null;
 
-        if (!current.Record.Open) return null;
+        if (!current.Record.Open || current.Record.Tuning?.Current is not null) return null;
         var retirement = new EnrolledSuccessorRetirement(query.Id, Guid.NewGuid(), incumbent, stop, ownerGeneration,
             ingressGeneration, route, query.Successor.Key, query.Successor.PlanDigest, query.Successor.Intent.CreateDigest);
         var close = new ServingBrokerClose(scope, query.Scope.Commission.Head, checkpoint.State.Revision,
@@ -246,7 +249,7 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
     private static ServingBrokerSnapshot? ReadCurrent(HostReservationScope scope, IServingBrokerStore store)
     {
         var current = store.Read();
-        return current is not null && current.Record.FormatVersion == ServingBrokerRecord.CurrentFormat &&
+        return current is not null && current.Record.HasSupportedFormat() &&
             current.Record.Scope == scope && current.Record.Binding.Scope == scope &&
             current.Record.Revision >= 0 && current.Record.IssuerEpoch != Guid.Empty && current.Record.Binding.IsValid() &&
             !current.Record.Uses.IsDefault && current.Record.ApplicationReplay?.IsValid() != false &&
@@ -283,7 +286,7 @@ internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Gu
         VerifiedInstanceInvocation? invocation)
     {
         if (kind == ServingBrokerUseKind.Application)
-            return record.Open && invocation is { } application && application.Id == exchangeId &&
+            return record.Open && invocation is { } application && application.Id == exchangeId && AdmitsTuningApplication(record, application) &&
                 record.ApplicationWriter != Guid.Empty && application.CommissionedWriter == record.ApplicationWriter &&
                 application.Route == record.Binding.Route &&
                 !record.Uses.Any(use => use.Invocation?.Id == application.Id) &&

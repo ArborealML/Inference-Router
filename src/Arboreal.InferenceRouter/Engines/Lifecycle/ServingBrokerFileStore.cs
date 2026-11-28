@@ -17,7 +17,7 @@ internal sealed class ServingBrokerFileStore(HostReservationScope scope, string 
     internal const string FenceName = "serving-broker.lock";
     private readonly AnchoredSnapshotFile<ServingBrokerRecord> _snapshots = new(scope, recordsPath, anchor,
         enterBrokerFence, ServingBrokerRecordJsonContext.Default.ServingBrokerRecord,
-        (record, revision) => record.FormatVersion == ServingBrokerRecord.CurrentFormat && record.Scope == scope && record.Revision == revision,
+        (record, revision) => record.HasSupportedFormat() && record.Scope == scope && record.Revision == revision,
         static record => record.Predecessor, readOnly);
 
     internal static ServingBrokerFileStore OpenWriter(HostReservationScope scope, IServingBrokerAnchor anchor) =>
@@ -52,7 +52,7 @@ internal sealed class ServingBrokerFileStore(HostReservationScope scope, string 
             () => new FileStream(fencePath, FileMode.Open, access, FileShare.None), readOnly: access == FileAccess.Read);
     }
 
-    public ServingBrokerSnapshot? Read() => _snapshots.Read() is { } snapshot
+    public ServingBrokerSnapshot? Read() => _snapshots.Read(followNewerHead: true) is { } snapshot
         ? new(snapshot.Record, snapshot.Head.Digest) : null;
 
     public bool TryAdvance(ServingBrokerSnapshot predecessor, ServingBrokerRecord next) =>

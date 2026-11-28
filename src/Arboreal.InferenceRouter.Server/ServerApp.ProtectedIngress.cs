@@ -44,7 +44,7 @@ public static partial class ServerApp
     private const int IngressCopyBuffer = 16 * 1024;
 
     private static async Task AcceptProtectedIngressAsync(HttpContext ctx, RequestDelegate next,
-        ProtectedIngressWriter ingress, TimeProvider clock)
+        ProtectedIngressWriter ingress, TimeProvider clock, bool tuning = false)
     {
         var peer = ctx.Connection.LocalPort == ingress.PeerPort;
         var direct = ctx.Connection.LocalPort == ingress.DirectPort;
@@ -59,7 +59,9 @@ public static partial class ServerApp
             await next(ctx).ConfigureAwait(false);
             return;
         }
-        if (!ProtectedIngressProtocol.Allows(ctx.Request))
+        var tuningControl = tuning && direct && ctx.Request.Path.Value == Lifecycle.WriterTuningRequest.Path &&
+            HttpMethods.IsPost(ctx.Request.Method) && !ctx.Request.QueryString.HasValue;
+        if (!tuningControl && !ProtectedIngressProtocol.Allows(ctx.Request))
         {
             await WriteErrorAsync(ctx, 404, "not_found", "this path is unavailable on the protected ingress").ConfigureAwait(false);
             return;

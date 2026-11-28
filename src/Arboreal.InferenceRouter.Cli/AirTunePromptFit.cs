@@ -69,12 +69,12 @@ internal static class AirTunePromptFit
 
     internal static async Task<FittedTunePrompt?> FitAsync(AirTuneTextGenerator generator, string model,
         int outputTokens, int minTokens, int maxTokens, Func<byte[], CancellationToken, Task<int>> count,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, int maximumBodyBytes = int.MaxValue)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(minTokens);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxTokens, minTokens);
         var policy = new WorkloadPolicy();
-        var ceiling = policy.MaxCountInputBytesPerPrompt / policy.MaxCountCalls;
+        var ceiling = Math.Min(maximumBodyBytes, policy.MaxCountBodyBytesPerCall);
         var emptyBodyLength = ChatBody(model, [], outputTokens).Length;
         // Two LF in the fixed header, then one per full record. Reserve the next full record
         // so every possible trailing byte offset also fits the submitted-body budget.

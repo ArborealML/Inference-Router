@@ -16,6 +16,7 @@ internal interface ITuneAdmission
 
 internal interface ITuneResident
 {
+    int MaximumBodyBytes => int.MaxValue;
     ValueTask<TuneWitness?> ObserveAsync(Guid challenge, Guid? request, CancellationToken cancellationToken);
     Task<int> CountAsync(byte[] body, CancellationToken cancellationToken);
     Task<HttpResponseMessage> StartAsync(Guid request, byte[] body, CancellationToken cancellationToken);
@@ -27,11 +28,11 @@ internal interface ITuneResident
 
 internal sealed record TuneWitness(Guid Challenge, string InstanceId, long Generation, bool Exclusive,
     int Active, int Queued, int ContextReserve, bool ExactSettings, TuneTarget Target, TuneHardware Hardware,
-    TuneNativeSample? Sample = null, string? HostId = null);
+    TuneNativeSample? Sample = null, string? HostId = null, Guid? PhysicalRetiredRequest = null);
 
 internal sealed record TuneNativeSample(Guid Request, bool Admitted, bool Settled, int Attempts, int Errors,
     int PromptTokens, int OutputAllowance, int? ReusedTokens, int? ServedOutputTokens, int? DecodeWorkTokens,
-    long? PrefillMicroseconds, long? DecodeMicroseconds);
+    long? PrefillMicroseconds, long? DecodeMicroseconds, bool? NativeRenderMatchesCount = null);
 
 internal sealed record TuneRequestEvidence(WorkloadRequest Coordinate, int PromptTokens, int OutputAllowance,
     int Records, int TailBytes, string CorpusSha256, string BodySha256);
@@ -43,9 +44,12 @@ internal sealed record TuneSampleEvidence(Guid Request, WorkloadRequest Coordina
     string SemanticOutcome, string SemanticEndReason, string UsageAvailability, long? TtftTicks, long? TerminalTicks,
     long? PromptTokens, long? CompletionTokens, TuneNativeSample? Native, TuneSettlementEvidence Settlement);
 
+internal sealed record TuneCountFailure(int Attempted, int Confirmed, int BodyBytes, long ElapsedMs, string Reason,
+    int? HttpStatus = null, string? RefusalStage = null);
+
 internal sealed record TuneRunEvidence(string RunId, string Engine, string Model, string Profile, string Seed,
     string Status, string? Reason, TuneWitness? Resident, bool? LeaseReleased, TuneRequestEvidence[] Workload,
-    TuneSampleEvidence[] Samples, AirTuneRecord? Summary)
+    TuneSampleEvidence[] Samples, AirTuneRecord? Summary, TuneCountFailure? CountFailure = null)
 {
     public int SchemaVersion { get; } = 1;
     public string Kind { get; } = "air_tune_singleton_run";

@@ -164,7 +164,8 @@ public sealed partial class RouterCore
         {
             foreach (var engine in engines)
             {
-                Record(engine, "not_evaluated");
+                if (HasThreadCapacity && engine.TuningBlocked) Record(engine, "blocked", TuningBlocker(request, engine.Name));
+                else Record(engine, "not_evaluated");
                 if (_truncated) break;
             }
         }
@@ -213,7 +214,8 @@ public sealed partial class RouterCore
 
     internal readonly record struct RouteWaitEvidence(int Ordinal, long GroupRevision, long CapabilityVersion = 0,
         int Inflight = 0, long Claims = 0, int PhysicalUses = 0, bool NamedUse = false, bool CanLoad = false,
-        bool CanSwitchProfile = false, long ManagedIncarnation = 0, int Named = 0, int Switching = 0, DispatchStamp Scope = default)
+        bool CanSwitchProfile = false, long ManagedIncarnation = 0, int Named = 0, int Switching = 0, DispatchStamp Scope = default,
+        ExactTicketAdmission.TuningAdvice Tuning = default)
     {
         internal void AppendTo(DispatchDigest digest)
         {
@@ -230,6 +232,8 @@ public sealed partial class RouterCore
             digest.Add(Named);
             digest.Add(Switching);
             digest.Add(Scope);
+            digest.Add(Tuning.Allowed);
+            digest.Add(Tuning.Revision);
         }
     }
 
@@ -245,14 +249,21 @@ public sealed partial class RouterCore
             var revision = group?.Revision ?? 0;
             var observed = engine.ReadDispatchObservation();
             var fit = ReadRouteFit(request, engine, observed);
-            if (ReadWaitEvidence(request, engine, generation.Settings, fit, ordinal, revision, fullThread) is { } evidence)
+            if (ReadWaitEvidence(request, engine, generation.Settings, fit, ordinal, revision, ReadTuningAdvice(request, engine),
+                fullThread) is { } evidence)
                 evidence.AppendTo(digest);
         }
         return digest.Finish();
     }
 
+    private ExactTicketAdmission.TuningAdvice ReadTuningAdvice(QueuedRequest request, EngineRuntime engine) =>
+        _admission?.ReadTuningAdvice(engine.Name, request.Request.Tuning) ?? new(true, 0);
+
+    private static Blocker TuningBlocker(QueuedRequest request, string engine) =>
+        new(request.Request.Tuning is null ? "tuning_domain_reserved" : "tuning_original_ineligible", engine);
+
     private RouteWaitEvidence? ReadWaitEvidence(QueuedRequest request, EngineRuntime engine, RouterConfig config,
-        PrefixAwareScheduler.RouteFit fit, int ordinal, long groupRevision, bool fullThread)
+        PrefixAwareScheduler.RouteFit fit, int ordinal, long groupRevision, ExactTicketAdmission.TuningAdvice tuning, bool fullThread)
     {
         var model = request.Ticket.Model;
         if (!fit.CanServeModel || engine.DirectChat is { } paid && request.CommercialService?.ContainsKey(paid) != true)
@@ -273,14 +284,14 @@ public sealed partial class RouterCore
         }
 
         // Nothing about engine health or occupancy was evaluated when a shared thread cap stopped the pass.
-        if (fullThread) return new(ordinal, 0);
+        if (fullThread) return new(ordinal, 0, Tuning: tuning);
 
         (int Named, int Switching) users;
         lock (_gate) users = _profileUsers.GetValueOrDefault(engine);
         var scopes = ReadWaitScopes(request, engine);
         return new(ordinal, groupRevision, fit.Observation.Capability.Version, fit.Observation.Inflight,
             fit.Observation.AdmissionClaims, engine.InferenceUses, engine.HasNamedUse, fit.CanLoad, fit.CanSwitchProfile,
-            fit.ManagedResident?.Route.RouteIncarnation ?? 0, users.Named, users.Switching, scopes);
+            fit.ManagedResident?.Route.RouteIncarnation ?? 0, users.Named, users.Switching, scopes, tuning);
     }
 
     private DispatchStamp ReadWaitScopes(QueuedRequest request, EngineRuntime engine)
@@ -322,6 +333,7 @@ public sealed partial class RouterCore
             var view = BuildEngineInfos(request, generation, comparison: null, evaluation, inspectionOnly: true);
             evaluation.Routes = view;
             if (Array.Find(view, route => route.Name == engine.Name) is not { WaitEvidence: not null } pending) return false;
+            if (evaluation.HasThreadCapacity && pending.TuningBlocked) blocker = TuningBlocker(request, pending.Name);
             evaluation.Record(pending, "blocked", blocker);
             evaluation.RecordUnevaluated(view);
         }

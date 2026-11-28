@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Net.Http.Headers;
 using System.Runtime.InteropServices;
+using System.Text.Json.Serialization;
 using Microsoft.Win32.SafeHandles;
 
 namespace Arboreal.InferenceRouter.Lifecycle;
@@ -19,7 +21,8 @@ internal sealed record ServingHostAddress(string Address, int Port)
 
 internal sealed record ServingHostSocketRequest(ServingBackendIdentity Binding, Guid UseId, ServingBrokerUseKind Kind,
     VerifiedInstanceInvocation? Invocation, ServingHostNamespace Namespace, ServingHostLifetime Handler,
-    ServingHostLifetime Worker, ServingHostAddress Client, ServingHostAddress Listener);
+    ServingHostLifetime Worker, ServingHostAddress Client, ServingHostAddress Listener,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningSocketBinding? Tuning = null);
 
 internal sealed record ServingHostAcceptedSocket(ServingHostSocketRequest Request, ulong AcceptedInode,
     ulong AcceptedCookie = 0, string? ExclusionDigest = null);
@@ -33,11 +36,16 @@ internal interface IServingHostSocketEvidence
     ServingHostAcceptedSocket? JoinAccepted(ServingHostSocketRequest request, CancellationToken ct);
     bool IsLive(ServingHostAcceptedSocket accepted);
     ValueTask<ServingHostTerminalProof?> ConfirmTerminalAsync(ServingHostAcceptedSocket accepted, CancellationToken ct);
+    ValueTask<ServingHostTerminalProof?> ConfirmNoRequestAsync(ServingHostAcceptedSocket accepted, CancellationToken ct) =>
+        ValueTask.FromResult<ServingHostTerminalProof?>(null);
 }
 
 internal sealed record ServingBackendEndpoint(ServingHostAddress Listener, SafeFileHandle NamespaceHandle,
     ServingHostNamespace Namespace, ServingHostLifetime Handler, ServingHostLifetime Worker, ServingBackendProfile Profile,
     IServingHostSocketEvidence Evidence);
+
+internal sealed class ServingEffectFencedException() : IOException("The tuning effect no longer has current authority.");
+internal sealed class ServingBeforeConnectException(Exception cause) : IOException("The connector did not start a socket.", cause);
 
 // Owns the exact client socket joined to the accepted handler before any HTTP bytes are sent.
 internal sealed class ServingBackendConnection : IAsyncDisposable
@@ -49,6 +57,7 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
     private readonly Socket _socket;
     private readonly NetworkStream _stream;
     private int _taken;
+    private int _tuningWriteStarted;
 
     private ServingBackendConnection(Socket socket, ServingHostAcceptedSocket accepted)
     {
@@ -60,23 +69,29 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
     internal ServingHostAcceptedSocket Accepted { get; }
 
     internal static Task<ServingBackendConnection> OpenAsync(ServingBackendEndpoint endpoint,
-        ServingBackendIdentity expected, ServingBrokerUse issued, ReadinessDeadline? deadline, CancellationToken ct)
+        ServingBackendIdentity expected, ServingBrokerUse issued, ReadinessDeadline? deadline, CancellationToken ct) =>
+        OpenAsync(endpoint, expected, issued, deadline, null, ct);
+
+    internal static Task<ServingBackendConnection> OpenAsync(ServingBackendEndpoint endpoint,
+        ServingBackendIdentity expected, ServingBrokerUse issued, ReadinessDeadline? deadline,
+        Func<Func<ValueTask>, ValueTask>? startEffect, CancellationToken ct)
     {
         if (!OperatingSystem.IsLinux() || issued.Phase != ServingBrokerUsePhase.Issued || issued.Route != expected.Route ||
-            issued.Kind is not (ServingBrokerUseKind.Models or ServingBrokerUseKind.State or ServingBrokerUseKind.Application) ||
+            !Enum.IsDefined(issued.Kind) ||
             !IPAddress.TryParse(endpoint.Listener.Address, out var address) ||
             endpoint.Listener.Port is <= 0 or > IPEndPoint.MaxPort || endpoint.NamespaceHandle.IsInvalid ||
             endpoint.Namespace.Inode == 0 || endpoint.Handler is not { ProcessId: > 0, StartTicks: > 0 } ||
             endpoint.Worker is not { ProcessId: > 0, StartTicks: > 0 })
-            throw new IOException("The broker did not issue an exact use of a pinned host route.");
+            throw new ServingBeforeConnectException(new IOException("The broker did not issue an exact use of a pinned host route."));
 
-        return ConnectInNamespaceAsync(endpoint, expected, issued, new IPEndPoint(address, endpoint.Listener.Port), deadline, ct);
+        return ConnectInNamespaceAsync(endpoint, expected, issued, new IPEndPoint(address, endpoint.Listener.Port), deadline, startEffect, ct);
     }
 
     private static ServingBackendConnection ConnectCertified(ServingBackendEndpoint endpoint, ServingBackendIdentity expected,
-        ServingBrokerUse issued, IPEndPoint listener, CancellationToken ct)
+        ServingBrokerUse issued, IPEndPoint listener,
+        Action started, Func<Func<ValueTask>, ValueTask>? startEffect, CancellationToken ct)
     {
-        var socket = ConnectSocket(listener, ct);
+        var socket = ConnectSocket(listener, started, startEffect, ct);
         try
         {
             if (socket.LocalEndPoint is not IPEndPoint local || socket.RemoteEndPoint is not IPEndPoint remote ||
@@ -85,7 +100,7 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
 
             var request = new ServingHostSocketRequest(expected, issued.Id, issued.Kind, issued.Invocation,
                 endpoint.Namespace, endpoint.Handler, endpoint.Worker, ServingHostAddress.From(local),
-                ServingHostAddress.From(remote));
+                ServingHostAddress.From(remote), issued.Tuning);
             var accepted = endpoint.Evidence.JoinAccepted(request, ct);
             if (accepted is not { AcceptedInode: > 0, AcceptedCookie: > 0 } || accepted.Request != request || !endpoint.Evidence.IsLive(accepted))
                 throw new IOException("No exact handler accepted the direct socket.");
@@ -99,24 +114,41 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
         }
     }
 
-    internal async ValueTask<byte[]> ReadProbeAsync(ServingBrokerProbe probe, VerifiedDispatchCredential credential,
-        CancellationToken ct)
+    internal ValueTask<byte[]> ReadProbeAsync(ServingBrokerProbe probe, VerifiedDispatchCredential credential,
+        CancellationToken ct) => ReadBoundedAsync(probe, credential, HttpMethod.Get, default, null, ct);
+
+    internal ValueTask<byte[]> ReadTuningAsync(Uri logicalEndpoint, VerifiedDispatchCredential credential,
+        ReadOnlyMemory<byte> body, Func<Func<ValueTask>, ValueTask> startEffect, CancellationToken ct)
+    {
+        var path = Accepted.Request.Kind switch
+        {
+            ServingBrokerUseKind.TuningObserve => "/_air/tuning/v1/observe",
+            ServingBrokerUseKind.TuningCount => "/_air/tuning/v1/count",
+            _ => throw new IOException("The broker use does not permit a tuning exchange."),
+        };
+        return ReadBoundedAsync(new(new Uri(logicalEndpoint, path), RemoteManagerProtocol.MaximumMetadata), credential,
+            HttpMethod.Post, body, startEffect, ct);
+    }
+
+    private async ValueTask<byte[]> ReadBoundedAsync(ServingBrokerProbe probe, VerifiedDispatchCredential credential,
+        HttpMethod method, ReadOnlyMemory<byte> payload, Func<Func<ValueTask>, ValueTask>? startEffect, CancellationToken ct)
     {
         using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             UseProxy = false,
+            UseCookies = false,
             ConnectCallback = (context, token) =>
             {
                 token.ThrowIfCancellationRequested();
                 if (context.DnsEndPoint.Port != 80 ||
                     !string.Equals(context.DnsEndPoint.Host, PrivateHost, StringComparison.Ordinal))
                     throw new HttpRequestException("The readiness request cannot use another destination.");
-                return ValueTask.FromResult(TakeStream());
+                return ValueTask.FromResult(TakeProbeStream(startEffect));
             },
         };
         using var client = new HttpClient(handler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
-        using var request = new HttpRequestMessage(HttpMethod.Get, new Uri("http://" + PrivateHost + probe.Uri.PathAndQuery))
+        using var request = new HttpRequestMessage(method, new Uri("http://" + PrivateHost + probe.Uri.PathAndQuery))
         {
             Version = HttpVersion.Version11,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
@@ -125,6 +157,20 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
         request.Headers.ConnectionClose = true;
         if (credential.Authorization is { } authorization)
             request.Headers.Add("Authorization", authorization);
+        if (Accepted.Request.Tuning is { } tuning)
+        {
+            request.Content = new ReadOnlyMemoryContent(payload);
+            request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            request.Headers.Add("X-Air-Tune-Lease", tuning.Lease.ToString("N"));
+            request.Headers.Add("X-Air-Tune-Challenge", tuning.Challenge.ToString("N"));
+            request.Headers.Add("X-Air-Tune-Use", Accepted.Request.UseId.ToString("N"));
+            if (tuning.DrainProbe) request.Headers.Add("X-Air-Tune-Drain", "1");
+            if (tuning.OriginalUse is { } originalUse && tuning.Original is { } original)
+            {
+                request.Headers.Add("X-Air-Tune-Original-Use", originalUse.ToString("N"));
+                request.Headers.Add("X-Air-Tune-Original", original.ToString("N"));
+            }
+        }
 
         using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
@@ -146,6 +192,16 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
         }
     }
 
+    private Stream TakeProbeStream(Func<Func<ValueTask>, ValueTask>? startEffect)
+    {
+        var stream = TakeStream();
+        return startEffect is null ? stream : new TuningFirstWriteStream(stream, start => startEffect(() =>
+        {
+            Volatile.Write(ref _tuningWriteStarted, 1);
+            return start();
+        }));
+    }
+
     internal Stream TakeApplicationStream()
     {
         if (Accepted.Request.Kind != ServingBrokerUseKind.Application)
@@ -165,6 +221,16 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
         return await evidence.ConfirmTerminalAsync(accepted, cleanup.Token).ConfigureAwait(false);
     }
 
+    internal async ValueTask<ServingHostTerminalProof?> CloseAndConfirmTuningTerminalAsync(IServingHostSocketEvidence evidence,
+        TimeSpan cleanupTimeout)
+    {
+        if (Volatile.Read(ref _tuningWriteStarted) != 0)
+            return await CloseAndConfirmTerminalAsync(evidence, cleanupTimeout).ConfigureAwait(false);
+        await DisposeAsync().ConfigureAwait(false);
+        using var cleanup = new CancellationTokenSource(cleanupTimeout);
+        return await evidence.ConfirmNoRequestAsync(Accepted, cleanup.Token).ConfigureAwait(false);
+    }
+
     public async ValueTask DisposeAsync()
     {
         try { await _stream.DisposeAsync().ConfigureAwait(false); }
@@ -173,13 +239,14 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
 
     private static Task<ServingBackendConnection> ConnectInNamespaceAsync(ServingBackendEndpoint endpoint,
         ServingBackendIdentity expected, ServingBrokerUse issued, IPEndPoint listener, ReadinessDeadline? deadline,
-        CancellationToken ct)
+        Func<Func<ValueTask>, ValueTask>? startEffect, CancellationToken ct)
     {
         var connected = new TaskCompletionSource<ServingBackendConnection>(TaskCreationOptions.RunContinuationsAsynchronously);
         // Only this dedicated thread enters the namespace. The socket remains in it after
         // transfer. This thread exits without ever returning to the router thread pool.
         var worker = new Thread(() =>
         {
+            var started = false;
             try
             {
                 using var connect = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -194,15 +261,16 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
                 if (!endpoint.Evidence.CanConnect(connect.Token) || deadline?.OutcomeForSettlement is
                     (ReadinessStepOutcome.Expired or ReadinessStepOutcome.Stopped or ReadinessStepOutcome.StepExpired))
                     throw new IOException("The exact generation no longer permits a connection.");
-                connected.SetResult(ConnectCertified(endpoint, expected, issued, listener, connect.Token));
+                connected.SetResult(ConnectCertified(endpoint, expected, issued, listener, () => started = true, startEffect, connect.Token));
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested && (started || startEffect is null))
             {
                 connected.SetCanceled(ct);
             }
             catch (Exception error)
             {
-                connected.SetException(error);
+                connected.SetException(!started && startEffect is not null && OperationHeadTransport.IsUnavailable(error)
+                    ? new ServingBeforeConnectException(error) : error);
             }
         }) { IsBackground = true };
         worker.Start();
@@ -211,18 +279,59 @@ internal sealed class ServingBackendConnection : IAsyncDisposable
 
     // The successful return hands the original socket to the waiting caller. A failed
     // connect has no owner outside this method.
-    private static Socket ConnectSocket(IPEndPoint listener, CancellationToken ct)
+    private static Socket ConnectSocket(IPEndPoint listener, Action started, Func<Func<ValueTask>, ValueTask>? startEffect, CancellationToken ct)
     {
         var socket = new Socket(listener.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
         {
-            socket.ConnectAsync(listener, ct).AsTask().GetAwaiter().GetResult();
+            if (startEffect is null) Start().AsTask().GetAwaiter().GetResult();
+            else startEffect(Start).AsTask().GetAwaiter().GetResult();
             return socket;
+
+            ValueTask Start()
+            {
+                ct.ThrowIfCancellationRequested();
+                started();
+                return socket.ConnectAsync(listener, ct);
+            }
         }
         catch
         {
             socket.Dispose();
             throw;
+        }
+    }
+
+    internal sealed class TuningFirstWriteStream(Stream inner, Func<Func<ValueTask>, ValueTask> startEffect) : Stream
+    {
+        private int _first;
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => inner.CanWrite;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default) => inner.ReadAsync(buffer, ct);
+        public override void Flush() => inner.Flush();
+        public override Task FlushAsync(CancellationToken ct) => inner.FlushAsync(ct);
+        public override void Write(byte[] buffer, int offset, int count) =>
+            WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken ct) =>
+            WriteAsync(buffer.AsMemory(offset, count), ct).AsTask();
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken ct = default)
+        {
+            if (buffer.IsEmpty) return ValueTask.CompletedTask;
+            if (Interlocked.CompareExchange(ref _first, 1, 0) == 0) return startEffect(First);
+            if (Volatile.Read(ref _first) == 2) return inner.WriteAsync(buffer, ct);
+            return ValueTask.FromException(new ServingEffectFencedException());
+
+            async ValueTask First()
+            {
+                await inner.WriteAsync(buffer, ct).ConfigureAwait(false);
+                Volatile.Write(ref _first, 2);
+            }
         }
     }
 

@@ -32,6 +32,15 @@ internal sealed class ManagerWriterGate(ManagerServingSettings settings, X509Cer
             offer.Deadline > DateTimeOffset.UtcNow ? authorize() : null;
     }
 
+    // Start only the immediate socket operation under the local grant gate. Any
+    // asynchronous wait resumes after the lock has been released.
+    internal ValueTask StartTuningEffect(ManagerWriterIncarnation? writer, Func<ValueTask> start)
+    {
+        lock (_gate)
+            return CurrentUnderGate() is { } current && current == writer ? start() :
+                ValueTask.FromException(new ServingEffectFencedException());
+    }
+
     private ManagerWriterIncarnation? CurrentUnderGate() => !_installing && _installed is { } installed &&
         installed.IsCurrent(DateTimeOffset.UtcNow) ? installed.Incarnation : null;
 

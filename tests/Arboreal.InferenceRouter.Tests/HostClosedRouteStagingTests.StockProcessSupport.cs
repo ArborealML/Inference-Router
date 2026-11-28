@@ -332,6 +332,9 @@ public sealed partial class HostClosedRouteStagingTests
         internal StockPeerKey(string name)
         {
             var request = new CertificateRequest("CN=air-stock-fixture-" + name, _key, HashAlgorithmName.SHA256);
+            var names = new SubjectAlternativeNameBuilder();
+            names.AddIpAddress(IPAddress.Loopback);
+            request.CertificateExtensions.Add(names.Build());
             Certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddHours(1));
         }
 
@@ -445,11 +448,19 @@ public sealed partial class HostClosedRouteStagingTests
             throw new InvalidOperationException(FormattableString.Invariant($"{phase}: child exited {_process.ExitCode}. {await _errors}"));
         }
 
+        internal async Task InterruptAsync(CancellationToken ct)
+        {
+            await using var signal = Start("kill", "-INT", _process.Id.ToString(CultureInfo.InvariantCulture));
+            Assert.Equal(0, await signal.WaitForExitAsync(ct));
+        }
+
         internal async Task<int> WaitForExitAsync(CancellationToken ct)
         {
             await _process.WaitForExitAsync(ct);
             return _process.ExitCode;
         }
+
+        internal Task<string> ReadErrorsAsync() => _errors;
 
         internal async Task<string> ReadReadyAsync(CancellationToken ct) =>
             await _process.StandardOutput.ReadLineAsync(ct) ??
@@ -484,12 +495,13 @@ public sealed partial class HostClosedRouteStagingTests
         internal ServingBackendProfile Profile { get; } = profile;
 
         internal static async Task<StockBackend> StartAsync(CheckedEnrolledTarget target, ServingBackendProfile profile, string terminal,
-            string release, string receipts, CancellationToken ct)
+            string release, string receipts, CancellationToken ct, string? tuning = null)
         {
             var stop = receipts + ".stop";
-            var process = StockChild.StartRole(BackendUid, "python3", "-I", StockChild.SocketScript, "backend",
+            var process = StockChild.StartRole(BackendUid, "python3", ["-I", StockChild.SocketScript, "backend",
                 target.Endpoint.Port.ToString(CultureInfo.InvariantCulture), profile.CanonicalModel, profile.Context.ToString(CultureInfo.InvariantCulture),
-                profile.Slots.ToString(CultureInfo.InvariantCulture), terminal, release, receipts, stop);
+                profile.Slots.ToString(CultureInfo.InvariantCulture), terminal, release, receipts, stop,
+                .. tuning is null ? [] : new[] { tuning }]);
             try
             {
                 var witness = Assert.IsType<StockBackendIdentity>(

@@ -40,6 +40,7 @@ public sealed class EngineRuntimeInfo
     internal string? DefaultProfile { get; init; }
     internal CommercialRouteRank? CommercialRank { get; init; }
     internal RouterCore.RouteWaitEvidence? WaitEvidence { get; init; }
+    internal bool TuningBlocked { get; init; }
 }
 
 /// <summary>Decision: engine name (null = wait) or rejection.</summary>
@@ -102,7 +103,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
     {
         var routes = new List<RankedRoute>(engines.Count);
         foreach (var engine in engines)
-            if (DescribeTarget(request, new(engine.Healthy, engine.Switching, engine.CanServeModel, engine.CanLoad,
+            if (!engine.TuningBlocked && DescribeTarget(request, new(engine.Healthy, engine.Switching, engine.CanServeModel, engine.CanLoad,
                 engine.CanSwitchProfile, engine.LoadedModels, engine.ActiveContextWindow, engine.ServingProfiles,
                 engine.DispatchObservation, engine.NamedProfile, engine.ManagedResident, engine.ManagedColdProfiles,
                 engine.DefaultProfile), config) is { } target)

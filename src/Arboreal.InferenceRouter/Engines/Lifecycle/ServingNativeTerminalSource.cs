@@ -152,7 +152,7 @@ internal sealed class ServingNativeTerminalSource(ServingBrokerLedger ledger,
         return kind switch
         {
             ServingBrokerUseKind.Models or ServingBrokerUseKind.State => localPid == 0 && started == 0 && legs == 0,
-            ServingBrokerUseKind.Application => localPid > 0 && started == worker.StartTicks && legs > 0 &&
+            ServingBrokerUseKind.Application or ServingBrokerUseKind.TuningObserve or ServingBrokerUseKind.TuningCount => localPid > 0 && started == worker.StartTicks && legs > 0 &&
                 ReadsSameWorker(worker, localPid),
             _ => false,
         };
