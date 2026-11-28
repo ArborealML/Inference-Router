@@ -1,11 +1,11 @@
 ---
 id: TASK-212
-title: "Reserve and settle bounded commercial spend durably"
+title: Reserve and settle bounded commercial spend durably
 status: Ready for Review
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-28T16:04:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -50,5 +50,5 @@ Exercise the existing dispatcher, protected HTTP writer and scoped read models w
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at d045d69 confirmed the transport’s first-write boundary and identified the separate durable exposure receipt, tariff proof and recovery requirements. Reuse the same attempt identifier as scoped concurrency. Recover unexpired rate debits even for completed upstream attempts. Source e635925 passed 181 checks. Controlled capture proved policy and credential ordering, alternate routing after budget refusal, durable uncertainty, settlement and restoration of rate debits. The candidate supports one enrolled group and fixed billing period. External writer authority and live billing remain open. Independent source review is requested at integration.
+Source e635925 passed 181 focused checks. The [integration](https://github.com/ArborealML/Inference-Router/pull/108) passed 147 transport and policy checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46161697673). Review at a508a6b found two missing transitions. A final bill can settle before physical retirement, yet a later verified retirement is refused. Restart could also drop a longer provider cooldown. At e172877 the independent retirement anchors before release, and account, key and model cooldowns survive reopening. Unconfirmed publication fences the affected scope. Four baseline failures reproduced and 169 corrected checks passed. Qualify the corrected integration. External writer authority and live billing remain open.
 <!-- SECTION:NOTES:END -->

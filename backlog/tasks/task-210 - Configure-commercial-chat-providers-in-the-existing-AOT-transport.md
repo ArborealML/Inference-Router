@@ -1,11 +1,11 @@
 ---
 id: TASK-210
 title: Configure commercial chat providers in the existing AOT transport
-status: To Do
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T14:34:28Z'
+updated_date: '2026-11-28T16:04:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -46,5 +46,5 @@ Run the published Native AOT executable as a fresh process with an independent H
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. Reviews corrected error categories, deadlines, choice validation and a 93-byte partial terminal leak. At 63040a1 the full terminal fits relay credit and publication shares the deadline decision. Integrated checks passed 132. [CI](https://github.com/ArborealML/Inference-Router/actions/runs/46157595265) passed 2,566 tests and both isolated executable cases. Two configured providers served over loopback from one Native AOT binary. The stock serve integration plan is in independent review. Complete the egress and revocation audit with the durable guard. Real account qualification belongs to TASK-214/215.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. Reviews corrected error categories, deadlines, choice validation and a 93-byte partial terminal leak. At 63040a1 the full terminal fits relay credit and publication shares the deadline decision. Integrated checks passed 132. [CI](https://github.com/ArborealML/Inference-Router/actions/runs/46157595265) passed 2,566 tests and both isolated executable cases. Two configured providers served over loopback from one Native AOT binary. Review at eaa31f6 requires destination classification before key access or probes, strict TLS, and separate handshake and HTTP counts. Reuse the writer-side caller verifier from TASK-122. Fence revocation, late writes and rollback externally. Real account qualification belongs to TASK-214/215.
 <!-- SECTION:NOTES:END -->
