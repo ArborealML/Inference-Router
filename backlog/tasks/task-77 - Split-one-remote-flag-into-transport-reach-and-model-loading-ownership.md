@@ -53,9 +53,9 @@ Bound bodies, active streams, record windows and both hops’ byte credit. Recon
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Preserve incumbents on definite pre-mutation refusal and withdraw readiness after uncertain mutation. Prior recovery qualification passed 365 Release tests and Native AOT. TASK-128 owns concrete provider scope.
+Preserve incumbents on definite pre-mutation refusal. Withdraw readiness after uncertain mutation. TASK-128 owns concrete provider scope.
 
-Historical [authority/recovery](https://github.com/ArborealML/Inference-Router/commit/2f04f2b), [shipped sample test](https://github.com/ArborealML/Inference-Router/blob/7350f71f9c8690e813339f0240ef2e752865f5fe/tests/Arboreal.InferenceRouter.Tests/ConfigLoaderTests.cs#L458-L469), [authority tests](https://github.com/ArborealML/Inference-Router/blob/2f04f2b/tests/Arboreal.InferenceRouter.Tests/LifecycleAuthorityTests.cs#L179) and [Docker provider tests](https://github.com/ArborealML/Inference-Router/blob/09a0d9b/tests/Arboreal.InferenceRouter.Tests/DockerLifecycleProviderTests.cs#L578) retain their original scope.
+Prior [authority/recovery](https://github.com/ArborealML/Inference-Router/commit/2f04f2b) passed 365 Release tests and Native AOT.
 
-Review against 42f2369 and d84dccc identified late offers after cancellation, loss between acceptance and first write, and expiring dispositions as replay risks. The revised protocol and process tests cover each. Source 8e4f5e0 passed seven focused checks covering original-ticket admission, independent progress, authenticated disposition and durable cancellation. Independent source review is in flight. The process fixture must exercise both manager leaves and the singleton router from shipped binaries. Installed enrollment remains open.
+Reviews at 42f2369/d84dccc identified replay risks. Seven admission, authentication and recovery checks passed at 8e4f5e0. Review at 8e4f5e0 identified four failures. At 09f43a4, 256 settled operations preserve an older unresolved use, duplicate domains refuse, inference headers use the operation deadline, and copied router directories share the external reservation. Twelve focused checks passed. At 55420eb both combined executables [failed stock CI](https://github.com/ArborealML/Inference-Router/actions/runs/46159173055) at startup. Fix d51ed44 attaches engines before verifying the resident. Three hosted executable cases and installed-domain qualification remain open.
 <!-- SECTION:NOTES:END -->
