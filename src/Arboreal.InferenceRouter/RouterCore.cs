@@ -83,6 +83,9 @@ public sealed partial class RouterCore : IInferenceRouter
             enabledProviders.Any(static provider => !DirectChatProvider.IsControlledLoopback(provider.ChatUri))))
             throw new RouterConfigException("enabled commercial providers require a qualified isolated authorization composition");
         config.ValidateLifecycleTopology(commissioned: hostManager is null ? null : hostManager.OwnsCommissioned);
+        reload?.ValidateNames();
+        if (enabledProviders.Any(provider => config.Engines.Keys.Contains(provider.Name, StringComparer.OrdinalIgnoreCase)))
+            throw new RouterConfigException("commercial provider names must be distinct from engine names");
         _shutdownToken = _shutdown.Token;
         _config = config;
         _lifecycleFactory = lifecycleFactory;
@@ -96,7 +99,6 @@ public sealed partial class RouterCore : IInferenceRouter
         _wakeOnEngineState = WakeOnEngineState;
         _scheduler = scheduler ?? new PrefixAwareScheduler();
         _events = events ?? new EventRing(maxLiveSubscribers: config.MaxEventSubscribers);
-        reload?.ValidateNames();
         if (admission is not null && (hostManager is not null ||
             config.Engines.Values.Any(static definition => definition.LifecycleGroup is not null)))
             throw new RouterConfigException("Local lifecycle groups require ordinary queue admission.");

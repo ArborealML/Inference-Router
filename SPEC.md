@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff and monotonic rate windows through the controlled dispatcher (§§5.7, 6–7, 10, 14).
+- v0.12.181 — reserve scoped commercial attempt capacity before exact queue take, retain unknown occupancy beyond socket retirement, and apply scoped response-header backoff including valid immediate retries and monotonic rate windows through the controlled dispatcher (§§5.7, 6–7, 10, 14).
 - v0.12.179 — describe inert direct chat providers and qualify loopback-only exact first-write authorization and served-identity relay with sanitized provider refusals, separate first-output and stream deadlines, verified stream choice indexes, and atomic bounded terminal publication (§§5.7, 6–7, 9–10, 14).
 - v0.12.178 — permit separate authenticated operation-head readers for mutation ingress and serving registration. Both successor readers are read-only (§12.1).
 - v0.12.177 — authorize durable owned-group sensitivity escalation and order it with private HTTP handoff (§§5.6, 6, 13, 14).
@@ -3069,7 +3069,9 @@ attempts when its bounded record store fills.
 
 The isolated fixture enters with a one-use recovery grant. It imports outstanding
 unknown attempts and conservatively retains recovered scope restrictions. Missing,
-invalid or reused recovery evidence refuses startup. A durable singleton writer,
+invalid or reused recovery evidence refuses startup. The router validates declarations,
+route names and the complete recovery vector before claiming it. A failure after the
+single-use claim requires freshly qualified recovery evidence. A durable singleton writer,
 crash recovery of the rate and attempt frontiers, and proof of maximum financial
 liability belong to the shared attempt and spending authority. Stock paid and owned
 mixed routing remain disabled. A controlled in-process composition can exercise
@@ -3559,7 +3561,9 @@ attempt coverage reduce the count. Invalid and stale observations provide no cre
 HTTP 429 restricts its configured scope at header receipt even if its body is slow,
 oversized or contradictory. The router keeps the longer valid standard or configured
 header delay and the existing cooldown. For a missing or malformed delay it uses
-`missing_retry_ms` (30,000 by default). Qualified in-band rate errors can restrict the
+`missing_retry_ms` (30,000 by default) when neither header supplies a valid delay. Zero
+and elapsed dates permit immediate reevaluation while preserving any longer existing
+cooldown. Qualified in-band rate errors can restrict the
 same scope. One monotonic due timer wakes the existing dispatcher for reevaluation.
 
 Unknown fields and duplicate provider declarations fail
