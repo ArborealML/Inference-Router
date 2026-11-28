@@ -10,7 +10,6 @@ namespace Arboreal.InferenceRouter.Server;
 internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient, IDisposable
 {
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan OperationTimeout = RemoteManagerProtocol.DispatchOperationBudget;
     private readonly HttpClient _http;
     private readonly HttpClient _dispatch;
     private readonly ManagerAuthorityBinding _authority;
@@ -20,6 +19,7 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
     private readonly X509Certificate2 _routerCertificate;
     private readonly CommercialAuthorityClient? _commercial;
     private readonly OwnedPrivatePolicy? _managerPolicy;
+    private readonly TimeProvider _clock;
     private WriterRequestJournal? _writerJournal;
     private readonly ConcurrentDictionary<Guid, byte> _departedOffers = new();
     private readonly CancellationTokenSource _shutdown = new();
@@ -28,7 +28,7 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
 
     internal AuthenticatedRemoteHostClient(Uri endpoint, string pinnedLeaf, ManagerAuthorityBinding authority,
         X509Certificate2 routerCertificate, string? adoptionSignerSha256 = null, CommercialAuthorityClient? commercial = null,
-        OwnedPrivatePolicy? managerPolicy = null)
+        OwnedPrivatePolicy? managerPolicy = null, TimeProvider? clock = null)
     {
         _authority = authority;
         _adoptionSignerSha256 = adoptionSignerSha256;
@@ -37,6 +37,7 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
         _routerCertificate = routerCertificate;
         _commercial = commercial;
         _managerPolicy = managerPolicy;
+        _clock = clock ?? TimeProvider.System;
         if (_commercial is not null && (_managerPolicy is null || _adoptionSignerSha256 is null))
             throw new InvalidOperationException("A delegated manager requires protected policy and proof enrollment.");
         _shutdownToken = _shutdown.Token;
@@ -93,12 +94,13 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
         {
             if (_commercial is not null && !await EnsureGrantAsync(budget.Token).ConfigureAwait(false)) return null;
             var option = _writerJournal is null ? "" : ManagerTransportServer.ProtectedInventoryOption;
-            using var reply = await _http.GetAsync(ManagerTransportServer.Prefix + "/inventory" + option, HttpCompletionOption.ResponseHeadersRead,
-                budget.Token).ConfigureAwait(false);
+            using var request = new HttpRequestMessage(HttpMethod.Get, ManagerTransportServer.Prefix + "/inventory" + option);
+            request.Headers.Add(ManagerTransportServer.HostDeadlineInventoryHeader, "1");
+            using var reply = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
             if (!reply.IsSuccessStatusCode) return null;
             var result = await ReadFramedAsync(reply, RemoteManagerJson.Default.ManagerRouteInventory, budget.Token).ConfigureAwait(false);
             if (result.Authority != _authority || result.SequenceFloor < 0 || result.HighestSequence < result.SequenceFloor ||
-                result.HighestSequence == long.MaxValue || _writerJournal is not null &&
+                result.HighestSequence == long.MaxValue || result.ManagedOperationTimeoutMs is <= 0 || _writerJournal is not null &&
                 (_adoptionSignerSha256 is null || result.AvailableAdoptionSignerSha256 != _adoptionSignerSha256) ||
                 _commercial is not null && result.CurrentWriter != _commercial.Incarnation) return null;
             RaiseSequence(result.HighestSequence);
@@ -110,28 +112,31 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
     public async ValueTask<ManagerRouteInventory?> ActivateAsync(VerifiedDispatchTarget recipe, RouterTicket? ticket,
         InferenceRequest? request, CancellationToken ct)
     {
-        using var budget = StartBudget(OperationTimeout, ct);
-        if (await ReadInventoryAsync(budget.Token).ConfigureAwait(false) is not { AcceptingOperations: true } initial ||
-            budget.IsCancellationRequested) return null;
+        using var lookup = StartOriginalBudget(ticket?.WriterDeadline, ct);
+        if (await ReadInventoryAsync(lookup.Token).ConfigureAwait(false) is not { AcceptingOperations: true } initial ||
+            lookup.IsCancellationRequested || ticket?.WriterDeadline <= _clock.GetUtcNow()) return null;
         if (initial.ResidentRecipe == recipe && initial.Route is not null) return initial;
         var bytes = request is null ? "{}"u8.ToArray() : ModelRewriter.Rewrite(request.Body, recipe.Model);
-        var offer = BuildOffer(recipe, null, ManagerOfferKind.Activate, ticket, credential: 1, bytes, out var frame);
+        var issuedTimestamp = _clock.GetTimestamp();
+        var issuedAt = _clock.GetUtcNow();
+        var offer = BuildOffer(recipe, null, ManagerOfferKind.Activate, ticket, credential: 1, bytes, initial.ManagedOperationTimeoutMs,
+            issuedAt, out var frame);
         if (offer?.IsValid() != true) return null;
+        using var budget = StartOperationBudget(offer, issuedAt, issuedTimestamp, ct);
         var ready = false;
         OwnedPolicyAttempt? intent = null;
         try
         {
-            if (_writerJournal?.Available == false || offer.Deadline <= DateTimeOffset.UtcNow) return null;
+            if (_writerJournal?.Available == false || budget.IsCancellationRequested || offer.Deadline <= _clock.GetUtcNow()) return null;
             ManagerOfferReply? reply;
             if (frame is not null && ticket is not null)
             {
                 intent = NewIntent(ticket, offer, frame);
-                using var effectBudget = StartBudget(offer.Deadline - DateTimeOffset.UtcNow, budget.Token);
-                await _managerPolicy!.Store.RecordIntentAsync(intent, effectBudget.Token).ConfigureAwait(false);
+                await _managerPolicy!.Store.RecordIntentAsync(intent, budget.Token).ConfigureAwait(false);
                 await using var transfer = await SendEffectAsync("/activate", offer, frame, ReadOnlyMemory<byte>.Empty, intent,
-                    effectBudget.Token).ConfigureAwait(false);
+                    budget.Token).ConfigureAwait(false);
                 reply = transfer.Response.IsSuccessStatusCode && ResponseMarker(transfer.Response) == "disposition"
-                    ? await ReadDispatchDispositionAsync(transfer.Response, offer, effectBudget.Token).ConfigureAwait(false) : null;
+                    ? await ReadDispatchDispositionAsync(transfer.Response, offer, budget.Token).ConfigureAwait(false) : null;
             }
             else reply = await OfferActivationAsync(offer, budget.Token).ConfigureAwait(false);
             while (!budget.IsCancellationRequested)
@@ -140,7 +145,8 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
                 {
                     if (_writerJournal is not null && !Adopt(offer, reply)) return null;
                     var current = await ReadInventoryAsync(budget.Token).ConfigureAwait(false);
-                    ready = current?.Route == route && current.ResidentRecipe == recipe;
+                    ready = !budget.IsCancellationRequested && _clock.GetUtcNow() < offer.Deadline &&
+                        current?.Route == route && current.ResidentRecipe == recipe;
                     return ready ? current : null;
                 }
                 if (reply is { Outcome: ManagerReplyKind.Refused or ManagerReplyKind.Conflict or ManagerReplyKind.Fenced } ||
@@ -186,18 +192,28 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
         OwnedPolicyAttempt? intent = null;
         try
         {
-            if (_writerJournal is not null)
+            if (_writerJournal is not null && ticket.WriterDeadline is null)
+                throw new IOException("The protected dispatch lacks its original deadline.");
+            using var lookup = StartOriginalBudget(ticket.WriterDeadline, ct);
+            if (await ReadInventoryAsync(lookup.Token).ConfigureAwait(false) is not { AcceptingOperations: true } current ||
+                lookup.IsCancellationRequested)
+                throw new HttpRequestException("The manager cannot accept managed work.");
+
+            var advertisedTimeoutMs = current.ManagedOperationTimeoutMs;
+            if (envelope.Invocation.Tuning is not null)
             {
-                if (ticket.WriterDeadline is not { } deadline) throw new IOException("The protected dispatch lacks its original deadline.");
-                using var check = StartBudget(deadline - DateTimeOffset.UtcNow, ct);
-                if (await ReadInventoryAsync(check.Token).ConfigureAwait(false) is not { AcceptingOperations: true } || check.IsCancellationRequested)
-                    throw new HttpRequestException("The manager cannot accept protected work.");
+                if (!ManagedOperationDeadline.MatchesTuningPolicy(ticket.TuningManagedTimeoutMs, advertisedTimeoutMs))
+                    throw new HttpRequestException("The tuned host deadline policy changed.");
+                advertisedTimeoutMs = ticket.TuningManagedTimeoutMs;
             }
-            offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket, envelope.Credential.Epoch, bytes, out var frame, envelope.Invocation.Tuning);
+            var issuedTimestamp = _clock.GetTimestamp();
+            var issuedAt = _clock.GetUtcNow();
+            offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket, envelope.Credential.Epoch, bytes,
+                advertisedTimeoutMs, issuedAt, out var frame, envelope.Invocation.Tuning);
             if (offer?.IsValid() != true)
                 throw new HttpRequestException("The selected manager request exceeds its admitted bounds.");
             retirement = VerifiedRetirement.Unconfirmed;
-            using var budget = StartBudget(offer.Deadline - DateTimeOffset.UtcNow, ct);
+            using var budget = StartOperationBudget(offer, issuedAt, issuedTimestamp, ct);
             if (_writerJournal?.Available == false) throw new IOException("The protected writer lacks current dispatch authority.");
             HttpResponseMessage response;
             if (frame is not null)
@@ -225,6 +241,7 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
                 throw new HttpRequestException("The manager did not transfer an upstream response.");
             }
 
+            budget.Token.ThrowIfCancellationRequested();
             operation.PublishResponse(response);
             await operation.EndOfUse.WaitAsync(budget.Token).ConfigureAwait(false);
             if (ticket.RemoteBufferedDelivery is { } buffered)
@@ -362,16 +379,25 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
     };
 
     private ManagerOffer? BuildOffer(VerifiedDispatchTarget recipe, VerifiedInstanceRoute? route, ManagerOfferKind kind,
-        RouterTicket? ticket, long credential, ReadOnlyMemory<byte> bytes, out byte[]? frame, TuningSampleBinding? tuning = null)
+        RouterTicket? ticket, long credential, ReadOnlyMemory<byte> bytes, int? advertisedTimeoutMs, DateTimeOffset issuedAt, out byte[]? frame,
+        TuningSampleBinding? tuning = null)
     {
         frame = null;
         var digest = Convert.ToHexString(SHA256.HashData(bytes.Span));
-        var deadline = DateTimeOffset.UtcNow + OperationTimeout;
+        var original = ticket?.WriterDeadline;
+        if (_writerJournal is not null && original is null) return null;
+        if (tuning is not null)
+        {
+            if (TuningBrokerProtocol.IssuedAt(tuning.Lease) is not { } start) return null;
+            var expires = start + TuningBrokerProtocol.LeaseLifetime;
+            if (original is null || expires < original) original = expires;
+        }
+        if (ManagedOperationDeadline.Resolve(issuedAt, advertisedTimeoutMs ?? ManagedOperationDeadline.LegacyMilliseconds, original) is not { } deadline)
+            return null;
         var authorization = _commercial is null || ticket is null ? null : Authorization(ticket, recipe);
         if (_commercial is not null && (authorization is null || _writerJournal is null)) return null;
         if (_writerJournal is null) return Materialize(Interlocked.Increment(ref _sequence));
-        if (ticket?.WriterDeadline is not { } original || original <= DateTimeOffset.UtcNow) return null;
-        if (original < deadline) deadline = original.ToUniversalTime();
+        if (ticket is null) return null;
         byte[]? frozen = null;
         var offered = _writerJournal.PrepareManagerUse(ticket.Id, _authority, Interlocked.Read(ref _sequence), kind, Materialize,
             authorization is null ? null : Freeze);
@@ -381,7 +407,8 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
 
         ManagerOffer Materialize(long sequence) => new(_authority, RemoteManagerProtocol.OperationFor(_authority, sequence),
             sequence, ticket?.Id ?? "operator", kind, recipe, route, credential, bytes.Length, digest, deadline,
-            RetainProofUntilAdopted: _writerJournal is not null, Authorization: authorization, Tuning: tuning);
+            RetainProofUntilAdopted: _writerJournal is not null, Authorization: authorization, Tuning: tuning,
+            HostDeadline: advertisedTimeoutMs is { } duration ? new(issuedAt, duration) : null);
 
         string Freeze(ManagerOffer offer)
         {
@@ -481,8 +508,22 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
     private static CancellationTokenSource StartBudget(TimeSpan ceiling, CancellationToken ct)
     {
         var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        budget.CancelAfter(ceiling > TimeSpan.Zero ? ceiling : TimeSpan.Zero);
+        if (ceiling <= TimeSpan.Zero) budget.Cancel();
+        else budget.CancelAfter(ceiling);
         return budget;
+    }
+
+    private CancellationTokenSource StartOperationBudget(ManagerOffer offer, DateTimeOffset issuedAt, long timestamp, CancellationToken ct)
+    {
+        var wallRemaining = offer.Deadline - _clock.GetUtcNow();
+        var elapsedRemaining = (offer.Deadline - issuedAt) - _clock.GetElapsedTime(timestamp);
+        return StartBudget(wallRemaining < elapsedRemaining ? wallRemaining : elapsedRemaining, ct);
+    }
+
+    private CancellationTokenSource StartOriginalBudget(DateTimeOffset? deadline, CancellationToken ct)
+    {
+        var remaining = deadline is { } cutoff ? cutoff - _clock.GetUtcNow() : IoTimeout;
+        return StartBudget(remaining < IoTimeout ? remaining : IoTimeout, ct);
     }
 
     public ValueTask<VerifiedInstanceGrant?> CheckoutAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>

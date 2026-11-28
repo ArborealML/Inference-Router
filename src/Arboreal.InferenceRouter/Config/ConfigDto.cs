@@ -20,10 +20,17 @@ public sealed class ConfigDto
     [JsonPropertyName("stream_buffer_limit_bytes")][TomlPropertyName("stream_buffer_limit_bytes")] public int? StreamBufferLimitBytes { get; set; }
     [JsonPropertyName("default_priority")][TomlPropertyName("default_priority")] public PriorityDto? DefaultPriority { get; set; }
     [JsonPropertyName("scheduler")][TomlPropertyName("scheduler")] public SchedulerDto? Scheduler { get; set; }
+    [JsonPropertyName("host")][TomlPropertyName("host")] public ManagedHostDto? Host { get; set; }
     [JsonPropertyName("threads")][TomlPropertyName("threads")] public Dictionary<string, ThreadDto>? Threads { get; set; }
     [JsonPropertyName("engine")][TomlPropertyName("engine")] public Dictionary<string, EngineDto>? Engines { get; set; }
     [JsonPropertyName("commercial_provider")][TomlPropertyName("commercial_provider")]
     public Dictionary<string, DirectChatProviderDto>? CommercialProviders { get; set; }
+}
+
+public sealed class ManagedHostDto
+{
+    [JsonPropertyName("managed_operation_timeout_ms")][TomlPropertyName("managed_operation_timeout_ms")]
+    public int? OperationTimeoutMs { get; set; }
 }
 
 public sealed class PriorityDto

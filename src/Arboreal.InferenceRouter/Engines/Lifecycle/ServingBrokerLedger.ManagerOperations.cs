@@ -196,7 +196,8 @@ internal sealed partial class ServingBrokerLedger
             return new(ManagerReplyKind.Refused);
 
         var cancelling = action == OfferAction.Cancel;
-        if (!cancelling && (offer.Deadline <= now || offer.Deadline - now > RemoteManagerProtocol.MaximumOperation ||
+        if (!cancelling && (!ManagedOperationDeadline.AllowsNew(offer, now, ManagedOperationTimeoutMs) ||
+            offer.Tuning is not null && !ManagedOperationDeadline.MatchesTuningPolicy(offer.HostDeadline?.TimeoutMs, ManagedOperationTimeoutMs) ||
             !HasManagerCapacity(current.Record, window, offer, now, includePending: true)))
             return new(ManagerReplyKind.Refused);
 

@@ -111,6 +111,7 @@ public sealed class RouterTicket
     internal bool AcceptedByQueue { get; set; }
     internal TaskCompletionSource<RouterTicket>? WriterAdmission { get; set; }
     internal DateTimeOffset? WriterDeadline { get; init; }
+    internal int? TuningManagedTimeoutMs { get; init; }
     internal volatile bool WriterDurable;
     internal volatile bool WriterTerminalUnavailable;
     internal volatile bool WriterManagedUseHeld;

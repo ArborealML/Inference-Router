@@ -25,7 +25,7 @@ public sealed partial class HostClosedRouteStagingTests
         using var independentFixture = new HostClosedRouteStagingTests();
         var writerFence = HostReservation.ProvisionEnrolled(StockPath("tuning-writer.reservation"), new("fixture-tuning-writer", 1));
         var managed = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29215, managerRouterKey.Pin, managerKey,
-            AdoptionKey: signer, TuningCapability: new string('D', 64), TerminalTimeoutMs: 25_000);
+            AdoptionKey: signer, TuningCapability: new string('D', 64), TerminalTimeoutMs: 25_000, ManagedOperationTimeoutMs: 600_000);
         var otherRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29216, managerRouterKey.Pin, independentKey,
             AdoptionKey: independentSigner);
 
@@ -141,8 +141,19 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(5, delivered.Length);
                 var prepared = await ReadStockBrokerAsync(host, static record => record.Tuning is { Current: null, Released.Length: 2 },
                     "known release of the passing lease", ct, firstManager, roles.Writer);
-                Assert.All(prepared.Record.ManagerOperations!.Records.Where(static entry => entry.Offer.Tuning is not null), entry =>
-                    Assert.Equal(ManagerRetirement.Retired, entry.Retirement));
+                var lease = Assert.Single(prepared.Record.Tuning!.Released, entry =>
+                    prepared.Record.ManagerOperations!.Records.Any(operation => operation.Offer.Tuning?.Lease == entry.Id));
+                Assert.Equal(600_000, lease.ManagedOperationTimeoutMs);
+                var offers = prepared.Record.ManagerOperations!.Records.Where(static entry => entry.Offer.Tuning is not null).ToArray();
+                Assert.Equal(4, offers.Length);
+                Assert.All(offers, entry =>
+                {
+                    Assert.Equal(ManagerRetirement.Retired, entry.Retirement);
+                    var hostDeadline = Assert.IsType<ManagedOperationDeadline>(entry.Offer.HostDeadline);
+                    Assert.Equal(600_000, hostDeadline.TimeoutMs);
+                    Assert.True(entry.Offer.Deadline <= lease.Expires);
+                    Assert.True(entry.Offer.Deadline - hostDeadline.IssuedAt <= TimeSpan.FromMilliseconds(roles.WriterSettings.DeadlineMs));
+                });
 
                 await File.WriteAllTextAsync(host.Release + ".tuning-mode", "stall", ct);
                 var interruptedPath = Path.Combine(inputRoot, "interrupted.json");

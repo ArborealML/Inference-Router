@@ -97,6 +97,10 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
                     new(TuningBrokerOutcome.Unknown);
 
             case WriterTuningAction.Start:
+                if (await manager.ReadInventoryAsync(token).ConfigureAwait(false) is not { AcceptingOperations: true } inventory ||
+                    !ManagedOperationDeadline.MatchesTuningPolicy(acquire.ManagedOperationTimeoutMs, inventory.ManagedOperationTimeoutMs) ||
+                    token.IsCancellationRequested)
+                    return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterPolicy);
                 var allowance = TuningBrokerProtocol.ReadTextAllowance(body, target.Model);
                 if (allowance == 0) return new(TuningBrokerOutcome.Refused);
                 return await manager.TuneAsync(new(ManagerTuningAction.Claim, acquire, Guid.Empty, request.Original,
@@ -120,7 +124,7 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
                 Original: { Phase: TuningOriginalPhase.Claimed, Count: { } count } original } && original.Request == request.Original &&
             count.IsValid() && count.BodySha256 == TuningBrokerProtocol.Digest(body))
             return new(new(request.Lease, original.Request), reservation.Acquire.Target, reservation.Acquire.Route,
-                original.Count.PromptTokens + (long)original.Count.OutputAllowance);
+                original.Count.PromptTokens + (long)original.Count.OutputAllowance, reservation.Acquire.ManagedOperationTimeoutMs);
         return null;
     }
 
@@ -134,6 +138,8 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
                     new(TuningBrokerOutcome.Unknown);
             if (!prior.Released) return new(TuningBrokerOutcome.Refused);
         }
+        if (await manager.ReadInventoryAsync(token).ConfigureAwait(false) is not { AcceptingOperations: true } inventory || token.IsCancellationRequested)
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.ManagerEnrollment);
         var now = DateTimeOffset.UtcNow;
         if (TuningBrokerProtocol.IssuedAt(request.Lease) is not { } start || start > now + TuningBrokerProtocol.ClockSkew ||
             start + TuningBrokerProtocol.LeaseLifetime <= now ||
@@ -142,7 +148,8 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
         var writer = manager.TuningWriter;
         if (manager.RequiresTuningWriter && writer is null) return new(TuningBrokerOutcome.Refused);
         var acquire = new TuningAcquire(request.Lease, grant.OwnerSha256, authority, target, resident.Route,
-            resident.Credential.Epoch, grant.Target.CapabilitySha256, OriginWriter: writer);
+            resident.Credential.Epoch, grant.Target.CapabilitySha256, OriginWriter: writer,
+            ManagedOperationTimeoutMs: inventory.ManagedOperationTimeoutMs);
         if (!router.TryFenceTuning(acquire, policy)) return new(TuningBrokerOutcome.Refused);
         if (!journal.RegisterTuning(acquire))
         {
@@ -189,6 +196,8 @@ public static partial class ServerApp
             return;
         }
         var token = ctx.RequestAborted;
+        var ingressAdmission = (OwnedHttpAdmission)ctx.Items[ProtectedInferenceRequest]!;
+        var ingressCutoff = ingressAdmission.Deadline!.Value;
         var router = ctx.RequestServices.GetRequiredService<RouterCore>();
         var transportLimit = RemoteManagerProtocol.MaximumBody + RemoteManagerProtocol.MaximumMetadata + sizeof(int);
         if (ctx.Connection.LocalPort != ingress.DirectPort || ingress.Journal is not { } journal ||
@@ -239,7 +248,34 @@ public static partial class ServerApp
         }
 
         var policy = new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat);
-        var reply = await tuning.ActAsync(router, journal, policy, command, payload, token).ConfigureAwait(false);
+        var reservation = journal.Read().Tuning?.Acquire;
+        ManagerTuningReply reply;
+        if (command.Action != WriterTuningAction.Start)
+        {
+            reply = await tuning.ActAsync(router, journal, policy, command, payload, token).ConfigureAwait(false);
+        }
+        else if (reservation is not { Expires: { } leaseCutoff } || reservation.Id != command.Lease)
+        {
+            reply = new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterLease);
+        }
+        else
+        {
+            if (leaseCutoff < ingressCutoff) ingressCutoff = leaseCutoff;
+            var remaining = ingressCutoff - clock.GetUtcNow();
+            if (remaining <= TimeSpan.Zero)
+            {
+                await IngressDeadline(ctx).ConfigureAwait(false);
+                return;
+            }
+            using var timer = new CancellationTokenSource(remaining, clock);
+            using var setup = CancellationTokenSource.CreateLinkedTokenSource(token, timer.Token);
+            reply = await tuning.ActAsync(router, journal, policy, command, payload, setup.Token).ConfigureAwait(false);
+            if (!token.IsCancellationRequested && (setup.IsCancellationRequested || clock.GetUtcNow() >= ingressCutoff))
+            {
+                await IngressDeadline(ctx).ConfigureAwait(false);
+                return;
+            }
+        }
         if (command.Action == WriterTuningAction.Acquire && reply.Outcome == TuningBrokerOutcome.Held)
             reply = reply with { MaximumBodyBytes = Math.Min(router.MaxRequestBodyBytes, RemoteManagerProtocol.MaximumBody) };
 
@@ -254,19 +290,15 @@ public static partial class ServerApp
                 return;
             }
             ctx.Items[OwnedRequestKey] = new OwnedHttpRequest(scope, group.Group, group);
-            ctx.Items[ProtectedInferenceRequest] = new OwnedHttpAdmission(forwarded: false)
-            {
-                Deadline = clock.GetUtcNow() + ingress.Deadline,
-            };
+            ingressAdmission.Deadline = ingressCutoff;
             await HandleInference(ctx, router, clock, payload, sample).ConfigureAwait(false);
             return;
         }
 
-        if (reply.Observation is { Target: { } target } observation && target.DeadlinePolicySha256.Value is { } backendDeadline)
+        if (reply.Observation is { Target: { } target } observation && target.DeadlinePolicySha256.Value is { } backendDeadline &&
+            reservation is { } acquire && acquire.Id == command.Lease)
         {
-            var deadlinePolicy = FormattableString.Invariant(
-                $"air-tuning-deadlines-v1\n{backendDeadline}\n{ingress.Deadline.Ticks}\n{RemoteManagerProtocol.DispatchOperationBudget.Ticks}");
-            var digest = TuningBrokerProtocol.Digest(Encoding.UTF8.GetBytes(deadlinePolicy)).ToLowerInvariant();
+            var digest = TuningDeadlineDigest(backendDeadline, ingress.Deadline, acquire);
             reply = reply with { Observation = observation with
             {
                 Target = target with { DeadlinePolicySha256 = new TuneFact<string> { Kind = "known", Value = digest } },
@@ -274,5 +306,14 @@ public static partial class ServerApp
         }
         await BoundedJsonFrame.WriteAsync(ctx.Response.Body, reply, TuningTransportJson.Default.ManagerTuningReply,
             RemoteManagerProtocol.MaximumMetadata, token).ConfigureAwait(false);
+    }
+
+    internal static string TuningDeadlineDigest(string backendDeadline, TimeSpan ingressDeadline, TuningAcquire acquire)
+    {
+        var host = acquire.Authority;
+        var duration = acquire.ManagedOperationTimeoutMs ?? ManagedOperationDeadline.LegacyMilliseconds;
+        var policy = FormattableString.Invariant(
+            $"air-tuning-deadlines-v2\n{backendDeadline}\n{ingressDeadline.Ticks}\n{host.Domain}\n{host.Generation}\n{host.Manager:N}\n{host.Writer:N}\n{duration}");
+        return TuningBrokerProtocol.Digest(Encoding.UTF8.GetBytes(policy)).ToLowerInvariant();
     }
 }

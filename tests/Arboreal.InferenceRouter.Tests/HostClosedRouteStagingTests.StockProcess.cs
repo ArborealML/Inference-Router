@@ -277,7 +277,10 @@ public sealed partial class HostClosedRouteStagingTests
                     new(a.Key.Engine, a.Key.Model, a.Key.Profile, a.Target.PlanDigest, capability) : null));
         await WritePrivateAsync(routerAuthority, "bootstrap.json",
             JsonSerializer.SerializeToUtf8Bytes(startup, CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap), 0, ct);
-        await WritePrivateAsync(routerAuthority, "router.toml", Encoding.UTF8.GetBytes(seed.Toml), 0, ct);
+        var hostConfig = manager?.ManagedOperationTimeoutMs is { } timeout
+            ? seed.Toml + FormattableString.Invariant($"\n[host]\nmanaged_operation_timeout_ms = {timeout}\n")
+            : seed.Toml;
+        await WritePrivateAsync(routerAuthority, "router.toml", Encoding.UTF8.GetBytes(hostConfig), 0, ct);
         if (manager is not null)
         {
             await WritePrivateAsync(routerAuthority, "manager-certificate.pem",
@@ -327,7 +330,7 @@ public sealed partial class HostClosedRouteStagingTests
 
     private sealed record StockManagerRole(Guid Identity, Guid Writer, int Port, string RouterLeaf, StockPeerKey Key,
         StockPeerKey? AdoptionKey = null, ManagerDelegationAuthority? Delegation = null, StockPeerKey? DelegationKey = null,
-        string? TuningCapability = null, int? TerminalTimeoutMs = null);
+        string? TuningCapability = null, int? TerminalTimeoutMs = null, int? ManagedOperationTimeoutMs = null);
 
     private string StockPath(string name) => Path.Combine(_directory.FullName, name);
 }

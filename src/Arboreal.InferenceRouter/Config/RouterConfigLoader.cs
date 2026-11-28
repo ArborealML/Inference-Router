@@ -90,6 +90,17 @@ public static class RouterConfigLoader
                 });
                 DockerLaunchResources.CheckJson(doc.RootElement);
                 DockerTargetPlans.CheckJson(doc.RootElement);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var seenHost = false;
+                    foreach (var host in doc.RootElement.EnumerateObject())
+                    {
+                        if (!host.NameEquals("host")) continue;
+                        if (seenHost) throw new RouterConfigException("duplicate host configuration");
+                        CheckManagedHost(ConfigDeclaration.Read(host.Value));
+                        seenHost = true;
+                    }
+                }
                 if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("commercial_provider", out _))
                     DirectChatProvider.CheckDeclaration(ConfigDeclaration.Read(doc.RootElement).Fields!["commercial_provider"]);
                 onJson?.Invoke(doc.RootElement);
@@ -101,6 +112,7 @@ public static class RouterConfigLoader
                 if (TomlSerializer.Deserialize(text, ConfigTomlDocumentContext.Default.TomlTable) is { } document)
                 {
                     DockerTargetPlans.CheckTargetDeclarationsToml(document);
+                    if (document.TryGetValue("host", out var host)) CheckManagedHost(ConfigDeclaration.Read(host));
                     if (document.TryGetValue("commercial_provider", out var commercial))
                         DirectChatProvider.CheckDeclaration(ConfigDeclaration.Read(commercial));
                     onToml?.Invoke(document);
@@ -121,6 +133,28 @@ public static class RouterConfigLoader
         }
     }
 
+    private static void CheckManagedHost(ConfigDeclaration host)
+    {
+        if (host.Fields is not { } fields)
+            throw new RouterConfigException("host must be a configuration table");
+        foreach (var field in fields)
+        {
+            if (field.Key != "managed_operation_timeout_ms")
+                throw new RouterConfigException("unknown host configuration property");
+            var valid = field.Value.Scalar switch
+            {
+                JsonElement { ValueKind: JsonValueKind.Number } number => number.TryGetInt32(out var timeout) && timeout > 0,
+                long timeout => timeout is > 0 and <= int.MaxValue,
+                int timeout => timeout > 0,
+                _ => false,
+            };
+            if (!valid) throw InvalidManagedOperationTimeout();
+        }
+    }
+
+    private static RouterConfigException InvalidManagedOperationTimeout() =>
+        new("host.managed_operation_timeout_ms must be a positive 32-bit integer");
+
     // ── DTO → domain mapping (fail-fast, path-precise) ──────────────────────
 
     public static RouterConfig FromDto(ConfigDto dto, string source)
@@ -135,7 +169,13 @@ public static class RouterConfigLoader
         var streamBufferLimit = dto.StreamBufferLimitBytes.GetValueOrDefault();
         if (streamBufferLimit < 0)
             throw new RouterConfigException("stream_buffer_limit_bytes must be >= 0 (0 uses the route default)");
-        var cfg = new RouterConfig { StreamBufferLimitBytes = streamBufferLimit, OwnedPrivatePolicy = dto.OwnedPrivatePolicy == true };
+        if (dto.Host?.OperationTimeoutMs is <= 0) throw InvalidManagedOperationTimeout();
+        var cfg = new RouterConfig
+        {
+            StreamBufferLimitBytes = streamBufferLimit,
+            OwnedPrivatePolicy = dto.OwnedPrivatePolicy == true,
+            ManagedOperationTimeoutMs = dto.Host?.OperationTimeoutMs ?? ManagedOperationDeadline.DefaultMilliseconds,
+        };
         if (dto.Listen is { } listen) cfg.Listen = listen;
         if (dto.DefaultModel is { } dm) cfg.DefaultModel = dm;
         if (dto.AutoSwitch is { } autoSwitch) cfg.AutoSwitch = autoSwitch;

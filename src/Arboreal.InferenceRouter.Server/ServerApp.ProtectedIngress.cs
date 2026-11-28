@@ -68,9 +68,9 @@ public static partial class ServerApp
         }
 
         OwnedHttpAdmission? admission = null;
-        if (ProtectedIngressProtocol.IsInference(ctx.Request))
+        if (tuningControl || ProtectedIngressProtocol.IsInference(ctx.Request))
         {
-            admission = peer || ingress.Journal is not null ? new OwnedHttpAdmission(peer) : null;
+            admission = new OwnedHttpAdmission(peer);
             ctx.Items[ProtectedInferenceRequest] = admission;
             if (admission is { Forwarded: true } forwardedAdmission)
             {

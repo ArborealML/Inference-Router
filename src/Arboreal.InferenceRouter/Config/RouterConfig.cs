@@ -282,6 +282,7 @@ public sealed class RouterConfig
     public bool AutoSwitch { get; set; } = true;
     public int SwitchCooldownMs { get; set; } = 15_000;
     public SchedulerConfig Scheduler { get; set; } = new();
+    public int ManagedOperationTimeoutMs { get; init; } = ManagedOperationDeadline.DefaultMilliseconds;
     public IReadOnlyDictionary<string, ThreadDefinition> Threads { get; set; } =
         new Dictionary<string, ThreadDefinition>(StringComparer.Ordinal);
     /// <summary>Largest request body the router will read, on any surface. Bodies are buffered whole

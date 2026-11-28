@@ -5,9 +5,11 @@ namespace Arboreal.InferenceRouter.Lifecycle;
 
 // The store is the broker's independently anchored CAS. No local admission or issuer lock is held
 // across these calls. A disputed write leaves the durable record untouched by this caller.
-internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Guid issuerEpoch, IServingBrokerStore store)
+internal sealed partial class ServingBrokerLedger(HostReservationScope scope, Guid issuerEpoch, IServingBrokerStore store,
+    int managedOperationTimeoutMs = ManagedOperationDeadline.DefaultMilliseconds)
 {
     private readonly Lock _mutate = new();
+    internal int ManagedOperationTimeoutMs => managedOperationTimeoutMs;
 
     internal ServingBrokerUse? Reserve(ServingBrokerBinding binding, ServingBrokerUseKind kind, Guid exchangeId,
         VerifiedInstanceInvocation? invocation)

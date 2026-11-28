@@ -88,14 +88,16 @@ public sealed partial class ServingBrokerDirectSocketTests
         }
     }
 
-    [Fact]
-    public async Task BrokerTuningClaimBindsOriginalOfferSocketAndRetirementBeforeNativeRead()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(600_000)]
+    public async Task BrokerTuningClaimBindsOriginalOfferSocketAndRetirementBeforeNativeRead(int? hostTimeout)
     {
         using var fixture = new BrokerDiskFixture(slots: 1);
-        var ledger = OpenManagerLedger(fixture, out var authority);
+        var ledger = OpenManagerLedger(fixture, out var authority, hostTimeout ?? ManagedOperationDeadline.DefaultMilliseconds);
         var now = DateTimeOffset.UtcNow;
         var offer = ManagerUse(fixture.Binding, authority, 1, now);
-        var acquire = Tune(offer, now);
+        var acquire = Tune(offer, now) with { ManagedOperationTimeoutMs = hostTimeout };
         Assert.Equal(TuningBrokerOutcome.Pending, ledger.AcquireTuning(acquire, now).Outcome);
         var idle = new TuningExchange(acquire.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0);
         var initial = JoinTune(ledger, fixture.Binding, acquire, idle, now);
@@ -114,6 +116,24 @@ public sealed partial class ServingBrokerDirectSocketTests
         var binding = new TuningSampleBinding(acquire.Id, id);
         var wrongOriginal = binding with { Request = Guid.NewGuid() };
         offer = offer with { Tuning = binding };
+        if (hostTimeout is { } duration)
+        {
+            var expires = acquire.Expires!.Value;
+            var issued = now.AddSeconds(1);
+            var beyondLease = WithDeadline(offer, issued, duration) with { Deadline = expires.AddTicks(1) };
+            Assert.True(beyondLease.IsValid());
+            Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(beyondLease, now).Outcome);
+            var wrongHostBudget = WithDeadline(offer, now, 90_000);
+            Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(wrongHostBudget, now).Outcome);
+            offer = beyondLease with { Deadline = expires };
+            var nativeDigest = new string('E', 64);
+            var ingress = TimeSpan.FromMinutes(14);
+            var digest = ServerApp.TuningDeadlineDigest(nativeDigest, ingress, acquire);
+            Assert.NotEqual(digest, ServerApp.TuningDeadlineDigest(nativeDigest, ingress, acquire with { ManagedOperationTimeoutMs = 90_000 }));
+            Assert.NotEqual(digest, ServerApp.TuningDeadlineDigest(nativeDigest, ingress, acquire with
+                { Authority = acquire.Authority with { Generation = acquire.Authority.Generation + 1 } }));
+            Assert.NotEqual(digest, ServerApp.TuningDeadlineDigest(nativeDigest, ingress.Add(TimeSpan.FromSeconds(1)), acquire));
+        }
         Assert.Equal(TuningBrokerOutcome.Held, ledger.ReadTuning(acquire).Outcome);
         Assert.Equal(ManagerReplyKind.Refused, ledger.OfferManager(offer with { Tuning = wrongOriginal }, now).Outcome);
         Assert.Equal(ManagerReplyKind.Unknown, ledger.ReconcileManager(offer).Outcome);

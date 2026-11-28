@@ -268,7 +268,8 @@ public sealed partial class RouterCore
                 {
                     IsStateless = threadId is null,
                     OwnedPolicy = policy,
-                    WriterDeadline = _writerJournal is null ? null : admission?.Deadline,
+                    WriterDeadline = admission?.Deadline,
+                    TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,
                     ScopedThreadKey = policy is null ? null : threadId,
                     IsStreamingRequest = request.Stream,
                     IsHttpRequest = httpRequest,

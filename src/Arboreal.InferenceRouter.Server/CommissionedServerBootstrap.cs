@@ -193,7 +193,8 @@ internal static class CommissionedServer
             !target.Target.Matches(binding.Route))
             throw Unavailable();
 
-        var ledger = new ServingBrokerLedger(scope.Reservation, bootstrap.IssuerEpoch, store);
+        var ledger = new ServingBrokerLedger(scope.Reservation, bootstrap.IssuerEpoch, store,
+            configured.Configuration.ManagedOperationTimeoutMs);
         if (await SuccessorPhysicalWitnessClient.ReadHeldServingAsync(scope, bootstrap.HeldPartition, target, binding, broker.Open, ct)
                 .ConfigureAwait(false) is not { } generation ||
             !await intake.IsCurrentAsync(trusted, ct).ConfigureAwait(false) ||

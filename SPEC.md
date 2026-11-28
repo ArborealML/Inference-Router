@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.192)
+Status: draft, continuously revised (v0.12.195)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
 - v0.12.190 — enroll the stock singleton Tune CLI through the protected writer and manager. Fence one resident, bind final native count and original application bytes, and keep physical retirement independent from measured counters. Fit requests within the enrolled writer's body limit and report where a count failed. Retain the exact held lease across a missed inventory poll. Order readiness after writer-local use retirement and keep drain probes outside the workload replay budget. Include the current local Tune fence in scoped queue advice. Let the read-only serving broker observer confirm one newly observed anchored head when publication overlaps a read (§§10, 11.3, 12.1).
@@ -3931,6 +3932,27 @@ a cardinality limit. The detailed host transcript is held outside the repository
 
 The server loads its startup file before serving. A file-backed server can optionally apply changes
 from that same path as described in §7.7.
+A commissioned manager reads `managed_operation_timeout_ms` from the `[host]` table in its
+protected `router.toml`. The JSON configuration equivalent is
+`"host": {"managed_operation_timeout_ms": 600000}`. The value is a positive whole number of
+milliseconds through `2147483647`. Omission gives a new manager `300000` (five minutes).
+Changing a host setting takes effect when that manager starts with the new file. The writer
+learns the value from authenticated inventory (§12.1).
+
+The first manager’s `router.toml` can set a 90-second budget.
+
+```toml
+[host]
+managed_operation_timeout_ms = 90000
+```
+
+The second manager’s `router.toml` can set a ten-minute budget.
+
+```toml
+[host]
+managed_operation_timeout_ms = 600000
+```
+
 For HTTP SSE, `stream_buffer_limit_bytes` is a top-level nonnegative byte count.
 A positive value sets the payload credit. With zero, ordinary legacy streams have no byte
 credit limit, selected commissioned routes use 64 KiB (§5.3.1), and owned private
@@ -5037,10 +5059,15 @@ manager. A manager restart that cannot reattach the exact resident and settle re
 exposes read-only disposition and keeps that domain fenced. The anchored broker record with
 tuning state uses format 2, which older readers cannot open.
 
-This path uses the two-minute manager operation deadline, the five-minute offer horizon and
-the 2 MiB body ceiling. The deadline fingerprint binds the backend's deadline policy to the
-configured protected ingress and manager operation limits. Installed Maya final-preparation and native-counter certification and
-an authorized hardware measurement window remain separate qualifications. Strata, HY4,
+A Tune sample keeps the original protected ingress cutoff established before authorization and
+claim. Its generation offer also respects the selected manager’s operation budget, the Tune
+caller’s own cancellation and the existing lease expiry. The writer and broker retain the
+host budget in the exact lease and refuse a fresh sample when that policy changes. Exact reads
+and release remain available for the existing lease. The versioned deadline fingerprint binds
+the backend policy, configured ingress limit, selected manager identity and host budget.
+Read-only and control exchanges keep their short bounds. The manager transport retains its
+2 MiB body ceiling. Installed Maya final-preparation and native-counter certification and an
+authorized hardware measurement window remain separate qualifications. Strata, HY4,
 multi-lane admission, progressive hardware measurement and the long-decode cell still need
 their own backend and workload evidence.
 
@@ -5212,10 +5239,28 @@ offer nor opens an application connection.
 
 Metadata uses a four-byte big-endian length and a JSON payload of at most 16 KiB. A dispatch adds
 the committed body bytes, up to 2 MiB, and the leaf limits concurrent uploads and relays to 16.
-The router gives new operations a two-minute absolute deadline and limits control, upload and
-connect separately. Inference response headers can use the remainder of that original deadline
-or a shorter caller deadline. Reconciliation reads the original operation without extending it.
-Before any upstream request bytes, the manager rechecks the accepted operation and obtains the
+The writer obtains the selected host’s budget from authenticated inventory. Each activation and
+dispatch for the original ticket has its own immutable offer and issue time. Its deadline is the
+earlier of the original ingress or caller cutoff, when present, and the issue time plus the
+selected host’s budget. The leaf enforces its configured budget before accepting a new offer.
+It checks the offered interval from issuance so a delayed offer cannot fit a lower policy merely
+by arriving late. Previously accepted offers retain their exact cutoff after a policy change.
+Reconciliation reads that original offer, including when its cutoff has passed. Expiry leaves
+physical retirement subject to the same exact proof and cannot authorize another operation for
+the original effect.
+
+The default inventory shape stays readable by older writers. Updated writers request the host
+budget through `X-Air-Manager-Host-Deadline: 1`. A manager without the new field receives the
+legacy offer shape and the writer uses the former `120000` ms window. An older writer sending
+new work to a manager configured below `120000` ms must be upgraded before that work is accepted.
+Upgrade strict readers of shared protected state, including observer binaries, before storing
+new-format offers and Tune leases. Previously stored records with omitted fields remain readable.
+
+Control, upload and connect retain separate short limits. Queue expiry, lifecycle readiness,
+inference response and idle limits also apply independently. Headers may use the remaining
+signed operation window. When a response timeout applies, a stream still owes its first body
+byte and a buffered response owes its complete body. Before any upstream request bytes, the
+manager rechecks the accepted operation and obtains the
 current instance’s local first-write permit. The HTTPS response is relayed with a bounded copy and
 the public router uses its commissioned SSE byte credit. The manager records response end before
 delivery acknowledgment. Public flush or departure and exact physical retirement are separate
