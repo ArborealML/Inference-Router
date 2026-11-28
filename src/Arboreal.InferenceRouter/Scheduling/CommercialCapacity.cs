@@ -76,7 +76,7 @@ internal sealed class CommercialCapacity : IDisposable
         _clock = clock;
         _wake = wake;
         (_scopes, var known) = BuildTopology(providers);
-        if (recovery.Unknown.Count > MaxAttempts || recovery.Restrictions.Count > _scopes.Count || !recovery.TryClaim()) throw InvalidRecovery();
+        if (recovery.Unknown.Count > MaxAttempts || recovery.Restrictions.Count > _scopes.Count) throw InvalidRecovery();
         _writer = recovery.Writer;
         foreach (var entry in recovery.Unknown)
         {
@@ -96,6 +96,7 @@ internal sealed class CommercialCapacity : IDisposable
             var now = _clock.GetTimestamp();
             scope.Cooldown = new(now, restriction.Remaining);
         }
+        if (!recovery.TryClaim()) throw InvalidRecovery();
     }
 
     internal static void CheckDeclarations(IEnumerable<DirectChatProvider> providers) => _ = BuildTopology(providers);
@@ -376,8 +377,9 @@ internal sealed class CommercialCapacity : IDisposable
             owner._wake();
         }
 
-        internal void ObserveMappedBackoff(DirectChatMetric observation) => RecordBackoff(observation.Value is > 0
-            ? TimeSpan.FromMilliseconds(observation.Value.Value) : provider!.Limits.MissingRetry);
+        internal void ObserveMappedBackoff(DirectChatMetric observation) => RecordBackoff(
+            observation is { State: "available", Value: >= 0 }
+                ? TimeSpan.FromMilliseconds(observation.Value.Value) : provider!.Limits.MissingRetry);
 
         private void RecordBackoff(TimeSpan delay)
         {
@@ -387,9 +389,9 @@ internal sealed class CommercialCapacity : IDisposable
                 if (_state != CommercialAttemptState.SubmissionPossible) return;
                 var scope = owner._scopes[identity.Scope(declaration.Limits.RateScope)];
                 var now = owner._clock.GetTimestamp();
-                if (scope.Cooldown is not { } old || old.Remaining(owner._clock, now) < delay)
+                if (delay > TimeSpan.Zero && (scope.Cooldown is not { } old || old.Remaining(owner._clock, now) < delay))
                     scope.Cooldown = new(now, delay);
-                if (!owner._closed) owner.ArmWake(scope.Cooldown.Value, now);
+                if (!owner._closed && scope.Cooldown is { } cooling) owner.ArmWake(cooling, now);
             }
             owner._wake();
         }
@@ -472,7 +474,7 @@ internal sealed class CommercialCapacity : IDisposable
         var custom = mapped is { Source: DirectChatScalarSource.Header } value ? Read(value.Name, value.Unit, allowDate: false) : null;
         if (standard is null && custom is null) return fallback;
         var milliseconds = Math.Max(standard ?? 0, custom ?? 0);
-        if (milliseconds <= 0) return fallback;
+        if (milliseconds <= 0) return TimeSpan.Zero;
         return milliseconds >= (decimal)TimeSpan.MaxValue.TotalMilliseconds ? TimeSpan.MaxValue : TimeSpan.FromMilliseconds((double)milliseconds);
 
         decimal? Read(string header, DirectChatScalarUnit unit, bool allowDate)
