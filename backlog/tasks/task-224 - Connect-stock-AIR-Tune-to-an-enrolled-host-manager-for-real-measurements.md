@@ -1,11 +1,11 @@
 ---
 id: TASK-224
 title: Connect stock AIR Tune to an enrolled host manager for real measurements
-status: To Do
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-28T17:47:00Z'
-updated_date: '2026-11-28T18:20:00Z'
+updated_date: '2026-11-28T18:36:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -17,7 +17,7 @@ ordinal: 223000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Connect the released Tune command to an exclusively reserved, observed engine on one physical host. The existing runner and progressive search accept controlled adapters. Start with one already-resident single-lane Maya recipe. TASK-154 owns measurements on installed hardware.
+Connect the released Tune command to an exclusively reserved, observed engine on one physical host. The implementer is wiring the singleton CLI, protected manager lease and cancellation path for an enrolled single-lane Maya recipe. TASK-154 owns measurements on installed hardware.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

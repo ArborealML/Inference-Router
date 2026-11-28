@@ -1,11 +1,11 @@
 ---
 id: TASK-210
 title: Configure commercial chat providers in the existing AOT transport
-status: Waiting
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T16:21:00Z'
+updated_date: '2026-11-28T18:32:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -18,7 +18,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Qualification of durable writer recovery in TASK-122 wakes combined serving through the existing relay and spend guard.
+Implement one authoritative writer for managed private and metered inference. Durable writer recovery is qualified.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

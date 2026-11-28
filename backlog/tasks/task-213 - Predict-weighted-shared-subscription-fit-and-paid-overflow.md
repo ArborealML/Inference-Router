@@ -1,11 +1,11 @@
 ---
 id: TASK-213
-title: "Predict weighted shared subscription fit and paid overflow"
-status: In Progress
+title: Predict weighted shared subscription fit and paid overflow
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-28T18:36:00Z'
 labels: []
 milestone: m-21
 dependencies:
@@ -47,5 +47,7 @@ Exercise concurrent aliases at the last allowance, held publication, independent
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at b71f08c accepted fixture implementation against the integrated spend store. Preserve literal legacy journals, subsequent writes and existing enrollment signatures. Persist window exposure independently of monetary settlement and worker retirement. Scope fit refusals to the evidence revision so new authority can wake a request. Verify original sends, every component after reopen, and bounds at the last HTTP write through the shipped HTTPS path. Real entitlement and billing qualify separately.
+[Subscription routing](https://github.com/ArborealML/Inference-Router/pull/118) combines five quota components and bounded spend on one durable attempt. The corrected ranking passed all six three-route orderings. A quota race sent the original ticket only through the eligible alternate. A verified tightening after TLS produced zero HTTP requests and durable NeverSent. At a478cb3, 152 integrated checks and a separate native HTTPS case passed.
+
+Review at a478cb3 found that partial evidence could clear exposure prematurely. Three controls reproduced same-epoch, reset/reopen and inapplicable-meter errors. At 0709729, partial and legacy observations retain maximum exposure until complete exclusive attribution or proven coverage. Verified inapplicability skips exposure for that meter. Plan enrollment is immutable for the account journal lifetime. All 191 focused Release checks passed. Follow-up review covers 73a5885, included in [combined CI](https://github.com/ArborealML/Inference-Router/actions/runs/46176755201) at 34721a4. TASK-215 owns actual entitlement and billing.
 <!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-122
 title: Admit requests from either ingress into one fleet queue
-status: Testing
+status: Done
 assignee:
-  - '@gpt-6.2-sol-release'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T18:22:00Z'
+updated_date: '2026-11-28T18:31:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -24,13 +24,13 @@ One router writer owns the fleet queue and assignment. Additional ingress forwar
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Send concurrent requests through two ingress routers. Each accepted request has one queue entry, at most one active delivery claim and one terminal result.
-- [ ] #2 Exercise disconnection during claim handoff. After uncertain upstream acceptance, a successor records one indeterminate terminal result and sends zero additional inference requests.
-- [ ] #3 Test fleet capacity, cancellation and the no-option deadline through both ingress endpoints, including an unreachable host.
-- [ ] #4 Both ingress paths preserve policy, ticket, sequence and limits; the forwarder never owns independent pending work.
-- [ ] #5 A slow/refused or unreachable peer cannot block another admissible provider; exact one-time reservation and unknown-acceptance fixtures prove isolation.
-- [ ] #6 Forwarder authenticates to the writer and preserves verified caller scope, ticket cancellation and deadlines; no caller-supplied header grants owner or manager authority.
-- [ ] #7 Duplicate start or stale router incarnation cannot submit under current authority; after lost ingress acknowledgment the forwarder never replays an ambiguously accepted POST as fresh work.
+- [x] #1 Send concurrent requests through two ingress routers. Each accepted request has one queue entry, at most one active delivery claim and one terminal result.
+- [x] #2 Exercise disconnection during claim handoff. After uncertain upstream acceptance, a successor records one indeterminate terminal result and sends zero additional inference requests.
+- [x] #3 Test fleet capacity, cancellation and the no-option deadline through both ingress endpoints, including an unreachable host.
+- [x] #4 Both ingress paths preserve policy, ticket, sequence and limits; the forwarder never owns independent pending work.
+- [x] #5 A slow/refused or unreachable peer cannot block another admissible provider; exact one-time reservation and unknown-acceptance fixtures prove isolation.
+- [x] #6 Forwarder authenticates to the writer and preserves verified caller scope, ticket cancellation and deadlines; no caller-supplied header grants owner or manager authority.
+- [x] #7 Duplicate start or stale router incarnation cannot submit under current authority; after lost ingress acknowledgment the forwarder never replays an ambiguously accepted POST as fresh work.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,9 +48,9 @@ Crash before and after admission and possible-use commits. Exercise both ingress
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Protected forwarding](https://github.com/ArborealML/Inference-Router/pull/109) qualified original delivery and five-second admission expiry. A named thread and disjoint models corrected two crash-fixture errors in [writer recovery](https://github.com/ArborealML/Inference-Router/pull/114).
+[Protected forwarding](https://github.com/ArborealML/Inference-Router/pull/109) qualified original delivery, shared capacity, forged-scope refusal, scoped cancellation and lost acknowledgments. Both ingress paths applied their no-option deadline to an unavailable target.
 
-[CI at c744e8a](https://github.com/ArborealML/Inference-Router/actions/runs/46174201677) passed 2,715 standard and eight isolated cases. Through either ingress the queued original was cancelled, possible use remained indeterminate and completed work kept its terminal. An independent host served after writer replacement before the original use retired. Exact retirement was adopted without replay. TASK-124 owns physical two-host qualification.
+[Writer recovery](https://github.com/ArborealML/Inference-Router/pull/114) landed at cb88217. [Final CI](https://github.com/ArborealML/Inference-Router/actions/runs/46175299257) passed 2,720 standard and all eight isolated executable cases. Killing only the writer preserved manager and backend identities. For originals from either ingress, the replacement cancelled unissued work, retained one indeterminate outcome for possible use and preserved a completed terminal. Another host served before the original physical use retired. The stale writer refused startup and neither ingress replayed an ambiguous request.
 
-The issuer-bound signer preserves proofs across TLS rotation and lost acknowledgment. Review at 21ce711 found an unavailable signer could strand protected offers. Correction 88f8995 checks the live enrolled signer before recording activation or dispatch. Later expiry requires exact signed no-effect proof. All 27 focused cases passed, including past the 64-slot limit. Native AOT published without warnings. Independent review and [corrected CI](https://github.com/ArborealML/Inference-Router/actions/runs/46175299257) cover integrated 22fb802.
+Review at 21ce711 found an unavailable signer could strand protected offers. The issuer-bound signer survives TLS rotation and lost acknowledgment. Correction 88f8995 checks its live capability before recording activation or dispatch. Later expiry needs signed no-effect proof. All 27 focused cases passed at integrated 22fb802. The transport trusts the pinned mutual-TLS manager and the manager verifies the adoption proof. Commission both signer pins before deployment. TASK-124 owns installed two-host evidence.
 <!-- SECTION:NOTES:END -->
