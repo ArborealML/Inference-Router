@@ -253,6 +253,32 @@ internal sealed partial class CommercialSpendStore : IAsyncDisposable
 
     internal long? Quote(DirectChatProvider provider, InferenceRequest request) => _enrollment.Tariff(provider)?.Quote(request);
 
+    internal void AppendDispatchEvidence(DispatchDigest digest, CommercialScopeIdentity scope)
+    {
+        lock (_gate)
+        {
+            digest.Add(_closed);
+            digest.Add(_writer.IsCurrent);
+            digest.Add(_confirmed.Count + _active.Count >= MaxRecords &&
+                _confirmed.Count + _active.Values.Count(static entry => entry.Record is null) >= MaxRecords);
+            foreach (var name in _enrollment.Vector(scope))
+            {
+                var budget = _budgets[name];
+                digest.Add(budget.Fenced);
+                digest.Add(budget.Total);
+            }
+            if (!_accounts.TryGetValue(scope.Account, out var account)) return;
+            digest.Add(account.Uncertain);
+            digest.Add(account.Snapshot.Sequence);
+            digest.Add(account.SubscriptionIngressRevision);
+            if (account.Snapshot.Subscription is not { } subscription) return;
+            digest.Add(_writer is ICommercialSubscriptionWriter authority && authority.IsSubscriptionCurrent(scope.Account));
+            var now = _subscriptionClock.GetUtcNow();
+            foreach (var window in subscription.Windows)
+                digest.Add(window.Observation.Window.Current(now));
+        }
+    }
+
     internal string? Probe(CommercialScopeIdentity scope, long maximum, SubscriptionQuote? subscription = null, bool overflow = false)
     {
         lock (_gate) return Blocker(scope, maximum, _enrollment.Vector(scope)) ??
@@ -774,6 +800,7 @@ internal sealed partial class CommercialSpendStore : IAsyncDisposable
         internal CommercialSpendSnapshot Snapshot = snapshot;
         internal CommercialSpendHead Head = head;
         internal volatile bool Uncertain;
+        internal long SubscriptionIngressRevision;
     }
 
     private sealed class BudgetState(long limit)

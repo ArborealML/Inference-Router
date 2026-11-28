@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 
 namespace Arboreal.InferenceRouter;
@@ -20,35 +22,145 @@ public sealed record DispatchAlternative(string Engine, string State,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Scope);
 
+internal readonly record struct DispatchStamp(long First, long Second, long Third, long Fourth);
+
+// Feed history stores the bounded report. Ticket status recomputes this fixed-size digest from
+// local state, without retaining an engine roster or re-running scheduling or admission.
+internal sealed class DispatchDigest : IDisposable
+{
+    private readonly IncrementalHash _hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+
+    internal void Add(bool value) => Add(value ? 1L : 0L);
+
+    internal void Add(long value)
+    {
+        Span<byte> bytes = stackalloc byte[sizeof(long)];
+        BinaryPrimitives.WriteInt64LittleEndian(bytes, value);
+        _hash.AppendData(bytes);
+    }
+
+    internal void Add(DispatchStamp stamp)
+    {
+        Add(stamp.First);
+        Add(stamp.Second);
+        Add(stamp.Third);
+        Add(stamp.Fourth);
+    }
+
+    internal void Add(UInt128 value)
+    {
+        Add(unchecked((long)value));
+        Add(unchecked((long)(value >> 64)));
+    }
+
+    internal DispatchStamp Finish()
+    {
+        Span<byte> bytes = stackalloc byte[32];
+        _hash.GetHashAndReset(bytes);
+        return new(BinaryPrimitives.ReadInt64LittleEndian(bytes), BinaryPrimitives.ReadInt64LittleEndian(bytes[8..]),
+            BinaryPrimitives.ReadInt64LittleEndian(bytes[16..]), BinaryPrimitives.ReadInt64LittleEndian(bytes[24..]));
+    }
+
+    public void Dispose() => _hash.Dispose();
+}
+
 public sealed partial class RouterCore
 {
     private const int DispatchAlternativeLimit = 8;
     private long _nextDispatchObservation;
     internal Action<RouterTicket>? BeforeDispatchWaitPublicationForTests;
 
-    private sealed class DispatchEvaluation(QueuedRequest request, ConfigurationGeneration generation, long wakeRevision)
+    // The ticket retains a fixed-size witness, even when more routes fit than can be displayed.
+    internal sealed class DispatchAdvice(QueueDispatchObservation report, ModelQueue queue, QueuedRequest request,
+        ConfigurationGeneration generation, DispatchEvidence evidence)
     {
+        internal QueueDispatchObservation Report { get; } = report;
+
+        internal bool IsCurrent(RouterCore router) =>
+            router.IsCurrentQueue(queue, request, generation) && queue.Contains(request) &&
+            router.ReadQueueEnd(request) is null && evidence.IsCurrent(router, request, generation);
+    }
+
+    internal readonly record struct DispatchEvidence(PrioritizedRequest Priority, long ThreadRevision, int ThreadInflight, bool FullThread,
+        DispatchStamp Routes, DispatchPreparation Preparation, DispatchPredecessor? Predecessor, EngineRuntime? PendingEngine)
+    {
+        internal bool IsCurrent(RouterCore router, QueuedRequest request, ConfigurationGeneration generation) =>
+            ReferenceEquals(Priority, request.PriorityNode) && ThreadRevision == request.Thread.AdviceRevision &&
+            ThreadInflight == request.Thread.Inflight &&
+            (request.Ticket.OwnedPolicy is not { } policy || router._ownedPolicy?.IsCurrent(policy) == true) &&
+            Preparation == new DispatchPreparation(request.Ticket) &&
+            (PendingEngine is null || router.IsPreparing(request.Ticket, PendingEngine)) &&
+            (Predecessor is not { } earlier || earlier.IsCurrent(router, request, generation)) &&
+            Routes == router.ReadRouteEvidence(request, generation, FullThread);
+    }
+
+    // Each refusal check records the earlier contender it actually encountered. These are kept
+    // only for displayed take refusals, and never substitute for exact admission.
+    internal sealed record DispatchPredecessor(ModelQueue Queue, WeakReference<QueuedRequest> Request, PrioritizedRequest Priority,
+        long ThreadRevision, int QueueDepth, int TargetDepth, DispatchStamp Routes, DispatchPredecessor? Next = null)
+    {
+        internal bool IsCurrent(RouterCore router, QueuedRequest target, ConfigurationGeneration generation)
+        {
+            return Request.TryGetTarget(out var earlier) &&
+                ReferenceEquals(router._queues.GetValueOrDefault(earlier.Ticket.Model), Queue) &&
+                Queue.Contains(earlier) && !earlier.Ticket.PendingEnqueuePublication && !earlier.Ticket.IsTerminal &&
+                router.ReadQueueEnd(earlier) is null && ReferenceEquals(earlier.PriorityNode, Priority) &&
+                earlier.Thread.AdviceRevision == ThreadRevision &&
+                (Queue.Model == target.Ticket.Model ||
+                    Queue.Depth == QueueDepth && router._queues.GetValueOrDefault(target.Ticket.Model)?.Depth == TargetDepth) &&
+                Routes == router.ReadRouteEvidence(earlier, generation, fullThread: false) &&
+                (Next is null || Next.IsCurrent(router, target, generation));
+        }
+    }
+
+    internal readonly record struct DispatchPreparation(OwnedPrivatePreparation? Private, bool PrivateReady,
+        CommercialSpendPreparation? Commercial, PreparedCommercialSend? CommercialReady, LocalLifecycleGroup? Drain)
+    {
+        internal DispatchPreparation(RouterTicket ticket)
+            : this(Volatile.Read(ref ticket.PrivatePreparation), ticket.CommercialPreparation, ticket.LocalDrain) { }
+
+        private DispatchPreparation(OwnedPrivatePreparation? owned, CommercialSpendPreparation? commercial,
+            LocalLifecycleGroup? drain) : this(owned, owned?.Ready == true, commercial, commercial?.Prepared, drain) { }
+    }
+
+    private sealed class DispatchEvaluation(QueuedRequest request)
+    {
+        private readonly long _threadRevision = request.Thread.AdviceRevision;
         private readonly int _threadInflight = request.Thread.Inflight;
-        private readonly int _threadLimit = request.Thread.MaxInflight;
         private readonly PrioritizedRequest _priority = request.PriorityNode;
+        private DispatchPreparation _preparation = new(request.Ticket);
         private List<DispatchAlternative>? _alternatives;
         private bool _truncated;
         private LocalLifecycleGroup? _acceptedGroup;
         private long _acceptedRevision;
+        private DispatchPredecessor? _predecessor;
         internal EngineRuntimeInfo[]? Routes { get; set; }
-        internal bool HasThreadCapacity => _threadInflight < _threadLimit;
+        internal EngineRuntime? PendingEngine { get; init; }
+        internal bool HasThreadCapacity { get; } = request.Thread.Inflight < request.Thread.MaxInflight;
 
-        internal void Record(string engine, string state, Blocker? blocker = null)
+        internal void Record(EngineRuntimeInfo info, string state, Blocker? blocker = null, DispatchPredecessor? earlier = null)
         {
+            if (info.WaitEvidence is null) return;
+            var engine = WireText.Ident(info.Name);
+            if (_alternatives?.Exists(row => row.Engine == engine) == true) return;
             if (_alternatives?.Count == DispatchAlternativeLimit)
             {
                 _truncated = true;
                 return;
             }
-            (_alternatives ??= []).Add(new(WireText.Ident(engine), state, blocker?.Reason, ReportScope(blocker?.Scope)));
+            (_alternatives ??= []).Add(new(engine, state, blocker?.Reason, ReportScope(blocker?.Scope)));
+            if (earlier is not null && !ContainsPredecessor(earlier.Priority))
+                _predecessor = earlier with { Next = _predecessor };
         }
 
-        internal void RecordUnevaluated(IEnumerable<string> engines)
+        private bool ContainsPredecessor(PrioritizedRequest priority)
+        {
+            for (var entry = _predecessor; entry is not null; entry = entry.Next)
+                if (ReferenceEquals(entry.Priority, priority)) return true;
+            return false;
+        }
+
+        internal void RecordUnevaluated(IEnumerable<EngineRuntimeInfo> engines)
         {
             foreach (var engine in engines)
             {
@@ -61,6 +173,7 @@ public sealed partial class RouterCore
         {
             _acceptedGroup = group;
             _acceptedRevision = revision;
+            _preparation = _preparation with { Drain = group };
             if (Routes is null || _alternatives is null) return;
             foreach (var sibling in Routes)
             {
@@ -71,30 +184,20 @@ public sealed partial class RouterCore
             }
         }
 
-        internal bool IsCurrent(RouterCore router)
+        internal DispatchEvidence Evidence()
         {
-            if (request.Ticket.OwnedPolicy is { } policy && router._ownedPolicy?.IsCurrent(policy) != true) return false;
-            if (!ReferenceEquals(generation, router.CurrentGeneration) || wakeRevision != router._dispatchWake.Revision ||
-                _threadInflight != request.Thread.Inflight || _threadLimit != request.Thread.MaxInflight ||
-                !ReferenceEquals(_priority, request.PriorityNode) || request.CallerToken.IsCancellationRequested)
-                return false;
-            if (Routes is null) return true;
+            using var digest = new DispatchDigest();
+            if (Routes is not null)
             foreach (var info in Routes)
             {
-                var engine = generation.Engines[info.Name];
-                if (!engine.IsDispatchObservationCurrent(info.DispatchObservation) ||
-                    info.DispatchObservation.AdmissionClaims != engine.AdmissionClaims ||
-                    info.NamedPhysicalUse != engine.HasNamedUse || info.DispatchInferenceUses != engine.InferenceUses ||
-                    !ReferenceEquals(info.ManagedResident, router._hostManager?.Admission.ReadManagedResident(info.Name)))
-                    return false;
-                if (info.DispatchGroup is not { } group) continue;
-                var expected = info.DispatchGroupRevision;
-                // Only this dispatcher's accepted interest may advance an observed group.
-                if (ReferenceEquals(group, _acceptedGroup) && _acceptedRevision - expected == 1)
-                    expected = _acceptedRevision;
-                if (group.Revision != expected) return false;
+                if (info.WaitEvidence is not { } evidence) continue;
+                // Only this accepted interest may advance a group's observed revision.
+                if (HasThreadCapacity && _acceptedGroup is not null && ReferenceEquals(info.DispatchGroup, _acceptedGroup) &&
+                    _acceptedRevision - evidence.GroupRevision == 1)
+                    evidence = evidence with { GroupRevision = _acceptedRevision };
+                evidence.AppendTo(digest);
             }
-            return true;
+            return new(_priority, _threadRevision, _threadInflight, !HasThreadCapacity, digest.Finish(), _preparation, _predecessor, PendingEngine);
         }
 
         internal QueueDispatchObservation ToReport(long id, Blocker blocker, LocalLifecycleGroup? drain) => new()
@@ -108,30 +211,152 @@ public sealed partial class RouterCore
         };
     }
 
+    internal readonly record struct RouteWaitEvidence(int Ordinal, long GroupRevision, long CapabilityVersion = 0,
+        int Inflight = 0, long Claims = 0, int PhysicalUses = 0, bool NamedUse = false, bool CanLoad = false,
+        bool CanSwitchProfile = false, long ManagedIncarnation = 0, int Named = 0, int Switching = 0, DispatchStamp Scope = default)
+    {
+        internal void AppendTo(DispatchDigest digest)
+        {
+            digest.Add(Ordinal);
+            digest.Add(GroupRevision);
+            digest.Add(CapabilityVersion);
+            digest.Add(Inflight);
+            digest.Add(Claims);
+            digest.Add(PhysicalUses);
+            digest.Add(NamedUse);
+            digest.Add(CanLoad);
+            digest.Add(CanSwitchProfile);
+            digest.Add(ManagedIncarnation);
+            digest.Add(Named);
+            digest.Add(Switching);
+            digest.Add(Scope);
+        }
+    }
+
+    private DispatchStamp ReadRouteEvidence(QueuedRequest request, ConfigurationGeneration generation, bool fullThread)
+    {
+        using var digest = new DispatchDigest();
+        var ordinal = 0;
+        foreach (var engine in generation.Engines.Values)
+        {
+            ordinal++;
+            if (!AllowsOwnedRoute(request.Ticket, engine)) continue;
+            var group = LocalGroup(engine.Name);
+            var revision = group?.Revision ?? 0;
+            var observed = engine.ReadDispatchObservation();
+            var fit = ReadRouteFit(request, engine, observed);
+            if (ReadWaitEvidence(request, engine, generation.Settings, fit, ordinal, revision, fullThread) is { } evidence)
+                evidence.AppendTo(digest);
+        }
+        return digest.Finish();
+    }
+
+    private RouteWaitEvidence? ReadWaitEvidence(QueuedRequest request, EngineRuntime engine, RouterConfig config,
+        PrefixAwareScheduler.RouteFit fit, int ordinal, long groupRevision, bool fullThread)
+    {
+        var model = request.Ticket.Model;
+        if (!fit.CanServeModel || engine.DirectChat is { } paid && request.CommercialService?.ContainsKey(paid) != true)
+            return null;
+        if (request.Request.Options?.Profile is not null &&
+            !PrefixAwareScheduler.FitsRequiredProfile(request, fit.NamedProfile?.Profile)) return null;
+        if (request.Request.Options?.Profile is null && request.RequiredContextTokens > 0 &&
+            fit.ServingProfiles.Count > 0 && PrefixAwareScheduler.SmallestFittingProfile(fit.ServingProfiles, request.RequiredContextTokens) is null)
+            return null;
+        if (request.ExplicitContextMinimum > 0 && fit.ActiveContextWindow > 0 &&
+            fit.ActiveContextWindow < request.ExplicitContextMinimum && !(config.AutoSwitch &&
+                (engine.CanSwitchTo(model) || fit.ManagedColdProfiles?.Any(tier => tier.MaxContext >= request.RequiredContextTokens) == true)))
+            return null;
+
+        // Nothing about engine health or occupancy was evaluated when a shared thread cap stopped the pass.
+        if (fullThread) return new(ordinal, 0);
+
+        (int Named, int Switching) users;
+        lock (_gate) users = _profileUsers.GetValueOrDefault(engine);
+        var scopes = ReadWaitScopes(request, engine);
+        return new(ordinal, groupRevision, fit.Observation.Capability.Version, fit.Observation.Inflight,
+            fit.Observation.AdmissionClaims, engine.InferenceUses, engine.HasNamedUse, fit.CanLoad, fit.CanSwitchProfile,
+            fit.ManagedResident?.Route.RouteIncarnation ?? 0, users.Named, users.Switching, scopes);
+    }
+
+    private DispatchStamp ReadWaitScopes(QueuedRequest request, EngineRuntime engine)
+    {
+        if (!UsesExactAdmission(engine) && engine.DirectChat is null) return default;
+        using var digest = new DispatchDigest();
+        if (UsesExactAdmission(engine)) _admission!.AppendDispatchEvidence(digest, engine.Name, request.Ticket);
+        if (engine.DirectChat is { } provider)
+        {
+            var scope = CommercialScopeIdentity.For(provider, provider.Models[request.Ticket.Model]);
+            _commercialCapacity?.AppendDispatchEvidence(digest, scope);
+            _commercialSpend?.AppendDispatchEvidence(digest, scope);
+            if (_directChat?.Routing is { Fallback: CommercialFallback.WaitForPrivate } routing)
+                digest.Add(ReadQueueElapsed(request) >= routing.PrivateWait);
+        }
+        return digest.Finish();
+    }
+
     private static string? ReportScope(string? name) => name is null ? null : WireText.Ident(name);
 
-    private void PublishDispatchWait(ModelQueue queue, QueuedRequest request, Blocker blocker, DispatchEvaluation evaluation)
+    private QueueDispatchObservation? ReadDispatchWait(RouterTicket ticket)
     {
+        if (Volatile.Read(ref ticket.DispatchWait) is null) return null;
+        lock (_admission?.Gate ?? _gate)
+        lock (_gate)
+            return Volatile.Read(ref ticket.DispatchWait) is { } advice && advice.IsCurrent(this) ? advice.Report : null;
+    }
+
+    private bool PublishPreparingWait(ModelQueue queue, QueuedRequest request, ConfigurationGeneration generation, EngineRuntime engine)
+    {
+        DispatchEvaluation evaluation;
         var ticket = request.Ticket;
-        BeforeDispatchWaitPublicationForTests?.Invoke(ticket);
-        QueueDispatchObservation report;
+        var blocker = new Blocker("route_preparing", _hostManager?.Scope(engine.Name) ?? engine.Name);
+        lock (_admission?.Gate ?? _gate)
         lock (_gate)
         {
-            if (_closing || ticket.IsTerminal || !ReferenceEquals(_queues.GetValueOrDefault(ticket.Model), queue) ||
-                !queue.Contains(request) || !evaluation.IsCurrent(this) || ReadQueueEnd(request) is not null) return;
+            if (!IsCurrentQueue(queue, request, generation) || !IsPreparing(ticket, engine)) return false;
+            evaluation = new(request) { PendingEngine = engine };
+            var view = BuildEngineInfos(request, generation, comparison: null, evaluation, inspectionOnly: true);
+            evaluation.Routes = view;
+            if (Array.Find(view, route => route.Name == engine.Name) is not { WaitEvidence: not null } pending) return false;
+            evaluation.Record(pending, "blocked", blocker);
+            evaluation.RecordUnevaluated(view);
+        }
+        PublishDispatchWait(queue, request, blocker, evaluation, generation);
+        return true;
+    }
+
+    private bool IsPreparing(RouterTicket ticket, EngineRuntime engine) =>
+        Volatile.Read(ref ticket.PrivatePreparation) is { Ready: false } owned && ReferenceEquals(owned.Engine, engine) ||
+        ticket.CommercialPreparation is { Prepared: null } paid && ReferenceEquals(paid.Engine, engine) ||
+        _admission?.IsPreparing(engine.Name, ticket) == true;
+
+    private void PublishDispatchWait(ModelQueue queue, QueuedRequest request, Blocker blocker, DispatchEvaluation evaluation,
+        ConfigurationGeneration generation)
+    {
+        var ticket = request.Ticket;
+        var evidence = evaluation.Evidence();
+        BeforeDispatchWaitPublicationForTests?.Invoke(ticket);
+        DispatchAdvice advice;
+        lock (_admission?.Gate ?? _gate)
+        lock (_gate)
+        {
+            if (!IsCurrentQueue(queue, request, generation) || !queue.Contains(request) ||
+                !evidence.IsCurrent(this, request, generation) || ReadQueueEnd(request) is not null) return;
             var drain = ticket.LocalDrain;
             if (drain is not null && !ReferenceEquals(drain.ReadDrainInterest().Owner, ticket)) return;
-            report = evaluation.ToReport(_nextDispatchObservation + 1, blocker, drain);
-            if (ticket.DispatchWait is { } previous && previous.Reason == report.Reason && previous.Scope == report.Scope &&
+            var previous = ticket.DispatchWait?.Report;
+            var report = evaluation.ToReport(_nextDispatchObservation + 1, blocker, drain);
+            var unchanged = previous is not null && previous.Reason == report.Reason && previous.Scope == report.Scope &&
                 previous.AcceptedDrainScope == report.AcceptedDrainScope &&
                 previous.AlternativesTruncated == report.AlternativesTruncated &&
-                previous.Alternatives.SequenceEqual(report.Alternatives)) return;
-
+                previous.Alternatives.SequenceEqual(report.Alternatives);
+            advice = new(unchanged ? previous! : report, queue, request, generation, evidence);
+            Volatile.Write(ref ticket.DispatchWait, advice);
+            if (unchanged) return;
             _nextDispatchObservation = report.ObservationId;
-            Volatile.Write(ref ticket.DispatchWait, report);
         }
 
-        // The feed guard does not enter the router gate. Exact take and terminal paths clear the reference.
+        var published = advice.Report;
+        // Subscribers run inside the feed. The guard deliberately takes no router or admission locks.
         _events.AppendIf(new RouterEvent
         {
             Kind = "request.waiting",
@@ -139,14 +364,8 @@ public sealed partial class RouterCore
             OwnerGroup = ticket.OwnedPolicy?.Key,
             TicketId = ticket.Id,
             Model = ticket.Model,
-            Reason = FormatBlocker(new(report.Reason, report.Scope)),
-            QueueDispatch = report,
-        }, () =>
-        {
-            if (!ReferenceEquals(Volatile.Read(ref ticket.DispatchWait), report) || ticket.IsTerminal) return false;
-            if (evaluation.IsCurrent(this)) return true;
-            Interlocked.CompareExchange(ref ticket.DispatchWait, null, report);
-            return false;
-        });
+            Reason = FormatBlocker(new(published.Reason, published.Scope)),
+            QueueDispatch = published,
+        }, () => ReferenceEquals(Volatile.Read(ref ticket.DispatchWait), advice) && !ticket.IsTerminal);
     }
 }

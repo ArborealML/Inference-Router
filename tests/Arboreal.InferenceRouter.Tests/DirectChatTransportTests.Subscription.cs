@@ -384,7 +384,12 @@ public sealed partial class DirectChatTransportTests
         try
         {
             await account.Entered.Task.WaitAsync(ct);
+            await WaitForCommercialBlockAsync(core, "public", "route_preparing", ct);
+            var wait = Assert.Single(core.Events.Replay(0), row => row.Model == "public" && row.QueueDispatch?.Reason == "route_preparing");
+            Assert.Same(wait.QueueDispatch, core.TryGetTicket(wait.TicketId!)?.QueueDispatch);
             clock.UtcNow = originalTime.AddDays(1);
+            Assert.Null(core.TryGetTicket(wait.TicketId!)?.QueueDispatch);
+            Assert.Empty(capture.Requests);
         }
         finally { account.Release.TrySetResult(); }
         await WaitUntilAsync(() => proof.Read("example").Attempts is [{ Phase: CommercialSpendPhase.NeverSent }], ct);

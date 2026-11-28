@@ -275,13 +275,16 @@ public sealed partial class RouterCore : IInferenceRouter
 
     internal TicketSnapshot? TryGetTicket(string ticketId, PolicyGroupKey? group)
     {
+        RouterTicket? t;
+        lock (_ticketGate) _tickets.TryGetValue(ticketId, out t);
+        if (t is null) return ReadWriterTicket(ticketId, group);
+        if (t.OwnedPolicy?.Key != group) return null;
+        var wait = ReadDispatchWait(t);
         lock (_ticketGate)
         {
-            if (!_tickets.TryGetValue(ticketId, out var t)) return ReadWriterTicket(ticketId, group);
-            if (t.OwnedPolicy?.Key != group) return null;
             if (t.WriterTerminalUnavailable) return ReadWriterTicket(ticketId, group);
             var state = t.State;
-            var wait = Volatile.Read(ref t.DispatchWait);
+            if (state != TicketState.Queued || !ReferenceEquals(Volatile.Read(ref t.DispatchWait)?.Report, wait)) wait = null;
             var upstream = state is TicketState.Completed or TicketState.Cancelled or TicketState.Failed
                 ? t.StreamObservation : null;
             var effective = t.OwnedPolicy is { } admitted ? _ownedPolicy?.Store.ReadEffectivePolicy(admitted.Key) : null;
@@ -473,7 +476,8 @@ public sealed partial class RouterCore : IInferenceRouter
     }
     private enum TakeResult { Taken, QueueChanged, RouteChanged, Ineligible, Terminal, Preparing, PreparationExhausted }
     private readonly record struct AdmissionTake(TakeResult Result, ExactTicketAdmission.Invocation? Invocation = null,
-        string? TerminalCode = null, Action? StartPreparation = null, Blocker? FinalBlocker = null);
+        string? TerminalCode = null, Action? StartPreparation = null, Blocker? FinalBlocker = null,
+        DispatchPredecessor? Predecessor = null);
     private readonly record struct PreparationOffer(Selection Selection, EngineRuntime Engine, ExactTicketAdmission.Claim Claim);
     private readonly record struct ManagedOffer(Selection Selection, EngineRuntime Engine, VerifiedDispatchTarget Recipe);
 
@@ -518,7 +522,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     MaybeFailDeadline(request);
                     continue;
                 }
-                var evaluation = new DispatchEvaluation(request, generation, _dispatchWake.Revision);
+                var evaluation = new DispatchEvaluation(request);
                 if (request.Ticket.CommercialPreparation is { } metered &&
                     !ReferenceEquals(generation.Engines.GetValueOrDefault(metered.Engine.Name), metered.Engine))
                 {
@@ -546,9 +550,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     }
                     if (!privatePreparation.Ready)
                     {
-                        var wait = new Blocker("route_preparing", privatePreparation.Engine.Name);
-                        evaluation.Record(privatePreparation.Engine.Name, "blocked", wait);
-                        PublishDispatchWait(round[index].Queue, request, wait, evaluation);
+                        PublishPreparingWait(round[index].Queue, request, generation, privatePreparation.Engine);
                         continue;
                     }
                 }
@@ -556,11 +558,11 @@ public sealed partial class RouterCore : IInferenceRouter
                 {
                     // This is the same request-scoped view used by ranking, including route policy.
                     // A full thread never attempts to acquire an engine or group lease.
-                    var infos = BuildEngineInfos(request, generation, comparison, includeAffinity: false);
+                    var infos = BuildEngineInfos(request, generation, comparison, evaluation, inspectionOnly: true);
                     evaluation.Routes = infos;
-                    evaluation.RecordUnevaluated(infos.Where(static info => info.CanServeModel).Select(static info => info.Name));
+                    evaluation.RecordUnevaluated(infos);
                     PublishDispatchWait(round[index].Queue, request,
-                        new("thread_concurrency_limit", request.Ticket.ThreadId), evaluation);
+                        new("thread_concurrency_limit", request.Thread.DisplayId ?? request.Ticket.ThreadId), evaluation, generation);
                     continue;
                 }
 
@@ -583,26 +585,28 @@ public sealed partial class RouterCore : IInferenceRouter
     private DispatchResult DispatchCandidate(QueueRound[] round, int index, QueuedRequest request,
                                              ConfigurationGeneration generation, SwitchComparison? comparison, DispatchEvaluation evaluation, ref int through)
     {
-        var infos = BuildEngineInfos(request, generation, comparison);
+        var infos = BuildEngineInfos(request, generation, comparison, evaluation);
         evaluation.Routes = infos;
         var routes = _scheduler is PrefixAwareScheduler ? PrefixAwareScheduler.RankRoutes(request, infos, generation.Settings) : null;
         var custom = routes is null
             ? _scheduler.SelectNext(request, new SchedulerView(infos, _clock.GetUtcNow()), generation.Settings) : null;
         if (custom is { Engine: null })
         {
-            evaluation.RecordUnevaluated(infos.Where(static info => info.CanServeModel).Select(static info => info.Name));
+            evaluation.RecordUnevaluated(infos);
             if (ReadQueueEnd(request) is not null) MaybeFailDeadline(request);
-            else PublishDispatchWait(round[index].Queue, request, DescribeUnavailable(infos, request), evaluation);
+            else PublishDispatchWait(round[index].Queue, request, new("scheduler_wait", "scheduler"), evaluation, generation);
             return DispatchResult.Parked;
         }
 
         Blocker? blocker = null;
+        Blocker? advisoryBlocker = null;
         var routeChanged = false;
         var ownedPreparationExhausted = false;
         var routePreparing = false;
         List<PreparationOffer>? preparations = null;
         PreparationOffer? blockedPreparation = null;
         List<ManagedOffer>? activations = null;
+        EngineRuntime? newlyPreparing = null;
         (Selection Selection, EngineRuntime Engine, RouteProbe Probe)? drain = null;
         // Forwarding-only catalog entries preserve the existing typed switch refusal when no
         // candidate can serve or activate. They must not displace an actual route awaiting capacity.
@@ -623,11 +627,13 @@ public sealed partial class RouterCore : IInferenceRouter
 
             var candidate = selection.Request;
             var engine = generation.Engines[selection.Decision.Engine!];
+            var info = routes is null ? Array.Find(infos, item => item.Name == engine.Name)! : routes[routeIndex].Engine;
             if (!refuseCold && selection.Decision.SwitchRequired && !HasLifecycleRoute(candidate, engine))
             {
                 var noLifecycle = new Blocker("engine_lifecycle_unavailable", engine.Name);
                 blocker ??= noLifecycle;
-                evaluation.Record(engine.Name, "blocked", noLifecycle);
+                if (info.WaitEvidence is not null) advisoryBlocker ??= noLifecycle;
+                evaluation.Record(info, "blocked", noLifecycle);
                 continue;
             }
             var observed = comparison?.Observation ?? FindDispatchObservation(infos, engine.Name);
@@ -637,8 +643,9 @@ public sealed partial class RouterCore : IInferenceRouter
             if (probe.Blocker is { } unavailable)
             {
                 blocker ??= unavailable;
+                if (info.WaitEvidence is not null) advisoryBlocker ??= unavailable;
                 if (IsCommercialSpendRefusal(unavailable.Reason)) spendRefusals++;
-                evaluation.Record(engine.Name, "blocked", unavailable);
+                evaluation.Record(info, "blocked", unavailable);
                 if (probe.Drain) drain ??= (selection, engine, probe);
                 continue;
             }
@@ -647,11 +654,12 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 var model = candidate.Ticket.Model;
                 var tier = probe.Profile?.Name ?? engine.DefaultServingTier(model);
-                if (tier is not null && _hostManager.Recipe(engine.Name, model, tier) is { } recipe)
-                    (activations ??= []).Add(new(selection, engine, recipe));
+                var recipe = tier is null ? null : _hostManager.Recipe(engine.Name, model, tier);
+                if (recipe is not null) (activations ??= []).Add(new(selection, engine, recipe));
                 var waiting = new Blocker("lifecycle_group_waiting", _hostManager.Scope(engine.Name));
                 blocker ??= waiting;
-                evaluation.Record(engine.Name, tier is null ? "blocked" : "activation_required", waiting);
+                if (info.WaitEvidence is not null) advisoryBlocker ??= waiting;
+                evaluation.Record(info, recipe is null ? "blocked" : "activation_required", waiting);
                 continue;
             }
 
@@ -680,9 +688,12 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 routePreparing = true;
                 take.StartPreparation?.Invoke();
-                var preparing = new Blocker("route_preparing", _hostManager?.Scope(engine.Name) ?? engine.Name);
+                if (take.FinalBlocker?.Reason is null or "route_preparing" && ReferenceEquals(request, candidate))
+                    newlyPreparing = engine;
+                var preparing = take.FinalBlocker ?? new Blocker("route_preparing", _hostManager?.Scope(engine.Name) ?? engine.Name);
                 blocker ??= preparing;
-                evaluation.Record(engine.Name, "blocked", preparing);
+                if (info.WaitEvidence is not null) advisoryBlocker ??= preparing;
+                evaluation.Record(info, "blocked", preparing);
                 continue;
             }
             if (take.Result == TakeResult.PreparationExhausted)
@@ -694,11 +705,10 @@ public sealed partial class RouterCore : IInferenceRouter
             var wait = take.FinalBlocker ?? new Blocker(take.Result == TakeResult.RouteChanged ? "route_changed" : "route_admission_wait", engine.Name);
             if (IsCommercialSpendRefusal(wait.Reason)) spendRefusals++;
             blocker ??= wait;
-            evaluation.Record(engine.Name, take.Result == TakeResult.RouteChanged ? "not_evaluated"
-                : selection.Decision.SwitchRequired ? "activation_required" : "observed_ready", wait);
+            if (info.WaitEvidence is not null) advisoryBlocker ??= wait;
+            evaluation.Record(info, take.Result == TakeResult.RouteChanged ? "not_evaluated" : "blocked", wait, take.Predecessor);
         }
-        evaluation.RecordUnevaluated(infos.Where(info => info.CanServeModel && (routes is null
-            ? info.Name != custom?.Engine : !routes.Exists(route => ReferenceEquals(route.Engine, info)))).Select(static info => info.Name));
+        evaluation.RecordUnevaluated(infos);
 
         if (routeCount > 0 && spendRefusals == routeCount && blocker is { } denial &&
             ClaimQueuedEnd(request.Ticket, denial.Reason) == QueueEndClaim.Removed)
@@ -714,17 +724,29 @@ public sealed partial class RouterCore : IInferenceRouter
             return DispatchResult.Parked;
         }
 
-        var started = preparations?.Exists(offer => StartExactPreparation(round[offer.Selection.QueueIndex].Queue, offer, generation)) == true;
-        if (!started)
-            started = activations?.Exists(offer => StartManagedActivation(round[offer.Selection.QueueIndex].Queue, offer, generation)) == true;
-        if (!started && blockedPreparation is { } blocked)
-            started = StartExactPreparation(round[blocked.Selection.QueueIndex].Queue, blocked, generation);
+        bool StartExact(PreparationOffer offer)
+        {
+            if (!StartExactPreparation(round[offer.Selection.QueueIndex].Queue, offer, generation)) return false;
+            if (ReferenceEquals(request, offer.Selection.Request)) newlyPreparing = offer.Engine;
+            return true;
+        }
+        bool StartActivation(ManagedOffer offer)
+        {
+            if (!StartManagedActivation(round[offer.Selection.QueueIndex].Queue, offer, generation)) return false;
+            if (ReferenceEquals(request, offer.Selection.Request)) newlyPreparing = offer.Engine;
+            return true;
+        }
+
+        var started = preparations?.Exists(StartExact) == true;
+        if (!started) started = activations?.Exists(StartActivation) == true;
+        if (!started && blockedPreparation is { } blocked) started = StartExact(blocked);
         if (!started && drain is { } pending &&
             TryStartLocalDrain(round, index, pending.Selection, pending.Engine, pending.Probe, generation, evaluation) is { } owned)
-            blocker = new("lifecycle_group_draining", owned.Name);
+            advisoryBlocker = new("lifecycle_group_draining", owned.Name);
         if (ReadQueueEnd(request) is not null) MaybeFailDeadline(request);
-        else if (!routeChanged && through == index)
-            PublishDispatchWait(round[index].Queue, request, blocker ?? DescribeUnavailable(infos, request), evaluation);
+        else if (!routeChanged && through == index &&
+            (newlyPreparing is null || !PublishPreparingWait(round[index].Queue, request, generation, newlyPreparing)))
+            PublishDispatchWait(round[index].Queue, request, advisoryBlocker ?? DescribeUnavailable(infos, request), evaluation, generation);
         return routeChanged ? DispatchResult.StateChanged : DispatchResult.Parked;
     }
 
@@ -786,7 +808,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 var offer = new PreparationOffer(selection, engine, claim);
                 if (canStart) (preparations ??= []).Add(offer);
                 else if (_hostManager is null) blockedPreparation ??= offer;
-                return new(TakeResult.Preparing);
+                var waiting = admission.HasMatchingPreparation(claim) ? "route_preparing" : "route_preparation_wait";
+                return new(TakeResult.Preparing, FinalBlocker: new(waiting, _hostManager?.Scope(engine.Name) ?? engine.Name));
             }
         }
 
@@ -891,21 +914,35 @@ public sealed partial class RouterCore : IInferenceRouter
             var groupRevision = _localGroups.GetValueOrDefault(engine.Name)?.Revision;
             var resourceAware = _scheduler is PrefixAwareScheduler && claim is null;
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
-            bool Competes(QueuedRequest earlier) => _scheduler is not PrefixAwareScheduler
-                ? IsPendingAndThreadAdmissible(earlier)
-                : claim is null ? CanCompeteFor(earlier, candidate, engine, generation, ref predecessorRoutes)
-                : ExactPredecessorCompetes(earlier, candidate, engine, generation);
+            QueuedRequest? predecessor = null;
+            bool Competes(QueuedRequest earlier)
+            {
+                var competes = _scheduler is not PrefixAwareScheduler
+                    ? IsPendingAndThreadAdmissible(earlier)
+                    : claim is null ? CanCompeteFor(earlier, candidate, engine, generation, ref predecessorRoutes)
+                    : ExactPredecessorCompetes(earlier, candidate, engine, generation);
+                if (competes) predecessor = earlier;
+                return competes;
+            }
+            AdmissionTake RefusedByPredecessor()
+            {
+                if (predecessor is not { } earlier || !_queues.TryGetValue(earlier.Ticket.Model, out var before))
+                    return new(TakeResult.Ineligible);
+                var witness = new DispatchPredecessor(before, new(earlier), earlier.PriorityNode, earlier.Thread.AdviceRevision,
+                    before.Depth, queue.Depth, ReadRouteEvidence(earlier, generation, fullThread: false));
+                return new(TakeResult.Ineligible, Predecessor: witness);
+            }
 
             // The outer order is captured. Order within each still-live queue is current, including
             // a newly published, higher-ranked request. Never acquire two model-queue gates together.
             if ((resourceAware || claim is not null && _hostManager is not null) && HasEarlierQueueCompetitor(round, prefix, Competes))
-                return new(TakeResult.Ineligible);
+                return RefusedByPredecessor();
             lock (queue.Gate)
             {
                 if (!queue.Contains(candidate)) return new(TakeResult.QueueChanged);
                 var terminal = ReadQueueEnd(candidate);
                 var index = queue.FindExactTakeIndexUnderGate(candidate, Competes);
-                if (index < 0) return new(TakeResult.Ineligible);
+                if (index < 0) return RefusedByPredecessor();
                 if (terminal is not null) return RemoveTerminalCandidate(queue, index, candidate, terminal);
                 if (!HasThreadCapacity(candidate.Thread)) return new(TakeResult.Ineligible);
                 var observation = engine.ReadDispatchObservation();
@@ -1460,7 +1497,7 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         foreach (var engine in infos)
         {
-            if (!engine.CanServeModel) continue;
+            if (engine.WaitEvidence is null) continue;
             if (engine.Switching)
             {
                 var group = LocalGroup(engine.Name);
@@ -1529,14 +1566,16 @@ public sealed partial class RouterCore : IInferenceRouter
             : engine.SupportsNamedProfile(model, profile);
 
     private EngineRuntimeInfo[] BuildEngineInfos(QueuedRequest request, ConfigurationGeneration generation,
-        SwitchComparison? comparison, bool includeAffinity = true)
+        SwitchComparison? comparison, DispatchEvaluation? evaluation = null, bool inspectionOnly = false)
     {
-        includeAffinity &= !OwnedPolicyEnabled;
+        var includeAffinity = !inspectionOnly && !OwnedPolicyEnabled;
         var messages = includeAffinity ? request.Messages() : [];
         var infos = new EngineRuntimeInfo[generation.Engines.Count];
         var index = 0;
+        var ordinal = 0;
         foreach (var engine in generation.Engines.Values)
         {
+            ordinal++;
             if (!AllowsOwnedRoute(request.Ticket, engine)) continue;
             // The loaded roster, switch marker, and fit come from one published capability.
             var group = LocalGroup(engine.Name);
@@ -1545,6 +1584,8 @@ public sealed partial class RouterCore : IInferenceRouter
             var namedUse = engine.HasNamedUse;
             var inferenceUses = engine.InferenceUses;
             var fit = ReadRouteFit(request, engine, observation);
+            var wait = evaluation is null ? null : ReadWaitEvidence(request, engine, generation.Settings, fit,
+                ordinal, groupRevision, fullThread: !evaluation.HasThreadCapacity);
             var switching = observation.Capability.SwitchingToward;
             infos[index++] = new EngineRuntimeInfo
             {
@@ -1571,7 +1612,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 ManagedResident = fit.ManagedResident,
                 ManagedColdProfiles = fit.ManagedColdProfiles,
                 DefaultProfile = fit.DefaultProfile,
-                CommercialRank = DescribeCommercialRank(request, engine),
+                CommercialRank = inspectionOnly ? null : DescribeCommercialRank(request, engine),
+                WaitEvidence = wait,
             };
         }
         return index == infos.Length ? infos : infos[..index];

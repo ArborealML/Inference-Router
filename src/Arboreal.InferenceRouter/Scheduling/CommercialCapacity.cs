@@ -180,6 +180,33 @@ internal sealed class CommercialCapacity : IDisposable
         lock (Gate) return Blocker(CommercialScopeIdentity.For(provider, model));
     }
 
+    // Only the applicable rate and occupancy facts. Reading advice never expires debits,
+    // changes allowances or arms the dispatcher timer.
+    internal void AppendDispatchEvidence(DispatchDigest digest, CommercialScopeIdentity identity)
+    {
+        lock (Gate)
+        {
+            var now = _clock.GetTimestamp();
+            digest.Add(_closed);
+            digest.Add(_active.Count == MaxAttempts);
+            foreach (var kind in s_kinds)
+            {
+                var scope = _scopes[identity.Scope(kind)];
+                digest.Add(scope.Revision);
+                digest.Add(scope.Cooldown?.Remaining(_clock, now) > TimeSpan.Zero);
+                if (scope.Rate is not { } rate) continue;
+                digest.Add(rate.ProviderAllowance?.Until.Remaining(_clock, now) > TimeSpan.Zero);
+                var activeDebits = rate.Debits.Count;
+                foreach (var timestamp in rate.Debits)
+                {
+                    if (_clock.GetElapsedTime(timestamp, now) < rate.Window) break;
+                    activeDebits--;
+                }
+                digest.Add(activeDebits);
+            }
+        }
+    }
+
     internal Attempt? TryReserve(DirectChatProvider provider, DirectChatModel model, RouterTicket ticket, bool durableRate = false)
     {
         lock (Gate)
@@ -190,6 +217,7 @@ internal sealed class CommercialCapacity : IDisposable
             foreach (var scope in states)
             {
                 scope.Occupancy++;
+                scope.Revision++;
                 if (scope.Rate is { } rate) rate.Unsent++;
             }
             var attempt = new Attempt(this, Guid.NewGuid(), identity, states, provider, model, ticket, durableRate);
@@ -340,7 +368,11 @@ internal sealed class CommercialCapacity : IDisposable
             if (_closed || _writer != writer) return false;
             if (confirmRate && _rateFences.Remove(id, out var scopes))
             {
-                foreach (var scope in scopes) scope.RateFences--;
+                foreach (var scope in scopes)
+                {
+                    scope.RateFences--;
+                    scope.Revision++;
+                }
                 changed = true;
             }
             if (retired && _active.TryGetValue(id, out var attempt) && attempt.State == CommercialAttemptState.Unknown)
@@ -356,13 +388,20 @@ internal sealed class CommercialCapacity : IDisposable
     private void FenceRate(Guid id, ScopeState[] scopes)
     {
         _rateFences.Add(id, scopes);
-        foreach (var scope in scopes) scope.RateFences++;
+        foreach (var scope in scopes)
+        {
+            scope.RateFences++;
+            scope.Revision++;
+        }
     }
 
     private void RecordCooldown(ScopeState scope, TimeSpan delay, long now)
     {
         if (delay > TimeSpan.Zero && (scope.Cooldown is not { } old || old.Remaining(_clock, now) < delay))
+        {
             scope.Cooldown = new(now, delay);
+            scope.Revision++;
+        }
         if (!_closed && scope.Cooldown is { } cooling) ArmWake(cooling, now);
     }
 
@@ -423,6 +462,7 @@ internal sealed class CommercialCapacity : IDisposable
                     {
                         rate.Unsent--;
                         rate.Debits.Enqueue(now);
+                        scope.Revision++;
                         if (rate.ProviderAllowance is { } allowance)
                             rate.ProviderAllowance = allowance with { Remaining = allowance.Remaining - 1 };
                     }
@@ -478,6 +518,7 @@ internal sealed class CommercialCapacity : IDisposable
                 var conservative = Math.Max(0, reported - (rate.Debits.Count - 1));
                 if (rate.ProviderAllowance is { } prior) conservative = Math.Min(prior.Remaining, conservative);
                 rate.ProviderAllowance = new(conservative, new(now, rate.Window));
+                scope.Revision++;
                 // A whole-window hold across reopen conservatively retains a validated
                 // allowance whose debits and elapsed time cannot be reconstructed exactly.
                 if (conservative < rate.Cap && rate.Window > _observedHold) _observedHold = rate.Window;
@@ -531,6 +572,7 @@ internal sealed class CommercialCapacity : IDisposable
             foreach (var scope in states)
             {
                 scope.Occupancy--;
+                scope.Revision++;
                 if (_state == CommercialAttemptState.ReservedUnsent && scope.Rate is { } rate) rate.Unsent--;
             }
             owner._active.Remove(Id);
@@ -555,6 +597,7 @@ internal sealed class CommercialCapacity : IDisposable
     {
         internal readonly CommercialScopeKind Kind = kind;
         internal int? Cap;
+        internal long Revision;
         internal int Occupancy;
         internal int RateFences;
         internal RateState? Rate;

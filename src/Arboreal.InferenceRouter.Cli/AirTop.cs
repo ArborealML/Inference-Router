@@ -101,7 +101,7 @@ internal sealed class AirTop(RouterMonitor monitor)
                 (item?.CommercialLiability is { } liability ? FormattableString.Invariant(
                     $"\nCommercial liability {liability.Disposition}  maximum {liability.MaximumMicroUsd} microdollars") : "") +
                 (item?.CommercialAttemptState is { } attempt ? $"\nCommercial attempt {Text(attempt)}" : "") +
-                (item?.QueueDispatch is { } observation ? FormatDispatch(observation) :
+                (state.TicketError is not null ? "" : item?.QueueDispatch is { } observation ? FormatDispatch(observation) :
                     item?.QueueWaitReason is { } reason ? $"\nQueue wait {Text(reason)}  Scope {Text(item.QueueWaitScope)}" : ""));
         }
         if (!ReferenceEquals(_lastGauges, state.Gauges))
@@ -128,7 +128,7 @@ internal sealed class AirTop(RouterMonitor monitor)
             string summary = $"{when} {Text(e.Kind)}  {Text(e.TicketId)}  {Text(e.Model)}";
             rows.Add(new("event/" + key, "Activity", summary,
                 FormattableString.Invariant($"{e.Timestamp:O}  {Text(e.Kind)}\nTicket {Text(e.TicketId)}   Thread {Text(e.ThreadId)}\nEngine {Text(e.Engine)}   Model {Text(e.Model)}\nReason {Text(e.Reason, 1600)}") +
-                    (e.QueueDispatch is { } observation ? FormatDispatch(observation) : ""),
+                    (e.QueueDispatch is { } observation ? FormatDispatch(observation, historical: true) : ""),
                 Ticket: e.TicketId));
         }
         _frame = new("AIR | " + status + " | Enter open · Esc back · q quit", new TopRows(followed, _gaugeRows, rows.ToArray()));
@@ -172,10 +172,11 @@ internal sealed class AirTop(RouterMonitor monitor)
         return rows.ToArray();
     }
 
-    private static string FormatDispatch(QueueDispatchObservation report)
+    private static string FormatDispatch(QueueDispatchObservation report, bool historical = false)
     {
         var text = new StringBuilder();
-        text.Append(CultureInfo.InvariantCulture, $"\nQueue advisory {Text(report.Reason)}  Scope {Text(report.Scope)}");
+        var label = historical ? "Queue advisory (recorded)" : "Queue advisory";
+        text.Append(CultureInfo.InvariantCulture, $"\n{label} {Text(report.Reason)}  Scope {Text(report.Scope)}");
         if (report.AcceptedDrainScope is { } drain) text.Append(CultureInfo.InvariantCulture, $"\nAccepted drain {Text(drain)}");
         if (report.Alternatives is { } alternatives)
         {
