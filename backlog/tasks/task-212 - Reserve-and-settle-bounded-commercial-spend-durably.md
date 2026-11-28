@@ -1,11 +1,11 @@
 ---
 id: TASK-212
 title: Reserve and settle bounded commercial spend durably
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T15:56:00Z'
+updated_date: '2026-11-28T16:04:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -50,5 +50,5 @@ Exercise the existing dispatcher, protected HTTP writer and scoped read models w
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Source e635925 passed 181 focused checks. The [integration](https://github.com/ArborealML/Inference-Router/pull/108) passed 147 transport and policy checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46161697673). Review at a508a6b found two missing transitions. A final bill can settle before physical retirement, yet a later verified retirement is refused. Persist that separate transition before releasing occupancy. Restart restores rate debits but can drop a longer provider cooldown. Preserve scoped restrictions across restart and uncertain publication. Verify both through ordinary requests. External writer authority and live billing remain open.
+Source e635925 passed 181 focused checks. The [integration](https://github.com/ArborealML/Inference-Router/pull/108) passed 147 transport and policy checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46161697673). Review at a508a6b found two missing transitions. A final bill can settle before physical retirement, yet a later verified retirement is refused. Restart could also drop a longer provider cooldown. At e172877 the independent retirement anchors before release, and account, key and model cooldowns survive reopening. Unconfirmed publication fences the affected scope. Four baseline failures reproduced and 169 corrected checks passed. Qualify the corrected integration. External writer authority and live billing remain open.
 <!-- SECTION:NOTES:END -->
