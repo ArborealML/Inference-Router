@@ -1,11 +1,11 @@
 ---
 id: TASK-210
 title: Configure commercial chat providers in the existing AOT transport
-status: Preparing
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T16:12:00Z'
+updated_date: '2026-11-28T16:21:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -31,6 +31,7 @@ Implement configuration-defined direct OpenAI Chat Completions providers using t
 - [ ] #7 Transport classifies every owned-policy/hybrid destination, including legacy remote and count/tokenize; refuse unknown trust. Commercial sends require bound authorization; private sends require positive trust and current policy. Capture fixtures use fake permits.
 - [ ] #8 Missing or wrong authoritative identity withholds semantic output. A later identity conflict ends further output, records partial failure, retains liability and forbids replay. Unsupported protocols refuse strict routing.
 - [ ] #9 Controlled clock bounds first meaningful output and strict identity verification even with keepalives; wrong/unknown identity refuses before semantic relay and retains unsettled exposure.
+- [ ] #10 One protected writer serves private manager-backed and permitted metered requests from the same queue through either ingress. Private-only startup works independently.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -40,11 +41,11 @@ Keep the shipped provider decoder, identity-checked buffered/SSE relay and bound
 
 Finish the shipping serve entry point after the durable guard. Bind external singleton, principal and root scope, approved origins, current credentials, tariff and maximum spend to the same router that owns the queue. Reuse the owned private policy, verified first-write transport, scoped admission and durable attempt journal. External deployment supplies identities and authority. A TOML flag alone grants nothing. Keep scoped revocation effective across reload and recovery. Reject redirects, ambient credentials, unauthorized backups and unclassified legacy or auxiliary egress. Keep private thread metadata off commercial requests.
 
-Run the published Native AOT executable as a fresh process with an independent HTTPS capture provider and private backend. Use the ordinary inference endpoint, operator enrollment inputs and restart path. Exercise private-sensitive refusal, authorized public dispatch, revoked credentials, disable/rollback, two configured aliases, durable recovery and concurrent private progress. Count capture requests and check exact model, bytes, ticket and liability. This process proof requires no external account traffic. TASK-214/215 own real provider qualification.
+Run the published Native AOT executable as a fresh process with an independent HTTPS capture provider and private backend. Use the ordinary inference endpoint, operator enrollment inputs and restart path. Exercise private-sensitive refusal, authorized public dispatch, revoked credentials, disable/rollback, two configured aliases, durable recovery and concurrent private progress. Count capture requests and check exact model, bytes, ticket and liability. Then compose the protected writer, forwarder and remote manager with that same authority. Hold the commercial reservation while a private request reaches its manager socket. Verify scope, ticket ownership and one destination POST each through either ingress. TASK-214/215 own live qualification.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. Reviews corrected error categories, deadlines, choice validation and a 93-byte partial terminal leak. At 63040a1 the full terminal fits relay credit and publication shares the deadline decision. Integrated checks passed 132. [CI](https://github.com/ArborealML/Inference-Router/actions/runs/46157595265) passed 2,566 tests and both isolated executable cases. Two configured providers served over loopback from one Native AOT binary. Review at eaa31f6 requires destination classification before key access or probes, strict TLS, and separate handshake and HTTP counts. Reuse the writer-side caller verifier from TASK-122. Fence revocation, late writes and rollback externally. Real account qualification belongs to TASK-214/215.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. [CI](https://github.com/ArborealML/Inference-Router/actions/runs/46157595265) passed 2,566 ordinary tests and both executable cases after the terminal relay fix. Two configured providers served over loopback from one Native AOT binary. Review at eaa31f6 requires destination classification before key access or probes, strict TLS, and separate handshake and HTTP counts. Reuse the writer-side caller verifier from TASK-122. Fence revocation, late writes and rollback externally. Real account qualification belongs to TASK-214/215.
 <!-- SECTION:NOTES:END -->
