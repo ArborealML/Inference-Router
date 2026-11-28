@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T19:15:40Z'
+updated_date: '2026-11-28T20:07:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -18,7 +18,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement one authoritative writer for managed private and metered inference. Durable writer recovery is qualified.
+Writer restart passed in isolation. Mixed private and metered delivery failed hosted qualification.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -50,5 +50,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) and the [protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) landed. The latter passed 164 integrated checks and native HTTPS revocation before HTTP. The [combined writer](https://github.com/ArborealML/Inference-Router/pull/122) at 0f1a855 passed 222 focused checks with subscription accounting. Hosted process qualification still needs both ingresses, worker and paid first-write fences, external terminal ordering and independent physical retirement. TASK-214 retains live account and deployment qualification.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105), [protected serving](https://github.com/ArborealML/Inference-Router/pull/110) and the [combined writer](https://github.com/ArborealML/Inference-Router/pull/122) landed. Unknown legacy mixed selections stay unclassified; older readers can mislabel them private on downgrade. The [baseline](https://github.com/ArborealML/Inference-Router/actions/runs/46183474301) passed nine isolated cases. The [Tune composition](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) at ef95f01 returned HTTP 502 engine_unreachable at StockProcessCombinesManagedAndMeteredWriter line 142, after private retirement while paid output remained held. One peer control passed that revision. The hosted 502 and both-ingress qualification remain open.
 <!-- SECTION:NOTES:END -->

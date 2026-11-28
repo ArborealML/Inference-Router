@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-28T17:47:00Z'
-updated_date: '2026-11-28T19:50:00Z'
+updated_date: '2026-11-28T20:16:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -42,7 +42,7 @@ Qualify the shipped singleton CLI, writer and manager with an instrumented dispo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [combined Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) at 779ed8a passed 182 runnable Release and 50 native checks. The [isolated Linux job](https://github.com/ArborealML/Inference-Router/actions/runs/46180926441) passed nine of ten stock cases. StockProcessTunesOneEnrolledResident line 104 expected measurement_evidence_unavailable and received admission_refused. The broker’s settled state can precede writer-local retirement. The implementer is tracing the precise admission gate and keeping the original reserve-drift check. Verify the controlled release after challenge exhaustion and after writer replacement on the same physical use, then rerun the ten-case gate. Physical hardware measurements remain open.
+The [stock Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) at 779ed8a passed 182 runnable Release and 50 native checks. The [first isolated run](https://github.com/ArborealML/Inference-Router/actions/runs/46180926441) refused admission after challenge exhaustion. The recovery correction at eea02b2 passed 90 runnable focused and 40 published-client checks.
 
-Candidate eea02b2 restores a bounded recovery probe after challenge exhaustion. The unfixed exhaustion test failed. The correction passed 90 runnable focused cases and 40 published-client cases. The actual privileged job must still confirm the reserve-drift and restart paths.
+The [next isolated run](https://github.com/ArborealML/Inference-Router/actions/runs/46182893075) reached the expected release and refusal but recorded zero manager counts at StockProcessTunesOneEnrolledResident line 110. The exact native CLI sent 174,239 bytes to a writer with a 131,072-byte ceiling and received HTTP 413 before count work. Bound fitting probes to the enrolled byte ceiling and verify one real manager count plus a successful successor through the original ten-case Linux gate. The correction at ef95f01 passed 138 focused cases and 40 published-client checks. The [stock run](https://github.com/ArborealML/Inference-Router/actions/runs/46185137064) passed reserve drift. Its successful singleton control instead terminated inconclusive after four count receipts, zero generation starts and three drain observations. An isolated peer reproduced ef95f01 after nine count receipts. The diagnostic build confirmed eight counts; its ninth returned writer_refused with zero generation starts. A controlled withdrawal of the writer’s cached resident independently reproduced count refusal under a live lease. Requalify acquisition, observation, counts and generation through the stock job. Hardware measurements remain open.
 <!-- SECTION:NOTES:END -->

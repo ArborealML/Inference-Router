@@ -5,7 +5,7 @@ status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T19:33:00Z'
+updated_date: '2026-11-28T20:44:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -14,13 +14,14 @@ dependencies:
   - TASK-118
   - TASK-51
   - TASK-227
+  - TASK-228
 ordinal: 122000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The coordinator is staging the configured peer weights and checking the peer GPU runtime under the owner’s authorization. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
+Both peer models have completed physical fit checks. The coordinator is preparing the manager enrollment for those measured recipes. Qualify the first fixed-placement pair of managed hosts. Both protected ingresses feed one queue and each manager retains exclusive execution on its physical host.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -47,7 +48,7 @@ Use synthetic prompts with separate credentials. Capture X-Inference-Ticket at e
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-On the primary, the installed catalog lists all three targets on local engines. The primary 27B recipe asks for two NVIDIA devices. On the peer, the setup mounts its benchmark model directory and links archived quants on a second volume. The coordinator verified complete Qwen3.6 35B Q2_K_XL, IQ3_XXS and Q4_K_XL. Only shard two of each older Flash Next variant was present. The 27B GGUF was Ternary Bonsai. Neither exact target was present before staging.
+The configured source checkpoints and runtime inputs were staged and verified against their hashes. The peer needed a text-only Q8 export for the 27B model; sampled weights covered both source precision groups. The Vulkan worker streamed a visible answer and normal terminal. The exact Flash Next IQ3_S worker reached readiness on rotational storage, then timed out before its first token. The same n-gram shard on SSD produced a visible answer and normal terminal. Both original requests were observed at the backend and both GPU processes showed resident allocations.
 
-Peer hardware includes approximately 30 GiB system RAM, 8 GiB NVIDIA and 16 GiB AMD GPUs. The HIP image and parser are installed. The configured 27B and Flash Next payloads are staging. Fit, manager enrollment, simultaneous serving progress and rollback are open. The installed-router dispatch control is recorded in TASK-219.
+This qualifies direct text serving at one 8,192-token lane per recipe. Cold latency remains high. Private receipts hold the measured inventory and fingerprints. The installed config reader accepts the HIP device pair and rejects the Vulkan worker’s render-node-only list. TASK-228 owns that exact projection. Manager enrollment, simultaneous routing, fallback and rollback remain open.
 <!-- SECTION:NOTES:END -->
