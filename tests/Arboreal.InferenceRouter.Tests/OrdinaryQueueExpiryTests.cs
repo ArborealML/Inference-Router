@@ -13,6 +13,43 @@ public sealed class OrdinaryQueueExpiryTests
     private static readonly TimeSpan s_maxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     [Theory(Timeout = 20_000)]
+    [InlineData("chat")]
+    [InlineData("complete")]
+    public async Task BufferedCliReportsTheRoutersQueueDeadline(string verb)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        using var backend = new FakeEngineHandler { LoadedModels = ["other"] };
+        var clock = new QueueClock();
+        await using var app = ServerApp.Build(["--urls=http://127.0.0.1:0"], null, Config(backend), TimeProvider.System,
+            startDispatcher: false, routerClock: clock);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        Assert.True(await router.Engines["fixture"].ProbeHealthOnceAsync(ct));
+        var recorded = new TaskCompletionSource<RouterTicket>(TaskCreationOptions.RunContinuationsAsynchronously);
+        router.BeforeEnqueueEligibilityForTests = t => recorded.TrySetResult(t);
+        await app.StartAsync(ct);
+        var cli = CliCompletionProcessTests.RunCliAsync(verb,
+            ["--server", app.Urls.Single(), "--model", "wanted", "--no-stream", "hello"], null, ct);
+        var ticket = await recorded.Task.WaitAsync(ct);
+        while (Volatile.Read(ref ticket.PendingEnqueuePublication)) await Task.Delay(1, ct);
+        Assert.Equal(s_default.Ticks, clock.NextDue);
+        clock.AdvanceTo(s_default.Ticks - 1);
+        Assert.Equal(TicketState.Queued, ticket.State);
+        Assert.False(cli.IsCompleted);
+
+        clock.AdvanceTo(s_default.Ticks);
+        var result = await cli.WaitAsync(ct);
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.Stdout);
+        const string prefix = "error 408: ";
+        var error = Encoding.UTF8.GetString(result.Stderr);
+        Assert.StartsWith(prefix, error, StringComparison.Ordinal);
+        AssertDeadlineError(error[prefix.Length..]);
+        Assert.Equal(0, backend.CompletionCalls);
+        AssertQueueEnd(router, ticket, "request.failed");
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData(false, false, false)]
     [InlineData(true, false, false)]
     [InlineData(false, true, false)]

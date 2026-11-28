@@ -34,7 +34,7 @@ AIR gives OpenAI-compatible clients one HTTP endpoint for local inference engine
 - **Opt-in SSE limits.** Configure a per-stream output buffer limit or a per-engine upstream idle timeout for HTTP completions. [Streaming contract](SPEC.md#6-http-surface-server-project)
 - **SSE outcomes.** Terminal streaming tickets and the event feed report upstream completion, truncation, failure or uncertainty alongside client cancellation and delivery status. Upstream error frames are relayed as received. Library callers can inspect first raw byte and first semantic output timing, model identity and usage availability. [Streaming contract](SPEC.md#6-http-surface-server-project)
 - **Protected commercial chat serving.** On Linux x64, `air serve --commercial-authority DIRECTORY` can bind externally enrolled HTTPS chat providers to the ordinary inference endpoint. Each metered send requires scoped caller and route authority and a durable maximum liability reservation. Private-sensitive requests stay on enrolled private routes. Ordinary startup keeps commercial sending disabled. [Protected serve contract](SPEC.md#573-protected-commercial-serve) [Disabled examples](samples/router.commercial-disabled.toml)
-- **Finite queue wait.** Ordinary chat and completion requests have five minutes to dispatch. The SDK can supply its own queue window. A take before expiry ends the queue clock. [Queue contract](SPEC.md#7-configuration-toml)
+- **Finite queue wait.** Ordinary chat and completion requests have five minutes to dispatch. The SDK can supply its own queue window. A take before expiry ends the queue clock. `air chat` and `air complete` wait for the router's response in both output modes. [Queue contract](SPEC.md#7-configuration-toml)
 
 ### In progress
 

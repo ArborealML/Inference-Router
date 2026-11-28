@@ -420,8 +420,9 @@ public sealed class QueueDispatchTests
         var clock = new ManualClock();
         await using var router = CreateRouter(handler, scheduler, clock);
         await PublishServingWindowAsync(router, handler, "a", 32);
-        var ticket = await router.EnqueueAsync("context", Request("a", context: 32, maxQueueTime: TimeSpan.FromHours(1)));
-        router.BeforeQueueTakeForTests = _ => clock.Timestamp = TimeSpan.FromHours(1).Ticks;
+        var window = TimeSpan.FromHours(1);
+        var ticket = await router.EnqueueAsync("context", Request("a", context: 32, maxQueueTime: window));
+        router.BeforeQueueTakeForTests = _ => clock.AdvanceToTicks(window.Ticks, fireTimers: false);
 
         Assert.False(router.TryDispatchOnce());
 
@@ -440,6 +441,7 @@ public sealed class QueueDispatchTests
         await using var router = CreateRouter(handler, scheduler, clock);
         var request = Request("a", context: 32, maxQueueTime: TimeSpan.FromTicks(1));
         var ticket = await router.EnqueueAsync("first", request);
+        Assert.Equal(1L, clock.NextDue);
 
         clock.UtcNow += TimeSpan.FromDays(1);
         Assert.False(router.TryDispatchOnce());
@@ -447,10 +449,18 @@ public sealed class QueueDispatchTests
         Assert.Equal(DateTimeOffset.UnixEpoch, ticket.QueuedAt);
 
         clock.UtcNow -= TimeSpan.FromDays(2);
-        clock.Timestamp++;
+        // Leave the due timer pending so only the scan can expire the ticket.
+        clock.AdvanceToTicks(1, fireTimers: false);
         Assert.False(router.TryDispatchOnce());
+        Assert.Equal(TicketState.Failed, ticket.State);
+        var error = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask);
+        Assert.Equal("deadline_exceeded", error.Code);
         Assert.Equal("deadline_exceeded", ticket.ErrorCode);
-        await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask);
+        Assert.Equal(0, clock.ActiveTimers);
+        var feed = router.Events.Replay(0).Where(entry => entry.TicketId == ticket.Id).ToArray();
+        Assert.Single(feed, entry => entry.Kind == "request.failed");
+        Assert.DoesNotContain(feed, entry => entry.Kind == "request.selected");
+        Assert.Equal(0, handler.CompletionCalls);
     }
 
     private static (long AllocatedBytes, long Checksum, int MatchingReads) MeasureDispatchReads(
@@ -549,13 +559,10 @@ public sealed class QueueDispatchTests
         }
     }
 
-    private sealed class ManualClock : TimeProvider
+    private sealed class ManualClock : ReadinessDeadlineTests.ManualClock
     {
         internal DateTimeOffset UtcNow { get; set; } = DateTimeOffset.UnixEpoch;
-        internal long Timestamp { get; set; }
 
-        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Timestamp;
         public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 }

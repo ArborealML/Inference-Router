@@ -29,6 +29,13 @@ public sealed class CliCompletionProcessTests
     private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(5);
 
     [Fact]
+    public void InferenceClientLeavesQueueAndGenerationDeadlinesToTheRouter()
+    {
+        using var client = Cli.Program.CreateInferenceClient();
+        Assert.Equal(Timeout.InfiniteTimeSpan, client.Timeout);
+    }
+
+    [Fact]
     public void StandaloneConfigOptionPreservesHostOptionValues()
     {
         var remaining = new List<string>();
