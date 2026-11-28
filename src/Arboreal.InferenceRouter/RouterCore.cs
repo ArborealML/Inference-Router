@@ -1514,7 +1514,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var index = 0;
         foreach (var engine in generation.Engines.Values)
         {
-            if (!AllowsOwnedRoute(request.Ticket, engine)) continue;
+            if (!AllowsOwnedRoute(request.Ticket, engine) ||
+                _admission?.AllowsTuning(engine.Name, request.Request.Tuning) == false) continue;
             // The loaded roster, switch marker, and fit come from one published capability.
             var group = LocalGroup(engine.Name);
             var groupRevision = group?.Revision ?? 0;

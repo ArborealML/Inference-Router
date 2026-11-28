@@ -123,17 +123,28 @@ internal sealed partial class ServingBrokerLedger
 
     // The exact local socket owner still performs the generation and first-write checks.
     // This read supplies the independently committed remote-operation half of that cut.
-    internal bool IsCurrentManagerDispatch(ManagerOffer offer, DateTimeOffset now) =>
-        offer.Kind == ManagerOfferKind.Dispatch && offer.Deadline > now &&
-        ReconcileManager(offer) is { Outcome: ManagerReplyKind.Known, Disposition: { Effect: ManagerEffect.Possible,
-            CancelRequested: false, Retirement: ManagerRetirement.Pending, IsSettled: false } };
+    internal bool IsCurrentManagerDispatch(ManagerOffer offer, DateTimeOffset now)
+    {
+        using var mutation = _mutate.EnterScope();
+        return offer.Kind == ManagerOfferKind.Dispatch && offer.Deadline > now &&
+            ReadCurrent()?.Record is { ManagerOperations: { } window } record && record.IssuerEpoch == issuerEpoch &&
+            window.Authority == offer.Authority && AllowsManagerEffect(window, offer, now) && CurrentTuningDispatch(record, offer, now) &&
+            IndexOf(window, offer) is var index && index >= 0 && window.Records[index] is
+                { Effect: ManagerEffect.Possible, CancelRequested: false, Retirement: ManagerRetirement.Pending, IsSettled: false } entry &&
+            entry.Offer == offer;
+    }
+
+    private static bool CurrentTuningDispatch(ServingBrokerRecord record, ManagerOffer offer, DateTimeOffset now) =>
+        offer.Tuning is not { } binding ? record.Tuning?.Current is null :
+        record.Tuning?.Current is { Phase: TuningLeasePhase.Held } lease && lease.Acquire.Id == binding.Lease &&
+            lease.Acquire.Expires > now;
 
     internal (long Floor, long Highest, int Slots)? ReadManagerInventory(ManagerAuthorityBinding authority,
         VerifiedInstanceRoute? route)
     {
         if (ReadCurrent()?.Record is not { ManagerOperations: { } window } record ||
             record.IssuerEpoch != issuerEpoch || window.Authority != authority) return null;
-        var slots = MatchesOpen(record, route) ? Math.Max(0, record.Binding.TotalSlots - window.Records.Count(entry =>
+        var slots = record.Tuning?.Current is null && MatchesOpen(record, route) ? Math.Max(0, record.Binding.TotalSlots - window.Records.Count(entry =>
             entry.Offer.Kind == ManagerOfferKind.Dispatch && entry.Offer.Route == route &&
             !entry.IsSettled)) : 0;
         return (window.SequenceFloor, window.HighestSequence, slots);
@@ -163,8 +174,11 @@ internal sealed partial class ServingBrokerLedger
             if (action is OfferAction.Read or OfferAction.Accept) return new(ManagerReplyKind.Known, retained);
             var changed = Signal(retained, action, now);
             if (changed is null) return new(ManagerReplyKind.Refused, retained);
-            return retained == changed || Save(current, window with { Records = window.Records.SetItem(index, changed) })
-                ? new(ManagerReplyKind.Known, changed) : new(ManagerReplyKind.Unknown);
+            if (retained == changed) return new(ManagerReplyKind.Known, changed);
+            var record = current.Record with { ManagerOperations = window with { Records = window.Records.SetItem(index, changed) } };
+            if (changed.Retirement == ManagerRetirement.NoUse && offer.Tuning is { } cancelledTuning)
+                record = ChangeTuningOriginal(record, cancelledTuning, original => original with { Phase = TuningOriginalPhase.NoUse });
+            return Write(current, record) ? new(ManagerReplyKind.Known, changed) : new(ManagerReplyKind.Unknown);
         }
 
         // The floor fences *absent* operations. Retained unresolved operations
@@ -182,14 +196,20 @@ internal sealed partial class ServingBrokerLedger
 
         var cancelling = action == OfferAction.Cancel;
         if (!cancelling && (offer.Deadline <= now || offer.Deadline - now > RemoteManagerProtocol.MaximumOperation ||
-            !HasManagerCapacity(current.Record, window, offer, includePending: true)))
+            !HasManagerCapacity(current.Record, window, offer, now, includePending: true)))
             return new(ManagerReplyKind.Refused);
 
         var accepted = cancelling
             ? new ManagerDisposition(offer, ManagerEffect.NoEffect, ManagerDelivery.Departed, ManagerRetirement.NoUse, true, null, now)
             : new ManagerDisposition(offer, ManagerEffect.Pending, ManagerDelivery.Pending, ManagerRetirement.Pending, false, null, null);
         var next = window with { HighestSequence = Math.Max(window.HighestSequence, offer.Sequence), Records = window.Records.Add(accepted) };
-        return Save(current, next) ? new(cancelling ? ManagerReplyKind.Known : ManagerReplyKind.Accepted, accepted)
+        var updated = current.Record with { ManagerOperations = next };
+        if (!cancelling && offer.Tuning is { } tuning)
+            updated = ChangeTuningOriginal(updated, tuning, original => original with
+            {
+                Phase = TuningOriginalPhase.Accepted, Ticket = offer.Ticket, Operation = offer.Operation,
+            });
+        return Write(current, updated) ? new(cancelling ? ManagerReplyKind.Known : ManagerReplyKind.Accepted, accepted)
             : new(ManagerReplyKind.Unknown);
     }
 
@@ -211,7 +231,13 @@ internal sealed partial class ServingBrokerLedger
             (!AllowsManagerEffect(window, offer, now) || !CanBegin(current.Record, window, offer, now)))
             return false;
 
-        return Save(current, window with { Records = window.Records.SetItem(index, next) });
+        var updated = current.Record with { ManagerOperations = window with { Records = window.Records.SetItem(index, next) } };
+        if (offer.Tuning is { } tuning && next.Retirement != ManagerRetirement.Pending)
+            updated = ChangeTuningOriginal(updated, tuning, original => original with
+            {
+                Phase = next.Retirement == ManagerRetirement.Retired ? TuningOriginalPhase.Retired : TuningOriginalPhase.NoUse,
+            });
+        return Write(current, updated);
     }
 
     private static bool AllowsManagerEffect(ManagerOperationWindow window, ManagerOffer offer, DateTimeOffset now) =>
@@ -224,12 +250,13 @@ internal sealed partial class ServingBrokerLedger
     private static bool CanBegin(ServingBrokerRecord broker, ManagerOperationWindow window, ManagerOffer offer, DateTimeOffset now)
     {
         if (offer.Deadline <= now) return false;
-        return HasManagerCapacity(broker, window, offer, includePending: false);
+        return HasManagerCapacity(broker, window, offer, now, includePending: false);
     }
 
     private static bool HasManagerCapacity(ServingBrokerRecord broker, ManagerOperationWindow window, ManagerOffer offer,
-        bool includePending)
+        DateTimeOffset now, bool includePending)
     {
+        if (!AdmitsTuningOffer(broker, offer, now)) return false;
         if (offer.Kind == ManagerOfferKind.Activate)
             return !window.Records.Any(entry => entry.Offer.Kind == ManagerOfferKind.Activate && !entry.IsSettled &&
                 (entry.Effect == ManagerEffect.Possible || includePending && entry.Effect == ManagerEffect.Pending));
@@ -261,7 +288,11 @@ internal sealed partial class ServingBrokerLedger
             {
                 Retirement = use.Terminal is not null ? ManagerRetirement.Retired : ManagerRetirement.NoUse,
             }, DateTimeOffset.UtcNow);
-            return record with { ManagerOperations = window with { Records = window.Records.SetItem(index, state) } };
+            var changed = record with { ManagerOperations = window with { Records = window.Records.SetItem(index, state) } };
+            return invocation.Tuning is { } tuning ? ChangeTuningOriginal(changed, tuning, original => original with
+            {
+                Phase = use.Terminal is not null ? TuningOriginalPhase.Retired : TuningOriginalPhase.NoUse,
+            }) : changed;
         }
         return record;
     }

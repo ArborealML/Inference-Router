@@ -6,9 +6,10 @@ namespace Arboreal.InferenceRouter.Server;
 // A leaf holds only active accepted operations. The router's original ticket is the
 // queue entry. The independently anchored broker holds each acknowledgment and its
 // replay fence, even if the transport or this leaf stops before the reply.
-internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority, ServingBrokerLedger ledger,
+internal sealed partial class CommissionedManagerLeaf(ManagerAuthorityBinding authority, ServingBrokerLedger ledger,
     InProcessHostManager manager, IReadOnlyDictionary<string, EngineRuntime> engines, CommissionedNativeProgram native,
-    ManagerProofAuthentication? proofSigner, ManagerWriterGate? writerGate, CancellationToken shutdown) : IManagerOperationService, IAsyncDisposable
+    ManagerProofAuthentication? proofSigner, ManagerWriterGate? writerGate, CancellationToken shutdown,
+    ManagerTuningEnrollment? tuning = null) : IManagerOperationService, IManagerTuningService, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<Guid, Operation> _active = new();
 
@@ -18,7 +19,9 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         var view = ledger.ReadManagerInventory(authority, resident?.Route);
         return view is { } current ? new(authority, current.Floor, current.Highest, resident?.Route,
             resident?.Target, current.Slots, resident?.TotalSlots ?? 0, resident?.MeasuredWindow ?? 0,
-            resident?.Credential.Epoch ?? 0) : null;
+            resident?.Credential.Epoch ?? 0,
+            TuningCapabilitySha256: resident is not null && tuning?.Matches(resident.Target) == true && resident.TotalSlots == 1
+                ? tuning.CapabilitySha256 : null) : null;
     }
 
     public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);
@@ -98,7 +101,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         try
         {
             envelope = VerifiedDispatchEnvelope.Freeze(offer.Recipe, resident.Route, offer.Operation, resident.Endpoint,
-                offer.Recipe.Model, body, resident.Credential, VerifiedInstanceInvocation.IssueSequence(), native.ApplicationWriter);
+                offer.Recipe.Model, body, resident.Credential, VerifiedInstanceInvocation.IssueSequence(), native.ApplicationWriter, offer.Tuning);
             if (!envelope.Body.AsSpan().SequenceEqual(body.Span)) return new(ManagerReplyKind.Refused);
         }
         catch (VerifiedDispatchBindingException) { return new(ManagerReplyKind.Refused); }
@@ -263,13 +266,22 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         public ValueTask<VerifiedInstanceGrant?> CheckoutAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
             ValueTask.FromException<VerifiedInstanceGrant?>(new InvalidOperationException("A manager dispatch requires exact certified checkout."));
 
-        public ValueTask<VerifiedCheckout> CheckoutVerifiedAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
-            IsCurrent() ? issuer.CheckoutVerifiedAsync(invocation, ct) : ValueTask.FromResult(new VerifiedCheckout(VerifiedCheckoutDisposition.NoTransfer));
+        public ValueTask<VerifiedCheckout> CheckoutVerifiedAsync(VerifiedInstanceInvocation invocation, CancellationToken ct)
+        {
+            if (!IsCurrent()) return ValueTask.FromResult(new VerifiedCheckout(VerifiedCheckoutDisposition.NoTransfer));
+            return operation.Offer.Tuning is not null && issuer is CommissionedNativeProgram commissioned
+                ? commissioned.CheckoutTuningAsync(operation.Offer, invocation, StartConnect, ct)
+                : issuer.CheckoutVerifiedAsync(invocation, ct);
+
+            ValueTask StartConnect(Func<ValueTask> start) => IsCurrent() ? leaf.StartTuningEffect(operation.Offer.Authorization?.Writer, start)
+                : ValueTask.FromException(new ServingEffectFencedException());
+        }
 
         public async ValueTask<bool> CheckBeforeFirstWriteAsync(VerifiedInstanceGrant grant, CancellationToken ct) =>
             IsCurrent() && await issuer.CheckBeforeFirstWriteAsync(grant, ct).ConfigureAwait(false);
 
         public IAsyncDisposable? TryAuthorizeFirstWrite(VerifiedInstanceGrant grant) =>
-            leaf.AuthorizeEffect(operation, () => issuer.TryAuthorizeFirstWrite(grant));
+            (operation.Offer.Tuning is null || IsCurrent()) ?
+                leaf.AuthorizeEffect(operation, () => issuer.TryAuthorizeFirstWrite(grant)) : null;
     }
 }

@@ -10,7 +10,7 @@ namespace Arboreal.InferenceRouter.Server;
 internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient, IDisposable
 {
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan OperationTimeout = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan OperationTimeout = RemoteManagerProtocol.DispatchOperationBudget;
     private readonly HttpClient _http;
     private readonly HttpClient _dispatch;
     private readonly ManagerAuthorityBinding _authority;
@@ -193,7 +193,7 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
                 if (await ReadInventoryAsync(check.Token).ConfigureAwait(false) is not { AcceptingOperations: true } || check.IsCancellationRequested)
                     throw new HttpRequestException("The manager cannot accept protected work.");
             }
-            offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket, envelope.Credential.Epoch, bytes, out var frame);
+            offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket, envelope.Credential.Epoch, bytes, out var frame, envelope.Invocation.Tuning);
             if (offer?.IsValid() != true)
                 throw new HttpRequestException("The selected manager request exceeds its admitted bounds.");
             retirement = VerifiedRetirement.Unconfirmed;
@@ -308,6 +308,32 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
     internal Task<ManagerOfferReply?> OfferActivationAsync(ManagerOffer offer, CancellationToken ct) =>
         SendOfferAsync("/activate", offer, ct);
 
+    internal ManagerWriterIncarnation? TuningWriter => _commercial?.ManagerGrant(_authority)?.Grant.Incarnation;
+    internal bool RequiresTuningWriter => _commercial is not null;
+
+    internal async Task<ManagerTuningReply?> TuneAsync(ManagerTuningRequest command, ReadOnlyMemory<byte> body, CancellationToken ct)
+    {
+        if (command.Acquire.Authority != _authority || command.BodyLength != body.Length || command.CurrentWriter is not null ||
+            !command.IsValid()) return null;
+        using var budget = StartBudget(IoTimeout, ct);
+        try
+        {
+            if (_commercial is not null)
+            {
+                if (!await EnsureGrantAsync(budget.Token).ConfigureAwait(false) || TuningWriter is not { } writer ||
+                    command.Action is not (ManagerTuningAction.Release or ManagerTuningAction.Read) && writer != command.Acquire.OriginWriter)
+                    return null;
+                command = command with { CurrentWriter = writer };
+            }
+            using var request = await CreateRequestAsync("/tuning", command, TuningTransportJson.Default.ManagerTuningRequest,
+                body, budget.Token).ConfigureAwait(false);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+            return response.IsSuccessStatusCode
+                ? await ReadFramedAsync(response, TuningTransportJson.Default.ManagerTuningReply, budget.Token).ConfigureAwait(false) : null;
+        }
+        catch (Exception error) when (Unavailable(error)) { return null; }
+    }
+
     private async Task<ManagerOfferReply?> SendMetadataAsync<T>(string path, T message, JsonTypeInfo<T> type,
         ManagerOffer offer, CancellationToken ct)
     {
@@ -336,7 +362,7 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
     };
 
     private ManagerOffer? BuildOffer(VerifiedDispatchTarget recipe, VerifiedInstanceRoute? route, ManagerOfferKind kind,
-        RouterTicket? ticket, long credential, ReadOnlyMemory<byte> bytes, out byte[]? frame)
+        RouterTicket? ticket, long credential, ReadOnlyMemory<byte> bytes, out byte[]? frame, TuningSampleBinding? tuning = null)
     {
         frame = null;
         var digest = Convert.ToHexString(SHA256.HashData(bytes.Span));
@@ -354,8 +380,8 @@ internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient,
         return offered;
 
         ManagerOffer Materialize(long sequence) => new(_authority, RemoteManagerProtocol.OperationFor(_authority, sequence),
-            sequence, ticket?.Id ?? "operator", kind, recipe, route, credential, bytes.Length, digest, deadline, _writerJournal is not null,
-            authorization);
+            sequence, ticket?.Id ?? "operator", kind, recipe, route, credential, bytes.Length, digest, deadline,
+            RetainProofUntilAdopted: _writerJournal is not null, Authorization: authorization, Tuning: tuning);
 
         string Freeze(ManagerOffer offer)
         {

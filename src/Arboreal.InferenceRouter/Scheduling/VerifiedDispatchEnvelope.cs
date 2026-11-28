@@ -85,7 +85,7 @@ internal sealed class VerifiedDispatchEnvelope
     internal static VerifiedDispatchEnvelope Freeze(
         VerifiedDispatchTarget target, VerifiedInstanceRoute route, Guid invocationId, Uri endpoint,
         string requestedSpelling, ReadOnlyMemory<byte> rawBody, VerifiedDispatchCredential credential,
-        long sequence = 0, Guid writer = default)
+        long sequence = 0, Guid writer = default, TuningSampleBinding? tuning = null)
     {
         if (!target.Matches(route) || invocationId == Guid.Empty || !SameEffectiveUri(target.Endpoint, endpoint))
             throw new VerifiedDispatchBindingException(VerifiedDispatchRefusal.Target);
@@ -98,7 +98,7 @@ internal sealed class VerifiedDispatchEnvelope
         ValidateModel(rewritten, target.Model, StringComparison.Ordinal, requireMember: true);
 
         var uri = EngineRuntime.Combine(endpoint, suffix);
-        return new VerifiedDispatchEnvelope(new VerifiedInstanceInvocation(route, invocationId, uri, sequence, writer),
+        return new VerifiedDispatchEnvelope(new VerifiedInstanceInvocation(route, invocationId, uri, sequence, writer, tuning),
             ImmutableArray.CreateRange(rewritten), credential);
     }
 
@@ -107,7 +107,7 @@ internal sealed class VerifiedDispatchEnvelope
     {
         ct.ThrowIfCancellationRequested();
         if (invocation.Route != Invocation.Route || invocation.Id != Invocation.Id || invocation.Sequence != Invocation.Sequence ||
-            invocation.CommissionedWriter != Invocation.CommissionedWriter ||
+            invocation.CommissionedWriter != Invocation.CommissionedWriter || invocation.Tuning != Invocation.Tuning ||
             !SameEffectiveUri(Invocation.LogicalUri, invocation.LogicalUri) ||
             !SameEffectiveUri(Invocation.LogicalUri, offer.RequestUri) ||
             !string.Equals(offer.Method.Method, "POST", StringComparison.Ordinal) ||

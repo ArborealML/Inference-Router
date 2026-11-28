@@ -45,6 +45,7 @@ internal sealed class ExactTicketAdmission(
         internal VerifiedDispatchResident? ActiveResident;
         internal RouterTicket? ActivationOwner;
         internal RouteState? CommissionedIncumbent;
+        internal TuningLocalFence? Tuning;
     }
 
     private sealed class EngineAdmissionState(DomainState domain)
@@ -145,6 +146,47 @@ internal sealed class ExactTicketAdmission(
 
     private readonly Dictionary<DomainIdentity, DomainState> _domains = [];
 
+    private sealed record TuningLocalFence(TuningAcquire Acquire, bool Draining);
+
+    internal bool TryFenceTuning(TuningAcquire acquire, bool recovering)
+    {
+        lock (Gate)
+        {
+            if (_stopped || !_domains.TryGetValue(new(acquire.Authority.Domain, acquire.Authority.Generation), out var domain) ||
+                domain.Tuning is not null || !recovering && (domain.ActiveResident is not { } resident ||
+                resident.Route != acquire.Route || resident.Target != acquire.Target || domain.Transitioning ||
+                domain.ActivationOwner is not null || domain.Preparations != 0 ||
+                domain.Engines.Exists(static engine => engine.PhysicalUses != 0)))
+                return false;
+            domain.Tuning = new(acquire, recovering);
+            return true;
+        }
+    }
+
+    internal void EndTuningFence(TuningAcquire acquire, bool released)
+    {
+        lock (Gate)
+        {
+            if (!_domains.TryGetValue(new(acquire.Authority.Domain, acquire.Authority.Generation), out var domain) ||
+                domain.Tuning?.Acquire != acquire) return;
+            domain.Tuning = released ? null : domain.Tuning with { Draining = true };
+        }
+        if (released) _wake?.Invoke();
+    }
+
+    internal bool AllowsTuning(string engine, TuningAuthorizedSample? sample)
+    {
+        lock (Gate)
+            return !_engines.TryGetValue(engine, out var state) ? sample is null :
+                AllowsTuning(state.Domain, sample, state.Domain.ActiveResident);
+    }
+
+    private static bool AllowsTuning(DomainState domain, TuningAuthorizedSample? sample, VerifiedDispatchResident? resident) =>
+        sample is null ? domain.Tuning is null : domain.Tuning is { Draining: false } fence &&
+            sample.Binding.Lease == fence.Acquire.Id && sample.Target == fence.Acquire.Target &&
+            sample.Route == fence.Acquire.Route && resident is not null && resident.Target == sample.Target &&
+            resident.Route == sample.Route;
+
     // Called under the admission gate at the queue acceptance cut. No provider work starts here.
     internal bool TryBeginTransition(DomainIdentity identity, RouterTicket? ticket, CommissionedRouteIssuer? issuer,
         TimeSpan drainBudget, out CommissionedHostCut? cut, bool remote = false)
@@ -153,7 +195,7 @@ internal sealed class ExactTicketAdmission(
         {
             cut = null;
             if (_stopped || !_domains.TryGetValue(identity, out var domain) || domain.Transitioning ||
-                domain.ActivationOwner is not null || ticket is not null &&
+                domain.ActivationOwner is not null || domain.Tuning is not null || ticket is not null &&
                 (_preparations.ContainsKey(ticket) || HasActivationOwner(ticket))) return false;
             if (issuer is null)
             {
@@ -427,7 +469,7 @@ internal sealed class ExactTicketAdmission(
             if (UsesVerifiedDispatch)
             {
                 return _verifiedRoutes.TryGetValue(target.Engine, out var verified) &&
-                    verified.Resident is { } resident &&
+                    verified.Resident is { } resident && AllowsTuning(verified.Engine.Domain, request.Request.Tuning, resident) &&
                     (verified.Engine.Domain.Identity.Generation == 0 || !switchRequired &&
                         (target.Profile is null || target.Profile == resident.Target.Tier && target.Recipe == resident.Target)) &&
                     string.Equals(target.Model, resident.Target.Model, StringComparison.Ordinal)
@@ -439,7 +481,7 @@ internal sealed class ExactTicketAdmission(
     }
 
     internal bool IsOpen(Claim claim) => !_stopped && StateFor(claim) is { Open: true } route &&
-        !route.Engine.Domain.Transitioning &&
+        !route.Engine.Domain.Transitioning && AllowsTuning(route.Engine.Domain, claim.Request.Request.Tuning, route.Resident) &&
         route.Generation == claim.Generation && ReferenceEquals(route.Resident, claim.Resident);
 
     private bool IsCurrentManagedOffer(Claim claim)

@@ -88,7 +88,7 @@ public static class Program
                         --max-concurrency N [--profile TIER]
                                                       plan an offline tuning workload (Linux x64)
               tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER
-                       --seed HEX --max-concurrency 1 --host-record FILE --out FILE
+                       --seed HEX --max-concurrency 1 --host-record FILE --out FILE [--admission FILE]
                                                       require an enrolled private tuning resident (Linux x64)
               tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL
                        --seed HEX --max-concurrency N --host-record FILE --out FILE

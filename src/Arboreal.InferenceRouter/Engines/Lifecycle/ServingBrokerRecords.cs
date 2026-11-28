@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 
 namespace Arboreal.InferenceRouter.Lifecycle;
 
-internal enum ServingBrokerUseKind { Models = 2, State, Application }
+internal enum ServingBrokerUseKind { Models = 2, State, Application, TuningObserve, TuningCount }
 internal enum ServingBrokerUsePhase { Reserved = 1, Issued, Retired, ProbeCompleted }
 
 internal sealed record ServingBrokerBinding(
@@ -27,7 +27,8 @@ internal sealed record ServingBrokerBinding(
 
 internal sealed record ServingBrokerUse(Guid Id, VerifiedInstanceRoute Route, ServingBrokerUseKind Kind,
     Guid ExchangeId, VerifiedInstanceInvocation? Invocation, ServingBrokerUsePhase Phase,
-    ServingHostAcceptedSocket? Accepted = null, ServingHostTerminalProof? Terminal = null);
+    ServingHostAcceptedSocket? Accepted = null, ServingHostTerminalProof? Terminal = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningSocketBinding? Tuning = null);
 
 internal sealed record ServingBrokerClose(
     HostReservationScope Scope,
@@ -96,9 +97,18 @@ internal sealed record ServingBrokerRecord(int FormatVersion, HostReservationSco
     Guid IssuerEpoch, ServingBrokerBinding Binding, bool Open, ServingBrokerClose? Close, ImmutableArray<ServingBrokerUse> Uses,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ServingBrokerApplicationReplay? ApplicationReplay = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid ApplicationWriter = default,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerOperationWindow? ManagerOperations = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerOperationWindow? ManagerOperations = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TuningBrokerState? Tuning = null)
 {
     internal const int CurrentFormat = 1;
+    internal const int TuningFormat = 2;
+
+    internal bool HasSupportedFormat() => FormatVersion switch
+    {
+        CurrentFormat => Tuning is null,
+        TuningFormat => Tuning?.IsValid(Binding) == true,
+        _ => false,
+    };
 }
 
 internal sealed record ServingBrokerSnapshot(ServingBrokerRecord Record, string Digest);

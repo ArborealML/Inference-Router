@@ -523,7 +523,7 @@ public sealed class AirTuneProgressiveTests : IDisposable
                 {
                     _active++;
                     _samples.Add(new(request, true, true, _mode == "retry_at_three" && point.Concurrency == 3 ? 2 : 1, 0, tokens, 512,
-                        _mode == "missing_native" ? null : 0, 512, 514, 70, 90));
+                        _mode == "missing_native" ? null : 0, 512, 514, 70, 90, NativeRenderMatchesCount: true));
                     if (_active == point.Concurrency)
                     {
                         var overlap = _mode == "bad_overlap" && point.Concurrency > 1 ? _active - 1 : _active;
