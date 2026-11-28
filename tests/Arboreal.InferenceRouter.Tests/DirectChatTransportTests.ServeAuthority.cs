@@ -17,15 +17,19 @@ public sealed partial class DirectChatTransportTests
         private readonly object _gate = new();
         private readonly ConcurrentBag<Task> _connections = [];
         private readonly ConcurrentQueue<CommercialSpendReceipt> _reconciliation = [];
+        private readonly ConcurrentQueue<SubscriptionUpdate> _subscriptionUpdates = [];
+        private readonly ConcurrentDictionary<string, SpendHeadAuthority.CommitHold> _accountHolds = new(StringComparer.Ordinal);
         private readonly Dictionary<string, CommercialSpendHead> _accounts = new(StringComparer.Ordinal);
         private readonly Dictionary<Guid, CommercialRateIngress> _pending = [];
         private readonly HashSet<CommercialSpendReceipt> _verified = [];
+        private readonly HashSet<SubscriptionIngress> _subscriptionPending = [];
         private readonly X509Certificate2 _certificate;
         private readonly Task _accept;
         private Session? _session;
         private CommercialCredentialEpoch[] _credentials = [];
         private long _desired;
         private long _applied;
+        private long _subscriptionFrames;
         private int _readCredentials;
 
         internal ExternalCommercialAuthority(string endpoint, X509Certificate2 certificate)
@@ -48,6 +52,27 @@ public sealed partial class DirectChatTransportTests
         internal int CredentialReads => Volatile.Read(ref _readCredentials);
         internal bool HasWriter { get { lock (_gate) return _session is not null; } }
         internal int PendingRates { get { lock (_gate) return _pending.Count; } }
+        internal int PendingSubscriptions { get { lock (_gate) return _subscriptionPending.Count; } }
+
+        internal SpendHeadAuthority.CommitHold HoldNextAccountWrite(string account)
+        {
+            var hold = new SpendHeadAuthority.CommitHold();
+            Assert.True(_accountHolds.TryAdd(account, hold));
+            return hold;
+        }
+
+        internal void AnnounceSubscription(SubscriptionUpdate update, bool deliver = true)
+        {
+            lock (_gate) _subscriptionPending.Add(CommercialSubscription.Ingress(update));
+            if (deliver) _subscriptionUpdates.Enqueue(update);
+        }
+
+        internal async Task RedeliverAcknowledgedSubscriptionAsync(SubscriptionUpdate update, CancellationToken ct)
+        {
+            var prior = Interlocked.Read(ref _subscriptionFrames);
+            _subscriptionUpdates.Enqueue(update);
+            await WaitUntilAsync(() => Interlocked.Read(ref _subscriptionFrames) > prior, ct);
+        }
 
         internal async Task ChangeCredentialsAsync(CommercialCredentialEpoch[] credentials, CancellationToken ct)
         {
@@ -147,12 +172,14 @@ public sealed partial class DirectChatTransportTests
                         generation = _desired;
                     }
                     CommercialSpendReceipt[]? receipts = _reconciliation.TryDequeue(out var receipt) ? [receipt] : null;
+                    SubscriptionUpdate[]? subscriptions = _subscriptionUpdates.TryDequeue(out var subscription) ? [subscription] : null;
                     await BoundedJsonFrame.WriteAsync(tls, new(CommercialAuthorityRequest.CurrentVersion, Domain, session.Writer,
-                        sequence, Current: true, credentials, receipts), CommercialAuthorityJson.Default.CommercialAuthorityUpdate,
+                        sequence, Current: true, credentials, receipts, subscriptions), CommercialAuthorityJson.Default.CommercialAuthorityUpdate,
                         CommercialAuthorityRequest.FrameLimit, _stop.Token);
                     var ack = await BoundedJsonFrame.ReadAsync(tls, CommercialAuthorityJson.Default.CommercialAuthorityUpdateAck,
                         CommercialAuthorityRequest.FrameLimit, _stop.Token);
                     Assert.Equal(new(CommercialAuthorityRequest.CurrentVersion, Domain, session.Writer, sequence), ack);
+                    if (subscriptions is not null) Interlocked.Increment(ref _subscriptionFrames);
                     Interlocked.Exchange(ref _applied, generation);
                     await Task.Delay(TimeSpan.FromMilliseconds(40), _stop.Token);
                 }
@@ -184,6 +211,11 @@ public sealed partial class DirectChatTransportTests
                         AccountCommitEntered.TrySetResult();
                         await ReleaseAccountCommit.Task.WaitAsync(ct);
                     }
+                    if (_accountHolds.TryRemove(account, out var hold))
+                    {
+                        hold.Entered.TrySetResult();
+                        await hold.Release.Task.WaitAsync(ct);
+                    }
                     lock (_gate)
                     {
                         if (_session?.Writer != request.Writer || _accounts.GetValueOrDefault(account) != request.PreviousAccount) return reply;
@@ -211,6 +243,16 @@ public sealed partial class DirectChatTransportTests
                             _accounts.GetValueOrDefault(ingress.Account) != request.ProposedAccount) return reply;
                         _pending.Remove(ingress.Attempt);
                         return reply with { Accepted = true };
+                    }
+                case CommercialAuthorityOperation.ReadPendingSubscriptions:
+                    lock (_gate) return reply with { Accepted = true, PendingSubscriptions = [.. _subscriptionPending] };
+                case CommercialAuthorityOperation.VerifySubscription when request.Subscription is { } subscription:
+                    lock (_gate) return reply with { Accepted = _subscriptionPending.Contains(CommercialSubscription.Ingress(subscription)) };
+                case CommercialAuthorityOperation.AcknowledgeSubscription when request.SubscriptionIngress is { } subscriptionIngress:
+                    lock (_gate)
+                    {
+                        if (_accounts.GetValueOrDefault(subscriptionIngress.Account) != request.ProposedAccount) return reply;
+                        return reply with { Accepted = _subscriptionPending.Remove(subscriptionIngress) };
                     }
                 default:
                     return reply;

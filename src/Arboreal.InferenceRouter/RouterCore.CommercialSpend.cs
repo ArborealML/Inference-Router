@@ -1,6 +1,6 @@
 namespace Arboreal.InferenceRouter;
 
-internal readonly record struct CommercialRouteOffer(decimal? Cost, long? Maximum);
+internal readonly record struct CommercialRouteOffer(decimal? Cost, long? Maximum, SubscriptionQuote? Subscription, bool Overflow);
 
 // The queued ticket owns the preparation until exact take or queue retirement. The
 // spending reservation owns the account writer through asynchronous finalization.
@@ -41,11 +41,12 @@ public sealed partial class RouterCore
             return new(TakeResult.Ineligible);
         var capacity = _commercialCapacity!.TryReserve(provider, provider.Models[ticket.Model], ticket, durableRate: true);
         if (capacity is null) return new(TakeResult.Ineligible);
-        var reservation = _commercialSpend!.TryReserve(capacity, offer.Maximum!.Value, ticket);
+        var reservation = _commercialSpend!.TryReserve(capacity, offer.Maximum!.Value, ticket, offer.Subscription, offer.Overflow);
         if (reservation is null)
         {
             capacity.Finish(upstreamRetired: false);
-            return new(TakeResult.Ineligible, FinalBlocker: new(_commercialSpend.Probe(capacity.Identity, offer.Maximum!.Value) ??
+            return new(TakeResult.Ineligible, FinalBlocker: new(_commercialSpend.Probe(capacity.Identity, offer.Maximum!.Value,
+                offer.Subscription, offer.Overflow) ??
                 "commercial_spend_authority_unavailable"));
         }
         var preparation = new CommercialSpendPreparation(engine, provider, reservation,
@@ -78,7 +79,7 @@ public sealed partial class RouterCore
             if (!_queues.TryGetValue(request.Ticket.Model, out var queue) || !queue.Contains(request) ||
                 request.Ticket.CommercialPreparation is not { Prepared: not null } preparation ||
                 _commercialSpend!.ProbePrepared(preparation.Reservation) is not { } refusal) return;
-            (request.CommercialRefusals ??= []).TryAdd(preparation.Provider, refusal);
+            RecordCommercialRefusal(request, preparation.Provider, refusal);
             RetireCommercialPreparation(request.Ticket);
         }
     }
@@ -94,7 +95,7 @@ public sealed partial class RouterCore
         {
             lock (_gate)
             {
-                (request.CommercialRefusals ??= []).TryAdd(preparation.Provider,
+                RecordCommercialRefusal(request, preparation.Provider,
                     (error as RouterRequestException)?.Code ?? "commercial_spend_authority_unavailable");
                 if (ReferenceEquals(request.Ticket.CommercialPreparation, preparation))
                     RetireCommercialPreparation(request.Ticket);
@@ -105,6 +106,13 @@ public sealed partial class RouterCore
             preparation.Finished.TrySetResult();
             SignalDispatch();
         }
+    }
+
+    private static void RecordCommercialRefusal(QueuedRequest request, DirectChatProvider provider, string reason)
+    {
+        // A fresh anchored quota observation can make a parked route eligible again.
+        if (!CommercialSpendStore.IsSubscriptionRefusal(reason))
+            (request.CommercialRefusals ??= []).TryAdd(provider, reason);
     }
 
     private void RetireCommercialPreparation(RouterTicket ticket)
@@ -138,4 +146,7 @@ public sealed partial class RouterCore
                 CommercialLiability = spend.ReadLiability(new(result.Attempt, result.MaximumMicroUsd, "unresolved")) });
         return result;
     }
+
+    internal Task ApplyCommercialSubscriptionAsync(SubscriptionUpdate update, CancellationToken cancellationToken) =>
+        (_commercialSpend ?? throw ControlledDirectChat.Unavailable()).ApplySubscriptionAsync(update, cancellationToken);
 }
