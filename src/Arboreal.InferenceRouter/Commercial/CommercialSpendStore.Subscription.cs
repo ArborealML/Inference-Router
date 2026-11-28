@@ -42,6 +42,7 @@ internal sealed partial class CommercialSpendStore
                 return (null, SubscriptionRecheckCode);
             var max = quote.MaximumFor(meter);
             commitment[index] = new(meter, fact.Window.Epoch, max);
+            if (fact.Window.Availability == SubscriptionAvailability.Inapplicable) continue;
             if (!TryGetExposure(account, fact, prepared, out var exposure)) return (null, SubscriptionUnavailableCode);
             if (fact.Window.Remaining is { } remaining && exposure + (ulong)max > (ulong)remaining) fits = false;
         }
@@ -62,7 +63,7 @@ internal sealed partial class CommercialSpendStore
             // can exclude a possible submission from the currently open period.
             if (row.Subscription is not { } subscription) return false;
             var usage = subscription.Settlement?.Usage.FirstOrDefault(item => item.Meter == meter);
-            if (usage is { } actual)
+            if (usage is { CompleteExclusive: true } actual)
             {
                 if (actual.Epoch == epoch) exposure += (ulong)actual.Consumed;
                 continue;
@@ -185,7 +186,7 @@ internal sealed partial class CommercialSpendStore
             known.Disposition != proposed.Disposition) throw InvalidReceipt();
         var meters = known.Usage.ToDictionary(static row => row.Meter);
         foreach (var row in proposed.Usage)
-            if (!meters.TryAdd(row.Meter, row) && meters[row.Meter] != row) throw InvalidReceipt();
+            meters[row.Meter] = meters.TryGetValue(row.Meter, out var prior) ? MergeUsage(prior, row) : row;
         return known with
         {
             Disposition = known.Disposition == SubscriptionDisposition.Unknown ? proposed.Disposition : known.Disposition,
@@ -197,6 +198,17 @@ internal sealed partial class CommercialSpendStore
 
         static long? KeepKnown(long? before, long? after) => before is not null && after is not null && before != after
             ? throw InvalidReceipt() : before ?? after;
+    }
+
+    private static SubscriptionUsage MergeUsage(SubscriptionUsage before, SubscriptionUsage after)
+    {
+        if (before == after) return before;
+        if (before.CompleteExclusive == after.CompleteExclusive) throw InvalidReceipt();
+        var complete = before.CompleteExclusive ? before : after;
+        var partial = before.CompleteExclusive ? after : before;
+        if (partial.Consumed == 0 || partial.Epoch == complete.Epoch && partial.Consumed <= complete.Consumed)
+            return complete;
+        throw InvalidReceipt();
     }
 
     private static bool UsageFits(SubscriptionQuote quote, SubscriptionSettlement settlement) =>

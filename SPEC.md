@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
+- v0.12.188 — reserve weighted subscription windows and maximum monetary exposure on the same durable commercial attempt. Recheck scoped evidence and independent resets through first write, preserve maximum exposure until complete meter attribution, and distinguish predicted fit from externally verified disposition (§§5.7.4, 6–7, 10, 14.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
 - v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, counted uploads, finite connection and request phases, exact acceptance receipts and no replay after connection loss (§§6.1, 12.1.1).
@@ -3261,12 +3261,15 @@ The existing request restrictions for tools, reasoning controls and unsupported 
 
 A passing projection can predict inclusion. A request-start quota observation excludes its own
 reporting attempt. AIR subtracts every unsettled or unrepresented exposure from each measured
-remaining amount, including provisional, overlapping and financially settled work. Authoritative
-individual consumption can narrow the bound. Coverage must explicitly identify represented work
-for that meter and period. An independently verified actual period can attribute usage elsewhere.
-Receipt arrival, completion, and socket retirement supply no coverage. Unknown legacy exposure
-requires verified coverage. Historical possible submissions retain any ambiguous current-period
-exposure after reset or restart.
+remaining amount, including provisional, overlapping and financially settled work. Coverage must
+explicitly identify represented work for that meter and period. Only an externally verified
+individual receipt with `CompleteExclusive` covers all of the attempt's consumption for its meter
+and attributes it to exactly one epoch. This permits the actual amount in that epoch and excludes
+all others. A partial receipt, including a legacy receipt without the flag, retains the maximum in
+every unexcluded epoch. Receipt arrival, completion and socket retirement supply no coverage.
+Unknown legacy exposure requires verified coverage on each measured meter. Independently verified
+inapplicable meters require no historical exposure calculation. This does not affect measured
+meters or the separate monetary reservation.
 
 Preparation takes a single provisional account reservation for all applicable meter maxima and
 the monetary liability. It binds one attempt, policy, credential, recipe of tariff factors and
@@ -3276,7 +3279,13 @@ fit can use a separately eligible route or wait within the original queue deadli
 are reevaluated after new evidence. A proven-unsent publication returns credit after confirmation.
 Possible submissions remain fenced against replay. Compatible unextended journals and
 commercial-v1 enrollment and binding bytes retain their original form. Removing subscription
-configuration leaves all persisted exposure in the journal and fences that account.
+configuration leaves all persisted exposure in the journal and fences that account. Once the
+account has a recorded subscription observation, its exact plan stamp is fixed for the life
+of the journal. Keep that enrollment available to reconcile unresolved work. Changing quota
+factors, applicability to model routes, mode or upstream no-overage terms requires a future
+authorized same-account migration that preserves monetary obligations, unresolved usage,
+meter coverage and pending restrictions. A new journal for the same provider account cannot
+substitute for that migration.
 
 Among otherwise eligible routes with equal configured preference and switch needs, ready private
 routes precede predicted inclusion, followed by other commercial routes. This order applies when
