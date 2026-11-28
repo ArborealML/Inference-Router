@@ -20,7 +20,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly ExactTicketAdmission? _admission;
     private readonly InProcessHostManager? _hostManager;
     private readonly OwnedPrivatePolicy? _ownedPolicy;
-    private readonly ControlledDirectChat? _directChat;
+    private readonly DirectChatDispatch? _directChat;
     private readonly CommercialCapacity? _commercialCapacity;
     private readonly CommercialSpendStore? _commercialSpend;
     // An exact caller may share a proven resident. Keep a conflicting ordinary switch
@@ -70,7 +70,7 @@ public sealed partial class RouterCore : IInferenceRouter
                         Func<EngineDefinition, IEngineLifecycleProvider>? lifecycleFactory = null,
                         ExactTicketAdmission? admission = null, ReloadConfiguration? reload = null, string? nativeResetStartupInstance = null,
                         InProcessHostManager? hostManager = null, OwnedPrivatePolicy? ownedPolicy = null,
-                        ControlledDirectChat? directChat = null)
+                        DirectChatDispatch? directChat = null)
     {
         if (config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
@@ -82,9 +82,13 @@ public sealed partial class RouterCore : IInferenceRouter
         var enabledProviders = config.CommercialProviders.Values.Where(static provider => provider.Enabled).ToArray();
         if (_commercialSpend is not null && (directChat!.Recovery is not null || !_commercialSpend.Covers(config.CommercialProviders)))
             throw new RouterConfigException("commercial spend enrollment must cover the exact provider declarations");
-        if (enabledProviders.Length != 0 && (directChat is null || ownedPolicy is not null || hostManager is not null ||
-            admission is not null || !AllowsControlledCommercialTopology(config, directChat, lifecycleFactory) ||
-            enabledProviders.Any(static provider => !DirectChatProvider.IsControlledLoopback(provider.ChatUri))))
+        if (enabledProviders.Length != 0 && (hostManager is not null || admission is not null || (directChat switch
+            {
+                EnrolledDirectChat enrolled => ownedPolicy is null || !enrolled.Matches(config, ownedPolicy),
+                ControlledDirectChat controlled => ownedPolicy is not null || !AllowsControlledCommercialTopology(config, controlled, lifecycleFactory) ||
+                    !enabledProviders.All(controlled.Allows),
+                _ => true,
+            })))
             throw new RouterConfigException("enabled commercial providers require a qualified isolated authorization composition");
         config.ValidateLifecycleTopology(commissioned: hostManager is null ? null : hostManager.OwnsCommissioned);
         reload?.ValidateNames();
@@ -394,6 +398,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly DispatchWake _dispatchWake = new();
 
     private void SignalDispatch() => _dispatchWake.Signal();
+    internal void CommercialAuthorityChanged() => SignalDispatch();
 
     private enum DispatchResult { Dispatched, StateChanged, Parked }
 
@@ -508,6 +513,13 @@ public sealed partial class RouterCore : IInferenceRouter
                     continue;
                 }
                 if (request.Ticket.CommercialPreparation is not null) WithdrawRevokedCommercialPreparation(request);
+                if (_directChat is EnrolledDirectChat && request.CommercialService is { Count: > 0 } &&
+                    !generation.Engines.Values.Any(engine => engine.CanServeModel(request.Ticket.Model) && AllowsOwnedRoute(request.Ticket, engine)))
+                {
+                    if (ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
+                        SettleQueueEnd(request.Ticket, "policy_route_denied", null);
+                    continue;
+                }
                 if (Volatile.Read(ref request.Ticket.PrivatePreparation) is { } privatePreparation)
                 {
                     if (!ReferenceEquals(generation.Engines.GetValueOrDefault(privatePreparation.Engine.Name), privatePreparation.Engine))
@@ -857,7 +869,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (_closing || _shutdownToken.IsCancellationRequested) return new(TakeResult.Ineligible);
             if (!IsCurrentQueue(queue, candidate, generation) || !IsCurrentPriorityComparison(selection))
                 return new(TakeResult.QueueChanged);
-            if (!AllowsOwnedRoute(candidate.Ticket, engine.Name) || !OwnedPreparedFor(candidate.Ticket, engine))
+            if (!AllowsOwnedRoute(candidate.Ticket, engine) || !OwnedPreparedFor(candidate.Ticket, engine))
                 return new(TakeResult.Ineligible);
             var groupRevision = _localGroups.GetValueOrDefault(engine.Name)?.Revision;
             var resourceAware = _scheduler is PrefixAwareScheduler && claim is null;
@@ -915,6 +927,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 {
                     if (_commercialSpend is not null)
                     {
+                        RetireOwnedPreparation(candidate.Ticket, queued: true);
                         if (candidate.Ticket.CommercialPreparation is not { Prepared: not null } prepared)
                             return StartCommercialPreparation(candidate, engine, provider);
                         candidate.CommercialAttempt = prepared.Reservation.Attempt;
@@ -993,7 +1006,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var sameThread = ReferenceEquals(candidate.Thread, earlier.Thread) && earlier.Thread.Inflight + 1 >= earlier.Thread.MaxInflight;
         foreach (var engine in generation.Engines.Values)
         {
-            if (!AllowsOwnedRoute(earlier.Ticket, engine.Name) || (!sameThread && !admission.SharesDomain(selected.Name, engine.Name)) ||
+            if (!AllowsOwnedRoute(earlier.Ticket, engine) || (!sameThread && !admission.SharesDomain(selected.Name, engine.Name)) ||
                 admission.IsOtherDomain(earlier.Ticket, engine.Name)) continue;
             var observation = engine.ReadDispatchObservation();
             if (!observation.HasCapacity) continue;
@@ -1019,7 +1032,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var sameThread = ReferenceEquals(candidate.Thread, earlier.Thread) && earlier.Thread.Inflight + 1 >= earlier.Thread.MaxInflight;
         foreach (var engine in generation.Engines.Values)
         {
-            if (!AllowsOwnedRoute(earlier.Ticket, engine.Name) || !OwnedPreparedFor(earlier.Ticket, engine)) continue;
+            if (!AllowsOwnedRoute(earlier.Ticket, engine) || !OwnedPreparedFor(earlier.Ticket, engine)) continue;
             var sameEngine = ReferenceEquals(engine, selected);
             var routeGroup = _localGroups.GetValueOrDefault(engine.Name);
             if (!sameEngine && !sameThread && (group is null || !ReferenceEquals(group, routeGroup)) &&
@@ -1463,7 +1476,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var index = 0;
         foreach (var engine in generation.Engines.Values)
         {
-            if (!AllowsOwnedRoute(request.Ticket, engine.Name)) continue;
+            if (!AllowsOwnedRoute(request.Ticket, engine)) continue;
             // The loaded roster, switch marker, and fit come from one published capability.
             var group = LocalGroup(engine.Name);
             var groupRevision = group?.Revision ?? 0;
@@ -1516,7 +1529,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var ended = false;
         var optInOwnsInvocation = false;
         var lateForwardOwnsLocalLease = false;
-        var journalOwned = UsesOwnedJournal(ticket);
+        var journalOwned = UsesOwnedJournal(ticket, engine);
         void DecrementOnce()
         {
             if (decremented) return;
@@ -1829,9 +1842,9 @@ public sealed partial class RouterCore : IInferenceRouter
     private async Task<HttpResponseMessage> SendAsync(
         EngineRuntime engine, byte[] body, string suffix, QueuedRequest candidate, SwitchServingProof? proof, CancellationToken ct)
     {
-        if (!AllowsOwnedRoute(candidate.Ticket, engine.Name))
+        if (!AllowsOwnedRoute(candidate.Ticket, engine))
             throw new RouterRequestException("policy_route_denied", "the owned private route is no longer eligible");
-        if (UsesOwnedJournal(candidate.Ticket))
+        if (UsesOwnedJournal(candidate.Ticket, engine))
         {
             if (Volatile.Read(ref candidate.Ticket.PrivatePreparation) is not { Ready: true, Attempt: { } attempt } prepared ||
                 !ReferenceEquals(prepared.Engine, engine))

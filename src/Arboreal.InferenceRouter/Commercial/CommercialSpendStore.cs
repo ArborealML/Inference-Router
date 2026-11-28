@@ -169,6 +169,10 @@ internal sealed class CommercialSpendStore : IAsyncDisposable
 
     internal Guid Writer => _writer.Epoch;
     internal bool Covers(IReadOnlyDictionary<string, DirectChatProvider> declarations) => _enrollment.Covers(declarations);
+    internal bool UsesPolicy(OwnedPolicyStore policy) => ReferenceEquals(_enrollment.Policy, policy);
+    internal bool OwnsGroup(PolicyGroupKey key) => _enrollment.Group.Key == key;
+    internal bool AllowsOwnedGroup(OwnedPolicyGroup group) =>
+        ReferenceEquals(_enrollment.Group, group) && !group.Sensitive && _enrollment.Policy.IsCurrent(group);
 
     internal CommercialRecovery PrepareRecovery()
     {

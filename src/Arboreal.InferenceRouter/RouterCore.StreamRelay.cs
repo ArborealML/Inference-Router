@@ -153,7 +153,7 @@ public sealed partial class RouterCore
                 await RunControlledDirectChatAsync(candidate, engine, ct).ConfigureAwait(false);
                 return;
             }
-            var body = UsesOwnedJournal(ticket) ? [] : ModelRewriter.Rewrite(candidate.Request.Body, upstreamModel, stream: true, out expectedChoices);
+            var body = UsesOwnedJournal(ticket, engine) ? [] : ModelRewriter.Rewrite(candidate.Request.Body, upstreamModel, stream: true, out expectedChoices);
             var suffix = CompletionSuffix(candidate);
             if (invocation is not null)
             {
@@ -229,7 +229,7 @@ public sealed partial class RouterCore
             await AbortUnstartedInvocationAsync(ticket, invocation).ConfigureAwait(false);
             candidate.LocalLease?.Release();
             if (attempted && !OwnedPolicyEnabled) engine.RecordPrefix(candidate.Messages());
-            if (UsesOwnedJournal(ticket) || engine.DirectChat is not null)
+            if (UsesOwnedJournal(ticket, engine) || engine.DirectChat is not null)
             {
                 EndEngineRequest(candidate, engine, invocation: null);
                 SignalDispatch();

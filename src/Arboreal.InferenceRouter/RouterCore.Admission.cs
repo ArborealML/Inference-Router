@@ -220,12 +220,14 @@ public sealed partial class RouterCore
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
             var required = opts?.Profile is not null ? Math.Max(estimated, explicitContext)
                 : explicitContext > 0 ? explicitContext : estimated;
-            var commercialService = ReadCommercialService(generation, model, request, estimated);
+            var commercialService = ReadCommercialService(generation, model, request, estimated, policy);
             var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
-                generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model)) &&
-                !generation.Engines.Values.Any(e => e.DirectChat is null && e.CanServeModel(model));
+                generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model) &&
+                    (policy is null || AllowsOwnedRoute(policy, e))) &&
+                !generation.Engines.Values.Any(e => e.DirectChat is null && e.CanServeModel(model) &&
+                    (policy is null || AllowsOwnedRoute(policy, e)));
             var profileFits = opts?.Profile is not { } profile || generation.Engines.Values.Any(engine =>
-                (policy is null || AllowsOwnedRoute(policy, engine.Name)) &&
+                (policy is null || AllowsOwnedRoute(policy, engine)) &&
                 engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
             var hopeless = CapabilityScan.DefinitelyHopeless(generation.Capabilities, model);
             var noFit = policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler

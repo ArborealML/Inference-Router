@@ -80,7 +80,8 @@ internal sealed class CommercialSpendEnrollment
     internal IReadOnlyList<CommercialBudget> Budgets => _budgets;
 
     internal CommercialSpendEnrollment(OwnedPolicyStore policy, OwnedPolicyGroup group, string period, byte[] bindingKey,
-        IEnumerable<CommercialTariff> tariffs, IEnumerable<CommercialBudget> budgets, IEnumerable<DirectChatProvider>? declarations = null)
+        IEnumerable<CommercialTariff> tariffs, IEnumerable<CommercialBudget> budgets, IEnumerable<DirectChatProvider>? declarations = null,
+        bool enrolledHttps = false)
     {
         if (!policy.UsesGroupJournals || !OwnedPrivatePolicy.IsIdentifier(period) || bindingKey.Length != 32)
             throw new RouterConfigException("commercial spend requires verified bounded enrollment");
@@ -94,8 +95,9 @@ internal sealed class CommercialSpendEnrollment
         _budgets = budgets.OrderBy(static budget => budget.Name, StringComparer.Ordinal).ToArray();
         if (_declarations.Count > 32 || _declarations.Values.Count(static provider => provider.Enabled) != _tariffs.Count ||
             _declarations.Values.Any(provider => provider.Enabled && Tariff(provider) is null) ||
-            _tariffs.Count is < 1 or > 32 || _tariffs.Values.Any(static tariff => !tariff.Valid || !tariff.Provider.Enabled ||
-                !DirectChatProvider.IsControlledLoopback(tariff.Provider.ChatUri)) || _budgets.Length is < 1 or > 128 ||
+            _tariffs.Count is < 1 or > 32 || _tariffs.Values.Any(tariff => !tariff.Valid || !tariff.Provider.Enabled ||
+                !(enrolledHttps ? tariff.Provider.ChatUri.Scheme == Uri.UriSchemeHttps : DirectChatProvider.IsControlledLoopback(tariff.Provider.ChatUri))) ||
+            _budgets.Length is < 1 or > 128 ||
             _budgets.Any(static budget => !OwnedPrivatePolicy.IsIdentifier(budget.Name) || budget.LimitMicroUsd < 0) ||
             _budgets.Select(static budget => budget.Name).Distinct(StringComparer.Ordinal).Count() != _budgets.Length ||
             _budgets.Select(static budget => budget.Scope).Distinct().Count() != _budgets.Length)
