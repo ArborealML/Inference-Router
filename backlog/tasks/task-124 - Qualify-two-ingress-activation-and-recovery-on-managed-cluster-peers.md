@@ -5,7 +5,7 @@ status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T20:44:00Z'
+updated_date: '2026-11-28T22:09:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -16,6 +16,7 @@ dependencies:
   - TASK-227
   - TASK-228
   - TASK-229
+  - TASK-231
 ordinal: 122000
 ---
 
@@ -44,12 +45,14 @@ Pin both managers, router, authorized scope and applied recipes. Record initial 
 Within the authorized maintenance window, exercise partition, failed activation, unknown occupancy and restart with an outstanding use. Count actual backend requests and compare physical uses, fallback and terminal records. Recheck both managers and restore recorded placement before releasing the hosts. Keep host results separate from controlled-process qualification.
 
 Use synthetic prompts with separate credentials. Capture X-Inference-Ticket at each ingress, including readback through the opposite ingress. Match the original ticket to its manager operation, backend POST, SSE deltas and terminal. Share only redacted identifiers, timing and counts.
+
+During re-enrollment, supply the previously valid retained partition observation across the new authority and issuer boundary. Verify that it cannot unlock a new use and that the current authority can read its own observation.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The configured source checkpoints and runtime inputs were staged and verified against their hashes. The peer needed a text-only Q8 export for the 27B model; sampled weights covered both source precision groups. The Vulkan worker streamed a visible answer and normal terminal. The exact Flash Next IQ3_S worker reached readiness on rotational storage, then timed out before its first token. The same n-gram shard on SSD produced a visible answer and normal terminal. Both original requests were observed at the backend and both GPU processes showed resident allocations.
+The peer served text on both measured 8,192-token singleton recipes. The Vulkan 27B recipe uses a text-only Q8 export. Flash Next IQ3_S reached readiness on rotational storage but timed out before its first token. The same n-gram shard on SSD produced an answer and normal terminal. Both original requests reached their respective backends with observed GPU residency. Cold latency remains high.
 
-This qualifies direct text serving at one 8,192-token lane per recipe. Cold latency remains high. Private receipts hold the measured inventory and fingerprints. The candidate native CLI accepts the complete two-engine catalog in TOML and JSON. Offline generic enrollment accepts both frozen launches. The existing initial pair rejects their device coverage. TASK-229 owns first-resident commissioning. Before exclusive activation, drain the existing peer GPU service and preserve its rollback. Simultaneous routing, fallback and rollback remain open.
+The shipped native projector reproduced both frozen Docker requests byte-for-byte from the peer TOML and selected the exact Vulkan tier for initial launch. TASK-229 owns commissioned startup. TASK-231 owns native retirement on HIP and Vulkan. Before exclusive activation, drain the incumbent and preserve rollback. Simultaneous routing, fallback and rollback remain open.
 <!-- SECTION:NOTES:END -->

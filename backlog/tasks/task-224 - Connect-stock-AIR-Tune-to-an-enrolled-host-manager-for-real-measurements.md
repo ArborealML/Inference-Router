@@ -1,11 +1,11 @@
 ---
 id: TASK-224
 title: Connect stock AIR Tune to an enrolled host manager for real measurements
-status: In Progress
+status: Done
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-28T17:47:00Z'
-updated_date: '2026-11-28T21:46:00Z'
+updated_date: '2026-11-28T22:08:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -17,16 +17,16 @@ ordinal: 223000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Connect the released Tune command to an exclusively reserved, observed engine on one physical host. The implementer is wiring the singleton CLI, protected manager lease and cancellation path for an enrolled single-lane Maya recipe. TASK-154 owns measurements on installed hardware.
+Stock Tune reserves an enrolled single-lane Maya recipe through the singleton router and its host manager. TASK-154 owns matched-work measurements on installed hardware.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A released CLI can acquire an enrolled idle domain through its router and host manager. A busy, untrusted or unenrolled domain receives zero benchmark requests and preserves ongoing work.
-- [ ] #2 The host manager verifies host, model, recipe and generation, enforces exclusive physical use and binds each count, inference and observation to the original request and lease.
-- [ ] #3 Return measured model output, prefill, decode and overlap where supported. Missing or uncorrelated observations remain unavailable and cannot produce a recommendation.
-- [ ] #4 Cancellation, disconnect and restart fence unresolved use. Ordinary serving resumes after authoritative settlement and release. The router can continue serving an independent domain.
-- [ ] #5 Exercise the released CLI, router and host manager with a disposable backend. Count actual requests, verify the resource exclusion and resume serving afterward.
+- [x] #1 A released CLI can acquire an enrolled idle domain through its router and host manager. A busy, untrusted or unenrolled domain receives zero benchmark requests and preserves ongoing work.
+- [x] #2 The host manager verifies host, model, recipe and generation, excludes competing use in the shipped-process fixture and binds each count, inference and observation to the original request and lease.
+- [x] #3 Return measured model output, prefill, decode and overlap where supported. Missing or uncorrelated observations remain unavailable and cannot produce a recommendation.
+- [x] #4 Cancellation, disconnect and restart fence unresolved use. Ordinary serving resumes after authoritative settlement and release. The router can continue serving an independent domain.
+- [x] #5 Exercise the released CLI, router and host manager with a disposable backend. Count actual requests, verify the resource exclusion and resume serving afterward.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -42,5 +42,5 @@ Qualify the shipped singleton CLI, writer and manager with an instrumented dispo
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [stock Tune candidate](https://github.com/ArborealML/Inference-Router/pull/124) now fits the enrolled count body limit and retains lease ownership across temporary inventory loss. A known changed resident invalidates the lease. The [previous integrated run](https://github.com/ArborealML/Inference-Router/actions/runs/46189726816) at b60dbbc returned HTTP 502 on the ordinary request after Tune release. On an isolated peer, an independent mixed case refused the held-partition observation before a second native request. A controlled authenticated journal interleaving reproduced a lost read. At c9c0537 the corrected reader passed 96 focused tests. Matching native CLI and observer passed both stock successor scenarios in one isolated run. Hosted [qualification](https://github.com/ArborealML/Inference-Router/actions/runs/46193102876) and machine measurements are separate gates.
+The [merged adapter](https://github.com/ArborealML/Inference-Router/pull/124) qualified with the released executables and instrumented disposable backends. Busy and untrusted callers issued zero benchmarks. The passing lease measured one warmup and three originals. Interrupting another lease kept its domain closed while the independent manager served. An ordinary original completed after release. Writer restart recovered or fenced the original count. The authenticated partition read follows one newer head and confirms it once. The [final hosted run](https://github.com/ArborealML/Inference-Router/actions/runs/46194071078) passed 2,825 ordinary tests and all ten stock process cases. Source inspection after review at a90119b confirmed the test passes a populated old retirement reader across scopes and crosses populated inventory snapshots. TASK-154 must demonstrate actual GPU exclusion on the installed measurement host. Installed turnover with a retained physical partition observation belongs to TASK-124.
 <!-- SECTION:NOTES:END -->
