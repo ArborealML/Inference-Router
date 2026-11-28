@@ -85,7 +85,7 @@ internal sealed partial class ServingBrokerLedger
         if (action == OfferAction.Invalid || !offer.IsValid()) return new(ManagerReplyKind.Refused);
         if (ReadCurrent() is not { } current) return new(ManagerReplyKind.Unknown);
         if (current.Record.IssuerEpoch != issuerEpoch || current.Record.ManagerOperations is not { } window ||
-            window.Authority != offer.Authority || offer.Sequence <= window.SequenceFloor)
+            window.Authority != offer.Authority)
             return new(ManagerReplyKind.Fenced);
 
         var index = IndexOf(window, offer);
@@ -99,6 +99,10 @@ internal sealed partial class ServingBrokerLedger
             return retained == changed || Save(current, window with { Records = window.Records.SetItem(index, changed) })
                 ? new(ManagerReplyKind.Known, changed) : new(ManagerReplyKind.Unknown);
         }
+
+        // The floor fences *absent* operations. Retained unresolved operations
+        // below it must still be readable and able to finish after a restart.
+        if (offer.Sequence <= window.SequenceFloor) return new(ManagerReplyKind.Fenced);
 
         if (action is OfferAction.Read or OfferAction.Delivered or OfferAction.Departed)
             return new(ManagerReplyKind.Unknown);
@@ -127,8 +131,7 @@ internal sealed partial class ServingBrokerLedger
     {
         using var mutation = _mutate.EnterScope();
         if (!offer.IsValid() || ReadCurrent() is not { } current || current.Record.IssuerEpoch != issuerEpoch ||
-            current.Record.ManagerOperations is not { } window || window.Authority != offer.Authority ||
-            offer.Sequence <= window.SequenceFloor)
+            current.Record.ManagerOperations is not { } window || window.Authority != offer.Authority)
             return false;
         var index = IndexOf(window, offer);
         if (index < 0 || window.Records[index] is not { IsSettled: false } existing || existing.Offer != offer)
@@ -205,14 +208,27 @@ internal sealed partial class ServingBrokerLedger
 
     private static ManagerOperationWindow Compact(ManagerOperationWindow window, DateTimeOffset now)
     {
-        var firstRetained = window.Records.Where(record => record.SettledAt is not { } settled ||
-            now - settled < RemoteManagerProtocol.Retention)
-            .Select(record => record.Offer.Sequence).DefaultIfEmpty(long.MaxValue).Min();
-        var floor = Math.Max(window.SequenceFloor, window.Records
-            .Where(record => record.Offer.Sequence < firstRetained)
-            .Select(record => record.Offer.Sequence).DefaultIfEmpty(window.SequenceFloor).Max());
-        if (floor == window.SequenceFloor) return window;
-        return window with { SequenceFloor = floor, Records = [.. window.Records.Where(record => record.Offer.Sequence > floor)] };
+        var floor = window.SequenceFloor;
+        var retained = window.Records.ToBuilder();
+        for (var index = retained.Count - 1; index >= 0; index--)
+        {
+            var record = retained[index];
+            if (record.SettledAt is not { } settled || now - settled < RemoteManagerProtocol.Retention) continue;
+            floor = Math.Max(floor, record.Offer.Sequence);
+            retained.RemoveAt(index);
+        }
+
+        // A live domain with a steady stream of completed operations must be able
+        // to admit work even when the retention horizon has not elapsed. Keep the
+        // newest receipts as space allows, and retain every unresolved operation.
+        if (retained.Count >= RemoteManagerProtocol.RecordLimit &&
+            retained.Where(record => record.IsSettled).MinBy(record => record.Offer.Sequence) is { } oldest)
+        {
+            floor = Math.Max(floor, oldest.Offer.Sequence);
+            retained.Remove(oldest);
+        }
+
+        return retained.Count == window.Records.Length ? window : window with { SequenceFloor = floor, Records = retained.ToImmutable() };
     }
 
     private static ManagerDisposition? Signal(ManagerDisposition state, OfferAction action, DateTimeOffset now)

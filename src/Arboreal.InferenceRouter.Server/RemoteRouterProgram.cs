@@ -7,10 +7,13 @@ using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Server;
 
-internal sealed record RemoteRouterBootstrap(int Version, ImmutableArray<RemoteManagerEndpoint> Managers)
+internal sealed record RemoteRouterBootstrap(int Version, HostReservationScope WriterFence, ImmutableArray<RemoteManagerEndpoint> Managers)
 {
-    internal bool IsValid() => Version == 1 && Managers is { IsDefault: false, Length: > 0 and <= 16 } &&
+    internal bool IsValid() => Version == 1 && WriterFence is { } fence && OperationHeadProtocol.IsScopeValid(fence) &&
+        Managers is { IsDefault: false, Length: > 0 and <= 16 } &&
         Managers.All(manager => manager is not null && manager.IsValid()) &&
+        Managers.All(manager => manager.Authority.Writer == fence.Identity) &&
+        Managers.Select(manager => manager.Authority.Domain).Distinct(StringComparer.OrdinalIgnoreCase).Count() == Managers.Length &&
         Managers.Select(manager => manager.Authority.Manager).Distinct().Count() == Managers.Length &&
         Managers.Select(manager => manager.ManagerLeafSha256).Distinct(StringComparer.Ordinal).Count() == Managers.Length &&
         Managers.Select(manager => manager.Endpoint).Distinct().Count() == Managers.Length;
@@ -36,7 +39,6 @@ internal static class RemoteRouterProgram
 {
     internal static async Task<int> RunAsync(string[] args, string directory, CancellationToken ct)
     {
-        using var activeWriter = ProtectedServingFiles.HoldRouter(directory);
         var (bootstrap, config, routerCertificate) = ProtectedServingFiles.Read(directory, read =>
         {
             var bootstrap = JsonSerializer.Deserialize(read("bootstrap.json"), RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap);
@@ -50,6 +52,9 @@ internal static class RemoteRouterProgram
             return (bootstrap, router, identity);
         });
         using var certificate = routerCertificate;
+        // Every copy of this router configuration uses the same independently supplied
+        // reservation. The configuration directory itself is outside the writer fence.
+        using var activeWriter = HostReservation.OpenEnrolled(bootstrap.WriterFence);
         var clients = new List<AuthenticatedRemoteHostClient>(bootstrap.Managers.Length);
         try
         {

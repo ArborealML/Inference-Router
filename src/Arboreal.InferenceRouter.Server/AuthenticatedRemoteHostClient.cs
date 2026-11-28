@@ -142,15 +142,15 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
                 throw new HttpRequestException("The selected manager request exceeds its admitted bounds.");
             }
             using var budget = StartBudget(offer.Deadline - DateTimeOffset.UtcNow, ct);
-            using var first = StartBudget(IoTimeout, budget.Token);
             using var request = await CreateRequestAsync("/dispatch", offer, RemoteManagerJson.Default.ManagerOffer,
-                bytes, first.Token).ConfigureAwait(false);
-            response = await _dispatch.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, first.Token).ConfigureAwait(false);
+                bytes, budget.Token).ConfigureAwait(false);
+            // The content writer and connector have short I/O ceilings. Once uploaded,
+            // inference can spend the remainder of the original operation/caller budget.
+            response = await _dispatch.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
             var marker = ResponseMarker(response);
             if (marker != "upstream")
             {
-                if (marker == "disposition" && (await ReadFramedAsync(response, RemoteManagerJson.Default.ManagerOfferReply,
-                        first.Token).ConfigureAwait(false)) is { } reply && MatchesReply(reply, offer))
+                if (marker == "disposition" && await ReadDispatchDispositionAsync(response, offer, budget.Token).ConfigureAwait(false) is { } reply)
                     retirement = ReadRetirement(reply, definitiveOfferRefusal: true);
                 throw new HttpRequestException("The manager did not transfer an upstream response.");
             }
@@ -178,6 +178,14 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             }
             finally { operation.Complete(new(retirement)); }
         }
+    }
+
+    private static async Task<ManagerOfferReply?> ReadDispatchDispositionAsync(HttpResponseMessage response, ManagerOffer offer,
+        CancellationToken ct)
+    {
+        using var budget = StartBudget(IoTimeout, ct);
+        var reply = await ReadFramedAsync(response, RemoteManagerJson.Default.ManagerOfferReply, budget.Token).ConfigureAwait(false);
+        return MatchesReply(reply, offer) ? reply : null;
     }
 
     private async Task<VerifiedRetirement> ConfirmRetirementAsync(ManagerOffer offer, ManagerDelivery delivery)
@@ -318,8 +326,9 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
 
         protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
         {
-            await stream.WriteAsync(metadata, cancellationToken).ConfigureAwait(false);
-            await stream.WriteAsync(body, cancellationToken).ConfigureAwait(false);
+            using var upload = StartBudget(IoTimeout, cancellationToken);
+            await stream.WriteAsync(metadata, upload.Token).ConfigureAwait(false);
+            await stream.WriteAsync(body, upload.Token).ConfigureAwait(false);
         }
 
         protected override bool TryComputeLength(out long length)

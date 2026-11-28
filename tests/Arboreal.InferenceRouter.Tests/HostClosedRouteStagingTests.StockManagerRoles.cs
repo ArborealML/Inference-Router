@@ -24,8 +24,9 @@ public sealed partial class HostClosedRouteStagingTests
         using var firstKey = new StockPeerKey("first-manager");
         using var secondKey = new StockPeerKey("second-manager");
         using var secondary = new HostClosedRouteStagingTests();
-        var firstRole = new StockManagerRole(Guid.NewGuid(), Guid.NewGuid(), 29191, routerKey.Pin, firstKey);
-        var secondRole = new StockManagerRole(Guid.NewGuid(), Guid.NewGuid(), 29192, routerKey.Pin, secondKey);
+        var writerFence = HostReservation.ProvisionEnrolled(StockPath("router-writer.reservation"), new("fixture-router-writer", 1));
+        var firstRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29191, routerKey.Pin, firstKey);
+        var secondRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29192, routerKey.Pin, secondKey);
         await WithStockHostAsync(artifacts, alternate: false, firstRole, first =>
             secondary.WithStockHostAsync(artifacts, alternate: true, secondRole, second => ExerciseRolesAsync(first, second), ct), ct);
 
@@ -34,9 +35,8 @@ public sealed partial class HostClosedRouteStagingTests
             var firstPeer = Peer(first, firstKey, first.A, first.B);
             var secondPeer = Peer(second, secondKey, second.A);
             var routerDirectory = await PrepareRoleAsync("router-only", 0, null, ct);
-            await WritePrivateAsync(routerDirectory, "router.lock", [], 0, ct);
             await WritePrivateAsync(routerDirectory, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
-                new RemoteRouterBootstrap(1, [firstPeer, secondPeer]), RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap), 0, ct);
+                new RemoteRouterBootstrap(1, writerFence, [firstPeer, secondPeer]), RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap), 0, ct);
             await WritePrivateAsync(routerDirectory, "router.toml", Encoding.UTF8.GetBytes(RouterToml(first, second)), 0, ct);
             await WritePrivateAsync(routerDirectory, "router-certificate.pem", Encoding.UTF8.GetBytes(routerKey.Certificate.ExportCertificatePem()), 0, ct);
             await WritePrivateAsync(routerDirectory, "router-key.pem", Encoding.UTF8.GetBytes(routerKey.PrivateKey), 0, ct);
@@ -65,6 +65,16 @@ public sealed partial class HostClosedRouteStagingTests
             await using var router = StockChild.Start(binary, "serve", "--manager-router", routerDirectory, "--urls", entry);
             using var http = new HttpClient { BaseAddress = new Uri(entry), Timeout = Timeout.InfiniteTimeSpan };
             await WaitForRouterAsync(http, router, ct);
+            var duplicateDirectory = await PrepareRoleAsync("router-copy", 0, null, ct);
+            foreach (var file in new[] { "bootstrap.json", "router.toml", "router-certificate.pem", "router-key.pem" })
+                await WritePrivateAsync(duplicateDirectory, file, await File.ReadAllBytesAsync(Path.Combine(routerDirectory, file), ct), 0, ct);
+            using (var duplicateDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                duplicateDeadline.CancelAfter(TimeSpan.FromSeconds(8));
+                await using var duplicate = StockChild.Start(binary, "serve", "--manager-router", duplicateDirectory,
+                    "--urls", "http://127.0.0.1:29193");
+                Assert.Equal(1, await duplicate.WaitForExitAsync(duplicateDeadline.Token));
+            }
 
             var bodyA = StockBody(first.A, "held-original");
             using var replyA = await PostStockAsync(http, first.A, bodyA, ct);
@@ -101,12 +111,24 @@ public sealed partial class HostClosedRouteStagingTests
             await using var secondManager = StartManager(second);
             using var secondControl = OpenControl(secondPeer);
             await WaitForManagerAsync(secondControl, secondManager, accepts: true, ct);
-            var independentBody = StockBody(second.A, "independent-peer");
+            var independentBody = StockBody(second.A, "held-original-independent");
             using var independent = await PostStockAsync(http, second.A, independentBody, ct);
             Assert.Equal(HttpStatusCode.OK, independent.StatusCode);
             await ValidateStockBufferedAsync(independent, second.A.Key.Model, ct);
             var independentTicket = Assert.Single(independent.Headers.GetValues("X-Inference-Ticket"));
-            ValidateReceipt(second.ReceiptsA, independentBody, second.Initial);
+            var independentBroker = Assert.IsType<ServingBrokerSnapshot>(second.ReadBroker());
+            var independentUse = Assert.Single(independentBroker.Record.Uses,
+                use => use is { Kind: ServingBrokerUseKind.Application, Phase: ServingBrokerUsePhase.Issued });
+            var independentOffer = Assert.Single(independentBroker.Record.ManagerOperations!.Records, disposition =>
+                disposition.Offer.Ticket == independentTicket && disposition.Offer.Kind == ManagerOfferKind.Dispatch).Offer;
+            Assert.Equal(independentOffer.Operation, independentUse.ExchangeId);
+            Assert.Equal(independentOffer.Operation, independentUse.Invocation?.Id);
+            ValidateReceipt(second.ReceiptsA, independentBody, second.Initial, independentUse);
+            await File.WriteAllBytesAsync(second.Release, [], ct);
+            await WaitAsync(() => second.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(disposition =>
+                    disposition.Offer == independentOffer) is { IsSettled: true, Retirement: ManagerRetirement.Retired },
+                "independent operation retirement before releasing the first domain", ct, secondManager, router);
+            var independentCutoff = await AssertRequestDispositionsAsync(http, ticketA, independentTicket, ct);
             Assert.Empty(second.Daemon.Effects);
             Assert.Empty(first.Daemon.Effects);
             Assert.False(firstPayload.Task.IsCompleted);
@@ -165,7 +187,7 @@ public sealed partial class HostClosedRouteStagingTests
             [
                 "router " + router.Identity(0), "manager_a " + firstIdentity,
                 "manager_b " + secondManager.Identity(0), "reopened_a " + restarted.Identity(0),
-                FormattableString.Invariant($"incumbent={ticketA} successor={ticketB} independent={independentTicket} terminal_seq={cutoff}"),
+                FormattableString.Invariant($"incumbent={ticketA} successor={ticketB} independent={independentTicket} terminal_seq={cutoff} independent_terminal_seq={independentCutoff}"),
                 "initial " + Assert.Single(File.ReadAllLines(first.ReceiptsA)),
                 "successor " + Assert.Single(File.ReadAllLines(first.ReceiptsB)),
                 "independent " + Assert.Single(File.ReadAllLines(second.ReceiptsA)),

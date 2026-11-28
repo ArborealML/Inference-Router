@@ -4594,10 +4594,14 @@ same-address refusal across those executable boundaries.
 
 **Standalone serving roles.** Either binary accepts `serve --manager-router <protected-authority-directory>`
 for one public router queue with externally owned engines. That directory contains `router.toml`,
-`bootstrap.json`, `router-certificate.pem`, `router-key.pem` and the stable `router.lock`. The
-router holds the lock for its lifetime. Bootstrap version 1 lists the
-manager HTTPS origins, pinned certificate digests, domain and writer bindings, and approved exact
-recipe commitments. A managed router-side engine declares `lifecycle_owner = "external"` and keeps
+`bootstrap.json`, `router-certificate.pem` and `router-key.pem`. Bootstrap version 1 names an
+externally installed `WriterFence` reservation and lists the manager HTTPS origins, pinned certificate
+digests, domain and writer bindings, and approved exact recipe commitments. All managers use the same
+writer identity from that reservation and each domain appears once. The router holds the existing
+exclusive reservation for its lifetime. Installed mode requires the supervisor to supply the same
+exclusive reservation to every candidate router, including routers started from copied configuration.
+A multi-host supervisor must provide that same external exclusion boundary across those hosts.
+A managed router-side engine declares `lifecycle_owner = "external"` and keeps
 its canonical catalog and profile gauges. Its logical inference endpoint identifies the approved
 route. Only the manager connects to the managed backend and supplies its credentials. Forward-only
 legacy engines use their ordinary inference path and must use distinct managed destinations.
@@ -4621,8 +4625,9 @@ An accepted activation and an accepted dispatch have independent outcomes.
 
 Metadata uses a four-byte big-endian length and a JSON payload of at most 16 KiB. A dispatch adds
 the committed body bytes, up to 2 MiB, and the leaf limits concurrent uploads and relays to 16.
-The router gives new operations a two-minute absolute deadline and limits individual control and
-first-answer waits. Reconciliation reads the original operation without extending its deadline.
+The router gives new operations a two-minute absolute deadline and limits control, upload and
+connect separately. Inference response headers can use the remainder of that original deadline
+or a shorter caller deadline. Reconciliation reads the original operation without extending it.
 Before any upstream request bytes, the manager rechecks the accepted operation and obtains the
 current instance’s local first-write permit. The HTTPS response is relayed with a bounded copy and
 the public router uses its commissioned SSE byte credit. The manager records response end before
@@ -4631,8 +4636,9 @@ durable facts. A stop still requires the exact conclusive cutoff and independent
 
 Cancellation can leave a tombstone before a delayed offer arrives. An unknown response remains
 assigned to the same operation and manager. The broker retains unresolved operation records and
-limits the window to 128 records per domain. Settled records can be compacted after ten minutes
-behind a durable sequence floor. After a restart that cannot reattach safely, the manager can
+limits the window to 128 records per domain. Settled receipts are retained for up to ten minutes,
+subject to available space. Compaction advances a durable sequence floor for offers absent from
+the window and retains unresolved records even below that floor. After a restart that cannot reattach safely, the manager can
 serve exact readbacks from its anchored window with no advertised serving route or new acceptance.
 Installed multi-host deployment and physical recovery of an unresolved operation require their
 separate evidence.
