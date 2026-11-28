@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T15:57:00Z'
+updated_date: '2026-11-28T17:07:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -48,5 +48,5 @@ Crash before and after admission and possible-use commits. Exercise both ingress
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Protected forwarding](https://github.com/ArborealML/Inference-Router/pull/109) passed 41 source checks. The [first hosted run](https://github.com/ArborealML/Inference-Router/actions/runs/46165053077) got HTTP 200 but released the socket before reading it. At 705ae28 the original stays held through readback. Its 42 focused checks and [six hosted executable scenarios](https://github.com/ArborealML/Inference-Router/actions/runs/46166742903) passed, including the forwarded original’s exact managed socket. Review at c2a1ce3 requires a matching acceptance receipt on successful inference and bounded idle keep-alives. Add direct managed readback and a truncated-response control. At a409a1c eight manager-operation checks passed, including exact acknowledgment before proof eviction and refusal of floor-only retirement. TASK-51 owns queue expiry. TASK-124 owns physical host qualification.
+[Protected forwarding](https://github.com/ArborealML/Inference-Router/pull/109) passed 41 source checks. The [first hosted run](https://github.com/ArborealML/Inference-Router/actions/runs/46165053077) got HTTP 200 but released the socket before reading it. At 705ae28 the original stays held through readback. Its 42 focused checks and [six hosted executable scenarios](https://github.com/ArborealML/Inference-Router/actions/runs/46166742903) passed, including the forwarded original’s exact managed socket. At f726572 the mandatory receipt on forwarded success, idle connections and truncated SSE passed 42/42 focused tests. Review at 43364be found that a buffered non-success after admission could lose its private receipt and masquerade as a definite refusal. Require positive evidence for either relay outcome. At a409a1c eight manager-operation checks passed, including exact acknowledgment before proof eviction and refusal of floor-only retirement. TASK-51 owns queue expiry. TASK-124 owns physical host qualification.
 <!-- SECTION:NOTES:END -->

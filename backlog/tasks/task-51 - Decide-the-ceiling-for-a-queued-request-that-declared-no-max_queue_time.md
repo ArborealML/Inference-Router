@@ -1,11 +1,11 @@
 ---
 id: TASK-51
 title: Bound queue admission when a caller supplies no deadline
-status: In Progress
+status: Testing
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-17T19:15:00Z'
-updated_date: '2026-11-19T23:21:09Z'
+updated_date: '2026-11-28T17:07:00Z'
 labels:
   - scheduling
   - wire
@@ -42,5 +42,5 @@ Exercise the HTTP no-option path with a controlled clock and both unavailable-en
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at 4cb18c2 requires a final under-gate expiry check and a router clock for timer-only HTTP tests. Verify queued SSE keeps HTTP 200 and emits one error and DONE. A fresh ordinary Native AOT HTTP process at 15ff163 still had the original ticket queued after 301 seconds with a healthy forwarding backend reporting a different model. Queue depth was one and the backend received zero inference POSTs. Current HTTP intake sets no MaxQueueTime. On 31e4476, omitted windows skip timer registration and both independent expiry checks. Existing timer callback expires at equality while queue scan and exact-dispatch checks use strict greater-than. Five minutes is a proposed queue policy matching the requested model-operation timescale, not a measured maximum model launch time. Separate protected ingress may expire earlier.
+[Finite queue admission](https://github.com/ArborealML/Inference-Router/pull/111) passed 428 source and 203 integrated Release tests. A stock CLI at dbed2e4 still held the original request at 299 seconds and returned HTTP 408 deadline_exceeded at 300.056 seconds. Its queue was empty and the healthy forwarding backend received zero inference POSTs. The earlier Native AOT process still held the same no-option request at 301 seconds. Integrated protected listener and queue-clock tests passed 81/81. The shorter forwarded deadline has a separate process check.
 <!-- SECTION:NOTES:END -->

@@ -17,7 +17,7 @@ ordinal: 210000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The combined managed and metered writer review wakes the remaining work. Implement configuration-defined direct OpenAI Chat Completions providers using the existing HTTP relay and semantic observer. Qualify Isoquant and DeepRelay through the durable spend guard.
+Durable admission and manager-incarnation recovery in TASK-122 wake combined serving. Route configured OpenAI-compatible providers through the existing relay and spend guard.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -37,15 +37,17 @@ The combined managed and metered writer review wakes the remaining work. Impleme
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Keep the shipped provider decoder, identity-checked buffered/SSE relay and bounded response handling. Use the same transport for configured origins. Startup, reload, polling, discovery and counting cannot read credentials or contact disabled providers.
+One ServerApp.Build owns both listeners, queue, policy, spend, managers and commercial dispatcher. Bind commercial session epoch, writer reservation, manifest and each manager incarnation. Replacement rejects even a newly numbered offer from the previous incarnation at activation, dispatch and worker handoff.
 
-Finish the shipping serve entry point after the durable guard. Bind external singleton, principal and root scope, approved origins, current credentials, tariff and maximum spend to the same router that owns the queue. Reuse the owned private policy, verified first-write transport, scoped admission and durable attempt journal. External deployment supplies identities and authority. A TOML flag alone grants nothing. Keep scoped revocation effective across reload and recovery. Reject redirects, ambient credentials, unauthorized backups and unclassified legacy or auxiliary egress. Keep private thread metadata off commercial requests.
+Persist admission before acknowledgment and possible use before effect. Freeze manager operation, ticket, scope, revision, recipe, route, incarnation, expiry and exact framed bytes. Consume its one-use policy and session claim before the first manager HTTP write, including headers. Carry the original ingress expiry through activation and dispatch. Cancellation after possible submission keeps the original obligation until exact retirement or durable transfer. Readback may outlive expiry. Never reoffer an uncertain request.
 
-Run the published Native AOT executable as a fresh process with an independent HTTPS capture provider and private backend. Use the ordinary inference endpoint, operator enrollment inputs and restart path. Exercise private-sensitive refusal, authorized public dispatch, revoked credentials, disable/rollback, two configured aliases, durable recovery and concurrent private progress. Count capture requests and check exact model, bytes, ticket and liability. Then compose the protected writer, forwarder and remote manager with that same authority. Hold the commercial reservation while a private request reaches its manager socket. Verify scope, ticket ownership and one destination POST each through either ingress. TASK-214/215 own live qualification.
+Preserve paid permission, nonsensitive unrestricted group/scope, equivalence, tariff, maximum liability, bytes, credential epoch and rate fences. Keep network waits outside ordered capacity, spend, group and session locks. Apply sensitivity changes through external group authority. Preserve the protected listener allowlist.
+
+Qualify the published writer and forwarder with a separate shipped manager, controlled worker, exact socket and HTTPS capture. Use one mutable paying group, distinct bearer permissions, exact request identities and both listeners. Hold each provider in turn while the other progresses. Verify revocation before first HTTP bytes, sensitivity refusal before commercial contact, rejection of stale incarnations, and crash or acknowledgment loss at both manager and account boundaries with one terminal and zero replay. Real deployment and billing qualify separately.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [merged protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) passed 174 source checks, 164 integrated checks and the HTTPS witness against the exact integrated Native AOT binary. An acknowledged revoke during TLS prevented the first HTTP write. Review accepted 01a94fc. TASK-214 owns recovery and TLS qualification. A combined managed and metered writer requires one manager incarnation and mutable policy authority at its first application write. Its plan is under independent review.
+[Direct transport](https://github.com/ArborealML/Inference-Router/pull/105) merged. The [protected serving role](https://github.com/ArborealML/Inference-Router/pull/110) passed 174 source checks, 164 integrated checks and the HTTPS witness against the exact integrated Native AOT binary. An acknowledged revoke during TLS prevented the first HTTP write. Review accepted 01a94fc. TASK-214 owns recovery and TLS qualification. Review identified renewed manager expiry and HTTP headers preceding body serialization. TASK-122 owns admission recovery and physical retirement.
 <!-- SECTION:NOTES:END -->
