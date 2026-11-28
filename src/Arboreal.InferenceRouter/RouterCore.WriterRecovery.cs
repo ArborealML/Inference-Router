@@ -8,7 +8,8 @@ public sealed partial class RouterCore
 
     private TicketSnapshot? ReadWriterTicket(string id, PolicyGroupKey? scope)
     {
-        if (scope is null || _writerJournal?.Read().Tickets.FirstOrDefault(row => row.Id == id && row.Group == scope) is not { } ticket)
+        if (scope is null || _writerJournal?.Read() is not { } recorded ||
+            recorded.Tickets.FirstOrDefault(row => row.Id == id && row.Group == scope) is not { } ticket)
             return null;
         var terminal = ticket.Terminal;
         var state = terminal?.State ?? (ticket.SelectedEvent is null ? TicketState.Queued : TicketState.Executing);
@@ -23,14 +24,19 @@ public sealed partial class RouterCore
                 _ => null,
             },
             PrivateAttemptMayHaveSent = ticket.Dispatch is not null || ticket.Direct is not null,
-            DestinationTrust = ticket.Engine is null ? null : "private",
+            DestinationTrust = SelectedDestinationTrust(ticket.Engine,
+                ticket.BoundDestinationIsCommercial(privateOnly: recorded.CommercialDomain == Guid.Empty)),
             WriterPhysicalState = ReadWriterPhysicalState(ticket),
         };
     }
 
+    private static string? SelectedDestinationTrust(string? engine, bool? commercial) =>
+        engine is null || commercial is null ? null : commercial.Value ? "commercial" : "private";
+
     private bool WriterCancellationPending(string id, PolicyGroupKey? scope) => scope is not null &&
         _writerJournal?.Read().Tickets.Any(row => row.Id == id && row.Group == scope &&
-            (row.Activation is { Proof: null } || row.Dispatch is { Proof: null } || row.Direct is { Ended: false })) == true;
+            (row.Activation is { Proof: null } || row.Dispatch is { Proof: null } || row.Direct is { Ended: false } ||
+                row.Commercial is { Disposition: WriterCommercialDisposition.Pending or WriterCommercialDisposition.AccountOwns })) == true;
 
     internal void WakeWriterDispatch() => SignalDispatch();
 
@@ -39,6 +45,8 @@ public sealed partial class RouterCore
 
     private static string ReadWriterPhysicalState(WriterTicketRecord row)
     {
+        if (row.Commercial is { } use)
+            return use.Disposition == WriterCommercialDisposition.AccountRetired ? "retired" : row.Terminal is null ? "pending" : "quarantined";
         if (row.Direct is { Ended: false }) return row.Terminal is null ? "pending" : "quarantined";
         if (row.Activation is { Proof: null } || row.Dispatch is { Proof: null }) return "pending";
         return row.Direct is { Ended: true } || row.Dispatch?.Proof?.Retirement == Lifecycle.ManagerRetirement.Retired

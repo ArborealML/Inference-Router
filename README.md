@@ -39,6 +39,7 @@ AIR gives OpenAI-compatible clients one HTTP endpoint for local inference engine
 ### In progress
 
 - **Commercial provider qualification.** The protected serve path uses controlled HTTPS and external authority fixtures. Subscription routing can reserve weighted allowance and maximum monetary exposure together across aliases. Real entitlement, tariffs, no-overage enforcement and settlement still require provider and deployment evidence. [Subscription contract](SPEC.md#574-weighted-subscription-admission)
+- **Combined private and metered writer.** The protected commercial entrypoint can share one anchored writer and queue between approved host managers and metered HTTPS providers through direct and forwarded ingress. The isolated process fixture exercises both transports and writer replacement. Installed deployment and real billing still require qualification. [Combined serving contract](SPEC.md#573-protected-commercial-serve)
 
 - **Owned private inference policy.** The opt-in server composition takes externally verified scope, persists policy before admission and confines requests to explicitly enrolled private transports. The optional mutable store adds privileged sensitivity escalation with a group-specific authority. Group-scoped status, catalog, tickets and events exercise the real handlers with controlled endpoints. Deployment still needs an external verifier, rollback-resistant policy heads and a singleton writer and on-host confinement evidence. [Owned policy contract](SPEC.md#56-owned-private-inference-policy)
 

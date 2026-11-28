@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
@@ -119,6 +120,266 @@ public sealed partial class ServingBrokerDirectSocketTests
     {
         var addresses = services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>();
         return new(Assert.Single(Assert.IsAssignableFrom<IServerAddressesFeature>(addresses).Addresses));
+    }
+
+    [Fact]
+    public async Task ManagerOperationDelegationFencesAnOldOfferAtTheFinalAuthorization()
+    {
+        using var broker = new BrokerDiskFixture();
+        using var delegationKey = ManagerCertificate("managed-delegation");
+        using var ct = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var authority = new ManagerAuthorityBinding(Guid.NewGuid(), broker.Binding.Route.HostGroup,
+            broker.Binding.Route.EnrollmentGeneration, Guid.NewGuid());
+        var commercial = Guid.NewGuid();
+        var delegation = new ManagerDelegationAuthority(commercial, ManagerProofAuthentication.KeyDigest(delegationKey));
+        var settings = new ManagerServingSettings(authority, "127.0.0.1", 1, new string('A', 64), new string('B', 64), delegation);
+        var now = DateTimeOffset.UtcNow;
+        var ledger = broker.Ledger();
+        var gate = new ManagerWriterGate(settings, delegationKey, ledger);
+        Assert.True(ledger.BindManager(authority, settings.AdoptionSignerSha256, delegation));
+        Assert.False(ledger.BindManager(authority, settings.AdoptionSignerSha256));
+        var old = Signed(1);
+        var next = Signed(2);
+        Assert.Null(gate.Install(old with { Signature = new string('A', 88) }));
+        Assert.Equal(old.Grant, gate.Install(old));
+        var offer = ManagerUse(broker.Binding, authority, 1, now) with
+        {
+            Kind = ManagerOfferKind.Activate, Route = null, RetainProofUntilAdopted = true,
+            Authorization = new(old.Grant.Incarnation, Guid.NewGuid(), "owner", Guid.NewGuid().ToString("N"), 1, new string('C', 64)),
+        };
+        Assert.Equal(ManagerReplyKind.Accepted, ledger.OfferManager(offer, now).Outcome);
+        Assert.True(ledger.TryBeginManagerEffect(offer, now));
+        var checkedOut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishCheckout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var claimed = new object();
+        var oldAttempt = CompleteFirstEffectAsync();
+        await checkedOut.Task.WaitAsync(ct.Token);
+        broker.Head.LoseNextReply = true;
+        broker.Head.LoseReadbackOnCommit = true;
+        Assert.Null(gate.Install(next));
+        Assert.Null(gate.Current);
+        finishCheckout.SetResult();
+        Assert.Null(await oldAttempt.WaitAsync(ct.Token));
+        Assert.False(ct.IsCancellationRequested);
+        broker.Head.LoseReadback = false;
+        Assert.Equal(next.Grant, gate.Install(next));
+        Assert.Null(gate.Install(old));
+        Assert.Equal(next.Grant.Incarnation, new ManagerWriterGate(settings, delegationKey, broker.Ledger()).Current);
+        Assert.Null(gate.TryAuthorize(offer, () => claimed));
+        var freshId = RemoteManagerProtocol.OperationFor(authority, 9);
+        var fresh = offer with { Operation = freshId, Sequence = 9 };
+        Assert.Equal(ManagerReplyKind.Fenced, ledger.OfferManager(fresh, now).Outcome);
+        Assert.Equal(ManagerReplyKind.Fenced, ledger.SignalManager(new(fresh, null, CurrentWriter: old.Grant.Incarnation), now).Outcome);
+        Assert.Equal(ManagerReplyKind.Known, ledger.ReconcileManager(offer).Outcome);
+        var positive = fresh with { Authorization = fresh.Authorization with { Writer = next.Grant.Incarnation } };
+        Assert.Same(claimed, gate.TryAuthorize(positive, () => claimed));
+        var settled = ledger.SignalManager(new(fresh, null, CurrentWriter: next.Grant.Incarnation), now);
+        Assert.Equal(ManagerReplyKind.Known, settled.Outcome);
+        Assert.Equal(ManagerRetirement.NoUse, settled.Disposition?.Retirement);
+        Assert.Equal(fresh, settled.Disposition?.Offer);
+
+        async Task<object?> CompleteFirstEffectAsync()
+        {
+            Assert.True(gate.Allows(offer));
+            checkedOut.SetResult();
+            await finishCheckout.Task.WaitAsync(ct.Token);
+            return gate.TryAuthorize(offer, () => claimed);
+        }
+
+        SignedManagerWriterGrant Signed(long epoch)
+        {
+            using var key = delegationKey.GetECDsaPrivateKey()!;
+            var grant = new ManagerWriterGrant(authority, new(epoch, ManagerWriterIncarnation.IngressFor(authority.Writer, epoch),
+                commercial, Guid.NewGuid(), new string('D', 64)), settings.RouterLeafSha256, now.AddSeconds(-1), now.AddMinutes(1));
+            return new(grant, Convert.ToBase64String(key.SignHash(ManagerWriterGate.Digest(grant))));
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void WriterJournalRecoversCommercialPointerAgainstTheExactAccount(bool mayHaveArmed)
+    {
+        using var storage = new WriterJournalDisk();
+        var domain = Guid.NewGuid();
+        var journal = storage.Open(1, commercialDomain: domain, commercialRecovery: _ => WriterCommercialDisposition.Pending);
+        var ticket = Accept(journal, 1);
+        var attempt = new WriterCommercialUse(domain, Guid.NewGuid(), Guid.NewGuid(), ticket.Id, "account", "provider",
+            new string('a', 64), 1, 10, new string('b', 64));
+        Assert.True(journal.PrepareCommercialUse(attempt));
+        Assert.False(journal.ConfirmsCommercialUse(attempt));
+        Assert.False(journal.AllowsChoice(ticket.Id, "private", commercial: false));
+        Assert.False(journal.AllowsChoice(ticket.Id, "another", commercial: true));
+        Assert.True(journal.AllowsChoice(ticket.Id, "provider", commercial: true));
+        if (mayHaveArmed)
+        {
+            Assert.True(journal.Select(ticket.Id, "provider", DateTimeOffset.UtcNow, commercial: true));
+            Assert.True(journal.ConfirmsCommercialUse(attempt));
+            Assert.False(journal.ConfirmsCommercialUse(attempt with { ProjectionSha256 = new string('c', 64) }));
+        }
+        Assert.Throws<IOException>(() => storage.Open(2));
+        Assert.Throws<IOException>(() => storage.Open(2, commercialDomain: domain, commercialRecovery: _ => WriterCommercialDisposition.Pending));
+        var replacement = storage.Open(2, commercialDomain: domain, commercialRecovery: supplied =>
+        {
+            Assert.Equal(attempt, supplied);
+            return mayHaveArmed ? WriterCommercialDisposition.AccountOwns : WriterCommercialDisposition.NoUse;
+        });
+        var original = Assert.Single(replacement.Read().Tickets);
+        Assert.Equal(mayHaveArmed ? TicketState.Failed : TicketState.Cancelled, original.Terminal?.State);
+        Assert.Equal(mayHaveArmed ? WriterCommercialDisposition.AccountOwns : null, original.Commercial?.Disposition);
+        Assert.True(original.CanForget);
+        Assert.False(replacement.ConfirmsCommercialUse(attempt));
+    }
+
+    [Fact]
+    public async Task WriterJournalReportsTheBoundDestinationAfterNoUseAndRestart()
+    {
+        using var storage = new WriterJournalDisk();
+        var domain = Guid.NewGuid();
+        var journal = storage.Open(1, commercialDomain: domain, commercialRecovery: _ => WriterCommercialDisposition.Pending);
+        var unselected = Accept(journal, 1);
+        var privateTicket = Accept(journal, 2);
+        var paid = Accept(journal, 3);
+        var now = DateTimeOffset.UtcNow;
+        var attempt = new WriterCommercialUse(domain, Guid.NewGuid(), Guid.NewGuid(), paid.Id, "account", "provider",
+            new string('a', 64), 1, 10, new string('b', 64));
+        Assert.True(journal.Select(privateTicket.Id, "private-engine", now));
+        Assert.False(Assert.Single(journal.Read().Tickets, row => row.Id == privateTicket.Id).SelectedCommercial);
+        Assert.True(journal.PrepareCommercialUse(attempt));
+        Assert.False(journal.Select(paid.Id, "provider", now));
+        Assert.False(journal.Select(paid.Id, "private-engine", now, commercial: true));
+        Assert.True(journal.Select(paid.Id, "provider", now, commercial: true));
+        Assert.True(journal.Finish(paid.Id, TicketState.Failed, "cancelled", now));
+        journal.ResolveCommercialUse(attempt, WriterCommercialDisposition.NoUse);
+        Assert.Null(Assert.Single(journal.Read().Tickets, row => row.Id == paid.Id).Commercial);
+
+        await using var router = new RouterCore(new RouterConfig(), scheduler: null, events: null, TimeProvider.System,
+            openWriterJournal: () => storage.Open(2, commercialDomain: domain, commercialRecovery: _ => WriterCommercialDisposition.Pending));
+        Assert.Null(Read(unselected).DestinationTrust);
+        Assert.Equal("private", Read(privateTicket).DestinationTrust);
+        Assert.Equal("commercial", Read(paid).DestinationTrust);
+
+        TicketSnapshot Read(RouterTicket ticket) => Assert.IsType<TicketSnapshot>(router.TryGetTicket(ticket.Id, ticket.OwnedPolicy!.Key));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriterJournalReadsLiteralLegacyTrustUsingOnlyTheConfirmedRecord(bool mixed)
+    {
+        using var storage = new WriterJournalDisk();
+        var domain = Guid.NewGuid();
+        const string ownerGroup = "bef833caf4914a1fa0fb506fd3f3a2dd";
+        var commercial = $$""","Commercial":{"Domain":"{{domain:D}}","Session":"12345678-0000-0000-0000-000000000001","Attempt":"12345678-0000-0000-0000-000000000002","Ticket":"t00000001-0000","Account":"account","Provider":"provider","ProjectionSha256":"{{new string('a', 64)}}","CredentialEpoch":1,"MaximumMicroUsd":10,"BindingStamp":"{{new string('b', 64)}}"}""";
+        var direct = $$"""{"Engine":"legacy-private","Endpoint":"http://127.0.0.1:1234/v1/completions","BodyLength":2,"BodyDigest":"{{new string('C', 64)}}","Ended":true}""";
+        var rows = mixed ? Row(1, "provider", "null", commercial) + ',' + Row(2, "provider", "null") + ',' + Row(3, "legacy-private", direct)
+            : Row(1, "legacy-private", "null");
+        var predecessor = storage.Head.Read(storage.Scope)!.Digest;
+        var domainField = mixed ? $",\"CommercialDomain\":\"{domain:D}\"" : "";
+        var payload = Encoding.UTF8.GetBytes($$"""{"Writer":"{{storage.Writer:D}}","Revision":1,"Predecessor":"{{predecessor}}","Epoch":1,"Ingress":"12345678-0000-0000-0000-000000000003","TicketCeiling":1000,"EventHead":{{(mixed ? 6 : 2)}},"Managers":[],"Tickets":[{{rows}}]{{domainField}}}""");
+        var installed = storage.InstallLegacy(payload);
+        var original = Assert.IsType<WriterJournalSnapshot>(JsonSerializer.Deserialize(payload, WriterJournalJson.Default.WriterJournalSnapshot));
+        Assert.Equal(payload, JsonSerializer.SerializeToUtf8Bytes(original, WriterJournalJson.Default.WriterJournalSnapshot));
+        Assert.Equal(installed.Digest, Convert.ToHexString(SHA256.HashData(payload)));
+        Assert.True(original.IsValid(storage.Writer, installed.Revision));
+        if (mixed) Assert.False((original.Tickets[0] with { SelectedCommercial = false }).IsValid(original));
+        var reopened = storage.Open(2, commercialDomain: domain, commercialRecovery: use =>
+        {
+            Assert.Equal("t00000001-0000", use.Ticket);
+            return WriterCommercialDisposition.NoUse;
+        });
+        Assert.Equal(installed.Digest, reopened.Read().Predecessor);
+        await using var router = new RouterCore(new RouterConfig(), scheduler: null, events: null, TimeProvider.System, openWriterJournal: () => reopened);
+        Check(1, mixed ? "commercial" : "private");
+        if (mixed)
+        {
+            Check(2, null);
+            Check(3, "private");
+        }
+
+        void Check(int number, string? trust)
+        {
+            var id = FormattableString.Invariant($"t0000000{number}-0000");
+            Assert.Equal(trust, Assert.IsType<TicketSnapshot>(router.TryGetTicket(id, new("owner", ownerGroup))).DestinationTrust);
+        }
+
+        static string Row(int number, string engine, string direct, string suffix = "") => FormattableString.Invariant(
+            $$"""{"Id":"t0000000{{number}}-0000","Group":{"Owner":"owner","Group":"{{ownerGroup}}"},"Thread":"thread","Model":"model","Created":"2026-01-01T00:00:00+00:00","Deadline":"2026-01-01T00:00:02+00:00","AcceptedEvent":{{(2 * number - 1)}},"SelectedEvent":{{(2 * number)}},"SelectedAt":"2026-01-01T00:00:01+00:00","Engine":"{{engine}}","Terminal":null,"Activation":null,"Dispatch":null,"Direct":{{direct}}{{suffix}}}""");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WriterJournalHidesUnconfirmedSelectionFromTheScopedTicket(bool refuse)
+    {
+        using var storage = new WriterJournalDisk();
+        using var cutoff = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = cutoff.Token;
+        var capture = new OwnedPrivatePolicyTests.Capture();
+        await using var upstream = capture.Build();
+        await upstream.StartAsync(ct);
+        var endpoint = new Uri(upstream.Urls.Single() + "/v1");
+        using var policy = await OwnedPolicyStore.OpenAsync(Path.Combine(storage.Scope.AuthorityDirectory, "fixture-policy"),
+            new OwnedPrivatePolicyTests.Authority(), initialize: true, ct);
+        const string model = "fixture-model";
+        var config = new RouterConfig
+        {
+            OwnedPrivatePolicy = true, AutoSwitch = false, DefaultModel = model,
+            Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal)
+            {
+                ["private"] = new() { Name = "private", Endpoint = endpoint, ModelsEndpoint = "/models",
+                    Catalog = new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal) { [model] = new() { Name = model } } },
+            },
+        };
+        var owned = new OwnedPrivatePolicy(policy, [new("private", endpoint, "/models", "/props", PrivateDestinationCapability.Chat)]);
+        var rootScope = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, newRootIntent: "root");
+        var group = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(rootScope, null, true, ct));
+        var scope = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, existingGroup: group.Group);
+        var journal = storage.Open(1);
+        var selectionRevision = journal.Read().Revision + 2;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        storage.Head.BeforeAdvance = next =>
+        {
+            if (next.Revision != selectionRevision) return;
+            entered.SetResult();
+            allow.Task.Wait(ct);
+            storage.Head.RefuseNext = refuse;
+        };
+        await using var router = new RouterCore(config, scheduler: null, events: null, TimeProvider.System,
+            ownedPolicy: owned, openWriterJournal: () => journal);
+        router.Start();
+        var ticket = await router.EnqueueOwnedHttpAsync(null, new() { Model = model,
+            Body = """{"model":"fixture-model","messages":[{"role":"user","content":"fixture"}]}"""u8.ToArray(), Options = new() },
+            new(group, scope, PrivateDestinationCapability.Chat), ct, new(false) { Deadline = DateTimeOffset.UtcNow.AddSeconds(10) });
+        try
+        {
+            await entered.Task.WaitAsync(ct);
+            Assert.Null(router.TryGetTicket(ticket.Id, new("other", group.Group)));
+            var before = Read();
+            Assert.Equal("Queued", before.State);
+            Assert.Null(before.DestinationTrust);
+            Assert.Null(before.Engine);
+            Assert.Empty(capture.Inferences);
+            Assert.DoesNotContain(journal.Events.Replay(0), evt => evt.Kind == "request.selected");
+        }
+        finally { allow.TrySetResult(); }
+        if (refuse)
+        {
+            var failure = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+            Assert.Equal(RouterCore.WriterAuthorityUnavailable, failure.Code);
+            Assert.Null(Read().DestinationTrust);
+            Assert.Null(Read().Engine);
+            Assert.Empty(capture.Inferences);
+            Assert.DoesNotContain(journal.Events.Replay(0), evt => evt.Kind == "request.selected");
+            return;
+        }
+        await ticket.CompletionTask.WaitAsync(ct);
+        Assert.Equal("private", Read().DestinationTrust);
+        Assert.Equal("private", Read().Engine);
+        Assert.Single(capture.Inferences);
+
+        TicketSnapshot Read() => Assert.IsType<TicketSnapshot>(router.TryGetTicket(ticket.Id, group.Key));
     }
 
     [Theory]
@@ -548,8 +809,23 @@ public sealed partial class ServingBrokerDirectSocketTests
             File.WriteAllBytes(Path.Combine(Scope.AuthorityDirectory, WriterRequestJournal.FenceName), []);
         }
 
-        internal WriterRequestJournal Open(long epoch, Func<WriterJournalSnapshot, bool>? verify = null) =>
-            WriterRequestJournal.Open(Scope, Writer, Head, epoch, Guid.NewGuid(), TimeProvider.System, maxSubscribers: 16, verify);
+        internal WriterRequestJournal Open(long epoch, Func<WriterJournalSnapshot, bool>? verify = null,
+            Guid commercialDomain = default, Func<WriterCommercialUse, WriterCommercialDisposition>? commercialRecovery = null) =>
+            WriterRequestJournal.Open(Scope, Writer, Head, epoch, Guid.NewGuid(), TimeProvider.System, maxSubscribers: 16, verify,
+                commercialDomain, commercialRecovery);
+
+        internal ServingBrokerHead InstallLegacy(byte[] bytes)
+        {
+            var prior = Head.Read(Scope)!;
+            var next = new ServingBrokerHead(Scope, 1, Convert.ToHexString(SHA256.HashData(bytes)));
+            using var frame = File.Create(Path.Combine(Scope.AuthorityDirectory, WriterRequestJournal.RecordsName + ".1"));
+            Span<byte> header = stackalloc byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32BigEndian(header, bytes.Length);
+            frame.Write(header);
+            frame.Write(bytes);
+            Assert.True(Head.TryAdvance(prior, next));
+            return next;
+        }
 
         internal static RouterTicket Ticket(long sequence) => new(FormattableString.Invariant($"t{sequence:x8}-0000"), "thread", "model",
             DateTimeOffset.UtcNow)

@@ -4,23 +4,42 @@ internal sealed partial class ServingBrokerLedger
 {
     // The protected bootstrap supplies the writer/domain binding while holding the
     // original reservation. A reopened writer may adopt only the exact binding.
-    internal bool BindManager(ManagerAuthorityBinding authority, string? signerSha256 = null)
+    internal bool BindManager(ManagerAuthorityBinding authority, string? signerSha256 = null,
+        ManagerDelegationAuthority? delegation = null)
     {
         using var mutation = _mutate.EnterScope();
         if (!authority.Covers(scope) || ReadCurrent() is not { } current ||
             current.Record.IssuerEpoch != issuerEpoch ||
-            signerSha256 is not null && !OperationHeadProtocol.IsCanonicalDigest(signerSha256)) return false;
+            signerSha256 is not null && !OperationHeadProtocol.IsCanonicalDigest(signerSha256) ||
+            delegation is not null && (!delegation.IsValid() || signerSha256 is null)) return false;
         if (current.Record.ManagerOperations is not { } existing)
-            return Write(current, current.Record with { ManagerOperations = new(authority, 0, 0, [], signerSha256) });
+            return Write(current, current.Record with { ManagerOperations = new(authority, 0, 0, [], signerSha256, DelegationAuthority: delegation) });
         if (existing.Authority != authority) return false;
-        if (existing.AdoptionSignerSha256 == signerSha256) return true;
-        if (existing.AdoptionSignerSha256 is not null || existing.Records.Any(row => row.Offer.RetainProofUntilAdopted)) return false;
-        return Save(current, existing with { AdoptionSignerSha256 = signerSha256 });
+        if (existing.AdoptionSignerSha256 == signerSha256 && existing.DelegationAuthority == delegation) return true;
+        if (existing.AdoptionSignerSha256 != signerSha256 && (existing.AdoptionSignerSha256 is not null ||
+            existing.Records.Any(row => row.Offer.RetainProofUntilAdopted)) ||
+            existing.DelegationAuthority != delegation && existing.DelegationAuthority is not null) return false;
+        return Save(current, existing with { AdoptionSignerSha256 = signerSha256, DelegationAuthority = delegation });
     }
 
-    internal bool MatchesManagerSigner(ManagerAuthorityBinding authority, string? signerSha256) =>
+    internal bool MatchesManagerSigner(ManagerAuthorityBinding authority, string? signerSha256,
+        ManagerDelegationAuthority? delegation = null) =>
         ReadCurrent()?.Record is { ManagerOperations: { } window } record && record.IssuerEpoch == issuerEpoch &&
-        window.Authority == authority && window.AdoptionSignerSha256 == signerSha256;
+        window.Authority == authority && window.AdoptionSignerSha256 == signerSha256 && window.DelegationAuthority == delegation;
+
+    internal ManagerWriterGrant? ReadManagerGrant(ManagerAuthorityBinding authority) =>
+        ReadCurrent()?.Record is { ManagerOperations: { } window } record && record.IssuerEpoch == issuerEpoch &&
+        window.Authority == authority ? window.WriterGrant : null;
+
+    internal bool InstallManagerGrant(ManagerWriterGrant grant, DateTimeOffset now)
+    {
+        using var mutation = _mutate.EnterScope();
+        if (!grant.IsValid() || !grant.IsCurrent(now) || ReadCurrent() is not { } current ||
+            current.Record.IssuerEpoch != issuerEpoch || current.Record.ManagerOperations is not { AdoptionSignerSha256: not null } window ||
+            window.Authority != grant.Authority || window.DelegationAuthority?.CommercialDomain != grant.Incarnation.CommercialDomain) return false;
+        return window.WriterGrant == grant || (window.WriterGrant is null || grant.Advances(window.WriterGrant)) &&
+            Save(current, window with { WriterGrant = grant });
+    }
 
     internal ManagerOfferReply OfferManager(ManagerOffer offer, DateTimeOffset now) =>
         ResolveOffer(offer, now, action: OfferAction.Accept);
@@ -30,25 +49,27 @@ internal sealed partial class ServingBrokerLedger
 
     internal ManagerOfferReply SignalManager(ManagerSignal signal, DateTimeOffset now,
         bool authenticatedProof = false, bool mayPersistAdoption = true) => signal.AdoptedProof is { } proof
-        ? AdoptManagerProof(signal.Offer, signal.Delivery, proof, authenticatedProof, mayPersistAdoption)
+        ? AdoptManagerProof(signal, proof, authenticatedProof, mayPersistAdoption, now)
         : ResolveOffer(signal.Offer, now, signal.Delivery switch
         {
             null => OfferAction.Cancel,
             ManagerDelivery.Departed => OfferAction.Departed,
             ManagerDelivery.Delivered => OfferAction.Delivered,
             _ => OfferAction.Invalid,
-        });
+        }, signal.CurrentWriter);
 
-    private ManagerOfferReply AdoptManagerProof(ManagerOffer offer, ManagerDelivery? delivery, ManagerDisposition proof,
-        bool authenticatedProof, bool mayPersist)
+    private ManagerOfferReply AdoptManagerProof(ManagerSignal signal, ManagerDisposition proof,
+        bool authenticatedProof, bool mayPersist, DateTimeOffset now)
     {
-        if (delivery is not null || !offer.IsValid() || !offer.RetainProofUntilAdopted ||
+        var offer = signal.Offer;
+        if (signal.Delivery is not null || !offer.IsValid() || !offer.RetainProofUntilAdopted ||
             proof.Offer != offer || !proof.IsSettled || proof.Retirement is not (ManagerRetirement.NoUse or ManagerRetirement.Retired))
             return new(ManagerReplyKind.Refused);
         using var mutation = _mutate.EnterScope();
         if (ReadCurrent() is not { } current) return new(ManagerReplyKind.Unknown);
         if (current.Record.IssuerEpoch != issuerEpoch || current.Record.ManagerOperations is not { } window ||
             window.Authority != offer.Authority) return new(ManagerReplyKind.Fenced);
+        if (mayPersist && !AllowsManagerControl(window, signal.CurrentWriter, now)) return new(ManagerReplyKind.Fenced);
         var index = IndexOf(window, offer);
         if (index < 0)
         {
@@ -120,7 +141,8 @@ internal sealed partial class ServingBrokerLedger
 
     private enum OfferAction { Invalid, Accept, Read, Cancel, Delivered, Departed }
 
-    private ManagerOfferReply ResolveOffer(ManagerOffer offer, DateTimeOffset now, OfferAction action)
+    private ManagerOfferReply ResolveOffer(ManagerOffer offer, DateTimeOffset now, OfferAction action,
+        ManagerWriterIncarnation? writer = null)
     {
         using var mutation = _mutate.EnterScope();
         if (action == OfferAction.Invalid || !offer.IsValid()) return new(ManagerReplyKind.Refused);
@@ -128,6 +150,10 @@ internal sealed partial class ServingBrokerLedger
         if (current.Record.IssuerEpoch != issuerEpoch || current.Record.ManagerOperations is not { } window ||
             window.Authority != offer.Authority)
             return new(ManagerReplyKind.Fenced);
+
+        if (action == OfferAction.Accept && !AllowsManagerEffect(window, offer, now)) return new(ManagerReplyKind.Fenced);
+        if (action is OfferAction.Cancel or OfferAction.Delivered or OfferAction.Departed &&
+            !AllowsManagerControl(window, writer, now)) return new(ManagerReplyKind.Fenced);
 
         var index = IndexOf(window, offer);
         if (index >= 0)
@@ -182,11 +208,18 @@ internal sealed partial class ServingBrokerLedger
         if (next is null || (requiresCurrentRoute is not null && !MatchesOpen(current.Record, requiresCurrentRoute)))
             return false;
         if (next.Effect == ManagerEffect.Possible && existing.Effect == ManagerEffect.Pending &&
-            !CanBegin(current.Record, window, offer, now))
+            (!AllowsManagerEffect(window, offer, now) || !CanBegin(current.Record, window, offer, now)))
             return false;
 
         return Save(current, window with { Records = window.Records.SetItem(index, next) });
     }
+
+    private static bool AllowsManagerEffect(ManagerOperationWindow window, ManagerOffer offer, DateTimeOffset now) =>
+        AllowsManagerControl(window, offer.Authorization?.Writer, now);
+
+    private static bool AllowsManagerControl(ManagerOperationWindow window, ManagerWriterIncarnation? writer, DateTimeOffset now) =>
+        window.DelegationAuthority is null ? writer is null :
+            window.WriterGrant is { } grant && grant.IsCurrent(now) && writer == grant.Incarnation;
 
     private static bool CanBegin(ServingBrokerRecord broker, ManagerOperationWindow window, ManagerOffer offer, DateTimeOffset now)
     {

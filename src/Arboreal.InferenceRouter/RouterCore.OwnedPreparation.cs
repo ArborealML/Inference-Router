@@ -33,7 +33,7 @@ internal sealed class OwnedPrivatePreparation(EngineRuntime engine, HashSet<Engi
 
 public sealed partial class RouterCore
 {
-    private bool UsesOwnedJournal(RouterTicket ticket, EngineRuntime engine) => engine.DirectChat is null &&
+    private bool UsesOwnedJournal(RouterTicket ticket, EngineRuntime engine) => engine.DirectChat is null && _hostManager?.OwnsRemote(engine.Name) != true &&
         ticket.OwnedPolicy is not null && _ownedPolicy?.Store.UsesGroupJournals == true;
 
     private bool OwnedPreparedFor(RouterTicket ticket, EngineRuntime engine) => !UsesOwnedJournal(ticket, engine) ||

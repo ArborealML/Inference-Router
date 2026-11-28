@@ -63,7 +63,8 @@ internal static class RemoteRouterProgram
 
     internal static async Task<int> ServeAsync(string[] args, RouterConfig config, ImmutableArray<RemoteManagerEndpoint> managers,
         X509Certificate2 certificate, CancellationToken ct, OwnedPrivateServerComposition? owned = null,
-        ProtectedIngressWriter? ingress = null)
+        ProtectedIngressWriter? ingress = null, EnrolledDirectChat? commercial = null,
+        Func<WebApplication, RouterCore, CancellationToken, Task<int>>? run = null, CommercialAuthorityClient? authority = null)
     {
         var clients = new List<AuthenticatedRemoteHostClient>(managers.Length);
         try
@@ -72,13 +73,13 @@ internal static class RemoteRouterProgram
             foreach (var manager in managers)
             {
                 var client = new AuthenticatedRemoteHostClient(manager.Endpoint, manager.ManagerLeafSha256, manager.Authority,
-                    certificate, manager.AdoptionSignerSha256);
+                    certificate, manager.AdoptionSignerSha256, authority, authority is null ? null : owned?.Policy);
                 clients.Add(client);
                 enrollments.Add(new(manager.Authority, manager.Recipes, client));
             }
             var host = new InProcessHostManager([], remotes: enrollments);
             var app = ServerApp.Build(args, configPath: null, config, TimeProvider.System, ownedComposition: owned,
-                hostManager: host, protectedIngress: ingress, startDispatcher: false);
+                hostManager: host, protectedIngress: ingress, directChat: commercial, startDispatcher: false);
             Task[] reconciliation = [];
             try
             {
@@ -89,6 +90,7 @@ internal static class RemoteRouterProgram
                     reconciliation = clients.Select(client => client.ReconcileWriterAsync(router.WakeWriterDispatch)).ToArray();
                 }
                 router.Start();
+                if (run is not null) return await run(app, router, ct).ConfigureAwait(false);
                 await app.StartAsync(ct).ConfigureAwait(false);
                 await app.WaitForShutdownAsync(ct).ConfigureAwait(false);
                 return 0;

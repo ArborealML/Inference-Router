@@ -92,8 +92,9 @@ public static partial class ServerApp
         if (config.OwnedPrivatePolicy != (ownedComposition is not null) || protectedIngress is not null && ownedComposition is null)
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
         var fixedRemote = protectedIngress is not null && hostManager?.IsRemoteOnly == true;
+        var combinedCommercial = protectedIngress?.CombinedCommercial == true;
         ownedComposition?.Policy.ValidateTopology(config, lifecycleFactory is not null || targetResetInstance is not null ||
-            hostManager is not null && !fixedRemote, fixedRemote ? hostManager : null);
+            hostManager is not null && !fixedRemote, fixedRemote ? hostManager : null, combinedCommercial);
 
         var builder = WebApplication.CreateSlimBuilder(args);
         if (protectedListen is not null && protectedIngress is not null)
@@ -108,7 +109,8 @@ public static partial class ServerApp
         builder.Services.AddSingleton(_ => new RouterCore(config, null, null, routerClock ?? TimeProvider.System,
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat,
-            protectedFixedPlacement: fixedRemote, openWriterJournal: protectedIngress is null ? null : protectedIngress.OpenJournal));
+            protectedFixedPlacement: fixedRemote, openWriterJournal: protectedIngress is null ? null : protectedIngress.OpenJournal,
+            combinedCommercial: combinedCommercial));
         builder.Services.AddSingleton(streamClock);
         builder.Services.AddSingleton(new AdminSwitchOperations(adminSwitchClockForTests ?? TimeProvider.System));
 
@@ -426,7 +428,8 @@ public static partial class ServerApp
             }
             if (ticket.WriterDurable && ticket.State == TicketState.Completed)
             {
-                if (ticket.WriterStreamDone) await sink.WriteFrameAsync(WriterStreamDoneFrame, ct).ConfigureAwait(false);
+                var terminal = ticket.WriterStreamTail ?? (ticket.WriterStreamDone ? WriterStreamDoneFrame : null);
+                if (terminal is not null) await sink.WriteFrameAsync(terminal, ct).ConfigureAwait(false);
                 writerFlushed = !ct.IsCancellationRequested;
             }
         }

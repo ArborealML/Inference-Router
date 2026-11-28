@@ -22,7 +22,8 @@ public sealed partial class RouterCore
         var upstreamRetired = false;
         try
         {
-            await using var use = await _directChat.SendAsync(provider, model, ticket, attempt, body, prepared, validation.Token).ConfigureAwait(false);
+            await using var use = await _directChat.SendAsync(provider, model, ticket, attempt, body, prepared, validation.Token, _writerJournal)
+                .ConfigureAwait(false);
             var response = use.Response;
             attempt.ObserveHeaders(response);
             validation.Bind(response);

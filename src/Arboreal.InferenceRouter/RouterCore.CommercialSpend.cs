@@ -89,7 +89,7 @@ public sealed partial class RouterCore
         try
         {
             preparation.Prepared = await _directChat!.PrepareSpendAsync(request, preparation.Provider, preparation.Reservation,
-                preparation.Stop.Token).ConfigureAwait(false);
+                _writerJournal, preparation.Stop.Token).ConfigureAwait(false);
         }
         catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
         {
@@ -131,6 +131,11 @@ public sealed partial class RouterCore
             await preparation.Finished.Task.ConfigureAwait(false);
             preparation.Reservation.Attempt.Finish(upstreamRetired: false);
             await _commercialSpend!.FinishAsync(preparation.Reservation).ConfigureAwait(false);
+            if (preparation.Reservation.WriterUse is { } use && _writerJournal is { } journal)
+            {
+                journal.ResolveCommercialUse(use, _commercialSpend.ResolveWriterUse(use));
+                SignalDispatch();
+            }
             var ticket = preparation.Reservation.Ticket;
             _events.Append(new RouterEvent { Kind = "request.commercial_liability", TicketId = ticket.Id,
                 ThreadId = ticket.ThreadId, Engine = preparation.Engine.Name, Model = ticket.Model, CommercialLiability = ticket.CommercialLiability });
@@ -141,6 +146,12 @@ public sealed partial class RouterCore
     {
         if (_commercialSpend is not { } spend) throw ControlledDirectChat.Unavailable();
         var (result, changed) = await spend.ReconcileAsync(receipt, _commercialCapacity!, cancellationToken).ConfigureAwait(false);
+        if (_writerJournal is { } journal && journal.Read().Tickets.FirstOrDefault(row => row.Commercial?.Attempt == result.Attempt)
+            ?.Commercial is { } use)
+        {
+            journal.ResolveCommercialUse(use, spend.ResolveWriterUse(use));
+            SignalDispatch();
+        }
         if (changed)
             _events.Append(new RouterEvent { Kind = "commercial.liability_reconciled",
                 CommercialLiability = spend.ReadLiability(new(result.Attempt, result.MaximumMicroUsd, "unresolved")) });

@@ -164,6 +164,7 @@ public sealed partial class DirectChatTransportTests
                 Assert.Empty(handshakes);
                 using var localRequest = await SendMeteredAsync(privateClient, "private-model", ct);
                 Assert.Equal(HttpStatusCode.OK, localRequest.StatusCode);
+                Assert.Equal("private", (await TicketAsync(privateClient, localRequest, ct)).GetProperty("DestinationTrust").GetString());
                 using var smallDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 smallDeadline.CancelAfter(TimeSpan.FromMilliseconds(100));
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendMeteredAsync(paidClient, "copy", smallDeadline.Token));
@@ -175,6 +176,7 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
             Assert.Equal(Standard, await completed.Content.ReadAsStringAsync(ct));
             var ticket = await TicketAsync(paidClient, completed, ct);
+            Assert.Equal("commercial", ticket.GetProperty("DestinationTrust").GetString());
             Assert.True(ticket.GetProperty("CommercialMayHaveSent").GetBoolean());
             Assert.Equal(MeteredMaximum, ticket.GetProperty("CommercialLiability").GetProperty("MaximumMicroUsd").GetInt64());
             using var secondAlias = await SendMeteredAsync(paidClient, "copy", ct);
@@ -213,6 +215,7 @@ public sealed partial class DirectChatTransportTests
             using var revokedAtWrite = await revoking.WaitAsync(ct);
             Assert.Equal(HttpStatusCode.ServiceUnavailable, revokedAtWrite.StatusCode);
             var declinedTicket = await TicketAsync(paidClient, revokedAtWrite, ct);
+            Assert.Equal("commercial", declinedTicket.GetProperty("DestinationTrust").GetString());
             Assert.False(declinedTicket.TryGetProperty("CommercialMayHaveSent", out _));
             Assert.Equal("never_sent", declinedTicket.GetProperty("CommercialAttemptState").GetString());
             Assert.Equal(2, requests.Count);
@@ -281,7 +284,7 @@ public sealed partial class DirectChatTransportTests
         return document.RootElement.GetProperty(property).GetString()!;
     }
 
-    private static CommercialSpendSnapshot ReadCommercialJournal(string directory, string account) =>
+    internal static CommercialSpendSnapshot ReadCommercialJournal(string directory, string account) =>
         JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(directory,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(account))))), CommercialSpendJson.Default.CommercialSpendSnapshot)!;
 
@@ -323,7 +326,7 @@ public sealed partial class DirectChatTransportTests
         }
     }
 
-    private static X509Certificate2 CreateExternalRoot()
+    internal static X509Certificate2 CreateExternalRoot()
     {
         using var key = RSA.Create(2048);
         var root = new CertificateRequest("CN=Controlled Commercial Test Root", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -332,7 +335,7 @@ public sealed partial class DirectChatTransportTests
         return root.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(2));
     }
 
-    private static X509Certificate2 CreateExternalLeaf(X509Certificate2 root, string host)
+    internal static X509Certificate2 CreateExternalLeaf(X509Certificate2 root, string host)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=" + host, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);

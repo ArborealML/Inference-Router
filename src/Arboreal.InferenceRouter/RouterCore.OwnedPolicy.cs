@@ -51,7 +51,9 @@ public sealed partial class RouterCore
 
     private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine) => _ownedPolicy is null ||
         ticket.OwnedPolicy is { } policy && AllowsOwnedRoute(policy, engine) &&
-        (_writerJournal is null || _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine.Name), engine.Definition.Endpoint));
+        (_writerJournal is null || (!_combinedCommercial || _writerJournal.AllowsChoice(ticket.Id, engine.Name, engine.DirectChat is not null)) &&
+            (engine.DirectChat is not null && _combinedCommercial ||
+                _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine.Name), engine.Definition.Endpoint)));
 
     private void RequireOwnedDispatchRoute(QueuedRequest request, EngineRuntime engine)
     {

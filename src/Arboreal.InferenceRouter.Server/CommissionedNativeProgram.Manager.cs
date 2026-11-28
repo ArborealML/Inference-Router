@@ -5,10 +5,10 @@ namespace Arboreal.InferenceRouter.Server;
 internal sealed partial class CommissionedNativeProgram
 {
     internal async ValueTask<CommissionedManagerLeaf> ConnectManagerAsync(CommissionedServerAuthority authority,
-        ManagerAuthorityBinding binding, ManagerProofAuthentication? proofSigner, Func<CancellationToken, Task<bool>> checkCatalog,
+        ManagerServingSettings settings, ManagerProofAuthentication? proofSigner, ManagerWriterGate? writerGate,
+        Func<CancellationToken, Task<bool>> checkCatalog,
         CancellationToken token)
     {
-        if (!authority.Ledger.BindManager(binding, proofSigner?.KeySha256)) throw Unavailable();
         var connection = await PrepareManagerAsync(authority, checkCatalog, token).ConfigureAwait(false);
         var manager = connection.Manager;
         var config = authority.Configured.Configuration;
@@ -28,7 +28,7 @@ internal sealed partial class CommissionedNativeProgram
                 static (_, _) => { }, static (_, _) => { });
             manager.Attach(engines);
             await connection.AttachAsync(token).ConfigureAwait(false);
-            var leaf = new CommissionedManagerLeaf(binding, authority.Ledger, manager, engines, this, proofSigner, StopToken);
+            var leaf = new CommissionedManagerLeaf(settings.Authority, authority.Ledger, manager, engines, this, proofSigner, writerGate, StopToken);
             connected = true;
             return leaf;
         }

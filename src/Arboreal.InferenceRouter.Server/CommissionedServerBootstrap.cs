@@ -46,11 +46,14 @@ internal static class CommissionedServer
 {
     internal static async Task<int> RunAsync(string[] args, string authorityDirectory, CancellationToken ct)
     {
-        var (bootstrap, toml, managerCertificate, adoptionCertificate) = ReadBootstrap(authorityDirectory);
+        var (bootstrap, toml, managerCertificate, adoptionCertificate, delegationCertificate) = ReadBootstrap(authorityDirectory);
         using var certificate = managerCertificate;
         using var adoptionIdentity = adoptionCertificate;
+        using var delegationIdentity = delegationCertificate;
         var proofSigner = adoptionIdentity is not null && bootstrap.Manager?.AdoptionSignerSha256 is { } signerKey
             ? ManagerProofAuthentication.Open(adoptionIdentity, bootstrap.IssuerEpoch, signerKey) : null;
+        if (bootstrap.Manager?.Delegation is { } delegation &&
+            (delegationIdentity is null || !ManagerWriterGate.Matches(delegation, delegationIdentity))) throw Unavailable();
         if (bootstrap.Manager is not null && args.Length != 0) throw Unavailable();
         using var listener = OpenTerminalListener(bootstrap);
         var intake = new CatalogAuthorityIntake(bootstrap.Catalog, TimeProvider.System);
@@ -79,16 +82,19 @@ internal static class CommissionedServer
                     new UnixDomainSocketEndPoint(bootstrap.BrokerHead.SocketPath), bootstrap.BrokerHead.LeafSha256);
                 var ledger = new ServingBrokerLedger(scope, bootstrap.IssuerEpoch, ServingBrokerFileStore.OpenReader(scope, anchor));
                 if (!await Current(native.StopToken).ConfigureAwait(false) ||
-                    !ledger.MatchesManagerSigner(managed.Authority, proofSigner?.KeySha256))
+                    !ledger.MatchesManagerSigner(managed.Authority, proofSigner?.KeySha256, managed.Delegation))
                     throw Unavailable();
                 await using var recoveryApp = ManagerTransportServer.Build(managed, certificate,
-                    new RecoveringManager(managed.Authority, ledger), proofSigner);
+                    new RecoveringManager(managed.Authority, ledger), proofSigner, writerGate: delegationIdentity is null ? null :
+                        new(managed, delegationIdentity, ledger, mayInstall: false));
                 return await RunHostAsync(recoveryApp, native.StopToken).ConfigureAwait(false);
             }
-            var leaf = await native.ConnectManagerAsync(authority, managed.Authority, proofSigner, Current, native.StopToken).ConfigureAwait(false);
+            if (!authority.Ledger.BindManager(managed.Authority, proofSigner?.KeySha256, managed.Delegation)) throw Unavailable();
+            var writerGate = delegationIdentity is null ? null : new ManagerWriterGate(managed, delegationIdentity, authority.Ledger);
+            var leaf = await native.ConnectManagerAsync(authority, managed, proofSigner, writerGate, Current, native.StopToken).ConfigureAwait(false);
             await using (leaf.ConfigureAwait(false))
             {
-                await using var leafApp = ManagerTransportServer.Build(managed, certificate, leaf, proofSigner);
+                await using var leafApp = ManagerTransportServer.Build(managed, certificate, leaf, proofSigner, writerGate: writerGate);
                 return await RunHostAsync(leafApp, native.StopToken).ConfigureAwait(false);
             }
         }
@@ -131,7 +137,7 @@ internal static class CommissionedServer
     }
 
     private static (CommissionedServerBootstrap Bootstrap, string Toml, X509Certificate2? ManagerCertificate,
-        X509Certificate2? AdoptionCertificate) ReadBootstrap(string directoryPath) =>
+        X509Certificate2? AdoptionCertificate, X509Certificate2? DelegationCertificate) ReadBootstrap(string directoryPath) =>
         ProtectedServingFiles.Read(directoryPath, read =>
         {
             var bootstrap = JsonSerializer.Deserialize(read("bootstrap.json"),
@@ -141,15 +147,19 @@ internal static class CommissionedServer
                 .GetString(read("router.toml"));
             var certificate = bootstrap.Manager is not null ? X509Certificate2.CreateFromPem(
                 Encoding.UTF8.GetString(read("manager-certificate.pem")), Encoding.UTF8.GetString(read("manager-key.pem"))) : null;
+            X509Certificate2? adoption = null;
             try
             {
-                var adoption = bootstrap.Manager?.AdoptionSignerSha256 is not null ? X509Certificate2.CreateFromPem(
+                adoption = bootstrap.Manager?.AdoptionSignerSha256 is not null ? X509Certificate2.CreateFromPem(
                     Encoding.UTF8.GetString(read("adoption-certificate.pem")), Encoding.UTF8.GetString(read("adoption-key.pem"))) : null;
-                return (bootstrap, toml, certificate, adoption);
+                var delegation = bootstrap.Manager?.Delegation is not null ? X509Certificate2.CreateFromPem(
+                    Encoding.UTF8.GetString(read("writer-delegation-certificate.pem"))) : null;
+                return (bootstrap, toml, certificate, adoption, delegation);
             }
             catch
             {
                 certificate?.Dispose();
+                adoption?.Dispose();
                 throw;
             }
 

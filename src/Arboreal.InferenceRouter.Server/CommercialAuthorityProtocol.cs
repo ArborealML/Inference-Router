@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Server;
 
@@ -7,11 +8,18 @@ internal enum CommercialAuthorityOperation
     Open = 1, ReadPolicy, AdvancePolicy, ReadGroup, AdvanceGroup, ReadAccount, AdvanceAccount,
     AcquireCredential, VerifyReceipt, ReadPendingRates, AcknowledgeRate,
     ReadPendingSubscriptions, VerifySubscription, AcknowledgeSubscription,
+    AcknowledgeSensitivity,
 }
 
 internal sealed record CommercialCredentialEpoch(string Provider, string Account, long Epoch);
 internal sealed record CommercialCredentialLookup(Guid Attempt, string Ticket, string Provider, string Account, string Reference,
     string KeyScope, string Origin, string RequestModel, string ServedModel, string BodySha256);
+internal sealed record CommercialManagedWriterOpen(Guid Reservation, long RecoveryEpoch, Guid Ingress, string RouterLeafSha256,
+    ManagerAuthorityBinding[] Managers);
+
+internal sealed record CommercialSensitivityCommand(Guid Domain, Guid Writer, string Manifest, Guid PolicyStore, Guid Grant,
+    string Owner, string Group, string Operation, long ExpectedRevision, bool Sensitive);
+internal sealed record CommercialSensitivityApplied(CommercialSensitivityCommand Command, long Revision, int PossibleExposures);
 
 internal sealed record CommercialAuthorityRequest(int Version, CommercialAuthorityOperation Operation, Guid Domain,
     string Manifest, Guid Nonce, Guid Writer, Guid Access, string? Account = null, Guid PolicyStore = default,
@@ -19,7 +27,9 @@ internal sealed record CommercialAuthorityRequest(int Version, CommercialAuthori
     CommercialSpendHead? PreviousAccount = null, CommercialSpendHead? ProposedAccount = null,
     CommercialCredentialLookup? Credential = null, CommercialSpendReceipt? Receipt = null, CommercialRateIngress? RateIngress = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionUpdate? Subscription = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress? SubscriptionIngress = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress? SubscriptionIngress = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialManagedWriterOpen? ManagedWriter = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityApplied? Sensitivity = null)
 {
     internal const int CurrentVersion = 1;
     internal const int FrameLimit = 2 * 1024 * 1024;
@@ -30,7 +40,8 @@ internal sealed record CommercialAuthorityReply(int Version, CommercialAuthority
     CommercialCredentialEpoch[]? Credentials = null, OwnedPolicyHead? Policy = null,
     CommercialSpendHead? Account = null, ControlledChatCredential? Credential = null, CommercialRateIngress[]? PendingRates = null,
     bool ProvisionSpend = false,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress[]? PendingSubscriptions = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress[]? PendingSubscriptions = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SignedManagerWriterGrant[]? ManagerGrants = null)
 {
     internal bool Matches(CommercialAuthorityRequest request) => Version == CommercialAuthorityRequest.CurrentVersion &&
         Domain == request.Domain && Manifest == request.Manifest && Nonce == request.Nonce && Operation == request.Operation &&
@@ -39,7 +50,9 @@ internal sealed record CommercialAuthorityReply(int Version, CommercialAuthority
 
 internal sealed record CommercialAuthorityUpdate(int Version, Guid Domain, Guid Writer, long Sequence, bool Current,
     CommercialCredentialEpoch[] Credentials, CommercialSpendReceipt[]? Receipts = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionUpdate[]? Subscriptions = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionUpdate[]? Subscriptions = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SignedManagerWriterGrant[]? ManagerGrants = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityCommand? Sensitivity = null);
 
 internal sealed record CommercialAuthorityUpdateAck(int Version, Guid Domain, Guid Writer, long Sequence);
 

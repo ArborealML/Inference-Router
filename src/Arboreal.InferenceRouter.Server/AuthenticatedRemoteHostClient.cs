@@ -7,7 +7,7 @@ using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Server;
 
-internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDisposable
+internal sealed partial class AuthenticatedRemoteHostClient : IRemoteHostClient, IDisposable
 {
     private static readonly TimeSpan IoTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan OperationTimeout = TimeSpan.FromMinutes(2);
@@ -15,17 +15,30 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
     private readonly HttpClient _dispatch;
     private readonly ManagerAuthorityBinding _authority;
     private readonly string? _adoptionSignerSha256;
+    private readonly Uri _endpoint;
+    private readonly string _pinnedLeaf;
+    private readonly X509Certificate2 _routerCertificate;
+    private readonly CommercialAuthorityClient? _commercial;
+    private readonly OwnedPrivatePolicy? _managerPolicy;
     private WriterRequestJournal? _writerJournal;
-    private readonly ConcurrentDictionary<Guid, byte> _departedActivations = new();
+    private readonly ConcurrentDictionary<Guid, byte> _departedOffers = new();
     private readonly CancellationTokenSource _shutdown = new();
     private readonly CancellationToken _shutdownToken;
     private long _sequence;
 
     internal AuthenticatedRemoteHostClient(Uri endpoint, string pinnedLeaf, ManagerAuthorityBinding authority,
-        X509Certificate2 routerCertificate, string? adoptionSignerSha256 = null)
+        X509Certificate2 routerCertificate, string? adoptionSignerSha256 = null, CommercialAuthorityClient? commercial = null,
+        OwnedPrivatePolicy? managerPolicy = null)
     {
         _authority = authority;
         _adoptionSignerSha256 = adoptionSignerSha256;
+        _endpoint = endpoint;
+        _pinnedLeaf = pinnedLeaf;
+        _routerCertificate = routerCertificate;
+        _commercial = commercial;
+        _managerPolicy = managerPolicy;
+        if (_commercial is not null && (_managerPolicy is null || _adoptionSignerSha256 is null))
+            throw new InvalidOperationException("A delegated manager requires protected policy and proof enrollment.");
         _shutdownToken = _shutdown.Token;
         _http = CreateClient();
         // Keep delivery/reconciliation off the connection whose response is waiting
@@ -78,6 +91,7 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         using var budget = StartBudget(IoTimeout, ct);
         try
         {
+            if (_commercial is not null && !await EnsureGrantAsync(budget.Token).ConfigureAwait(false)) return null;
             var option = _writerJournal is null ? "" : ManagerTransportServer.ProtectedInventoryOption;
             using var reply = await _http.GetAsync(ManagerTransportServer.Prefix + "/inventory" + option, HttpCompletionOption.ResponseHeadersRead,
                 budget.Token).ConfigureAwait(false);
@@ -85,7 +99,8 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             var result = await ReadFramedAsync(reply, RemoteManagerJson.Default.ManagerRouteInventory, budget.Token).ConfigureAwait(false);
             if (result.Authority != _authority || result.SequenceFloor < 0 || result.HighestSequence < result.SequenceFloor ||
                 result.HighestSequence == long.MaxValue || _writerJournal is not null &&
-                (_adoptionSignerSha256 is null || result.AvailableAdoptionSignerSha256 != _adoptionSignerSha256)) return null;
+                (_adoptionSignerSha256 is null || result.AvailableAdoptionSignerSha256 != _adoptionSignerSha256) ||
+                _commercial is not null && result.CurrentWriter != _commercial.Incarnation) return null;
             RaiseSequence(result.HighestSequence);
             return result;
         }
@@ -100,13 +115,25 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             budget.IsCancellationRequested) return null;
         if (initial.ResidentRecipe == recipe && initial.Route is not null) return initial;
         var bytes = request is null ? "{}"u8.ToArray() : ModelRewriter.Rewrite(request.Body, recipe.Model);
-        var offer = BuildOffer(recipe, null, ManagerOfferKind.Activate, ticket, credential: 1, bytes);
+        var offer = BuildOffer(recipe, null, ManagerOfferKind.Activate, ticket, credential: 1, bytes, out var frame);
         if (offer?.IsValid() != true) return null;
         var ready = false;
+        OwnedPolicyAttempt? intent = null;
         try
         {
             if (_writerJournal?.Available == false || offer.Deadline <= DateTimeOffset.UtcNow) return null;
-            var reply = await OfferActivationAsync(offer, budget.Token).ConfigureAwait(false);
+            ManagerOfferReply? reply;
+            if (frame is not null && ticket is not null)
+            {
+                intent = NewIntent(ticket, offer, frame);
+                using var effectBudget = StartBudget(offer.Deadline - DateTimeOffset.UtcNow, budget.Token);
+                await _managerPolicy!.Store.RecordIntentAsync(intent, effectBudget.Token).ConfigureAwait(false);
+                await using var transfer = await SendEffectAsync("/activate", offer, frame, ReadOnlyMemory<byte>.Empty, intent,
+                    effectBudget.Token).ConfigureAwait(false);
+                reply = transfer.Response.IsSuccessStatusCode && ResponseMarker(transfer.Response) == "disposition"
+                    ? await ReadDispatchDispositionAsync(transfer.Response, offer, effectBudget.Token).ConfigureAwait(false) : null;
+            }
+            else reply = await OfferActivationAsync(offer, budget.Token).ConfigureAwait(false);
             while (!budget.IsCancellationRequested)
             {
                 if (reply is { Outcome: ManagerReplyKind.Known, Disposition: { Effect: ManagerEffect.Ready, ReadyRoute: { } route } })
@@ -127,14 +154,15 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             }
             return null;
         }
-        catch (OperationCanceledException) { return null; }
+        catch (Exception error) when (error is RouterRequestException || Unavailable(error)) { return null; }
         finally
         {
             if (!ready)
             {
                 var reported = await ReportAsync(offer, delivery: null).ConfigureAwait(false);
-                if (_writerJournal is not null && !Adopt(offer, reported)) _departedActivations.TryAdd(offer.Operation, 0);
+                if (_writerJournal is not null && !Adopt(offer, reported)) _departedOffers.TryAdd(offer.Operation, 0);
             }
+            if (intent is not null) await FinishIntentAsync(intent, offer).ConfigureAwait(false);
         }
     }
 
@@ -153,7 +181,9 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         ManagerOffer? offer = null;
         var retirement = VerifiedRetirement.NoUse;
         var delivery = ManagerDelivery.Departed;
-        HttpResponseMessage? response = null;
+        HttpResponseMessage? legacyResponse = null;
+        VerifiedInstanceExchange? transfer = null;
+        OwnedPolicyAttempt? intent = null;
         try
         {
             if (_writerJournal is not null)
@@ -163,17 +193,30 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
                 if (await ReadInventoryAsync(check.Token).ConfigureAwait(false) is not { AcceptingOperations: true } || check.IsCancellationRequested)
                     throw new HttpRequestException("The manager cannot accept protected work.");
             }
-            offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket, envelope.Credential.Epoch, bytes);
+            offer = BuildOffer(recipe, envelope.Invocation.Route, ManagerOfferKind.Dispatch, ticket, envelope.Credential.Epoch, bytes, out var frame);
             if (offer?.IsValid() != true)
                 throw new HttpRequestException("The selected manager request exceeds its admitted bounds.");
             retirement = VerifiedRetirement.Unconfirmed;
             using var budget = StartBudget(offer.Deadline - DateTimeOffset.UtcNow, ct);
-            using var request = await CreateRequestAsync("/dispatch", offer, RemoteManagerJson.Default.ManagerOffer,
-                bytes, budget.Token).ConfigureAwait(false);
             if (_writerJournal?.Available == false) throw new IOException("The protected writer lacks current dispatch authority.");
-            // The content writer and connector have short I/O ceilings. Once uploaded,
-            // inference can spend the remainder of the original operation/caller budget.
-            response = await _dispatch.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+            HttpResponseMessage response;
+            if (frame is not null)
+            {
+                intent = NewIntent(ticket, offer, frame);
+                await _managerPolicy!.Store.RecordIntentAsync(intent, budget.Token).ConfigureAwait(false);
+                transfer = await SendEffectAsync("/dispatch", offer, frame, bytes, intent, budget.Token).ConfigureAwait(false);
+                response = transfer.Response;
+            }
+            else
+            {
+                using var request = await CreateRequestAsync("/dispatch", offer, RemoteManagerJson.Default.ManagerOffer,
+                    bytes, budget.Token).ConfigureAwait(false);
+                // Headers can use the original remaining inference budget after bounded upload and connect.
+#pragma warning disable IDISP001 // The legacy response is disposed in the finally block after the single response borrow.
+                legacyResponse = await _dispatch.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, budget.Token).ConfigureAwait(false);
+                response = legacyResponse;
+#pragma warning restore IDISP001
+            }
             var marker = ResponseMarker(response);
             if (marker != "upstream")
             {
@@ -193,19 +236,26 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
                     ? ManagerDelivery.Delivered : ManagerDelivery.Departed;
             else if (ticket.CompletionTask.IsCompletedSuccessfully) delivery = ManagerDelivery.Delivered;
         }
-        catch (Exception error) when (Unavailable(error))
+        catch (Exception error) when (error is RouterRequestException || Unavailable(error))
         {
             operation.PublishFailure(error);
         }
         finally
         {
-            response?.Dispose();
             try
             {
+                legacyResponse?.Dispose();
+                if (transfer is not null) await transfer.DisposeAsync().ConfigureAwait(false);
                 if (retirement == VerifiedRetirement.Unconfirmed && offer is not null)
                     retirement = await ConfirmRetirementAsync(offer, delivery).ConfigureAwait(false);
+                if (offer is not null && intent is not null) await FinishIntentAsync(intent, offer).ConfigureAwait(false);
             }
-            finally { operation.Complete(new(retirement)); }
+            finally
+            {
+                if (retirement == VerifiedRetirement.Unconfirmed && offer is not null && _writerJournal is not null)
+                    _departedOffers.TryAdd(offer.Operation, 0);
+                operation.Complete(new(retirement));
+            }
         }
     }
 
@@ -246,7 +296,8 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         SignalAsync(new(offer, delivery), _shutdownToken);
 
     internal Task<ManagerOfferReply?> SignalAsync(ManagerSignal signal, CancellationToken ct) =>
-        SendMetadataAsync("/signal", signal, RemoteManagerJson.Default.ManagerSignal, signal.Offer, ct);
+        SendMetadataAsync("/signal", _commercial is null ? signal : signal with { CurrentWriter = _commercial.Incarnation },
+            RemoteManagerJson.Default.ManagerSignal, signal.Offer, ct);
 
     private Task<ManagerOfferReply?> SendOfferAsync(string path, ManagerOffer offer, CancellationToken ct) =>
         SendMetadataAsync(path, offer, RemoteManagerJson.Default.ManagerOffer, offer, ct);
@@ -285,19 +336,32 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
     };
 
     private ManagerOffer? BuildOffer(VerifiedDispatchTarget recipe, VerifiedInstanceRoute? route, ManagerOfferKind kind,
-        RouterTicket? ticket, long credential, ReadOnlyMemory<byte> bytes)
+        RouterTicket? ticket, long credential, ReadOnlyMemory<byte> bytes, out byte[]? frame)
     {
+        frame = null;
         var digest = Convert.ToHexString(SHA256.HashData(bytes.Span));
         var deadline = DateTimeOffset.UtcNow + OperationTimeout;
+        var authorization = _commercial is null || ticket is null ? null : Authorization(ticket, recipe);
+        if (_commercial is not null && (authorization is null || _writerJournal is null)) return null;
         if (_writerJournal is null) return Materialize(Interlocked.Increment(ref _sequence));
         if (ticket?.WriterDeadline is not { } original || original <= DateTimeOffset.UtcNow) return null;
         if (original < deadline) deadline = original.ToUniversalTime();
-        var offered = _writerJournal.PrepareManagerUse(ticket.Id, _authority, Interlocked.Read(ref _sequence), kind, Materialize);
+        byte[]? frozen = null;
+        var offered = _writerJournal.PrepareManagerUse(ticket.Id, _authority, Interlocked.Read(ref _sequence), kind, Materialize,
+            authorization is null ? null : Freeze);
+        frame = frozen;
         if (offered is not null) RaiseSequence(offered.Sequence);
         return offered;
 
         ManagerOffer Materialize(long sequence) => new(_authority, RemoteManagerProtocol.OperationFor(_authority, sequence),
-            sequence, ticket?.Id ?? "operator", kind, recipe, route, credential, bytes.Length, digest, deadline, _writerJournal is not null);
+            sequence, ticket?.Id ?? "operator", kind, recipe, route, credential, bytes.Length, digest, deadline, _writerJournal is not null,
+            authorization);
+
+        string Freeze(ManagerOffer offer)
+        {
+            frozen = BoundedJsonFrame.Encode(offer, RemoteManagerJson.Default.ManagerOffer, RemoteManagerProtocol.MaximumMetadata);
+            return Convert.ToHexString(SHA256.HashData(frozen));
+        }
     }
 
     private bool Adopt(ManagerOffer offer, ManagerOfferReply? reply) =>
@@ -330,16 +394,19 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
             var offer = use.Offer;
             if (use.Proof is not { } proof)
             {
-                if (!journal.Recovered(ticket.Id) && !_departedActivations.ContainsKey(offer.Operation)) return;
+                if (!journal.Recovered(ticket.Id) && !_departedOffers.ContainsKey(offer.Operation)) return;
                 var reply = await ReconcileAsync(offer, _shutdownToken).ConfigureAwait(false);
                 if (reply is { Outcome: ManagerReplyKind.Unknown } or
                     { Outcome: ManagerReplyKind.Known, Disposition.IsSettled: false })
                     reply = await ReportAsync(offer, delivery: null).ConfigureAwait(false);
                 if (!Adopt(offer, reply)) return;
-                _ = _departedActivations.TryRemove(offer.Operation, out _);
+                _ = _departedOffers.TryRemove(offer.Operation, out _);
                 wake();
                 proof = reply!.Disposition!;
             }
+
+            if (use.FrameSha256 is { } frameSha &&
+                !await _managerPolicy!.Store.FinishManagerIntentAsync(offer, frameSha, _shutdownToken).ConfigureAwait(false)) return;
 
             var acknowledged = proof.ProofAdopted ? new ManagerOfferReply(ManagerReplyKind.Known, proof) :
                 await SignalAsync(new(offer, Delivery: null, proof), _shutdownToken).ConfigureAwait(false);
@@ -367,7 +434,7 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
     {
         using var metadata = new MemoryStream();
         await BoundedJsonFrame.WriteAsync(metadata, message, type, RemoteManagerProtocol.MaximumMetadata, ct).ConfigureAwait(false);
-        return new(HttpMethod.Post, ManagerTransportServer.Prefix + path) { Content = new BoundContent(metadata.ToArray(), body) };
+        return new(HttpMethod.Post, ManagerTransportServer.Prefix + path) { Content = new FramedManagerContent(metadata.ToArray(), body) };
     }
 
     private static async Task<T> ReadFramedAsync<T>(HttpResponseMessage response, JsonTypeInfo<T> type, CancellationToken ct)
@@ -407,25 +474,7 @@ internal sealed class AuthenticatedRemoteHostClient : IRemoteHostClient, IDispos
         Stop();
         _dispatch.Dispose();
         _http.Dispose();
+        _grantWriter.Dispose();
         _shutdown.Dispose();
-    }
-
-    private sealed class BoundContent(ReadOnlyMemory<byte> metadata, ReadOnlyMemory<byte> body) : HttpContent
-    {
-        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
-            SerializeToStreamAsync(stream, context, CancellationToken.None);
-
-        protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
-        {
-            using var upload = StartBudget(IoTimeout, cancellationToken);
-            await stream.WriteAsync(metadata, upload.Token).ConfigureAwait(false);
-            await stream.WriteAsync(body, upload.Token).ConfigureAwait(false);
-        }
-
-        protected override bool TryComputeLength(out long length)
-        {
-            length = metadata.Length + body.Length;
-            return true;
-        }
     }
 }

@@ -97,11 +97,12 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
     internal OwnedPrivateAttempt FreezeAttempt(RouterTicket ticket, EngineRuntime engine, Func<HttpRequestMessage> project,
         byte[] body) => new(ticket, engine, project, body, _fingerprintKey);
 
-    internal void ValidateTopology(RouterConfig config, bool unqualifiedComposition, InProcessHostManager? fixedRemote = null)
+    internal void ValidateTopology(RouterConfig config, bool unqualifiedComposition, InProcessHostManager? fixedRemote = null,
+        bool combinedCommercial = false)
     {
         if (!config.OwnedPrivatePolicy || unqualifiedComposition || config.HttpHandlerFactory is not null || config.Threads.Count != 0 ||
             config.Engines.Count == 0 || config.Engines.Count > 32 || fixedRemote is not null &&
-            (!fixedRemote.IsRemoteOnly || store.UsesGroupJournals))
+            (!fixedRemote.IsRemoteOnly || store.UsesGroupJournals != combinedCommercial))
             throw new RouterConfigException("Owned private policy requires enrolled private built-in transports and no legacy threads.");
 
         foreach (var (name, engine) in config.Engines)

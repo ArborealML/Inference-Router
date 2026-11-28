@@ -191,6 +191,26 @@ internal sealed partial class CommercialSpendStore : IAsyncDisposable
     }
 
     internal Guid Writer => _writer.Epoch;
+    internal Guid Domain => _writer.Domain;
+
+    internal WriterCommercialUse DescribeWriterUse(Reservation hold, DirectChatBinding binding) => new(Domain, binding.Writer,
+        binding.Invocation, binding.Ticket, binding.Provider.Account, binding.Provider.Name, binding.BodySha256, binding.CredentialEpoch,
+        hold.Maximum, _enrollment.Bind(binding, hold.Maximum, hold.Budgets));
+
+    internal WriterCommercialDisposition ResolveWriterUse(WriterCommercialUse use)
+    {
+        lock (_gate)
+        {
+            if (!_writer.IsCurrent || use.Domain != Domain || !_accounts.TryGetValue(use.Account, out var account) || account.Uncertain ||
+                _active.ContainsKey(use.Attempt)) return WriterCommercialDisposition.Pending;
+            if (!_confirmed.TryGetValue(use.Attempt, out var record)) return WriterCommercialDisposition.NoUse;
+            if (record.Writer != use.Session || record.BindingStamp != use.BindingStamp || record.MaximumMicroUsd != use.MaximumMicroUsd ||
+                _enrollment.ResolveCapacity(record.CapacityStamp) is not { } scope || scope.Account != use.Account || scope.Provider != use.Provider)
+                return WriterCommercialDisposition.Pending;
+            if (record.Phase == CommercialSpendPhase.NeverSent) return WriterCommercialDisposition.NoUse;
+            return record.UpstreamRetired ? WriterCommercialDisposition.AccountRetired : WriterCommercialDisposition.AccountOwns;
+        }
+    }
     internal bool Covers(IReadOnlyDictionary<string, DirectChatProvider> declarations) => _enrollment.Covers(declarations);
     internal bool UsesPolicy(OwnedPolicyStore policy) => ReferenceEquals(_enrollment.Policy, policy);
     internal bool OwnsGroup(PolicyGroupKey key) => _enrollment.Group.Key == key;
@@ -742,7 +762,7 @@ internal sealed partial class CommercialSpendStore : IAsyncDisposable
         return new(_disposed.Task);
     }
 
-    private static bool HexDigest(string? value) => value is { Length: 64 } && value.All(static x => x is >= '0' and <= '9' or >= 'a' and <= 'f');
+    internal static bool HexDigest(string? value) => value is { Length: 64 } && value.All(static x => x is >= '0' and <= '9' or >= 'a' and <= 'f');
     private static IOException InvalidJournal() => new("commercial spend requires current, exclusive journal authority");
     private static RouterRequestException Unavailable() => new("commercial_spend_authority_unavailable", "commercial liability could not be confirmed");
     private static RouterRequestException InvalidReceipt() => new("commercial_receipt_unverified", "the commercial receipt did not authorize a settlement");
@@ -781,6 +801,7 @@ internal sealed partial class CommercialSpendStore : IAsyncDisposable
         internal bool Consumed;
         internal DirectChatBinding? Binding;
         internal CommercialSpendRecord? Record;
+        internal WriterCommercialUse? WriterUse;
         internal void Report(string state, long? settled = null) => Ticket.CommercialLiability = new(Attempt.Id, Maximum, state, settled,
             PredictionName(Subscription?.Prediction), Subscription is null ? null : "unknown");
     }

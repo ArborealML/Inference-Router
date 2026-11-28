@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter;
 
@@ -123,7 +124,7 @@ public sealed partial class OwnedPolicyStore
         if (!_journals.TryGetValue(group.Key, out var journal)) throw GroupUnavailable();
         GroupSnapshot current;
         OwnedPolicyHead? prior;
-        OwnedPrivateAttempt[] consumed;
+        OwnedPolicyAttempt[] consumed;
         int exposures;
         lock (journal.Gate)
         {
@@ -173,7 +174,7 @@ public sealed partial class OwnedPolicyStore
         }
     }
 
-    internal async ValueTask RecordIntentAsync(OwnedPrivateAttempt attempt, CancellationToken cancellationToken)
+    internal async ValueTask RecordIntentAsync(OwnedPolicyAttempt attempt, CancellationToken cancellationToken)
     {
         using var operation = EnterOperation() ?? throw GroupUnavailable();
         if (!_journals.TryGetValue(attempt.Key, out var journal)) throw GroupUnavailable();
@@ -209,26 +210,32 @@ public sealed partial class OwnedPolicyStore
 
     internal void ClaimIntent(OwnedPrivateAttempt attempt, CancellationToken cancellationToken)
     {
-        if (!_journals.TryGetValue(attempt.Key, out var journal)) throw GroupUnavailable();
+        if (TryClaimIntent(attempt, static () => true, cancellationToken)) return;
+        cancellationToken.ThrowIfCancellationRequested();
+        throw GroupUnavailable();
+    }
+
+    internal bool TryClaimIntent(OwnedPolicyAttempt attempt, Func<bool> use, CancellationToken cancellationToken)
+    {
+        if (!_journals.TryGetValue(attempt.Key, out var journal)) return false;
         lock (_grantGate)
         lock (journal.Gate)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             if (!IsCurrent(attempt.Policy.Group) || !ReferenceEquals(journal.Active.GetValueOrDefault(attempt.Record.Attempt), attempt) ||
                 journal.View?.Intents.Any(intent => intent.Attempt == attempt.Record.Attempt) != true || attempt.Consumed)
-                throw GroupUnavailable();
-            if (!(Volatile.Read(ref _writerFence)?.TryConsume(Consume) ?? Consume())) throw GroupUnavailable();
+                return false;
+            return Volatile.Read(ref _writerFence)?.TryConsume(Consume) ?? Consume();
         }
 
         bool Consume()
         {
-            cancellationToken.ThrowIfCancellationRequested();
+            if (cancellationToken.IsCancellationRequested || !use()) return false;
             attempt.Consume();
             return true;
         }
     }
 
-    internal async Task FinishIntentAsync(OwnedPrivateAttempt attempt)
+    internal async Task FinishIntentAsync(OwnedPolicyAttempt attempt)
     {
         if (!_journals.TryGetValue(attempt.Key, out var journal)) return;
         await journal.Writer.WaitAsync().ConfigureAwait(false);
@@ -249,6 +256,37 @@ public sealed partial class OwnedPolicyStore
             try { await CommitGroupAsync(journal, prior, proposed, retiring: true, CancellationToken.None).ConfigureAwait(false); }
             catch (RouterRequestException) { /* Journal is fenced. Preserve the unresolved intent on disk. */ }
         }
+        finally { journal.Writer.Release(); }
+    }
+
+    internal async ValueTask<bool> FinishManagerIntentAsync(ManagerOffer offer, string frameSha256, CancellationToken ct)
+    {
+        if (offer.Authorization is not { } authorization || authorization.PolicyStore != Identity ||
+            !_journals.TryGetValue(new(authorization.Owner, authorization.Group), out var journal)) return false;
+        using var operation = EnterOperation();
+        if (operation is null) return false;
+        var record = new AttemptRecord(offer.Operation.ToString("N"), offer.Ticket, offer.Recipe.Engine,
+            authorization.PolicyRevision, frameSha256);
+        await journal.Writer.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            GroupSnapshot current;
+            OwnedPolicyHead? prior;
+            lock (journal.Gate)
+            {
+                if (!AuthorityAvailable || journal.Uncertain || journal.View is not { } view) return false;
+                current = view;
+                prior = journal.Head;
+            }
+            var saved = Array.Find(current.Intents, item => item.Attempt == record.Attempt);
+            if (saved is null) return true;
+            if (saved != record) return false;
+            var proposed = current with { Sequence = checked(current.Sequence + 1),
+                Intents = Array.FindAll(current.Intents, item => item.Attempt != record.Attempt) };
+            await CommitGroupAsync(journal, prior, proposed, retiring: true, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (RouterRequestException) { return false; }
         finally { journal.Writer.Release(); }
     }
 
@@ -325,7 +363,7 @@ public sealed partial class OwnedPolicyStore
     {
         internal readonly object Gate = new();
         internal readonly SemaphoreSlim Writer = new(1);
-        internal readonly Dictionary<string, OwnedPrivateAttempt> Active = new(StringComparer.Ordinal);
+        internal readonly Dictionary<string, OwnedPolicyAttempt> Active = new(StringComparer.Ordinal);
         internal GroupSnapshot? View;
         internal OwnedPolicyHead? Head;
         internal volatile bool Fenced;

@@ -288,10 +288,12 @@ public sealed partial class ServingBrokerDirectSocketTests
         internal bool LoseNextReply { private get; set; }
         internal bool LoseReadback { get; set; }
         internal bool LoseReadbackOnCommit { private get; set; }
+        internal Action<ServingBrokerHead>? BeforeAdvance { private get; set; }
         public ServingBrokerHead? Read(HostReservationScope scope) => !LoseReadback && _current.Scope == scope ? _current : null;
 
         public bool TryAdvance(ServingBrokerHead predecessor, ServingBrokerHead next)
         {
+            BeforeAdvance?.Invoke(next);
             if (RefuseNext)
             {
                 RefuseNext = false;

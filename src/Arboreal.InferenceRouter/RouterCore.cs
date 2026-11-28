@@ -42,6 +42,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly object _gate = new();
     private long _seq;
     private readonly WriterRequestJournal? _writerJournal;
+    private readonly bool _combinedCommercial;
     private readonly CancellationTokenSource _shutdown = new();
     private TaskCompletionSource? _shutdownCompletion;
     // Consumers can resume after shutdown cancels and disposes its source. Keep the token
@@ -73,21 +74,24 @@ public sealed partial class RouterCore : IInferenceRouter
                         ExactTicketAdmission? admission = null, ReloadConfiguration? reload = null, string? nativeResetStartupInstance = null,
                         InProcessHostManager? hostManager = null, OwnedPrivatePolicy? ownedPolicy = null,
                         DirectChatDispatch? directChat = null, bool protectedFixedPlacement = false,
-                        Func<WriterRequestJournal?>? openWriterJournal = null)
+                        Func<WriterRequestJournal?>? openWriterJournal = null, bool combinedCommercial = false)
     {
         if (config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
         var fixedRemote = protectedFixedPlacement && hostManager?.IsRemoteOnly == true;
+        if (combinedCommercial && (!fixedRemote || openWriterJournal is null || directChat is not EnrolledDirectChat || ownedPolicy is null))
+            throw new RouterConfigException("Combined commercial serving requires the protected managed writer composition.");
         ownedPolicy?.ValidateTopology(config, scheduler is not null || lifecycleFactory is not null ||
             admission is not null || hostManager is not null && !fixedRemote || nativeResetStartupInstance is not null,
-            fixedRemote ? hostManager : null);
+            fixedRemote ? hostManager : null, combinedCommercial);
         _ownedPolicy = ownedPolicy;
         _directChat = directChat;
+        _combinedCommercial = combinedCommercial;
         _commercialSpend = directChat?.Spend;
         var enabledProviders = config.CommercialProviders.Values.Where(static provider => provider.Enabled).ToArray();
         if (_commercialSpend is not null && (directChat!.Recovery is not null || !_commercialSpend.Covers(config.CommercialProviders)))
             throw new RouterConfigException("commercial spend enrollment must cover the exact provider declarations");
-        if (enabledProviders.Length != 0 && (hostManager is not null || admission is not null || (directChat switch
+        if (enabledProviders.Length != 0 && (hostManager is not null && !combinedCommercial || admission is not null || (directChat switch
             {
                 EnrolledDirectChat enrolled => ownedPolicy is null || !enrolled.Matches(config, ownedPolicy),
                 ControlledDirectChat controlled => ownedPolicy is not null || !AllowsControlledCommercialTopology(config, controlled, lifecycleFactory) ||
@@ -308,7 +312,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     2 => true,
                     _ => null,
                 },
-                DestinationTrust = t.OwnedPolicy is not null && t.Engine is not null ? "private" : null,
+                DestinationTrust = t.OwnedPolicy is null ? null : SelectedDestinationTrust(t.Engine, t.SelectedCommercial),
                 CommercialMayHaveSent = t.CommercialMayHaveSent ? true : null,
                 CommercialEvidence = t.CommercialEvidence,
                 CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
@@ -502,7 +506,7 @@ public sealed partial class RouterCore : IInferenceRouter
             foreach (var request in round[index].Snapshot.Requests)
             {
                 if (_shutdownToken.IsCancellationRequested) return result;
-                if (request.Ticket.IsTerminal) continue;
+                if (request.Ticket.IsTerminal || _combinedCommercial && request.Ticket.PendingEnqueuePublication) continue;
                 if (request.Ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
                 {
                     if (ClaimQueuedEnd(request.Ticket, "policy_group_unavailable") == QueueEndClaim.Removed)
@@ -524,7 +528,9 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 if (request.Ticket.CommercialPreparation is not null) WithdrawRevokedCommercialPreparation(request);
                 if (_directChat is EnrolledDirectChat && request.CommercialService is { Count: > 0 } &&
-                    !generation.Engines.Values.Any(engine => engine.CanServeModel(request.Ticket.Model) && AllowsOwnedRoute(request.Ticket, engine)))
+                    !generation.Engines.Values.Any(engine => engine.CanServeModel(request.Ticket.Model) &&
+                        (_combinedCommercial && request.Ticket.OwnedPolicy is { } enrolled
+                            ? AllowsOwnedRoute(enrolled, engine) : AllowsOwnedRoute(request.Ticket, engine))))
                 {
                     if (ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
                         SettleQueueEnd(request.Ticket, "policy_route_denied", null);
@@ -1219,11 +1225,46 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         var ticket = candidate.Ticket;
         var publishedSelection = false;
+        var commercial = engine.DirectChat is not null;
+        var switchRequired = invocation is null && requiresSwitch;
         try
         {
             ticket.EndQueueWait();
             var selectedAt = _clock.GetTimestamp();
-            var switchRequired = invocation is null && requiresSwitch;
+            if (!ticket.WriterDurable) ApplySelection();
+            // No cancellation token on Task.Run here: with an already-cancelled token Task.Run hands
+            // back a task that never runs the delegate, which would strand the thread slot and the
+            // engine slot reserved at pop. ExecuteAsync links its own CTS to _shutdown.
+            _ = Task.Run(async () =>
+            {
+                if (ticket.WriterDurable)
+                {
+                    // The scoped ticket and response relay can only see this selection after the
+                    // separately anchored head confirms the same destination.
+                    if (_writerJournal?.Select(ticket.Id, engine.Name, _clock.GetUtcNow(), commercial) != true)
+                    {
+                        await AbortBeforeExecutionAsync(candidate, engine, invocation, writerUnavailable: true).ConfigureAwait(false);
+                        return;
+                    }
+                    try { ApplySelection(); }
+                    catch (Exception)
+                    {
+                        await AbortBeforeExecutionAsync(candidate, engine, invocation).ConfigureAwait(false);
+                        return;
+                    }
+                }
+                await ExecuteAsync(candidate, engine, settings, switchRequired, targetProfile, servingProof, selectedAt, invocation)
+                    .ConfigureAwait(false);
+            });
+        }
+        catch (Exception)
+        {
+            if (!ticket.WriterDurable && !publishedSelection) PublishSelection();
+            _ = AbortBeforeExecutionAsync(candidate, engine, invocation);
+        }
+
+        void ApplySelection()
+        {
             if (ticket.IsHttpStream && ticket.HttpDelivery is null && (invocation?.IsCommissioned == true || engine.DirectChat is not null))
                 ticket.HttpDelivery = new HttpStreamDelivery(engine.DirectChat is null ? HttpStreamDelivery.CommissionedDefaultLimit :
                     DirectChatDefaultStreamLimitBytes, candidate.CallerToken, _shutdownToken);
@@ -1237,28 +1278,14 @@ public sealed partial class RouterCore : IInferenceRouter
                     new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
             }
 
-            ticket.State = switchRequired ? TicketState.WaitingForModel : TicketState.Executing;
-            ticket.Engine = engine.Name;
+            lock (_ticketGate)
+            {
+                ticket.State = switchRequired ? TicketState.WaitingForModel : TicketState.Executing;
+                ticket.Engine = engine.Name;
+                ticket.SelectedCommercial = commercial;
+            }
             PublishSelection();
             BeforeSelectedExecutionForTests?.Invoke(ticket);
-            // No cancellation token on Task.Run here: with an already-cancelled token Task.Run hands
-            // back a task that never runs the delegate, which would strand the thread slot and the
-            // engine slot reserved at pop. ExecuteAsync links its own CTS to _shutdown.
-            _ = Task.Run(async () =>
-            {
-                if (ticket.WriterDurable && _writerJournal?.Select(ticket.Id, engine.Name, _clock.GetUtcNow()) != true)
-                {
-                    await AbortBeforeExecutionAsync(candidate, engine, invocation, writerUnavailable: true).ConfigureAwait(false);
-                    return;
-                }
-                await ExecuteAsync(candidate, engine, settings, switchRequired, targetProfile, servingProof, selectedAt, invocation)
-                    .ConfigureAwait(false);
-            });
-        }
-        catch (Exception)
-        {
-            if (!publishedSelection) PublishSelection();
-            _ = AbortBeforeExecutionAsync(candidate, engine, invocation);
         }
 
         void PublishSelection()
@@ -2185,9 +2212,13 @@ public sealed partial class RouterCore : IInferenceRouter
         if (directChat is not null)
         {
             if (readCancelled) throw DirectChatProtocol.BadResponse();
-            var terminal = directChat.PublishTerminalAsync(channel.Writer, delivery);
-            OnDirectTerminalPublishForTests?.Invoke();
-            await terminal.ConfigureAwait(false);
+            if (ticket.WriterDurable) ticket.WriterStreamTail = directChat.StageWriterTerminal();
+            else
+            {
+                var terminal = directChat.PublishTerminalAsync(channel.Writer, delivery);
+                OnDirectTerminalPublishForTests?.Invoke();
+                await terminal.ConfigureAwait(false);
+            }
         }
         if (!readCancelled)
         {

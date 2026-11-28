@@ -637,7 +637,7 @@ public sealed partial class OwnedPrivatePolicyTests : IDisposable
         }
     }
 
-    private sealed class Capture
+    internal sealed class Capture
     {
         private int _requests;
         private int _modelsProbes;

@@ -105,6 +105,7 @@ public sealed class RouterTicket
     internal WriterDirectUse? WriterDirectUse;
     internal TaskCompletionSource<bool>? WriterStreamFlush { get; set; }
     internal volatile bool WriterStreamDone;
+    internal byte[]? WriterStreamTail;
     internal OwnedTicketPolicy? OwnedPolicy { get; init; }
     internal OwnedPrivateAttempt? PrivateAttempt;
     internal OwnedPrivatePreparation? PrivatePreparation;
@@ -133,6 +134,7 @@ public sealed class RouterTicket
 
     private TicketState _state;
     public string? Engine { get; internal set; }
+    internal bool SelectedCommercial { get; set; }
     public string? Error { get; internal set; }
     public string? ErrorCode { get; internal set; }
     /// <summary>Frozen upstream evidence when a streaming ticket settles.</summary>
