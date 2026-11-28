@@ -11,7 +11,7 @@ internal sealed record CommercialAuthorityPeer(string SocketPath, string LeafSha
 // One registered session fences both policy and commercial writers. The peer must
 // retain the prior writer fence through a missing release or unresolved egress.
 internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOwnedPolicyGroupHeadAuthority, ICommercialSpendAuthority,
-    ICommercialSpendWriter, IEnrolledCommercialCredentialAuthority
+    ICommercialSpendWriter, ICommercialSubscriptionWriter, IEnrolledCommercialCredentialAuthority
 {
     private readonly object _gate = new();
     private readonly CommercialAuthorityPeer _peer;
@@ -21,8 +21,14 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     private readonly CancellationTokenSource _stop = new();
     private readonly Channel<CommercialSpendReceipt> _receipts = Channel.CreateBounded<CommercialSpendReceipt>(
         new BoundedChannelOptions(128) { SingleReader = true, SingleWriter = true });
+    private readonly Channel<SubscriptionUpdate> _subscriptions = Channel.CreateBounded<SubscriptionUpdate>(
+        new BoundedChannelOptions(128) { SingleReader = true, SingleWriter = true });
     private readonly Task _watch;
     private readonly IReadOnlyDictionary<string, DirectChatProvider> _providers;
+    private readonly IReadOnlySet<string> _subscriptionAccounts;
+    private readonly HashSet<SubscriptionIngress> _pendingSubscriptions = [];
+    private readonly HashSet<SubscriptionIngress> _confirmedSubscriptions = [];
+    private readonly Queue<SubscriptionIngress> _confirmedSubscriptionOrder = [];
     private readonly Dictionary<string, long> _highestEpoch = new(StringComparer.Ordinal);
     private Dictionary<string, CommercialCredentialEpoch> _epochs;
     private Action<bool>? _changed;
@@ -31,12 +37,13 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     private int _opened;
 
     private CommercialAuthorityClient(CommercialAuthorityPeer peer, string manifest, SslStream lease,
-        IReadOnlyDictionary<string, DirectChatProvider> providers, CommercialAuthorityReply grant)
+        IReadOnlyDictionary<string, DirectChatProvider> providers, IReadOnlySet<string> subscriptionAccounts, CommercialAuthorityReply grant)
     {
         _peer = peer;
         _manifest = manifest;
         _lease = lease;
         _providers = providers;
+        _subscriptionAccounts = subscriptionAccounts;
         _access = grant.Access;
         Domain = grant.Domain;
         Epoch = grant.Writer;
@@ -53,6 +60,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     public string EnrollmentStamp { get; }
     internal bool ProvisionSpend { get; }
     internal IAsyncEnumerable<CommercialSpendReceipt> ReadReconciliationAsync(CancellationToken ct) => _receipts.Reader.ReadAllAsync(ct);
+    internal IAsyncEnumerable<SubscriptionUpdate> ReadSubscriptionsAsync(CancellationToken ct) => _subscriptions.Reader.ReadAllAsync(ct);
     public bool IsCurrent { get { lock (_gate) return CurrentUnderGate(); } }
 
     private bool CurrentUnderGate() => _current &&
@@ -63,7 +71,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "A valid session transfers the authenticated stream to the client. Failed starts close it here.")]
     internal static async Task<CommercialAuthorityClient> OpenAsync(CommercialAuthorityPeer peer, Guid domain, string manifest,
-        IReadOnlyDictionary<string, DirectChatProvider> providers, CancellationToken ct)
+        IReadOnlyDictionary<string, DirectChatProvider> providers, IReadOnlySet<string> subscriptionAccounts, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(peer.TimeoutMs));
@@ -74,7 +82,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
             var grant = await ExchangeAsync(connection, request, deadline.Token).ConfigureAwait(false);
             if (!grant.Accepted || grant.Access == Guid.Empty || !OperationHeadProtocol.IsCanonicalDigest(grant.Enrollment?.ToUpperInvariant()))
                 throw Unavailable();
-            return new(peer, manifest, connection, providers, grant);
+            return new(peer, manifest, connection, providers, subscriptionAccounts, grant);
         }
         catch
         {
@@ -118,6 +126,13 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                 if (update.Version != CommercialAuthorityRequest.CurrentVersion || update.Domain != Domain || update.Writer != Epoch ||
                     update.Sequence != checked(sequence + 1)) throw Unavailable();
                 var next = ValidateEpochs(update.Credentials);
+                SubscriptionIngress[] ingress = [];
+                if (update.Subscriptions is { } subscriptions)
+                {
+                    if (!update.Current || subscriptions.Length > 32 || subscriptions.Any(row => row is not { Valid: true } ||
+                        !_subscriptionAccounts.Contains(row.Account))) throw Unavailable();
+                    ingress = subscriptions.Select(CommercialSubscription.Ingress).ToArray();
+                }
                 Action<bool>? changed;
                 lock (_gate)
                 {
@@ -134,7 +149,8 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                     var same = next.Count == _epochs.Count && next.All(pair => _epochs.GetValueOrDefault(pair.Key) == pair.Value);
                     _epochs = next;
                     _current = update.Current;
-                    changed = !same || !update.Current ? _changed : null;
+                    PublishSubscriptionIngress(ingress);
+                    changed = !same || !update.Current || ingress.Length != 0 ? _changed : null;
                 }
                 changed?.Invoke(update.Current);
                 if (update.Receipts is { } receipts)
@@ -143,6 +159,9 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                     foreach (var receipt in receipts)
                         if (receipt is null || !_receipts.Writer.TryWrite(receipt)) throw Unavailable();
                 }
+                if (update.Subscriptions is { } observations)
+                    foreach (var item in observations)
+                        if (!_subscriptions.Writer.TryWrite(item)) throw Unavailable();
                 sequence = update.Sequence;
                 await BoundedJsonFrame.WriteAsync(_lease, new CommercialAuthorityUpdateAck(update.Version, Domain, Epoch, sequence),
                     CommercialAuthorityJson.Default.CommercialAuthorityUpdateAck, CommercialAuthorityRequest.FrameLimit, deadline.Token)
@@ -151,7 +170,11 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
             }
         }
         catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error)) { Fence(); }
-        finally { _receipts.Writer.TryComplete(); }
+        finally
+        {
+            _receipts.Writer.TryComplete();
+            _subscriptions.Writer.TryComplete();
+        }
     }
 
     private void Fence()
@@ -182,7 +205,25 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
 
     public bool TryConsumeForCredential(string account, string provider, long epoch, Func<bool> consume)
     {
-        lock (_gate) return CredentialUnderGate(account, provider, epoch) && consume();
+        lock (_gate) return CredentialUnderGate(account, provider, epoch) && !PendingSubscription(account) && consume();
+    }
+
+    public bool IsSubscriptionCurrent(string account)
+    {
+        lock (_gate) return CurrentUnderGate() && !PendingSubscription(account);
+    }
+
+    private bool PendingSubscription(string account) => _pendingSubscriptions.Any(row => row.Account == account);
+
+    private void PublishSubscriptionIngress(SubscriptionIngress[] ingress)
+    {
+        if (ingress.Length > 4096 || ingress.Any(row => row is null || !_subscriptionAccounts.Contains(row.Account) ||
+            !CommercialSubscription.IsDigest(row.Stamp))) throw Unavailable();
+        // The authority update stream and durable acknowledgments use distinct connections.
+        // An already acknowledged frame in flight cannot reinstall a fence for the same bytes.
+        foreach (var item in ingress)
+            if (!_confirmedSubscriptions.Contains(item)) _pendingSubscriptions.Add(item);
+        if (_pendingSubscriptions.Count > 4096) throw Unavailable();
     }
 
     internal bool TryConsumeWriter(Func<bool> consume)
@@ -245,6 +286,40 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         CancellationToken cancellationToken) =>
         (await CallAsync(Request(CommercialAuthorityOperation.AcknowledgeRate) with { Account = ingress.Account, RateIngress = ingress,
             ProposedAccount = confirmed }, cancellationToken).ConfigureAwait(false)).Accepted;
+
+    public async ValueTask<IReadOnlyList<SubscriptionIngress>> ReadPendingSubscriptionsAsync(CancellationToken cancellationToken)
+    {
+        var reply = Require(await CallAsync(Request(CommercialAuthorityOperation.ReadPendingSubscriptions), cancellationToken)
+            .ConfigureAwait(false));
+        var ingress = reply.PendingSubscriptions ?? throw Unavailable();
+        lock (_gate) PublishSubscriptionIngress(ingress);
+        return ingress;
+    }
+
+    public async ValueTask<bool> VerifySubscriptionAsync(SubscriptionUpdate update, CancellationToken cancellationToken) =>
+        (await CallAsync(Request(CommercialAuthorityOperation.VerifySubscription) with { Account = update.Account, Subscription = update },
+            cancellationToken).ConfigureAwait(false)).Accepted;
+
+    public async ValueTask<bool> AcknowledgeSubscriptionAsync(SubscriptionIngress ingress, CommercialSpendHead confirmed,
+        CancellationToken cancellationToken)
+    {
+        var accepted = (await CallAsync(Request(CommercialAuthorityOperation.AcknowledgeSubscription) with { Account = ingress.Account,
+            SubscriptionIngress = ingress, ProposedAccount = confirmed }, cancellationToken).ConfigureAwait(false)).Accepted;
+        if (accepted)
+        {
+            lock (_gate)
+            {
+                _pendingSubscriptions.Remove(ingress);
+                if (_confirmedSubscriptions.Add(ingress))
+                {
+                    _confirmedSubscriptionOrder.Enqueue(ingress);
+                    if (_confirmedSubscriptionOrder.Count > 4096)
+                        _confirmedSubscriptions.Remove(_confirmedSubscriptionOrder.Dequeue());
+                }
+            }
+        }
+        return accepted;
+    }
 
     private CommercialAuthorityRequest Request(CommercialAuthorityOperation operation) => NewRequest(operation, Domain, _manifest, Epoch, _access);
 

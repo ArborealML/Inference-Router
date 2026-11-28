@@ -35,7 +35,8 @@ public class SchedulerTests
 
     private static EngineRuntimeInfo Info(string name, string[] loaded, string[] catalog,
         int inflight = 0, bool healthy = true, long matched = 0, bool switching = false,
-        long activeContextWindow = 0, IReadOnlyList<ServingProfile>? profiles = null, string? model = null)
+        long activeContextWindow = 0, IReadOnlyList<ServingProfile>? profiles = null, string? model = null,
+        CommercialRouteRank? commercial = null)
         => new()
         {
             Name = name,
@@ -56,6 +57,7 @@ public class SchedulerTests
             MatchedPrefixChars = matched,
             ActiveContextWindow = activeContextWindow,
             ServingProfiles = profiles ?? Array.Empty<ServingProfile>(),
+            CommercialRank = commercial,
         };
 
     private static RouterConfig Config(bool autoSwitch = true)
@@ -64,6 +66,22 @@ public class SchedulerTests
             AutoSwitch = autoSwitch,
             Scheduler = new SchedulerConfig { MaxInflightPerEngine = 8 },
         };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SubscriptionPriorityUsesOneOrderForPrivateIncludedAndCheaperMeteredRoutes(bool subscription)
+    {
+        var ticket = Make("m", ThreadPriority.Normal(), 1);
+        var local = Info("private", ["m"], ["m"], commercial: new(0, 0));
+        var included = Info("included", ["m"], ["m"], commercial: new(0, 100, Commercial: true, PredictedIncluded: subscription));
+        var metered = Info("metered", ["m"], ["m"], matched: 50_000, commercial: new(0, 0, Commercial: true));
+        EngineRuntimeInfo[][] orders = [[local, included, metered], [local, metered, included], [included, local, metered],
+            [included, metered, local], [metered, local, included], [metered, included, local]];
+        string[] expected = subscription ? ["private", "included", "metered"] : ["metered", "private", "included"];
+        foreach (var order in orders)
+            Assert.Equal(expected, PrefixAwareScheduler.RankRoutes(ticket, order, Config()).Select(static routed => routed.Engine.Name));
+    }
 
     [Fact]
     public void Prefers_Engine_With_Model_Loaded()

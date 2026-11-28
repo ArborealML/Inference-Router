@@ -1011,13 +1011,21 @@ public sealed partial class DirectChatTransportTests
         using var fixture = await SpendProof.CreateAsync(first, cancellationToken: ct);
         var stableKey = new byte[32];
         var start = Enrollment(first);
+        var withSubscription = Enrollment(first, [SubscriptionPlanFor(first)]);
+        Assert.Equal(start.Stamp, withSubscription.Stamp);
+        var provider = first.CommercialProviders["fixture"];
+        var binding = new DirectChatBinding(Guid.NewGuid(), Guid.NewGuid(), "test-ticket", provider,
+            provider.Models["public"], 1, new string('a', 64));
+        Assert.Equal(start.Bind(binding, MeteredMaximum, ["account-budget"]),
+            withSubscription.Bind(binding, MeteredMaximum, ["account-budget"]));
         Assert.NotEqual(start.Stamp, Enrollment(changed).Stamp);
         Assert.True(start.Covers(first.CommercialProviders));
         Assert.False(start.Covers(changed.CommercialProviders));
 
-        CommercialSpendEnrollment Enrollment(RouterConfig config) => new(fixture.Policy, fixture.Enrollment.Group, "fixture-period",
+        CommercialSpendEnrollment Enrollment(RouterConfig config, SubscriptionPlan[]? subscriptions = null) => new(fixture.Policy, fixture.Enrollment.Group, "fixture-period",
             stableKey, [new(config.CommercialProviders["fixture"], "max_completion_tokens", 1024, 2, 12, 16, 2, 3)],
-            [new("account-budget", new(CommercialScopeKind.Account, "example"), 100)], config.CommercialProviders.Values);
+            [new("account-budget", new(CommercialScopeKind.Account, "example"), 100)], config.CommercialProviders.Values,
+            subscriptions: subscriptions);
     }
 
     private static string MeteredDeclaration(Uri origin, string name = "fixture", string model = "public", string account = "example", bool root = true) =>
@@ -1060,7 +1068,7 @@ public sealed partial class DirectChatTransportTests
         internal SpendHeadAuthority Authority { get; } = new(enrollment.Stamp);
 
         internal static async Task<SpendProof> CreateAsync(RouterConfig config, long accountLimit = 100, long? otherLimit = null,
-            long? globalLimit = null, CancellationToken cancellationToken = default)
+            long? globalLimit = null, SubscriptionPlan[]? subscriptions = null, CancellationToken cancellationToken = default)
         {
             var directory = Directory.CreateTempSubdirectory("air-metered-spend-");
             OwnedPolicyStore? store = null;
@@ -1077,7 +1085,7 @@ public sealed partial class DirectChatTransportTests
                         account == "example" ? accountLimit : otherLimit ?? accountLimit));
                 if (globalLimit is { } shared) budgets = budgets.Append(new("group-cap", null, shared));
                 var enrollment = new CommercialSpendEnrollment(store, group, "fixture-period", RandomNumberGenerator.GetBytes(32), tariffs, budgets,
-                    config.CommercialProviders.Values);
+                    config.CommercialProviders.Values, subscriptions: subscriptions);
                 return new(directory, store, enrollment);
             }
             catch
@@ -1090,6 +1098,9 @@ public sealed partial class DirectChatTransportTests
 
         internal Task<CommercialSpendStore> OpenAsync(bool initialize, CancellationToken cancellationToken) =>
             CommercialSpendStore.OpenAsync(directory.FullName, _domain, Enrollment, Authority, initialize, cancellationToken);
+
+        internal Task<CommercialSpendStore> OpenSubscriptionAsync(bool initialize, TimeProvider clock, CancellationToken cancellationToken) =>
+            CommercialSpendStore.OpenAsync(directory.FullName, _domain, Enrollment, Authority, initialize, clock, cancellationToken);
 
         internal string AccountPath(string account) => System.IO.Path.Combine(directory.FullName,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(account))));
@@ -1119,6 +1130,8 @@ public sealed partial class DirectChatTransportTests
         private readonly Dictionary<string, CommercialSpendHead> _heads = new(StringComparer.Ordinal);
         private readonly Dictionary<Guid, CommercialRateIngress> _pendingRates = [];
         private readonly HashSet<CommercialRateIngress> _acknowledgedRates = [];
+        private readonly HashSet<SubscriptionIngress> _pendingSubscriptions = [];
+        private readonly HashSet<SubscriptionIngress> _acknowledgedSubscriptions = [];
         private readonly ConcurrentDictionary<string, CommitHold> _holds = new(StringComparer.Ordinal);
         private Lease? _active;
         internal HashSet<CommercialSpendReceipt> Receipts { get; } = [];
@@ -1134,6 +1147,11 @@ public sealed partial class DirectChatTransportTests
         internal void RegisterRate(CommercialSpendReceipt receipt)
         {
             lock (_gate) Assert.True(_pendingRates.TryAdd(receipt.Attempt, CommercialSpendStore.DescribeRateIngress(receipt)));
+        }
+
+        internal void AnnounceSubscription(SubscriptionUpdate update)
+        {
+            lock (_gate) _pendingSubscriptions.Add(CommercialSubscription.Ingress(update));
         }
 
         internal CommitHold Hold(string account)
@@ -1160,7 +1178,7 @@ public sealed partial class DirectChatTransportTests
             internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
 
-        private sealed class Lease(SpendHeadAuthority owner, Guid domain, string stamp) : ICommercialSpendWriter
+        private sealed class Lease(SpendHeadAuthority owner, Guid domain, string stamp) : ICommercialSpendWriter, ICommercialSubscriptionWriter
         {
             public Guid Domain { get; } = domain;
             public Guid Epoch { get; } = Guid.NewGuid();
@@ -1244,6 +1262,30 @@ public sealed partial class DirectChatTransportTests
             {
                 lock (owner._gate) if (ReferenceEquals(owner._active, this)) owner._active = null;
                 return ValueTask.CompletedTask;
+            }
+
+            public ValueTask<IReadOnlyList<SubscriptionIngress>> ReadPendingSubscriptionsAsync(CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (owner._gate) return ValueTask.FromResult<IReadOnlyList<SubscriptionIngress>>([.. owner._pendingSubscriptions]);
+            }
+
+            public ValueTask<bool> VerifySubscriptionAsync(SubscriptionUpdate update, CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (owner._gate) return ValueTask.FromResult(owner._pendingSubscriptions.Contains(CommercialSubscription.Ingress(update)));
+            }
+
+            public ValueTask<bool> AcknowledgeSubscriptionAsync(SubscriptionIngress ingress, CommercialSpendHead confirmed,
+                CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (owner._gate)
+                {
+                    if (!IsCurrent || owner._heads.GetValueOrDefault(ingress.Account) != confirmed) return ValueTask.FromResult(false);
+                    if (owner._pendingSubscriptions.Remove(ingress)) owner._acknowledgedSubscriptions.Add(ingress);
+                    return ValueTask.FromResult(owner._acknowledgedSubscriptions.Contains(ingress));
+                }
             }
         }
     }

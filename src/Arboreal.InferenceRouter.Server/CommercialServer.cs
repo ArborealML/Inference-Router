@@ -19,7 +19,8 @@ internal sealed record CommercialRouteEnrollment(string Provider, string ChatUri
 internal sealed record CommercialServerEnrollment(int Version, Guid Domain, string ConfigurationSha256, CommercialAuthorityPeer Authority,
     string PayingOwner, string PayingGroup, string BillingPeriod, byte[] BindingKey, ProtectedCallerEnrollment[] Callers,
     CommercialPrivateEnrollment[] Private, CommercialRouteEnrollment[] Routes, CommercialBudget[] Budgets,
-    Dictionary<string, string> PrivateEquivalences);
+    Dictionary<string, string> PrivateEquivalences,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionPlan[]? Subscriptions = null);
 
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
     RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
@@ -31,7 +32,7 @@ internal static class CommercialServer
     private const int FileLimit = 2 * 1024 * 1024;
     private const OwnedInferencePermission Permissions = OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
         OwnedInferencePermission.Cancel | OwnedInferencePermission.ControlThread | OwnedInferencePermission.EscalateSensitivity |
-        OwnedInferencePermission.CommercialInference;
+        OwnedInferencePermission.CommercialInference | OwnedInferencePermission.CommercialOverflow;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "The process owns the combined authority session and closes it in finally after both stores retire.")]
@@ -46,7 +47,9 @@ internal static class CommercialServer
         var destinations = enrollment.Private.Select(static item => new PrivateDestinationEnrollment(item.Engine,
             new Uri(item.Endpoint, UriKind.Absolute), item.ModelsPath, item.ServingProbePath, item.Capabilities)).ToArray();
         var verifier = new ProtectedCallerVerifier(enrollment.Callers, Permissions);
-        var authority = await CommercialAuthorityClient.OpenAsync(enrollment.Authority, enrollment.Domain, manifest, enabled, ct)
+        var subscriptionAccounts = (enrollment.Subscriptions ?? []).Select(row => row?.Account ?? throw InvalidEnrollment())
+            .ToHashSet(StringComparer.Ordinal);
+        var authority = await CommercialAuthorityClient.OpenAsync(enrollment.Authority, enrollment.Domain, manifest, enabled, subscriptionAccounts, ct)
             .ConfigureAwait(false);
         OwnedPolicyStore? policy = null;
         try
@@ -68,7 +71,7 @@ internal static class CommercialServer
             var paying = new VerifiedInferenceScope(enrollment.PayingOwner, OwnedInferencePermission.Inference, existingGroup: enrollment.PayingGroup);
             var paidGroup = await policy.ResolveAsync(paying, enrollment.PayingGroup, false, ct).ConfigureAwait(false) ?? throw InvalidEnrollment();
             var spendEnrollment = new CommercialSpendEnrollment(policy, paidGroup, enrollment.BillingPeriod, enrollment.BindingKey, tariffs,
-                enrollment.Budgets, config.CommercialProviders.Values, enrolledHttps: true);
+                enrollment.Budgets, config.CommercialProviders.Values, enrolledHttps: true, subscriptions: enrollment.Subscriptions);
             await using var spend = await CommercialSpendStore.OpenAsync(directory, enrollment.Domain, spendEnrollment, authority,
                 authority.ProvisionSpend, ct).ConfigureAwait(false);
             var dispatch = new EnrolledDirectChat(spend, authority, routes, enrollment.PrivateEquivalences);
@@ -81,7 +84,8 @@ internal static class CommercialServer
                 if (!current) app.Lifetime.StopApplication();
             });
             using var stopReceipts = CancellationTokenSource.CreateLinkedTokenSource(ct, app.Lifetime.ApplicationStopping);
-            var receipts = ReceiveReconciliationAsync(authority, router, stopReceipts.Token);
+            var receipts = Task.WhenAll(ReceiveReconciliationAsync(authority, router, stopReceipts.Token),
+                ReceiveSubscriptionsAsync(authority, router, stopReceipts.Token));
             try
             {
                 if (!authority.IsCurrent) throw InvalidEnrollment();
@@ -104,6 +108,22 @@ internal static class CommercialServer
             }
             finally { await authority.CloseAsync().ConfigureAwait(false); }
         }
+    }
+
+    private static async Task ReceiveSubscriptionsAsync(CommercialAuthorityClient authority, RouterCore router, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var update in authority.ReadSubscriptionsAsync(ct).ConfigureAwait(false))
+            {
+                try { await router.ApplyCommercialSubscriptionAsync(update, ct).ConfigureAwait(false); }
+                catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
+                {
+                    // Keep the external ingress and the local fence until a confirmed disposition.
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private static async Task ReceiveReconciliationAsync(CommercialAuthorityClient authority, RouterCore router, CancellationToken ct)
