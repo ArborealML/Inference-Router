@@ -1,9 +1,9 @@
 ---
 id: TASK-211
 title: "Enforce scoped commercial concurrency and rate backoff"
-status: Ready for Review
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
 updated_date: '2026-11-28T14:34:28Z'
 labels: []
@@ -48,5 +48,5 @@ TASK-212 owns the shared durable attempt journal. Exercise closed startup, recov
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at d045d69 separated socket cleanup from upstream retirement. Source 9e8ee3f passed 242 focused tests and a Native AOT run with two aliases sharing account capacity. Tests cover pre-dequeue scoped refusal and alternate progress, header-time backoff and unknown occupancy. A connector refusal after dequeue settles the original ticket. The integrated direct and relay checks passed 155. Independent review is pending. Production singleton and spend recovery remain open.
+Review at d045d69 separated socket cleanup from upstream retirement. Source 9e8ee3f passed 242 focused tests and a Native AOT run with two aliases sharing account capacity. Tests cover pre-dequeue scoped refusal and alternate progress, header-time backoff and unknown occupancy. A connector refusal after dequeue settles the original ticket. Integrated checks passed 155. Review at 8bff3fb confirmed scoped admission and identified incorrect cooldown for a valid zero or elapsed retry date. The author is correcting that case and qualifying startup-grant failure and uncertain service errors. TASK-212 owns durable rate and spend recovery.
 <!-- SECTION:NOTES:END -->
