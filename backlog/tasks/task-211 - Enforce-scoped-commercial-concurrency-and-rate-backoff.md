@@ -1,9 +1,9 @@
 ---
 id: TASK-211
 title: "Enforce scoped commercial concurrency and rate backoff"
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
 updated_date: '2026-11-28T14:34:28Z'
 labels: []
@@ -48,5 +48,5 @@ TASK-212 owns the shared durable attempt journal. Exercise closed startup, recov
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review at d045d69 separated socket cleanup from upstream retirement. Source 9e8ee3f passed 242 focused tests and a Native AOT run with two aliases sharing account capacity. Tests cover pre-dequeue scoped refusal and alternate progress, header-time backoff and unknown occupancy. A connector refusal after dequeue settles the original ticket. Integrated checks passed 155. Review at 8bff3fb confirmed scoped admission and identified incorrect cooldown for a valid zero or elapsed retry date. At 3955bbf a valid zero or elapsed delay permits immediate progress, invalid startup configuration leaves its grant unclaimed, and a completed 503 body retains unknown occupancy. All 108 focused checks passed. Review at ed53f4a found in-band errors could ignore a longer standard header, legacy dates fell back, and a later engine factory could consume an unused startup grant. Corrections are underway. TASK-212 owns durable rate and spend recovery.
+Review at d045d69 separated socket cleanup from upstream retirement. Source 9e8ee3f passed 242 focused tests and a Native AOT run with two aliases sharing account capacity. Pre-dequeue refusal allows alternatives. A later connector refusal settles the ticket. Integrated checks passed 155. Review at 8bff3fb confirmed scoped admission and identified incorrect cooldown for a valid zero or elapsed retry date. At 3955bbf a valid zero or elapsed delay permits immediate progress, invalid startup configuration leaves its grant unclaimed, and a completed 503 body retains unknown occupancy. All 108 focused checks passed. Review at ed53f4a found in-band errors could ignore a longer standard header, legacy dates fell back, and a later engine factory could consume an unused startup grant. At 4f9e0db both streaming and buffered refusals honor the longest retry evidence, and successful construction consumes the grant. All 114 focused checks passed. TASK-212 owns durable rate and spend recovery.
 <!-- SECTION:NOTES:END -->
