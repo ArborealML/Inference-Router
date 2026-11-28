@@ -104,16 +104,17 @@ public sealed partial class RouterCore
             engine.LifecycleGroup is null && engine.ApiKey is null && engine.ApiKeyFile is null);
 
     private IReadOnlyDictionary<DirectChatProvider, CommercialRouteOffer>? ReadCommercialService(ConfigurationGeneration generation,
-        string model, InferenceRequest request, long estimatedInput)
+        string model, InferenceRequest request, long estimatedInput, OwnedTicketPolicy? policy)
     {
         if (_commercialCapacity is null) return null;
         var eligible = new Dictionary<DirectChatProvider, CommercialRouteOffer>();
         if (_directChat?.Routing?.Fallback == CommercialFallback.PrivateOnly) return eligible;
         var hasPrivateAlternative = generation.Engines.Values.Any(engine => engine.DirectChat is null && engine.CanServeModel(model));
-        var equivalence = hasPrivateAlternative ? _directChat?.Routing?.PrivateEquivalences.GetValueOrDefault(model) : null;
+        var equivalence = hasPrivateAlternative ? _directChat?.PrivateEquivalences?.GetValueOrDefault(model) : null;
         foreach (var engine in generation.Engines.Values)
         {
-            if (engine.DirectChat is not { } provider || !provider.Models.TryGetValue(model, out var definition) ||
+            if (engine.DirectChat is not { } provider || policy is not null && !AllowsOwnedRoute(policy, engine) ||
+                !provider.Models.TryGetValue(model, out var definition) ||
                 hasPrivateAlternative && equivalence != definition.Equivalence) continue;
             var ceiling = _commercialSpend?.Quote(provider, request);
             if (_commercialSpend is not null && ceiling is null) continue;

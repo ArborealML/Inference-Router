@@ -33,9 +33,10 @@ internal sealed class OwnedPrivatePreparation(EngineRuntime engine, HashSet<Engi
 
 public sealed partial class RouterCore
 {
-    private bool UsesOwnedJournal(RouterTicket ticket) => ticket.OwnedPolicy is not null && _ownedPolicy?.Store.UsesGroupJournals == true;
+    private bool UsesOwnedJournal(RouterTicket ticket, EngineRuntime engine) => engine.DirectChat is null &&
+        ticket.OwnedPolicy is not null && _ownedPolicy?.Store.UsesGroupJournals == true;
 
-    private bool OwnedPreparedFor(RouterTicket ticket, EngineRuntime engine) => !UsesOwnedJournal(ticket) ||
+    private bool OwnedPreparedFor(RouterTicket ticket, EngineRuntime engine) => !UsesOwnedJournal(ticket, engine) ||
         Volatile.Read(ref ticket.PrivatePreparation) is { Ready: true } preparation && ReferenceEquals(preparation.Engine, engine);
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
@@ -52,7 +53,7 @@ public sealed partial class RouterCore
         lock (queue.Gate)
         {
             if (!IsCurrentQueue(queue, candidate, generation) || !queue.Contains(candidate) ||
-                !IsPendingAndThreadAdmissible(candidate) || !AllowsOwnedRoute(ticket, engine.Name) || ticket.ExecCts is not { } execution)
+                !IsPendingAndThreadAdmissible(candidate) || !AllowsOwnedRoute(ticket, engine) || ticket.ExecCts is not { } execution)
                 return new(TakeResult.Ineligible);
             previous = ticket.PrivatePreparation;
             if (previous is { Ready: false }) return new(TakeResult.Preparing);
@@ -60,6 +61,7 @@ public sealed partial class RouterCore
             if (!tried.Add(engine)) return new(TakeResult.PreparationExhausted);
             var writer = _ownedPolicy!.Store.RetainWriterForRetirement();
             if (writer is null) return new(TakeResult.Ineligible);
+            RetireCommercialPreparation(ticket);
             preparation = new(engine, tried, writer, _shutdownToken, candidate.CallerToken, execution.Token);
             Volatile.Write(ref ticket.PrivatePreparation, preparation);
         }

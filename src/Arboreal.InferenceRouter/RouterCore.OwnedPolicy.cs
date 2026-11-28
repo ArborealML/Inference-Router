@@ -36,30 +36,34 @@ public sealed partial class RouterCore
 
     private static string ScopedThreadKey(PolicyGroupKey key, string thread) => key.Owner + "/" + key.Group + "/" + thread;
 
-    internal bool AllowsOwnedRoute(OwnedTicketPolicy policy, string engine) => _ownedPolicy is { } authority &&
-        authority.IsCurrent(policy) && authority.Allows(policy, engine);
+    private bool AllowsOwnedRoute(OwnedTicketPolicy policy, EngineRuntime engine) => _ownedPolicy is { } authority &&
+        authority.IsCurrent(policy) && (engine.DirectChat is { } provider
+            ? _directChat is EnrolledDirectChat commercial && commercial.Allows(policy, provider)
+            : authority.Allows(policy, engine.Name));
 
-    private bool AllowsOwnedRoute(RouterTicket ticket, string engine) => _ownedPolicy is null ||
-        ticket.OwnedPolicy is { } policy && _ownedPolicy.IsCurrent(policy) && _ownedPolicy.Allows(policy, engine);
+    private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine) => _ownedPolicy is null ||
+        ticket.OwnedPolicy is { } policy && AllowsOwnedRoute(policy, engine);
 
     private string ResolveOwnedModel(string requested, ConfigurationGeneration generation, OwnedTicketPolicy policy)
     {
         string? canonical = null;
         foreach (var engine in generation.Engines.Values)
         {
-            if (!AllowsOwnedRoute(policy, engine.Name)) continue;
+            if (!AllowsOwnedRoute(policy, engine)) continue;
             foreach (var model in engine.Definition.Catalog.Values)
             {
                 if (!string.Equals(model.Name, requested, StringComparison.OrdinalIgnoreCase) &&
                     !model.Aliases.Contains(requested, StringComparer.OrdinalIgnoreCase)) continue;
                 if (canonical is not null && !string.Equals(canonical, model.Name, StringComparison.OrdinalIgnoreCase))
-                    throw new RouterRequestException("policy_route_denied", "the requested model has no unambiguous allowed private route");
+                    throw new RouterRequestException("policy_route_denied", _directChat is EnrolledDirectChat
+                        ? "the requested model has no unambiguous authorized route" : "the requested model has no unambiguous allowed private route");
                 canonical = model.Name;
             }
             foreach (var reported in engine.Capability.ModelRoster)
                 if (canonical is null && string.Equals(reported, requested, StringComparison.OrdinalIgnoreCase)) canonical = reported;
         }
-        return canonical ?? throw new RouterRequestException("policy_route_denied", "the requested model has no allowed private route");
+        return canonical ?? throw new RouterRequestException("policy_route_denied", _directChat is EnrolledDirectChat
+            ? "the requested model has no authorized route" : "the requested model has no allowed private route");
     }
 
     internal void RegisterOwnedThread(OwnedPolicyGroup group, string threadId, ThreadPriority priority, RouterThreadOptions? options)
@@ -88,18 +92,25 @@ public sealed partial class RouterCore
         lock (_gate)
         {
             var engines = CurrentGeneration.Engines.Values
-                .Where(engine => CanSeeOwnedEngine(group, scope, engine.Name))
+                .Where(engine => CanSeeOwnedEngine(group, scope, engine))
                 .Select(engine => new ScopedEngineStats(engine.Name, OwnedInflight(key, engine.Name))).ToArray();
             var queues = _queues.Values.Select(queue => (queue.Model, Count: queue.CaptureRound().Requests.Count(
                     request => request.Ticket.OwnedPolicy?.Key == key)))
                 .Where(static row => row.Count > 0).Take(128)
                 .ToDictionary(static row => row.Model, static row => row.Count, StringComparer.Ordinal);
             var threads = _threads.Values.Where(thread => thread.OwnerGroup == key).Take(128).Select(ReadThreadStats).ToArray();
-            return new ScopedRouterStats(engines, queues, threads, new ScopedPolicyStatus(group.Revision, group.Sensitive, _ownedPolicy?.Store.ReadEffectivePolicy(group.Key)));
+            var commercial = scope.Permits(OwnedInferencePermission.Read | OwnedInferencePermission.CommercialInference) &&
+                _commercialSpend?.OwnsGroup(key) == true;
+            return new ScopedRouterStats(engines, queues, threads,
+                new ScopedPolicyStatus(group.Revision, group.Sensitive, _ownedPolicy?.Store.ReadEffectivePolicy(group.Key)),
+                commercial ? _commercialCapacity?.Status() : null, commercial ? _commercialSpend?.Status() : null);
         }
     }
 
     internal bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, string engine) =>
+        CurrentGeneration.Engines.TryGetValue(engine, out var runtime) && CanSeeOwnedEngine(group, scope, runtime);
+
+    private bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, EngineRuntime engine) =>
         AllowsOwnedRoute(new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat), engine) ||
         AllowsOwnedRoute(new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Text), engine);
 
@@ -151,4 +162,8 @@ internal sealed record ScopedPolicyStatus(long Revision, bool Sensitive,
     OwnedEffectivePolicy? Effective = null);
 internal sealed record ScopedEngineStats(string Engine, int Inflight);
 internal sealed record ScopedRouterStats(ScopedEngineStats[] Engines, IReadOnlyDictionary<string, int> QueueDepths,
-    ThreadStats[] Threads, ScopedPolicyStatus Policy);
+    ThreadStats[] Threads, ScopedPolicyStatus Policy,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    CommercialCapacityStatus? CommercialCapacity = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    CommercialLiabilityStatus? CommercialLiability = null);

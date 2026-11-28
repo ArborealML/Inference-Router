@@ -176,7 +176,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                            OwnedPrivatePolicy? ownedPolicy = null, DirectChatProvider? directChat = null)
     {
         var ownedPrivateTransport = ownedPolicy is not null;
-        if (config.OwnedPrivatePolicy != ownedPrivateTransport || ownedPrivateTransport && handler is not null)
+        if (directChat is null ? config.OwnedPrivatePolicy != ownedPrivateTransport || ownedPrivateTransport && handler is not null :
+            ownedPrivateTransport || handler is not null)
             throw new RouterConfigException("Owned private destinations require the qualified router transport.");
         _ownedPrivateTransport = ownedPrivateTransport;
         DirectChat = directChat;
