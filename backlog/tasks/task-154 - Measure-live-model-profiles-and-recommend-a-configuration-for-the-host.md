@@ -5,6 +5,7 @@ status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-22T01:17:00Z'
+updated_date: '2026-11-28T22:18:00Z'
 labels: []
 milestone: m-14
 dependencies:
@@ -29,6 +30,7 @@ Qualify an authorized real host/model comparison using the delivered runner and 
 - [ ] #4 Publish passing alternatives, failures, unsupported and untested points; identify missing evidence. Operator adoption is separate.
 - [ ] #5 Run the authorized Hy4 reference where available or record the approved equivalent; pin host/recipe, exclusive load, cold transition and cleanup evidence before publishing a real recommendation.
 - [ ] #6 Before enabling mixed-context or staggered adaptation, run authorized representative real replays, comparing matched work, transitions, settlement and service floors; retain exact evidence hashes per qualified mode.
+- [ ] #7 On the installed GPU, a tuning lease excludes ordinary work on that physical domain. After observed release, the original queued ordinary request resumes.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -41,4 +43,6 @@ Reuse TASK-170/171. Compare the same requests, not different near-ceiling prompt
 
 <!-- SECTION:NOTES:BEGIN -->
 Existing planner/compare shipped; no new real measurement asserted. TASK-216 owns adoption.
+
+Use the shipped adapter from PR [124](https://github.com/ArborealML/Inference-Router/pull/124). Alongside matched-work measurements, show physical exclusion on the actual GPU during the tuning lease and prove the original queued ordinary request resumes after release. Hosted process tests qualified the control protocol.
 <!-- SECTION:NOTES:END -->
