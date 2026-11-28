@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
 using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Server;
@@ -80,8 +79,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         Func<HttpResponseMessage, CancellationToken, Task> copyResponse,
         Func<CancellationToken, Task> endResponse, CancellationToken transportToken)
     {
-        if (offer.Kind != ManagerOfferKind.Dispatch || !Admits(offer) || body.Length != offer.BodyLength ||
-            !Convert.ToHexString(SHA256.HashData(body.Span)).Equals(offer.BodyDigest, StringComparison.Ordinal))
+        if (!Admits(offer) || !offer.BindsDispatchBody(body.Span))
             return new(ManagerReplyKind.Refused);
 
         var prior = ledger.ReconcileManager(offer);

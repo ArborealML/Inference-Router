@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Net;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
@@ -216,7 +215,7 @@ public sealed partial class HostClosedRouteStagingTests
                     FormattableString.Invariant($"use={aUse.Id} operation={crash.Application.Offer.Operation} activation={crash.Activation.Offer.Operation} broker_revision={anchored.Record.Revision}"),
                     "incumbent " + Assert.Single(File.ReadAllLines(first.ReceiptsA)),
                     "independent " + Assert.Single(File.ReadAllLines(second.ReceiptsA)),
-                    "incumbent_posts=1 successor_posts=0 cutoff=unconfirmed daemon_effects=0",
+                    "incumbent_posts=1 successor_posts=0 cutoff=unconfirmed daemon_effects=0 exact_replay=known changed_body=refused",
                 ], ct);
                 await streamLifetime.CancelAsync();
                 await streamed.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
@@ -302,7 +301,12 @@ public sealed partial class HostClosedRouteStagingTests
                     await WaitForManagerAsync(firstControl, restartedManager, first, accepts: false, ct);
                     var expected = new ManagerOfferReply(ManagerReplyKind.Known, application);
                     Assert.Equal(expected, await firstControl.ReconcileAsync(application.Offer, ct));
-                    Assert.Equal(expected, await ReplayStockDispatchAsync(firstPeer, routerKey.Certificate, application.Offer, bodyA, ct));
+                    var changedBody = StockBody(first.A, "held-replayed");
+                    Assert.Equal(bodyA.Length, changedBody.Length);
+                    Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Refused), await ManagerDispatchWireFixture.OfferAsync(
+                        firstPeer.Endpoint, firstPeer.ManagerLeafSha256, routerKey.Certificate, application.Offer, changedBody, ct));
+                    Assert.Equal(expected, await ManagerDispatchWireFixture.OfferAsync(
+                        firstPeer.Endpoint, firstPeer.ManagerLeafSha256, routerKey.Certificate, application.Offer, bodyA, ct));
                     Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Known, activation),
                         await firstControl.OfferActivationAsync(activation.Offer, ct));
                     Assert.Equal(committed.Digest, first.ReadBroker()?.Digest);
@@ -325,33 +329,6 @@ public sealed partial class HostClosedRouteStagingTests
 
     private sealed record StockManagerCrashCut(ServingBrokerSnapshot Broker, ManagerDisposition Application,
         ManagerDisposition Activation, string KilledIdentity, StockChild Restarted);
-
-    private static async Task<ManagerOfferReply> ReplayStockDispatchAsync(RemoteManagerEndpoint peer, X509Certificate2 certificate,
-        ManagerOffer offer, byte[] body, CancellationToken ct)
-    {
-        using var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseProxy = false,
-            SslOptions = new()
-            {
-                ClientCertificates = [certificate],
-                RemoteCertificateValidationCallback = (_, leaf, _, _) => leaf is not null &&
-                    leaf.GetCertHashString(HashAlgorithmName.SHA256) == peer.ManagerLeafSha256,
-            },
-        };
-        using var http = new HttpClient(handler, disposeHandler: false) { BaseAddress = peer.Endpoint };
-        using var packet = new MemoryStream();
-        await BoundedJsonFrame.WriteAsync(packet, offer, RemoteManagerJson.Default.ManagerOffer, RemoteManagerProtocol.MaximumMetadata, ct);
-        await packet.WriteAsync(body, ct);
-        using var content = new ByteArrayContent(packet.ToArray());
-        using var response = await http.PostAsync(ManagerTransportServer.Prefix + "/dispatch", content, ct);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-        Assert.Equal("disposition", Assert.Single(response.Headers.GetValues(ManagerTransportServer.ResponseMarker)));
-        using var returned = await response.Content.ReadAsStreamAsync(ct);
-        return await BoundedJsonFrame.ReadAsync(returned, RemoteManagerJson.Default.ManagerOfferReply,
-            RemoteManagerProtocol.MaximumMetadata, ct);
-    }
 
     private static async Task WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager,
         StockInstalledHost host, bool accepts, CancellationToken ct)

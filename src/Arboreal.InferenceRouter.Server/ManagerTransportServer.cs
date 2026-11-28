@@ -38,7 +38,8 @@ internal sealed class RecoveringManager(ManagerAuthorityBinding authority, Servi
     public ManagerOfferReply AcceptActivation(ManagerOffer offer) => ReadDisposition(offer);
     public Task<ManagerOfferReply> DispatchAsync(ManagerOffer offer, ReadOnlyMemory<byte> body,
         Func<HttpResponseMessage, CancellationToken, Task> copyResponse, Func<CancellationToken, Task> endResponse,
-        CancellationToken transportToken) => Task.FromResult(ReadDisposition(offer));
+        CancellationToken transportToken) => Task.FromResult(offer.BindsDispatchBody(body.Span)
+            ? ReadDisposition(offer) : new(ManagerReplyKind.Refused));
 }
 
 internal static class ManagerTransportServer

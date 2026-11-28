@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.180 — split commissioned serving into router and manager roles with mutually authenticated control, exact operation dispositions and separate downstream delivery and physical retirement (§12.1).
+- v0.12.180 — split commissioned serving into router and manager roles with mutually authenticated control, body-bound dispatch replay and separate downstream delivery and physical retirement (§12.1).
 - v0.12.179 — describe inert direct chat providers and qualify loopback-only exact first-write authorization and served-identity relay with sanitized provider refusals, separate first-output and stream deadlines, verified stream choice indexes, and atomic bounded terminal publication (§§5.7, 6–7, 9–10, 14).
 - v0.12.178 — permit separate authenticated operation-head readers for mutation ingress and serving registration. Both successor readers are read-only (§12.1).
 - v0.12.177 — authorize durable owned-group sensitivity escalation and order it with private HTTP handoff (§§5.6, 6, 13, 14).
@@ -4620,7 +4620,8 @@ and exact-recipe check. Only the router can then offer a dispatch. The manager a
 the existing serving broker before acknowledging acceptance or permitting effects. The commitment
 includes the manager and writer, domain generation, sequence-derived operation, original ticket,
 approved recipe, credential epoch, deadline and rewritten body size and digest. Dispatch also binds
-the exact serving route. Duplicate offers can read the same disposition. Changed commitments refuse.
+the exact serving route. Duplicate offers can read the same disposition. The dispatch endpoint
+requires matching body bytes in both serving and recovery mode. Changed commitments refuse.
 An accepted activation and an accepted dispatch have independent outcomes.
 
 Metadata uses a four-byte big-endian length and a JSON payload of at most 16 KiB. A dispatch adds
