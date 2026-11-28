@@ -57,7 +57,8 @@ internal sealed record ManagerSignal(ManagerOffer Offer, ManagerDelivery? Delive
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerDisposition? AdoptedProof = null);
 internal sealed record ManagerRouteInventory(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
     VerifiedInstanceRoute? Route, VerifiedDispatchTarget? ResidentRecipe, int AvailableSlots, int TotalSlots, long Context,
-    long CredentialEpoch, bool AcceptingOperations = true);
+    long CredentialEpoch, bool AcceptingOperations = true,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AvailableAdoptionSignerSha256 = null);
 
 internal sealed record ManagerOperationWindow(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
     ImmutableArray<ManagerDisposition> Records,

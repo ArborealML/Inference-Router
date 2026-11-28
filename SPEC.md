@@ -9,7 +9,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
-- v0.12.185 — reopen a fenced protected writer from anchored admission, use and terminal records. Preserve scoped ticket and event identities, and require exact manager proof before releasing recovered physical liability (§§6.1, 12.1–12.1.1).
+- v0.12.185 — reopen a fenced protected writer from anchored admission, use and terminal records. Preserve scoped ticket and event identities, check the manager's pinned settlement capability before recording possible use, and require exact manager proof before releasing recovered physical liability (§§6.1, 12.1–12.1.1).
 - v0.12.184 — route direct and forwarded protected ingress through one fixed-placement writer with the same verified caller and policy, counted uploads, finite connection and request phases, exact acceptance receipts and no replay after connection loss (§§6.1, 12.1.1).
 - v0.12.183 — compose protected commercial HTTPS serving through the ordinary owned inference endpoint and durable spend guard. Require external writer, caller, endpoint, credential and tariff enrollment, with rate ingress recovery before dispatch (§§5.7, 6–7, 10, 14).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
@@ -4987,9 +4987,15 @@ settled disposition in `AdoptedProof`. A protected manager enrollment pins `Adop
 the SHA-256 digest of the signing key's DER SubjectPublicKeyInfo. The manager reads
 `adoption-certificate.pem` and `adoption-key.pem` through the protected bootstrap and anchors the key
 for the issuer. Before accepting protected effects, it requires a currently valid enrollment and a
-working bounded signing key. The signing key remains stable across manager TLS certificate and
-key rotation. Its own certificate can renew with the same key. Historical proof lookup and
-verification remain available when the key's enrollment expires. An installation keeps the issuer's
+working bounded signing key. Every managed destination in a writer recovery bootstrap pins that
+same signer. Before recording a possible activation or dispatch, the writer reads
+`/manager/v1/inventory?protected=1` on the enrolled mutual TLS connection and requires an accepting
+manager with a matching `AvailableAdoptionSignerSha256`. Ordinary inventory omits this field.
+A refusal after the writer records the offer still requires exact settlement evidence. When the
+enrollment has expired, an active manager with the anchored signer can still commit and seal a
+cancellation of the original offer when it proves no effect. The signing key remains stable across
+manager TLS certificate and key rotation. Its own certificate can renew with the same key. Historical
+proof lookup and verification remain available when the key's enrollment expires. An installation keeps the issuer's
 signer until its protected obligations retire before replacing the proof identity. Managers
 without a signer can serve unprotected mode. The manager seals the protected settlement and its
 issuer epoch and can evict the disposition only after adoption commits.

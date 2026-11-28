@@ -28,7 +28,7 @@ internal sealed record ProtectedIngressWriterBootstrap(int Version, HostReservat
         Path.GetDirectoryName(PolicySnapshot) != PolicyHeadDirectory &&
         Destinations is { Length: > 0 and <= 32 } && Destinations.All(destination => destination is not null) &&
         !Managers.IsDefault && (Managers.IsEmpty || new RemoteRouterBootstrap(1, WriterFence, Managers).IsValid()) &&
-        (Recovery is null || Recovery.IsValid(fence, ForwarderIdentity));
+        (Recovery is null || Recovery.IsValid(fence, ForwarderIdentity) && Managers.All(manager => manager.AdoptionSignerSha256 is not null));
 }
 
 internal sealed record ProtectedWriterRecovery(HostReservationScope Scope, string HeadSocket, string HeadLeafSha256,

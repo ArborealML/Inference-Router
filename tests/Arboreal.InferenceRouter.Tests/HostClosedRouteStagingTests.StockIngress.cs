@@ -282,6 +282,8 @@ public sealed partial class HostClosedRouteStagingTests
             new UriBuilder("https", "127.0.0.1", link.Port).Uri, writerKey.Pin, deadline + 2_500, 8, 128 * 1024, recovery?.IngressIdentity);
         Assert.True(writerSettings.IsValid());
         Assert.True(forwarderSettings.IsValid());
+        if (recovery is not null && !managers.IsEmpty)
+            Assert.False((writerSettings with { Managers = managers.SetItem(0, managers[0] with { AdoptionSignerSha256 = null }) }).IsValid());
         if (!managers.IsEmpty)
         {
             await using var uncovered = new IngressFixtureBackend("uncovered");

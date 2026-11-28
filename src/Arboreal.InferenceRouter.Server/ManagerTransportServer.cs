@@ -53,15 +53,17 @@ internal static class ManagerTransportServer
 {
     internal const string Prefix = "/manager/v1";
     internal const string ResponseMarker = "X-Air-Manager-Response";
+    internal const string ProtectedInventoryOption = "?protected=1";
     private static readonly TimeSpan MetadataTimeout = TimeSpan.FromSeconds(10);
     private const int DispatchLimit = 16;
     private const int CopyBytes = 16 * 1024;
 
     internal static WebApplication Build(ManagerServingSettings settings, X509Certificate2 certificate, IManagerOperationService leaf,
-        ManagerProofAuthentication? proofSigner = null)
+        ManagerProofAuthentication? proofSigner = null, TimeProvider? clock = null)
     {
         if (settings.AdoptionSignerSha256 != proofSigner?.KeySha256)
             throw new InvalidOperationException("The commissioned adoption proof signer does not match enrollment.");
+        var time = clock ?? TimeProvider.System;
         var builder = WebApplication.CreateSlimBuilder([]);
         builder.WebHost.ConfigureKestrel(server =>
         {
@@ -89,7 +91,12 @@ internal static class ManagerTransportServer
                 ctx.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
                 return;
             }
-            await BoundedJsonFrame.WriteAsync(ctx.Response.Body, inventory, RemoteManagerJson.Default.ManagerRouteInventory,
+            var capable = inventory with
+            {
+                AvailableAdoptionSignerSha256 = ctx.Request.QueryString.Value == ProtectedInventoryOption &&
+                    inventory.AcceptingOperations && CurrentSigner() ? proofSigner?.KeySha256 : null,
+            };
+            await BoundedJsonFrame.WriteAsync(ctx.Response.Body, capable, RemoteManagerJson.Default.ManagerRouteInventory,
                 RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
         });
         app.MapPost(Prefix + "/activate", async (HttpContext ctx) =>
@@ -175,7 +182,8 @@ internal static class ManagerTransportServer
             ReplyAsync(context, proofSigner is not null && reply is { Outcome: ManagerReplyKind.Known, Disposition: { } proof }
                 ? reply with { Disposition = proofSigner.Seal(proof) } : reply, token);
 
-        bool AllowsEffect(ManagerOffer offer) => !offer.RetainProofUntilAdopted || proofSigner?.AllowsNewEffect(DateTimeOffset.UtcNow) == true;
+        bool CurrentSigner() => proofSigner?.AllowsNewEffect(time.GetUtcNow()) == true;
+        bool AllowsEffect(ManagerOffer offer) => !offer.RetainProofUntilAdopted || CurrentSigner();
     }
 
     private static CancellationTokenSource StartBudget(HttpContext ctx)
