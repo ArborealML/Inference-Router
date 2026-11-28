@@ -8,7 +8,7 @@ namespace Arboreal.InferenceRouter.Server;
 // replay fence, even if the transport or this leaf stops before the reply.
 internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority, ServingBrokerLedger ledger,
     InProcessHostManager manager, IReadOnlyDictionary<string, EngineRuntime> engines, CommissionedNativeProgram native,
-    ManagerProofAuthentication? proofSigner, CancellationToken shutdown) : IManagerOperationService, IAsyncDisposable
+    ManagerProofAuthentication? proofSigner, ManagerWriterGate? writerGate, CancellationToken shutdown) : IManagerOperationService, IAsyncDisposable
 {
     private readonly ConcurrentDictionary<Guid, Operation> _active = new();
 
@@ -26,14 +26,19 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
     public ManagerOfferReply Signal(ManagerSignal signal, bool authenticatedProof = false)
     {
         if (!signal.Offer.IsValid() || signal.Offer.Authority != authority) return new(ManagerReplyKind.Refused);
+        if (writerGate is not null && (writerGate.Current is not { } writer || writer != signal.CurrentWriter))
+            return new(ManagerReplyKind.Fenced);
         if (signal.AdoptedProof is not null) return ledger.SignalManager(signal, DateTimeOffset.UtcNow, authenticatedProof);
         var departure = signal.Delivery is null or ManagerDelivery.Departed;
         var operation = _active.TryGetValue(signal.Offer.Operation, out var current) && current.Offer == signal.Offer
             ? current : null;
-        if (departure) operation?.Revoke();
+        if (departure && writerGate is null) operation?.Revoke();
         var result = ledger.SignalManager(signal, DateTimeOffset.UtcNow);
         if (result is { Outcome: ManagerReplyKind.Known, Disposition.Delivery: not ManagerDelivery.Pending })
+        {
+            if (departure && writerGate is not null) operation?.Revoke();
             operation?.Delivery.TrySetResult();
+        }
         return result;
     }
 
@@ -56,8 +61,8 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
                 ledger.FinishManagerBeforeIssue(offer, DateTimeOffset.UtcNow);
                 return;
             }
-            if (!AllowsEffect(offer) || manager.TryAccept(offer.Recipe.Engine, offer.Recipe.Model, offer.Recipe.Tier,
-                    ticket: null, operation.Token, offer.Recipe) is not { } transition)
+            if (AuthorizeEffect(operation, () => manager.TryAccept(offer.Recipe.Engine, offer.Recipe.Model, offer.Recipe.Tier,
+                    ticket: null, operation.Token, offer.Recipe)) is not { } transition)
             {
                 ledger.FinishManagerBeforeIssue(offer, DateTimeOffset.UtcNow);
                 return;
@@ -116,7 +121,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         {
             transport.Token.ThrowIfCancellationRequested();
             if (!AllowsEffect(operation.Offer) || !ledger.TryBeginManagerEffect(operation.Offer, DateTimeOffset.UtcNow)) return;
-            var guarded = new OperationIssuer(issuer, operation, ledger, proofSigner);
+            var guarded = new OperationIssuer(this, issuer, operation, ledger);
             exchange = new VerifiedInstanceTransport(envelope.Invocation, guarded).SendVerified(envelope, transport.Token);
             var response = await exchange.Primary.ConfigureAwait(false);
             await copyResponse(response, transport.Token).ConfigureAwait(false);
@@ -150,7 +155,22 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         offer.Authority == authority && native.Approves(offer.Recipe) && AllowsEffect(offer);
 
     private bool AllowsEffect(ManagerOffer offer) =>
-        !offer.RetainProofUntilAdopted || proofSigner?.AllowsNewEffect(DateTimeOffset.UtcNow) == true;
+        (writerGate is null ? offer.Authorization is null : writerGate.Allows(offer)) &&
+        (!offer.RetainProofUntilAdopted || proofSigner?.AllowsNewEffect(DateTimeOffset.UtcNow) == true);
+
+    private T? AuthorizeEffect<T>(Operation operation, Func<T?> authorize) where T : class
+    {
+        if (operation.Offer.RetainProofUntilAdopted && proofSigner?.AllowsNewEffect(DateTimeOffset.UtcNow) != true) return null;
+        return writerGate is null ? operation.TryAuthorize(authorize) :
+            writerGate.TryAuthorize(operation.Offer, () => operation.TryAuthorize(authorize));
+    }
+
+    internal void WithdrawObsoleteOffers(ManagerWriterIncarnation current)
+    {
+        foreach (var operation in _active.Values)
+            if (operation.Offer.Authorization is { } prior && prior.Writer.RecoveryEpoch < current.RecoveryEpoch)
+                operation.Revoke(unclaimedOnly: true);
+    }
 
     private Operation? NewOperation(ManagerOffer offer)
     {
@@ -182,6 +202,7 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         private readonly CancellationTokenSource _lifetime;
         private bool _revoked;
         private bool _disposed;
+        private bool _claimed;
         internal ManagerOffer Offer { get; }
         internal CancellationToken Token { get; }
         internal TaskCompletionSource Delivery { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -202,16 +223,22 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
             finally { Exited.TrySetResult(); }
         }
 
-        internal IAsyncDisposable? TryAuthorize(Func<IAsyncDisposable?> issue)
-        {
-            lock (_gate) return _revoked || Token.IsCancellationRequested || DateTimeOffset.UtcNow >= Offer.Deadline ? null : issue();
-        }
-
-        internal void Revoke()
+        internal T? TryAuthorize<T>(Func<T?> issue) where T : class
         {
             lock (_gate)
             {
-                if (_revoked || _disposed) return;
+                if (_revoked || _claimed || Token.IsCancellationRequested || DateTimeOffset.UtcNow >= Offer.Deadline) return null;
+                var grant = issue();
+                _claimed = grant is not null;
+                return grant;
+            }
+        }
+
+        internal void Revoke(bool unclaimedOnly = false)
+        {
+            lock (_gate)
+            {
+                if (_revoked || _disposed || unclaimedOnly && _claimed) return;
                 _revoked = true;
                 _ = _lifetime.CancelAsync();
             }
@@ -228,10 +255,10 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
         }
     }
 
-    private sealed class OperationIssuer(IVerifiedDispatchIssuer issuer, Operation operation,
-        ServingBrokerLedger ledger, ManagerProofAuthentication? proofSigner) : IVerifiedDispatchIssuer
+    private sealed class OperationIssuer(CommissionedManagerLeaf leaf, IVerifiedDispatchIssuer issuer, Operation operation,
+        ServingBrokerLedger ledger) : IVerifiedDispatchIssuer
     {
-        private bool IsCurrent() => ledger.IsCurrentManagerDispatch(operation.Offer, DateTimeOffset.UtcNow);
+        private bool IsCurrent() => leaf.AllowsEffect(operation.Offer) && ledger.IsCurrentManagerDispatch(operation.Offer, DateTimeOffset.UtcNow);
 
         public ValueTask<VerifiedInstanceGrant?> CheckoutAsync(VerifiedInstanceInvocation invocation, CancellationToken ct) =>
             ValueTask.FromException<VerifiedInstanceGrant?>(new InvalidOperationException("A manager dispatch requires exact certified checkout."));
@@ -243,7 +270,6 @@ internal sealed class CommissionedManagerLeaf(ManagerAuthorityBinding authority,
             IsCurrent() && await issuer.CheckBeforeFirstWriteAsync(grant, ct).ConfigureAwait(false);
 
         public IAsyncDisposable? TryAuthorizeFirstWrite(VerifiedInstanceGrant grant) =>
-            operation.TryAuthorize(() => !operation.Offer.RetainProofUntilAdopted || proofSigner?.AllowsNewEffect(DateTimeOffset.UtcNow) == true
-                ? issuer.TryAuthorizeFirstWrite(grant) : null);
+            leaf.AuthorizeEffect(operation, () => issuer.TryAuthorizeFirstWrite(grant));
     }
 }

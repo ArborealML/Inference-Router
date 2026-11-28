@@ -281,7 +281,7 @@ public sealed partial class DirectChatTransportTests
         return document.RootElement.GetProperty(property).GetString()!;
     }
 
-    private static CommercialSpendSnapshot ReadCommercialJournal(string directory, string account) =>
+    internal static CommercialSpendSnapshot ReadCommercialJournal(string directory, string account) =>
         JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(directory,
             Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(account))))), CommercialSpendJson.Default.CommercialSpendSnapshot)!;
 
@@ -323,7 +323,7 @@ public sealed partial class DirectChatTransportTests
         }
     }
 
-    private static X509Certificate2 CreateExternalRoot()
+    internal static X509Certificate2 CreateExternalRoot()
     {
         using var key = RSA.Create(2048);
         var root = new CertificateRequest("CN=Controlled Commercial Test Root", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
@@ -332,7 +332,7 @@ public sealed partial class DirectChatTransportTests
         return root.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-2), DateTimeOffset.UtcNow.AddDays(2));
     }
 
-    private static X509Certificate2 CreateExternalLeaf(X509Certificate2 root, string host)
+    internal static X509Certificate2 CreateExternalLeaf(X509Certificate2 root, string host)
     {
         using var key = RSA.Create(2048);
         var request = new CertificateRequest("CN=" + host, key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);

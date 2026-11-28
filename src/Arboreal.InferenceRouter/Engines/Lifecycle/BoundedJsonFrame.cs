@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 
@@ -8,6 +9,16 @@ namespace Arboreal.InferenceRouter.Lifecycle;
 internal static class BoundedJsonFrame
 {
     private const int HeaderBytes = sizeof(int);
+
+    internal static byte[] Encode<T>(T message, JsonTypeInfo<T> type, int payloadLimit)
+    {
+        var payload = JsonSerializer.SerializeToUtf8Bytes(message, type);
+        if (payload.Length == 0 || payload.Length > payloadLimit) throw new IOException("The message exceeds its frame.");
+        var frame = GC.AllocateUninitializedArray<byte>(HeaderBytes + payload.Length);
+        BinaryPrimitives.WriteInt32BigEndian(frame, payload.Length);
+        payload.CopyTo(frame.AsSpan(HeaderBytes));
+        return frame;
+    }
 
     internal static async ValueTask WriteAsync<T>(Stream stream, T message, JsonTypeInfo<T> type,
         int payloadLimit, CancellationToken ct)
@@ -67,5 +78,25 @@ internal static class BoundedJsonFrame
         }
 
         return payload;
+    }
+}
+
+internal sealed class FramedManagerContent(ReadOnlyMemory<byte> frame, ReadOnlyMemory<byte> body) : HttpContent
+{
+    protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
+        SerializeToStreamAsync(stream, context, CancellationToken.None);
+
+    protected override async Task SerializeToStreamAsync(Stream stream, TransportContext? context, CancellationToken cancellationToken)
+    {
+        using var upload = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        upload.CancelAfter(TimeSpan.FromSeconds(10));
+        await stream.WriteAsync(frame, upload.Token).ConfigureAwait(false);
+        await stream.WriteAsync(body, upload.Token).ConfigureAwait(false);
+    }
+
+    protected override bool TryComputeLength(out long length)
+    {
+        length = frame.Length + body.Length;
+        return true;
     }
 }

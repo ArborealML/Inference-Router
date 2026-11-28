@@ -9,12 +9,14 @@ using HttpProtocols = Microsoft.AspNetCore.Server.Kestrel.Core.HttpProtocols;
 namespace Arboreal.InferenceRouter.Server;
 
 internal sealed record ManagerServingSettings(ManagerAuthorityBinding Authority, string BindAddress, int Port, string RouterLeafSha256,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerDelegationAuthority? Delegation = null)
 {
     internal bool IsValid() => Authority is { } authority && authority.IsValid() &&
         IPAddress.TryParse(BindAddress, out _) && Port is > 0 and <= 65535 &&
         OperationHeadProtocol.IsCanonicalDigest(RouterLeafSha256) &&
-        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256));
+        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256)) &&
+        (Delegation is null || AdoptionSignerSha256 is not null && Delegation.IsValid());
 }
 
 internal interface IManagerOperationService
@@ -59,9 +61,9 @@ internal static class ManagerTransportServer
     private const int CopyBytes = 16 * 1024;
 
     internal static WebApplication Build(ManagerServingSettings settings, X509Certificate2 certificate, IManagerOperationService leaf,
-        ManagerProofAuthentication? proofSigner = null, TimeProvider? clock = null)
+        ManagerProofAuthentication? proofSigner = null, TimeProvider? clock = null, ManagerWriterGate? writerGate = null)
     {
-        if (settings.AdoptionSignerSha256 != proofSigner?.KeySha256)
+        if (settings.AdoptionSignerSha256 != proofSigner?.KeySha256 || (settings.Delegation is null) != (writerGate is null))
             throw new InvalidOperationException("The commissioned adoption proof signer does not match enrollment.");
         var time = clock ?? TimeProvider.System;
         var builder = WebApplication.CreateSlimBuilder([]);
@@ -95,15 +97,33 @@ internal static class ManagerTransportServer
             {
                 AvailableAdoptionSignerSha256 = ctx.Request.QueryString.Value == ProtectedInventoryOption &&
                     inventory.AcceptingOperations && CurrentSigner() ? proofSigner?.KeySha256 : null,
+                CurrentWriter = ctx.Request.QueryString.Value == ProtectedInventoryOption ? writerGate?.Current : null,
             };
             await BoundedJsonFrame.WriteAsync(ctx.Response.Body, capable, RemoteManagerJson.Default.ManagerRouteInventory,
                 RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
         });
+        if (writerGate is not null)
+            app.MapPost(Prefix + "/delegation", async (HttpContext ctx) =>
+            {
+                using var budget = StartBudget(ctx);
+                CheckLength(ctx, RemoteManagerProtocol.MaximumMetadata + sizeof(int));
+                var signed = await BoundedJsonFrame.ReadAsync(ctx.Request.Body, RemoteManagerJson.Default.SignedManagerWriterGrant,
+                    RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
+                await EnsureEndAsync(ctx, budget.Token).ConfigureAwait(false);
+                if (writerGate.Install(signed) is not { } installed)
+                {
+                    ctx.Response.StatusCode = StatusCodes.Status409Conflict;
+                    return;
+                }
+                if (leaf is CommissionedManagerLeaf active) active.WithdrawObsoleteOffers(installed.Incarnation);
+                await BoundedJsonFrame.WriteAsync(ctx.Response.Body, installed, RemoteManagerJson.Default.ManagerWriterGrant,
+                    RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);
+            });
         app.MapPost(Prefix + "/activate", async (HttpContext ctx) =>
         {
             using var budget = StartBudget(ctx);
             var offer = await ReadOnlyOfferAsync(ctx, budget.Token).ConfigureAwait(false);
-            await ReplyWithSealAsync(ctx, AllowsEffect(offer) ? leaf.AcceptActivation(offer) : new(ManagerReplyKind.Refused),
+            await ReplyWithSealAsync(ctx, EffectRefusal(offer) is { } refusal ? new(refusal) : leaf.AcceptActivation(offer),
                 budget.Token).ConfigureAwait(false);
         });
         app.MapPost(Prefix + "/reconcile", async (HttpContext ctx) =>
@@ -145,9 +165,9 @@ internal static class ManagerTransportServer
                 CheckLength(ctx, RemoteManagerProtocol.MaximumBody + RemoteManagerProtocol.MaximumMetadata + sizeof(int));
                 var offer = await ReadOfferAsync(ctx, budget.Token).ConfigureAwait(false);
                 if (!offer.IsValid()) throw new BadHttpRequestException("Invalid manager dispatch metadata.");
-                if (!AllowsEffect(offer))
+                if (EffectRefusal(offer) is { } refusal)
                 {
-                    await ReplyAsync(ctx, new(ManagerReplyKind.Refused), budget.Token).ConfigureAwait(false);
+                    await ReplyAsync(ctx, new(refusal), budget.Token).ConfigureAwait(false);
                     return;
                 }
                 var body = new byte[offer.BodyLength];
@@ -183,7 +203,9 @@ internal static class ManagerTransportServer
                 ? reply with { Disposition = proofSigner.Seal(proof) } : reply, token);
 
         bool CurrentSigner() => proofSigner?.AllowsNewEffect(time.GetUtcNow()) == true;
-        bool AllowsEffect(ManagerOffer offer) => !offer.RetainProofUntilAdopted || CurrentSigner();
+        ManagerReplyKind? EffectRefusal(ManagerOffer offer) =>
+            (writerGate is not null ? !writerGate.Allows(offer) : offer.Authorization is not null) ? ManagerReplyKind.Fenced :
+            offer.RetainProofUntilAdopted && !CurrentSigner() ? ManagerReplyKind.Refused : null;
     }
 
     private static CancellationTokenSource StartBudget(HttpContext ctx)

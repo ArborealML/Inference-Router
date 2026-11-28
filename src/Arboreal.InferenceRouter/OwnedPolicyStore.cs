@@ -29,6 +29,8 @@ public sealed partial class OwnedPolicyStore : IDisposable
     private int _operations;
     private bool _disposing;
 
+    internal Guid Identity => Volatile.Read(ref _current).Head.Store;
+
     private OwnedPolicyStore(string path, IOwnedPolicyHeadAuthority authority, FileStream writer, State current)
     {
         _path = path;

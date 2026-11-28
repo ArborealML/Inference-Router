@@ -48,7 +48,7 @@ internal abstract class DirectChatDispatch
 
     internal async Task<VerifiedInstanceExchange> SendAsync(DirectChatProvider provider, DirectChatModel model,
         RouterTicket ticket, CommercialCapacity.Attempt attempt, ReadOnlyMemory<byte> body, PreparedCommercialSend? prepared,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, WriterRequestJournal? writerJournal = null)
     {
         try
         {
@@ -62,7 +62,7 @@ internal abstract class DirectChatDispatch
             var route = new VerifiedInstanceRoute(provider.Account, secret.Epoch, provider.Name, model.Equivalence,
                 "configured-chat", model.ServedId, 0, 0);
             var invocation = new VerifiedInstanceInvocation(route, binding.Invocation, provider.ChatUri);
-            var issuer = new Issuer(this, invocation, binding, permit, ticket, attempt, prepared?.Reservation, body, cancellationToken);
+            var issuer = new Issuer(this, invocation, binding, permit, ticket, attempt, prepared?.Reservation, body, writerJournal, cancellationToken);
             return await new VerifiedInstanceTransport(invocation, issuer)
                 .SendAsync(invocation, body, "Bearer " + secret.Token, cancellationToken).ConfigureAwait(false);
         }
@@ -75,7 +75,7 @@ internal abstract class DirectChatDispatch
     }
 
     internal async Task<PreparedCommercialSend> PrepareSpendAsync(QueuedRequest request, DirectChatProvider provider,
-        CommercialSpendStore.Reservation reservation, CancellationToken cancellationToken)
+        CommercialSpendStore.Reservation reservation, WriterRequestJournal? writerJournal, CancellationToken cancellationToken)
     {
         var model = provider.Models[request.Ticket.Model];
         if (!Allows(provider) || !AllowsSpend(request.Ticket, provider)) throw Unavailable();
@@ -83,6 +83,13 @@ internal abstract class DirectChatDispatch
         var credentialRequest = CredentialRequest(provider, model, request.Ticket, reservation.Attempt, body);
         var secret = await ResolveCredentialAsync(credentialRequest, cancellationToken).ConfigureAwait(false);
         var binding = Bind(credentialRequest, secret);
+        if (request.Ticket.WriterDurable)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var use = Spend!.DescribeWriterUse(reservation, binding);
+            reservation.WriterUse = use;
+            if (writerJournal?.PrepareCommercialUse(use) != true) throw Unavailable();
+        }
         await Spend!.ArmAsync(reservation, binding, body, cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return new(body, choices, secret, binding, reservation);
@@ -110,7 +117,7 @@ internal abstract class DirectChatDispatch
 
     private sealed class Issuer(DirectChatDispatch dispatch, VerifiedInstanceInvocation expected, DirectChatBinding binding,
         IDirectChatWritePermit permit, RouterTicket ticket, CommercialCapacity.Attempt attempt,
-        CommercialSpendStore.Reservation? hold, ReadOnlyMemory<byte> body,
+        CommercialSpendStore.Reservation? hold, ReadOnlyMemory<byte> body, WriterRequestJournal? writerJournal,
         CancellationToken ct) : IVerifiedInstanceStreamIssuer
     {
         [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
@@ -141,7 +148,9 @@ internal abstract class DirectChatDispatch
             ticket.CommercialMayHaveSent = true;
             return Use.Instance;
 
-            bool Consume() => !ct.IsCancellationRequested && permit.TryConsume(binding);
+            bool Consume() => !ct.IsCancellationRequested &&
+                (!ticket.WriterDurable || hold?.WriterUse is { } use && writerJournal?.ConfirmsCommercialUse(use) == true) &&
+                permit.TryConsume(binding);
         }
     }
 

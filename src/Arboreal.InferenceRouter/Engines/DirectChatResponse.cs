@@ -152,9 +152,7 @@ internal sealed class DirectChatResponse : IDisposable
 
     internal async ValueTask PublishTerminalAsync(ChannelWriter<ReadOnlyMemory<byte>> writer, HttpStreamDelivery? delivery)
     {
-        if (!_verified) throw DirectChatProtocol.Identity();
-        if (!_terminal || _terminalTail.Length == 0) throw DirectChatProtocol.BadResponse();
-        var terminal = _terminalTail.ToArray();
+        var terminal = ReadTerminal();
         if (delivery is not null)
         {
             await delivery.PublishTerminalAsync(writer, terminal, CommitTerminal, Token).ConfigureAwait(false);
@@ -165,6 +163,20 @@ internal sealed class DirectChatResponse : IDisposable
             Token.ThrowIfCancellationRequested();
             if (!writer.TryWrite(terminal)) throw new OperationCanceledException();
         });
+    }
+
+    internal byte[] StageWriterTerminal()
+    {
+        var terminal = ReadTerminal();
+        CommitTerminal(() => Token.ThrowIfCancellationRequested());
+        return terminal;
+    }
+
+    private byte[] ReadTerminal()
+    {
+        if (!_verified) throw DirectChatProtocol.Identity();
+        if (!_terminal || _terminalTail.Length == 0) throw DirectChatProtocol.BadResponse();
+        return _terminalTail.ToArray();
     }
 
     private void CommitTerminal(Action publish)

@@ -105,6 +105,7 @@ public sealed class RouterTicket
     internal WriterDirectUse? WriterDirectUse;
     internal TaskCompletionSource<bool>? WriterStreamFlush { get; set; }
     internal volatile bool WriterStreamDone;
+    internal byte[]? WriterStreamTail;
     internal OwnedTicketPolicy? OwnedPolicy { get; init; }
     internal OwnedPrivateAttempt? PrivateAttempt;
     internal OwnedPrivatePreparation? PrivatePreparation;

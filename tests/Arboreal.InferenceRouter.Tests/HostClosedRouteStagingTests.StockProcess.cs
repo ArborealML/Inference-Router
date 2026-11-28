@@ -265,7 +265,7 @@ public sealed partial class HostClosedRouteStagingTests
             issuer, 15000, terminalSocket, BackendUid, 10000,
             manager is null ? null : new(new(manager.Identity, seed.Scope.Commission.Head.Partition,
                 seed.Scope.Commission.Head.Generation, manager.Writer), "127.0.0.1", manager.Port, manager.RouterLeaf,
-                manager.AdoptionKey is { } key ? ManagerProofAuthentication.KeyDigest(key.Certificate) : null));
+                manager.AdoptionKey is { } key ? ManagerProofAuthentication.KeyDigest(key.Certificate) : null, manager.Delegation));
         await WritePrivateAsync(routerAuthority, "bootstrap.json",
             JsonSerializer.SerializeToUtf8Bytes(startup, CommissionedServerBootstrapJson.Default.CommissionedServerBootstrap), 0, ct);
         await WritePrivateAsync(routerAuthority, "router.toml", Encoding.UTF8.GetBytes(seed.Toml), 0, ct);
@@ -280,6 +280,9 @@ public sealed partial class HostClosedRouteStagingTests
                     Encoding.UTF8.GetBytes(signer.Certificate.ExportCertificatePem()), 0, ct);
                 await WritePrivateAsync(routerAuthority, "adoption-key.pem", Encoding.UTF8.GetBytes(signer.PrivateKey), 0, ct);
             }
+            if (manager.DelegationKey is { } delegationKey)
+                await WritePrivateAsync(routerAuthority, "writer-delegation-certificate.pem",
+                    Encoding.UTF8.GetBytes(delegationKey.Certificate.ExportCertificatePem()), 0, ct);
         }
         await run(new(seed, a, b, terminalSocket, routerAuthority, release, releaseSuccessor, receiptsA, receiptsB,
             initial, readBroker, operation, journal, daemon, head, ingress, observer, retirement, headKey.Pin, startup.Manager));
@@ -314,7 +317,7 @@ public sealed partial class HostClosedRouteStagingTests
         StockChild Retirement, string HeadPin, ManagerServingSettings? Manager);
 
     private sealed record StockManagerRole(Guid Identity, Guid Writer, int Port, string RouterLeaf, StockPeerKey Key,
-        StockPeerKey? AdoptionKey = null);
+        StockPeerKey? AdoptionKey = null, ManagerDelegationAuthority? Delegation = null, StockPeerKey? DelegationKey = null);
 
     private string StockPath(string name) => Path.Combine(_directory.FullName, name);
 }

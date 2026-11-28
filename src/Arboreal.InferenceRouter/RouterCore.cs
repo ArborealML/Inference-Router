@@ -42,6 +42,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly object _gate = new();
     private long _seq;
     private readonly WriterRequestJournal? _writerJournal;
+    private readonly bool _combinedCommercial;
     private readonly CancellationTokenSource _shutdown = new();
     private TaskCompletionSource? _shutdownCompletion;
     // Consumers can resume after shutdown cancels and disposes its source. Keep the token
@@ -73,21 +74,24 @@ public sealed partial class RouterCore : IInferenceRouter
                         ExactTicketAdmission? admission = null, ReloadConfiguration? reload = null, string? nativeResetStartupInstance = null,
                         InProcessHostManager? hostManager = null, OwnedPrivatePolicy? ownedPolicy = null,
                         DirectChatDispatch? directChat = null, bool protectedFixedPlacement = false,
-                        Func<WriterRequestJournal?>? openWriterJournal = null)
+                        Func<WriterRequestJournal?>? openWriterJournal = null, bool combinedCommercial = false)
     {
         if (config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
         var fixedRemote = protectedFixedPlacement && hostManager?.IsRemoteOnly == true;
+        if (combinedCommercial && (!fixedRemote || openWriterJournal is null || directChat is not EnrolledDirectChat || ownedPolicy is null))
+            throw new RouterConfigException("Combined commercial serving requires the protected managed writer composition.");
         ownedPolicy?.ValidateTopology(config, scheduler is not null || lifecycleFactory is not null ||
             admission is not null || hostManager is not null && !fixedRemote || nativeResetStartupInstance is not null,
-            fixedRemote ? hostManager : null);
+            fixedRemote ? hostManager : null, combinedCommercial);
         _ownedPolicy = ownedPolicy;
         _directChat = directChat;
+        _combinedCommercial = combinedCommercial;
         _commercialSpend = directChat?.Spend;
         var enabledProviders = config.CommercialProviders.Values.Where(static provider => provider.Enabled).ToArray();
         if (_commercialSpend is not null && (directChat!.Recovery is not null || !_commercialSpend.Covers(config.CommercialProviders)))
             throw new RouterConfigException("commercial spend enrollment must cover the exact provider declarations");
-        if (enabledProviders.Length != 0 && (hostManager is not null || admission is not null || (directChat switch
+        if (enabledProviders.Length != 0 && (hostManager is not null && !combinedCommercial || admission is not null || (directChat switch
             {
                 EnrolledDirectChat enrolled => ownedPolicy is null || !enrolled.Matches(config, ownedPolicy),
                 ControlledDirectChat controlled => ownedPolicy is not null || !AllowsControlledCommercialTopology(config, controlled, lifecycleFactory) ||
@@ -2185,9 +2189,13 @@ public sealed partial class RouterCore : IInferenceRouter
         if (directChat is not null)
         {
             if (readCancelled) throw DirectChatProtocol.BadResponse();
-            var terminal = directChat.PublishTerminalAsync(channel.Writer, delivery);
-            OnDirectTerminalPublishForTests?.Invoke();
-            await terminal.ConfigureAwait(false);
+            if (ticket.WriterDurable) ticket.WriterStreamTail = directChat.StageWriterTerminal();
+            else
+            {
+                var terminal = directChat.PublishTerminalAsync(channel.Writer, delivery);
+                OnDirectTerminalPublishForTests?.Invoke();
+                await terminal.ConfigureAwait(false);
+            }
         }
         if (!readCancelled)
         {

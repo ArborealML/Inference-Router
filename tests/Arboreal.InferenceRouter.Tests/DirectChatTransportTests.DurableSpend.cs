@@ -1028,7 +1028,7 @@ public sealed partial class DirectChatTransportTests
             subscriptions: subscriptions);
     }
 
-    private static string MeteredDeclaration(Uri origin, string name = "fixture", string model = "public", string account = "example", bool root = true) =>
+    internal static string MeteredDeclaration(Uri origin, string name = "fixture", string model = "public", string account = "example", bool root = true) =>
         Declaration(origin, name: name, model: model, root: root)
             .Replace("account = \"example\"", $"account = \"{account}\"", StringComparison.Ordinal)
             .Replace("allows_reasoning = true", "allows_reasoning = false", StringComparison.Ordinal)
@@ -1126,6 +1126,12 @@ public sealed partial class DirectChatTransportTests
         }
     }
 
+    internal sealed class CommitHold
+    {
+        internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Design", "CA1001:Types that own disposable fields should be disposable",
         Justification = "The opened store owns the lease. The fake retains a reference only to reject competing opens.")]
     private sealed class SpendHeadAuthority(string stamp) : ICommercialSpendAuthority
@@ -1176,11 +1182,6 @@ public sealed partial class DirectChatTransportTests
             }
         }
 
-        internal sealed class CommitHold
-        {
-            internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            internal TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        }
 
         private sealed class Lease(SpendHeadAuthority owner, Guid domain, string stamp) : ICommercialSpendWriter, ICommercialSubscriptionWriter
         {
