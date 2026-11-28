@@ -10,6 +10,43 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class HostClosedRouteStagingTests
 {
+    [Fact]
+    public async Task StockProcessRouterConfigurationBindsTheExactInstalledRecipes()
+    {
+        using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var secondary = new HostClosedRouteStagingTests();
+        var first = await SeedStockProcessAsync(StockPath("ingress"), guard.Token);
+        var second = await secondary.SeedStockProcessAsync(secondary.StockPath("ingress"), guard.Token, alternate: true);
+        var primaryRecipes = first.Configuration.Catalog.Targets;
+        var independent = Assert.Single(second.Configuration.Catalog.Targets, target => target.Plan == second.Initial.Plan);
+        var writerFence = HostReservation.ProvisionEnrolled(StockPath("router-writer.reservation"), new("fixture-router-writer", 1));
+        using var reservation = HostReservation.OpenEnrolled(writerFence);
+        using var routerKey = new StockPeerKey("router-only");
+        using var firstKey = new StockPeerKey("first-manager");
+        using var secondKey = new StockPeerKey("second-manager");
+        var firstPeer = PeerFor(first, firstKey, 29191, [.. primaryRecipes]);
+        var secondPeer = PeerFor(second, secondKey, 29192, independent);
+        var bootstrap = new RemoteRouterBootstrap(1, writerFence, [firstPeer, secondPeer]);
+        var snapshot = JsonSerializer.Deserialize(JsonSerializer.SerializeToUtf8Bytes(bootstrap, RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap),
+            RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap);
+        Assert.True(snapshot?.IsValid());
+        var targets = primaryRecipes.Select(target => (target, first.ProfileFor(target))).Append((independent, second.ProfileFor(independent)));
+        var config = RouterConfigLoader.Load(RouterToml(targets));
+        Assert.All(config.Engines.Values, engine => Assert.Equal(EngineLifecycleOwner.External, engine.ResolveLifecycleOwner()));
+        using var firstClient = new AuthenticatedRemoteHostClient(firstPeer.Endpoint, firstPeer.ManagerLeafSha256, firstPeer.Authority, routerKey.Certificate);
+        using var secondClient = new AuthenticatedRemoteHostClient(secondPeer.Endpoint, secondPeer.ManagerLeafSha256, secondPeer.Authority, routerKey.Certificate);
+        var host = new InProcessHostManager([], remotes:
+            [new(firstPeer.Authority, firstPeer.Recipes, firstClient), new(secondPeer.Authority, secondPeer.Recipes, secondClient)]);
+        Assert.Equal(3, host.Validate(config).Count);
+
+        RemoteManagerEndpoint PeerFor(StockSeed seed, StockPeerKey key, int port, params CheckedEnrolledTarget[] targets)
+        {
+            var enrollment = seed.Scope.Reservation.Enrollment!;
+            return new(new(Guid.NewGuid(), enrollment.Group, enrollment.Generation, writerFence.Identity),
+                new UriBuilder("https", "127.0.0.1", port).Uri, key.Pin, [.. targets.Select(target => target.Target)]);
+        }
+    }
+
     [StockProcessTheory(Timeout = 165_000)]
     [InlineData("air")]
     public async Task StockProcessRoutesThroughTwoIndependentManagerLeaves(string executable)
@@ -37,7 +74,8 @@ public sealed partial class HostClosedRouteStagingTests
             var routerDirectory = await PrepareRoleAsync("router-only", 0, null, ct);
             await WritePrivateAsync(routerDirectory, "bootstrap.json", JsonSerializer.SerializeToUtf8Bytes(
                 new RemoteRouterBootstrap(1, writerFence, [firstPeer, secondPeer]), RemoteRouterBootstrapJson.Default.RemoteRouterBootstrap), 0, ct);
-            await WritePrivateAsync(routerDirectory, "router.toml", Encoding.UTF8.GetBytes(RouterToml(first, second)), 0, ct);
+            await WritePrivateAsync(routerDirectory, "router.toml", Encoding.UTF8.GetBytes(RouterToml(
+                [(first.A, first.Seed.ProfileFor(first.A)), (first.B, first.Seed.ProfileFor(first.B)), (second.A, second.Seed.ProfileFor(second.A))])), 0, ct);
             await WritePrivateAsync(routerDirectory, "router-certificate.pem", Encoding.UTF8.GetBytes(routerKey.Certificate.ExportCertificatePem()), 0, ct);
             await WritePrivateAsync(routerDirectory, "router-key.pem", Encoding.UTF8.GetBytes(routerKey.PrivateKey), 0, ct);
 
@@ -229,14 +267,13 @@ public sealed partial class HostClosedRouteStagingTests
             [.. targets.Select(target => target.Target)]);
     }
 
-    private static string RouterToml(StockInstalledHost first, StockInstalledHost second)
+    private static string RouterToml(IEnumerable<(CheckedEnrolledTarget Target, ServingBackendProfile Profile)> targets)
     {
         var toml = new StringBuilder("auto_switch = true\n");
-        Append(first.A, first.Seed.ProfileFor(first.A));
-        Append(first.B, first.Seed.ProfileFor(first.B));
-        Append(second.A, second.Seed.ProfileFor(second.A));
+        foreach (var (target, profile) in targets) Append(target, profile);
         toml.AppendLine("""
             [engine.fixture]
+            kind = "openai-compatible"
             endpoint = "http://127.0.0.1:18123/v1"
             remote = true
             models_endpoint = "/v1/models"
@@ -249,7 +286,7 @@ public sealed partial class HostClosedRouteStagingTests
         {
             var path = $"engine.{target.Key.Engine}.catalog.\"{target.Key.Model}\"";
             toml.AppendLine(CultureInfo.InvariantCulture, $"[engine.{target.Key.Engine}]");
-            toml.AppendLine(CultureInfo.InvariantCulture, $"endpoint = \"{target.Endpoint.AbsoluteUri}\"\nlifecycle_owner = \"external\"");
+            toml.AppendLine(CultureInfo.InvariantCulture, $"kind = \"openai-compatible\"\nendpoint = \"{target.Endpoint.AbsoluteUri}\"\nlifecycle_owner = \"external\"");
             toml.AppendLine(CultureInfo.InvariantCulture, $"[{path}]\ndefault_profile = \"{profile.Profile}\"");
             toml.AppendLine(CultureInfo.InvariantCulture, $"[[{path}.serving]]\nname = \"{profile.Profile}\"");
             toml.AppendLine(CultureInfo.InvariantCulture, $"max_context = {profile.Context}\nmax_slots = {profile.Slots}");
