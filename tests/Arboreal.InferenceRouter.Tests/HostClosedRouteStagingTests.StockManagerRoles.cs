@@ -43,7 +43,7 @@ public sealed partial class HostClosedRouteStagingTests
 
             await using var firstManager = StartManager(first);
             using var firstControl = OpenControl(firstPeer);
-            await WaitForManagerAsync(firstControl, firstManager, accepts: true, ct);
+            await WaitForManagerAsync(firstControl, firstManager, first, accepts: true, ct);
             var authority = firstPeer.Authority;
             var delayed = new ManagerOffer(authority, RemoteManagerProtocol.OperationFor(authority, 5), 5, "delayed",
                 ManagerOfferKind.Activate, first.B.Target, Route: null, CredentialEpoch: 1, BodyLength: 2,
@@ -110,7 +110,7 @@ public sealed partial class HostClosedRouteStagingTests
             // known to be sealed. Both residents have the same canonical model.
             await using var secondManager = StartManager(second);
             using var secondControl = OpenControl(secondPeer);
-            await WaitForManagerAsync(secondControl, secondManager, accepts: true, ct);
+            await WaitForManagerAsync(secondControl, secondManager, second, accepts: true, ct);
             var independentBody = StockBody(second.A, "held-original-independent");
             using var independent = await PostStockAsync(http, second.A, independentBody, ct);
             Assert.Equal(HttpStatusCode.OK, independent.StatusCode);
@@ -178,7 +178,7 @@ public sealed partial class HostClosedRouteStagingTests
             await firstManager.StopAsync();
             File.Delete(first.TerminalSocket);
             await using var restarted = StartManager(first);
-            await WaitForManagerAsync(firstControl, restarted, accepts: false, ct);
+            await WaitForManagerAsync(firstControl, restarted, first, accepts: false, ct);
             Assert.Equal(new ManagerOfferReply(ManagerReplyKind.Known, completed), await firstControl.ReconcileAsync(completed.Offer, ct));
             Assert.Equal(splitHead.Digest, first.ReadBroker()?.Digest);
             Assert.Single(File.ReadAllLines(first.ReceiptsB));
@@ -202,11 +202,20 @@ public sealed partial class HostClosedRouteStagingTests
             new(peer.Endpoint, peer.ManagerLeafSha256, peer.Authority, routerKey.Certificate);
     }
 
-    private static async Task WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager, bool accepts, CancellationToken ct)
+    private static async Task WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager,
+        StockInstalledHost host, bool accepts, CancellationToken ct)
     {
         while (true)
         {
-            await manager.RequireRunningAsync("authenticated manager readiness");
+            try { await manager.RequireRunningAsync("authenticated manager readiness"); }
+            catch (InvalidOperationException)
+            {
+                var broker = ReadStockDiagnostic(() => host.ReadBroker()?.Record is { } record
+                    ? FormattableString.Invariant($"revision={record.Revision}/open={record.Open}/manager_bound={record.ManagerOperations is not null}/probes={record.Uses.Count(use => use.Phase == ServingBrokerUsePhase.ProbeCompleted)}")
+                    : null);
+                var checkpoint = ReadStockDiagnostic(() => HostEffectCheckpoint.ReadInstalledState(host.Seed.CheckpointPath).Phase.ToString());
+                throw new Xunit.Sdk.XunitException($"The manager exited before authenticated readiness. expected_accepting={accepts} checkpoint={checkpoint} broker={broker}");
+            }
             if (await control.ReadInventoryAsync(ct) is { } inventory && inventory.AcceptingOperations == accepts &&
                 (inventory.Route is not null) == accepts) return;
             await Task.Delay(30, ct);
