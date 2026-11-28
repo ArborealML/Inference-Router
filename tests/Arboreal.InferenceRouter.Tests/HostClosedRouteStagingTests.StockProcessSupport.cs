@@ -541,8 +541,7 @@ public sealed partial class HostClosedRouteStagingTests
         }
 
         internal HeldServingGeneration Serving(ServingBrokerBinding binding) =>
-            new(new(ServingBrokerIssuer.ServingIdentity(binding), Identity.Namespace, Identity.Handler, Identity.Worker,
-                Identity.Listener.Bound, Identity.Listener, binding.Applied.State.Revision, binding.Route.ServingIncarnation), Profile);
+            new(StockExclusion(binding, Identity), Profile);
 
         internal async Task StopAsync()
         {
