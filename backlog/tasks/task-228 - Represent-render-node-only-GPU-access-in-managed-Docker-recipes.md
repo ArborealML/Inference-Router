@@ -1,10 +1,11 @@
 ---
 id: TASK-228
 title: Represent render-node-only GPU access in managed Docker recipes
-status: Ready for Review
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-28T20:49:00Z'
+updated_date: '2026-11-28T21:30:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -15,14 +16,14 @@ ordinal: 227000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Review the candidate that lets the managed catalog describe the verified Vulkan launch. The installed AIR config validator accepts the HIP recipe with a compute device and DRM render node but rejects the working Vulkan recipe containing only the render node. Preserve the narrower physical grant through enrollment.
+Managed Docker catalogs now preserve an explicit render-node-only grant as well as a HIP compute and render grant.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 TOML and JSON can declare a nonempty set of canonical DRM render nodes without the HIP compute device. Existing valid HIP and NVIDIA forms retain their exact projection.
-- [ ] #2 Reject a standalone compute device, an empty list, duplicates, noncanonical or unrelated device paths and simultaneous NVIDIA and raw-device declarations before any daemon operation.
-- [ ] #3 Verify the proposed container device mappings, their plan identity and exact readback. An added or missing device cannot satisfy the approved recipe. The shipped CLI validates the peer-shaped configuration offline.
+- [x] #1 TOML and JSON can declare a nonempty set of canonical DRM render nodes without the HIP compute device. Existing valid HIP and NVIDIA forms retain their exact projection.
+- [x] #2 Reject a standalone compute device, an empty list, duplicates, noncanonical or unrelated device paths and simultaneous NVIDIA and raw-device declarations before any daemon operation.
+- [x] #3 Verify the proposed container device mappings, their plan identity and exact readback. An added or missing device cannot satisfy the approved recipe. The shipped CLI validates the peer-shaped configuration offline.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -34,5 +35,5 @@ Inspect the shared device parser, projection digest and runtime comparison for r
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Render-node support](https://github.com/ArborealML/Inference-Router/pull/128) passed 556 focused Release tests and Native AOT publication. The pinned CLI accepted both complete peer configurations and their individual engine inputs in TOML and JSON on the real host. The original reader refused the Vulkan list. Negative controls refused empty, duplicate, unrelated and compute-only grants. Independent review and hosted CI precede integration.
+The [merged device projection](https://github.com/ArborealML/Inference-Router/pull/128) passed 556 focused Release checks, both AOT publishes and 11 device-order and drift controls. The native CLI on the peer validated both measured recipes together and individually in TOML and JSON. Negative controls refused unrelated, duplicate, empty and compute-only lists. The [reviewed final commit passed CI](https://github.com/ArborealML/Inference-Router/actions/runs/46190701834).
 <!-- SECTION:NOTES:END -->

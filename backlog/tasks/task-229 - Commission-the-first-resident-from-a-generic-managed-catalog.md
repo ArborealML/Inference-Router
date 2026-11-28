@@ -1,10 +1,11 @@
 ---
 id: TASK-229
 title: Commission the first resident from a generic managed catalog
-status: Preparing
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T21:12:00Z'
+updated_date: '2026-11-28T21:30:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -30,5 +31,5 @@ The complete peer catalog passes generic frozen-create enrollment. The same two 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Trace the existing supervisor, applied checkpoint, independent operation head and serving broker bootstrap. Reuse the current generic catalog and per-target launch approvals. Keep the existing initial pair authority and its historical journal recovery intact. Identify the minimum versioned interface or existing supported entrypoint which can cold-start one selected approved recipe. Bind device coverage to independently observed character devices and host authority. Keep a distinct versioned authority if the current one cannot express generic first launch. Before actual create, prove the previously recorded peer service has drained, its device handles are released, the rollback target is recoverable and the new owner holds the exclusive physical domain. Any unknown stops the cutover. A startup path review is in progress. Qualify offline and in isolated stock processes before exercising the authorized peer.
+Implement the reviewed first-launch stage through commissioned manager startup. Select one exact catalog key and install one initial operation in the independent head, held reservation and new format-2 journal. Preserve formats 0 and 1. Verify physical device identity, independently protected vacancy and closed ingress before effects. Promote the same head after applied revision five. Capture the actual process and listener before creating the closed broker and allowing normal attach. Exercise crash cuts, stale approvals, foreign occupancy and competing writers through the shipped executables. The peer cutover requires a recoverable incumbent and confirmed release of its device handles.
 <!-- SECTION:PLAN:END -->
