@@ -50,10 +50,14 @@ internal sealed partial class InProcessHostManager
                 if (fixture is null && !enrollment.Controller.UsesCommissionedDriver || !_members.TryAdd(engine, enrollment))
                     throw InvalidEnrollment();
         }
+        Guid? commonWriter = null;
+        var remoteDomains = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
         foreach (var remote in remotes ?? [])
         {
-            if (!remote.Authority.IsValid() || !names.Add(remote.Domain.Name) || !issuers.Add(remote.Client) ||
+            if (!remote.Authority.IsValid() || !remoteDomains.Add(remote.Domain.Name) || !issuers.Add(remote.Client) ||
+                commonWriter is { } writer && remote.Authority.Writer != writer ||
                 remote.Recipes.Count == 0) throw InvalidEnrollment();
+            commonWriter ??= remote.Authority.Writer;
             foreach (var engine in remote.Recipes.Select(recipe => recipe.Engine).Distinct(StringComparer.Ordinal))
                 if (_members.ContainsKey(engine) || !_remoteEngines.TryAdd(engine, remote)) throw InvalidEnrollment();
         }

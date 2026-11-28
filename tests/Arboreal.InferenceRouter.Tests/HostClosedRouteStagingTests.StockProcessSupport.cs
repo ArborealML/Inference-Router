@@ -236,7 +236,7 @@ public sealed partial class HostClosedRouteStagingTests
     private static async Task<long> AssertRequestDispositionsAsync(HttpClient http, string incumbent, string successor,
         CancellationToken ct)
     {
-        const string marker = "stock-proof-cutoff";
+        var marker = "stock-proof-cutoff-" + Guid.NewGuid().ToString("N");
         using var replay = await http.GetAsync("/admin/events?since=0", HttpCompletionOption.ResponseHeadersRead, ct);
         replay.EnsureSuccessStatusCode();
         using var events = new StreamReader(await replay.Content.ReadAsStreamAsync(ct));
@@ -264,7 +264,7 @@ public sealed partial class HostClosedRouteStagingTests
             }
             if (markerSent || a.Terminals.Count == 0 || b.Terminals.Count == 0) continue;
             markerSent = true;
-            using var body = new StringContent("""{"threadId":"stock-proof-cutoff"}""", Encoding.UTF8, "application/json");
+            using var body = new StringContent($$"""{"threadId":"{{marker}}"}""", Encoding.UTF8, "application/json");
             using var sentinel = await http.PostAsync("/admin/threads", body, ct);
             sentinel.EnsureSuccessStatusCode();
         }
