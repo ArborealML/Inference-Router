@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.186)
+Status: draft, continuously revised (v0.12.187)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take (§§5.5, 6–7, 14.1).
 - v0.12.183 — compose protected commercial HTTPS serving through the ordinary owned inference endpoint and durable spend guard. Require external writer, caller, endpoint, credential and tariff enrollment, with rate ingress recovery before dispatch (§§5.7, 6–7, 10, 14).
 - v0.12.182 — gate controlled metered sends on a durable maximum liability reservation, an exclusive anchored writer, current policy and a one-use first-write decision. Recover occupancy, liability, rate debits and scoped backoff. Anchor later retirement separately from a settled bill (§§5.7, 6–7, 10, 14).
@@ -4539,6 +4540,7 @@ air config [--config f.toml]
 air tune compare --baseline FILE --candidate FILE
 air tune plan [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N [--profile TIER]
 air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE
+air tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N --host-record FILE --out FILE
 ```
 
 `air completion SHELL` writes the shell registration script to stdout. Its read-only backend
@@ -4787,6 +4789,75 @@ fails after linking, the complete file can be visible with crash durability unco
 The command reports that disposition and exits 1. Run bytes go to the output file.
 A durably saved passing run exits 0, measurement and file refusals exit 1, and usage
 errors exit 2.
+
+### 11.4 Progressive single-model tuning
+
+`air tune run --progressive` searches the configured model at 65,536, 98,304,
+131,072, 200,704, 262,144, 524,288, 786,432 and 1,048,576 nominal context tokens,
+in that order. It accepts an operator ceiling from 1 through 8. The host record has
+`kind` `air_tune_progressive_host`, `schema_version` 1, `recipes` naming up to 16
+distinct configured profiles and their `recipe_sha256` values, and `floors` with
+positive `minimum_output_tokens_per_second` and `maximum_p95_ttft_ms`. The record
+declares the exact candidates and service floors. The stock CLI has no production
+tuning authority and writes `admission_unavailable` before any count or generation.
+
+An enrolled authority verifies the exclusive resident, redacted host identity, exact
+recipe, context, physical lanes, hardware and effective limits through the existing private lease.
+Context, physical lanes and exact recipe are experimental variables. Comparison
+requires the same weights, runtime, rendering and sampling settings, tokenizer,
+template, cache and deadline policies, reserve and stable hardware limits. Before
+acquiring a lease, the runner freezes one ordered corpus of 256-record requests
+using the constant generator scope `matched-grid-v1`. Each recipe counts the same
+bodies at a given occupancy, wave and worker. Counts must agree across recipes and
+the input plus 512 output tokens must fit the measured usable window. The runner
+keeps the body and corpus digests and the verified rendered counts.
+
+Each recipe holds one verified lease for a warmup and then three complete measured
+waves at each consecutive occupancy from one through the tested cap. The cap
+cannot exceed configured or verified lanes, or the operator ceiling. Occupancy
+requires one authenticated observation of all owned requests simultaneously
+admitted in the service. Every wave also requires correlated native and wire
+completion evidence, stable identity and same-generation idle settlement with
+an empty queue. Strict length, usage, attempts, cache reuse and timing use the
+same checks as §11.3. A failed wave stops its recipe's consecutive prefix. A
+valid service-floor miss keeps the measurement and the higher levels remain
+eligible for testing. The runner records acquisition and warmup timing, available
+cache and load observations and disk reads, page faults, memory and GPU memory.
+Unavailable observations appear as `null`.
+
+Wave throughput uses authoritative served output divided by monotonic time from
+the first dispatch to the last validated terminal frame. Each rate is rounded to
+six decimal places, with ties to even. The score is the median of the three rates.
+The throughput floor applies to that median and the TTFT ceiling applies to the
+nearest-rank p95 over all three waves' worker samples. Both boundaries are
+inclusive. Ties favor lower occupancy and then ordinal recipe digest. At each
+supported tier the next cap comes from the eligible winner's occupancy. A missing
+enrolled tier leaves the cap in effect. Physical recipes above the current cap
+require `--exhaustive`, which also keeps the original operator ceiling at higher
+tiers. An attempted tier without an eligible winner halts the search.
+
+The runner bounds a request to 600 seconds, semantic output idle to 60 seconds,
+each tier to 90 minutes including a 30-second drain reserve and the search to
+12 hours. At most 109 requests and the same number of exact counts can run per
+recipe. Authority calls have a five-second acknowledgment bound. Cancellation,
+drift, or missing required measurements halts the search. A wave settles before
+release, and release must be acknowledged before another recipe can acquire.
+An acquisition that arrives after cancellation starts no work. The active runner
+can retire a late lease. The authority retains exclusion for unresolved work or
+retirement even if the caller exits. The artifact retains
+previously released tier winners and withholds a search recommendation when the
+search cannot finish. It records `passed`, `failed`, `unsupported`, `inconclusive`
+and `untested` dispositions with partial evidence where available.
+
+The command publishes one immutable `air_tune_progressive_run` schema 1 artifact
+under 8 MiB using §11.3 file admission and exit dispositions. Its recommendation
+is advisory. Version 1 `air tune compare` retains its saved-summary contract. Near-window
+stress remains available through the §11.3 singleton workload. The separate
+262,144-context singleton TTFT experiment and long-decode cell stay untested in
+progressive evidence. The long cell's 65,536 rendered input and 32,768 output require
+at least 98,312 observed tokens when the runtime reserves eight. Selecting a 1,048,576-token
+tier supplies no evidence that the bounded singleton fitter can construct a near-window
+prompt at that size.
 
 ## 12. Future architecture commitments
 
