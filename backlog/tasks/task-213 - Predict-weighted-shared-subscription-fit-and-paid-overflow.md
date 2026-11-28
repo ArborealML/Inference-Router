@@ -37,11 +37,15 @@ Add typed subscription windows and fit prediction for DeepRelay using documented
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Extend TASK-211's deterministic route evaluator with explicit included preference, weighted weekly/monthly typed fields and shared account reservations. Fit is prediction only. If no-overage is unverified and paid fallthrough unauthorized, refuse or use another eligible route. Use bounded configured telemetry; expose predicted versus observed disposition, window/reset/freshness via existing status/events and CLI/monitor. No universal meter or vendor DSL.
+Represent a subscription on its existing account. Declare supported window identities, resets, weighted input/output factors and fee treatment with checked fixed-point units. Retain missing, zero and unknown separately. Bind authoritative observations to the account and window generation. A model preflight can inform ranking only. Without verified no-overage enforcement, even a predicted included request needs authorization and a durable bound for every possible charge.
+
+Use the shared route evaluator for preference and provisional fit. At exact reservation, recheck both weekly and monthly headroom against overlapping attempts across every alias. Put the weight vector and worst-case monetary exposure under the same durable attempt and writer fence as TASK-212. On a lost race before queue removal, evaluate another permitted route or wait. After possible submission, reconcile the original attempt. A disconnect, allowance reset or missing provider log cannot erase monetary liability. Attribute authoritative settlement once using its unique correlation and keep uncertainty explicit.
+
+Run the ordinary dispatcher with controlled accounts, a gated first write and a manual clock. Cross two callers at the last included allowance, delay and reorder provider observations across a reset, restart with a possibly submitted attempt, and exercise permitted and forbidden paid overflow. Assert exact send count, disjoint reservations, private-provider progress, and separate predicted and observed dispositions. Expose bounded observations in existing status surfaces. Actual entitlements and enforcement are qualified separately.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Basic metered delivery is not dependent on this task.
+Independent review of the window and overflow plan was requested against the configured transport and scoped account limits. Metered delivery can qualify independently.
 <!-- SECTION:NOTES:END -->
