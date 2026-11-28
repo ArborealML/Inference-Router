@@ -7,14 +7,15 @@ using Microsoft.AspNetCore.Http.Features;
 
 namespace Arboreal.InferenceRouter.Server;
 
-internal sealed class ProtectedIngressWriter(ProtectedIngressWriterBootstrap settings, X509Certificate2 identity, int maximumBody,
-    Func<WriterRequestJournal>? recover = null)
+internal sealed class ProtectedIngressWriter(ProtectedWriterIngress settings, X509Certificate2 identity, int maximumBody,
+    Func<WriterRequestJournal>? recover = null, bool combinedCommercial = false)
 {
     internal int PeerPort => settings.Forwarded.Port;
     internal int DirectPort => settings.Direct.Port;
     internal TimeSpan Deadline { get; } = TimeSpan.FromMilliseconds(settings.DeadlineMs);
     internal WriterRequestJournal? Journal { get; private set; }
     internal WriterRequestJournal? OpenJournal() => Journal = recover?.Invoke();
+    internal bool CombinedCommercial { get; } = combinedCommercial && recover is not null && settings.Recovery is not null;
 
     internal bool AuthenticatesPeer(HttpContext context) => context.Connection.ClientCertificate is { } client &&
         client.GetCertHashString(HashAlgorithmName.SHA256) == settings.ForwarderLeafSha256;

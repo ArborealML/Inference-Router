@@ -22,7 +22,8 @@ internal sealed record ManagerAuthorityBinding(Guid Manager, string Domain, long
 internal sealed record ManagerOffer(ManagerAuthorityBinding Authority, Guid Operation, long Sequence, string Ticket,
     ManagerOfferKind Kind, VerifiedDispatchTarget Recipe, VerifiedInstanceRoute? Route, long CredentialEpoch,
     int BodyLength, string BodyDigest, DateTimeOffset Deadline,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RetainProofUntilAdopted = false)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RetainProofUntilAdopted = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerOfferAuthorization? Authorization = null)
 {
     internal bool IsValid() => Authority is { } authority && authority.IsValid() && Sequence is > 0 and < long.MaxValue &&
         Operation == RemoteManagerProtocol.OperationFor(authority, Sequence) &&
@@ -32,6 +33,7 @@ internal sealed record ManagerOffer(ManagerAuthorityBinding Authority, Guid Oper
         VerifiedDispatchEnvelope.IsHttpEndpoint(recipe.Endpoint) && recipe.Endpoint.AbsoluteUri.Length <= 512 &&
         CredentialEpoch > 0 && BodyLength is > 0 and <= RemoteManagerProtocol.MaximumBody &&
         OperationHeadProtocol.IsCanonicalDigest(BodyDigest) && Deadline.Offset == TimeSpan.Zero &&
+        (Authorization is null || RetainProofUntilAdopted && Authorization.IsValidFor(authority.Writer)) &&
         (Kind == ManagerOfferKind.Activate ? Route is null : Route is { } route && Fits(route));
 
     internal bool Fits(VerifiedInstanceRoute route) => Recipe.Matches(route) && route.HostGroup == Authority.Domain &&
@@ -54,19 +56,26 @@ internal sealed record ManagerProofSeal(Guid IssuerEpoch, string SignerSha256, s
 
 internal sealed record ManagerOfferReply(ManagerReplyKind Outcome, ManagerDisposition? Disposition = null);
 internal sealed record ManagerSignal(ManagerOffer Offer, ManagerDelivery? Delivery,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerDisposition? AdoptedProof = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerDisposition? AdoptedProof = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerWriterIncarnation? CurrentWriter = null);
 internal sealed record ManagerRouteInventory(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
     VerifiedInstanceRoute? Route, VerifiedDispatchTarget? ResidentRecipe, int AvailableSlots, int TotalSlots, long Context,
     long CredentialEpoch, bool AcceptingOperations = true,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AvailableAdoptionSignerSha256 = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AvailableAdoptionSignerSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerWriterIncarnation? CurrentWriter = null);
 
 internal sealed record ManagerOperationWindow(ManagerAuthorityBinding Authority, long SequenceFloor, long HighestSequence,
     ImmutableArray<ManagerDisposition> Records,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerWriterGrant? WriterGrant = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerDelegationAuthority? DelegationAuthority = null)
 {
     internal bool IsValidFor(HostReservationScope scope) => Authority is { } authority && authority.Covers(scope) &&
         SequenceFloor >= 0 && HighestSequence >= SequenceFloor && !Records.IsDefault && Records.Length <= RemoteManagerProtocol.RecordLimit &&
-        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256));
+        (AdoptionSignerSha256 is null || OperationHeadProtocol.IsCanonicalDigest(AdoptionSignerSha256)) &&
+        (DelegationAuthority is null || DelegationAuthority.IsValid() && AdoptionSignerSha256 is not null) &&
+        (WriterGrant is null || WriterGrant.Authority == authority && WriterGrant.IsValid() &&
+            WriterGrant.Incarnation.CommercialDomain == DelegationAuthority?.CommercialDomain);
 }
 
 internal static class RemoteManagerProtocol
@@ -100,4 +109,6 @@ internal static class RemoteManagerProtocol
 [JsonSerializable(typeof(ManagerSignal))]
 [JsonSerializable(typeof(ManagerDisposition))]
 [JsonSerializable(typeof(ManagerRouteInventory))]
+[JsonSerializable(typeof(SignedManagerWriterGrant))]
+[JsonSerializable(typeof(ManagerWriterGrant))]
 internal sealed partial class RemoteManagerJson : JsonSerializerContext;

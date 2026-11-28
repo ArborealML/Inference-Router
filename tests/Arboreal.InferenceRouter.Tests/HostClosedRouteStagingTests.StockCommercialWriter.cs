@@ -1,0 +1,417 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using System.Text.Json;
+using Arboreal.InferenceRouter.Lifecycle;
+using Arboreal.InferenceRouter.Server;
+
+namespace Arboreal.InferenceRouter.Tests;
+
+public sealed partial class HostClosedRouteStagingTests
+{
+    [StockProcessTheory(Timeout = 165_000)]
+    [InlineData("air")]
+    public async Task StockProcessCombinesManagedAndMeteredWriter(string executable)
+    {
+        Assert.Equal(0U, HeadReadV1Tests.EffectiveUid());
+        using var cutoff = new CancellationTokenSource(TimeSpan.FromSeconds(145));
+        var ct = cutoff.Token;
+        var artifacts = StockProcessBinaries();
+        var binary = Path.Combine(artifacts, executable);
+        var writerFence = HostReservation.ProvisionEnrolled(StockPath("commercial-writer.reservation"), new("fixture-commercial-writer", 1));
+        var forwarderFence = HostReservation.ProvisionEnrolled(StockPath("commercial-forwarder.reservation"), new("fixture-commercial-forwarder", 1));
+        using var writerKey = new StockPeerKey("commercial-writer");
+        using var forwarderKey = new StockPeerKey("commercial-forwarder");
+        using var routerKey = new StockPeerKey("commercial-router");
+        using var managerKey = new StockPeerKey("commercial-manager");
+        using var adoptionKey = new StockPeerKey("commercial-adoption");
+        using var delegator = new StockPeerKey("commercial-delegator");
+        using var authorityTls = new StockPeerKey("commercial-authority");
+        using var providerRoot = DirectChatTransportTests.CreateExternalRoot();
+        using var providerTls = DirectChatTransportTests.CreateExternalLeaf(providerRoot, "localhost");
+        await using var provider = new StockPaidCapture(providerTls);
+        await using var authority = new DirectChatTransportTests.ExternalCommercialAuthority(StockPath("commercial-authority.sock"), authorityTls.Certificate)
+        { ManagerGrantCertificate = delegator.Certificate };
+        await authority.ChangeCredentialsAsync([new("fixture", "example", 1)], ct);
+        var ports = IngressPorts(5);
+        var role = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, ports[0], routerKey.Pin, managerKey, adoptionKey,
+            new(authority.Domain, ManagerProofAuthentication.KeyDigest(delegator.Certificate)), delegator);
+        await WithStockHostAsync(artifacts, alternate: false, role, host => WithStockWriterHeadAsync(writerFence,
+            (recovery, readJournal, head) => ExerciseAsync(host, recovery, readJournal, head), ct), ct);
+
+        async Task ExerciseAsync(StockInstalledHost host, ProtectedWriterRecovery recovery, Func<WriterJournalSnapshot?> readJournal, StockChild head)
+        {
+            var peer = Peer(host, managerKey, host.A, host.B);
+            var profileA = host.Seed.ProfileFor(host.A);
+            var profileB = host.Seed.ProfileFor(host.B);
+            Assert.NotEqual(host.A.Key.Engine, host.B.Key.Engine);
+            await using var manager = StockChild.Activate(0, [host.TerminalSocket], binary, "serve", "--commissioned", host.Authority);
+            using var control = new AuthenticatedRemoteHostClient(peer.Endpoint, peer.ManagerLeafSha256, peer.Authority, routerKey.Certificate);
+            await WaitForManagerAsync(control, manager, host, accepts: true, ct);
+            var configText = "auto_switch = true\n" + IngressRouterToml([(host.A.Key.Engine, host.A.Endpoint, host.A.Key.Model, profileA),
+                (host.B.Key.Engine, host.B.Endpoint, host.B.Key.Model, profileB)]) +
+                DirectChatTransportTests.MeteredDeclaration(provider.Endpoint, root: false) + "\n[commercial_provider.fixture.limits]\naccount_limit = 1\n";
+            var config = RouterConfigLoader.Load(configText);
+            var root = IngressDirectory("combined-writer");
+            var callerOwner = "metered-owner";
+            var permissions = OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
+                OwnedInferencePermission.Cancel | OwnedInferencePermission.CommercialInference;
+            var spendingKey = RandomNumberGenerator.GetBytes(32);
+            CommercialBudget[] budgets = [new("fixture-cap", new(CommercialScopeKind.Account, "example"), 100)];
+            const string period = "fixture-period";
+            var declaration = config.CommercialProviders["fixture"];
+            var tariff = new CommercialTariff(declaration, "max_completion_tokens", 1024, 2, 12, 16, 2, 3);
+            IngressCaller caller, freeOnly;
+            OwnedPolicyGroup group;
+            Guid storeId;
+            using (var policy = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(root, "policy"), authority.Policy,
+                authority.Groups, initialize: true, ct))
+            {
+                group = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(new(callerOwner, permissions, newRootIntent: "fixture-group"),
+                    null, mayCreate: true, ct));
+                storeId = policy.Identity;
+                caller = Caller(permissions);
+                freeOnly = Caller(permissions & ~OwnedInferencePermission.CommercialInference);
+                authority.Enrollment = new CommercialSpendEnrollment(policy, group, period, spendingKey, [tariff], budgets,
+                    config.CommercialProviders.Values, enrolledHttps: true).Stamp;
+            }
+            var grant = new CommercialSensitivityGrant(Guid.NewGuid(), group.Owner, group.Group);
+            var settings = new CommercialManagedIngress(new(writerFence, new("127.0.0.1", ports[1]), new("127.0.0.1", ports[2]),
+                forwarderFence.Identity, forwarderKey.Pin, 40_000, 100, [peer], recovery), writerKey.Pin, routerKey.Pin, [grant]);
+            await WritePrivateAsync(root, "router.toml", Encoding.UTF8.GetBytes(configText), 0, ct);
+            await WriteKeyAsync("writer", writerKey);
+            await WriteKeyAsync("router", routerKey);
+            await SetWriterEnrollmentAsync(settings);
+            var forwarderRoot = IngressDirectory("combined-forwarder");
+            var forward = new ProtectedIngressForwarderBootstrap(1, forwarderFence, new("127.0.0.1", ports[3]), writerFence.Identity,
+                new UriBuilder("https", "127.0.0.1", ports[2]).Uri, writerKey.Pin, 42_000, 8, 128 * 1024, recovery.IngressIdentity);
+            await ForwarderAssetsAsync(forwarderRoot, forward, forwarderKey, ct);
+            await using var forwarder = StockChild.Start(binary, "serve", "--ingress-forwarder", forwarderRoot);
+            await using var writer = StockChild.Start(binary, "serve", "--commercial-authority", root);
+            using var direct = IngressClient(writerKey.Pin, ports[1]);
+            using var forwarded = IngressClient(forwarderKey.Pin, ports[3]);
+            await WaitForRouterAsync(direct, writer, ct);
+            await WaitForRouterAsync(forwarded, forwarder, ct);
+            var oldSigned = Assert.Single(Assert.IsType<SignedManagerWriterGrant[]>(authority.LatestManagerGrants));
+
+            using (var unpaid = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", freeOnly, ct, PaidBody()))
+                Assert.Equal(HttpStatusCode.Forbidden, unpaid.StatusCode);
+            Assert.Equal(0, authority.CredentialReads);
+            Assert.Empty(provider.Requests);
+
+            var heldBody = StockBody(host.A, "hold-inference-response", stream: true);
+            using var held = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, heldBody, profileA.Profile);
+            await RequireRecoveryOkAsync(held, "first held manager request", ct);
+            var firstId = Ticket(held);
+            var issued = await ReadStockBrokerAsync(host, record => HasIssuedUse(record, firstId), "held managed socket", ct, manager, writer);
+            var firstUse = RequireIssuedApplication(issued.Record, firstId, host.A.Target, heldBody, host.Initial.Identity);
+            await WaitAsync(() => File.ReadLines(host.ReceiptsA).Any(), "held socket receipt", ct, manager, writer);
+            ValidateReceipt(host.ReceiptsA, heldBody, host.Initial, firstUse);
+            var paid = IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody());
+            await authority.AccountCommitEntered.Task.WaitAsync(ct);
+            await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Commercial is { } use && row.SelectedEvent is null &&
+                use.Session == oldSigned.Grant.Incarnation.CommercialEpoch && use.Account == "example" && use.Provider == "fixture") == true,
+                "anchored paid original before account arm", ct, writer, head);
+            Assert.False(File.Exists(host.Release));
+            Assert.Empty(provider.Requests);
+            authority.ReleaseAccountCommit.SetResult();
+            using var paidResponse = await paid.WaitAsync(ct);
+            await RequireRecoveryOkAsync(paidResponse, "metered forwarded request while manager held", ct);
+            using var paidStream = new StreamReader(await paidResponse.Content.ReadAsStreamAsync(ct));
+            await ReadPaidEventAsync(paidStream, terminal: false, ct);
+            var paidId = Ticket(paidResponse);
+            await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == paidId && row.Commercial is not null && row.Terminal is null) == true,
+                "paid prefix without a logical terminal", ct, writer, head);
+            Assert.False(File.Exists(host.Release));
+
+            await File.WriteAllBytesAsync(host.Release, [], ct);
+            await ValidateStockStreamAsync(held, host.A.Key.Model, new(), ct);
+            await ReadStockBrokerAsync(host, record => FindDispatch(record, firstId) is { Retirement: ManagerRetirement.Retired },
+                "first manager retirement while paid tail held", ct, manager, writer);
+            var secondBody = StockBody(host.A, "manager-progress-while-paid-held");
+            using var second = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, secondBody, profileA.Profile);
+            await RequireRecoveryOkAsync(second, "manager request while metered use held", ct);
+            await ValidateStockBufferedAsync(second, host.A.Key.Model, ct);
+            var secondId = Ticket(second);
+            Assert.False(provider.ReleaseTail.Task.IsCompleted);
+            provider.ReleaseTail.SetResult();
+            await ReadPaidEventAsync(paidStream, terminal: true, ct);
+            Assert.Null(await paidStream.ReadLineAsync(ct));
+            await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == paidId && row.Terminal?.State == TicketState.Completed) == true,
+                "paid logical terminal before final wire completion", ct, writer, head);
+            WriterTicketRecord? paidRow = null;
+            await WaitAsync(() => (paidRow = readJournal()?.Tickets.SingleOrDefault(row => row.Id == paidId))?.Commercial?.Disposition ==
+                WriterCommercialDisposition.AccountRetired,
+                "exact account retirement", ct, writer, head);
+            var paidPost = Assert.Single(provider.Requests);
+            Assert.Contains("Authorization: Bearer external-fixture-token", paidPost.Head, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("X-Inference-", paidPost.Head, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal("requested", ReadStockModel(paidPost.Body));
+            var paidUse = Assert.IsType<WriterCommercialUse>(paidRow?.Commercial);
+            Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(paidPost.Body)), paidUse.ProjectionSha256);
+            Assert.Contains(DirectChatTransportTests.ReadCommercialJournal(root, "example").Attempts,
+                entry => entry.Attempt == paidUse.Attempt && entry.BindingStamp == paidUse.BindingStamp && entry.UpstreamRetired);
+
+            File.Delete(host.Release);
+            using var duringCut = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, heldBody, profileA.Profile);
+            await RequireRecoveryOkAsync(duringCut, "managed use during writer loss", ct);
+            var cutId = Ticket(duringCut);
+            var beforeCut = await ReadStockBrokerAsync(host, record => HasIssuedUse(record, cutId), "manager use at writer cut", ct, manager, writer);
+            var oldOffer = Assert.IsType<ManagerDisposition>(FindDispatch(beforeCut.Record, cutId)).Offer;
+            Assert.Equal(oldSigned.Grant.Incarnation, oldOffer.Authorization?.Writer);
+            WriterManagerUse? offered = null;
+            await WaitAsync(() => (offered = readJournal()?.Tickets.SingleOrDefault(row => row.Id == cutId)?.Dispatch)?.Offer == oldOffer,
+                "exact anchored managed offer at writer cut", ct, manager, writer, head);
+            Assert.Equal(Convert.ToHexString(SHA256.HashData(BoundedJsonFrame.Encode(oldOffer, RemoteManagerJson.Default.ManagerOffer,
+                RemoteManagerProtocol.MaximumMetadata))), offered?.FrameSha256);
+            var previous = writer.Identity(0);
+            await writer.StopAsync();
+            Assert.NotEqual(0, await writer.WaitForExitAsync(ct));
+            await WaitAsync(() => !authority.HasWriter, "loss of the previous commercial lease", ct, manager, head);
+            var successor = recovery with { Epoch = recovery.Epoch + 1,
+                IngressIdentity = ProtectedWriterRecovery.IdentityFor(writerFence.Identity, recovery.Epoch + 1) };
+            await SetWriterEnrollmentAsync(settings with { Ingress = settings.Ingress with { Recovery = successor } });
+            await using var replacement = StockChild.Start(binary, "serve", "--commercial-authority", root);
+            await WaitForRouterAsync(direct, replacement, ct);
+            Assert.NotEqual(previous, replacement.Identity(0));
+            var current = Assert.Single(Assert.IsType<SignedManagerWriterGrant[]>(authority.LatestManagerGrants)).Grant.Incarnation;
+            var rebased = await ReadStockBrokerAsync(host, record => record.ManagerOperations?.WriterGrant?.Incarnation == current,
+                "new durable manager delegation", ct, replacement, manager);
+            var window = Assert.IsType<ManagerOperationWindow>(rebased.Record.ManagerOperations);
+            var staleSequence = window.HighestSequence + 17;
+            var stale = oldOffer with { Sequence = staleSequence, Operation = RemoteManagerProtocol.OperationFor(peer.Authority, staleSequence),
+                Ticket = "stale-control", Deadline = DateTimeOffset.UtcNow.AddMinutes(1) };
+            Assert.True(stale.IsValid() && stale.BindsDispatchBody(heldBody));
+            Assert.Equal(ManagerReplyKind.Fenced, (await ManagerDispatchWireFixture.OfferAsync(peer.Endpoint, peer.ManagerLeafSha256,
+                routerKey.Certificate, stale, heldBody, ct)).Outcome);
+            var staleActivation = stale with { Kind = ManagerOfferKind.Activate, Route = null, Recipe = host.B.Target };
+            Assert.True(staleActivation.IsValid());
+            Assert.Equal(ManagerReplyKind.Fenced, (await control.OfferActivationAsync(staleActivation, ct))?.Outcome);
+            Assert.Equal(ManagerReplyKind.Fenced, (await control.SignalAsync(new(stale, null, CurrentWriter: oldSigned.Grant.Incarnation), ct))?.Outcome);
+            var unchanged = await ReadStockBrokerAsync(host, record => record.ManagerOperations?.WriterGrant?.Incarnation == current,
+                "stale operation window readback", ct, replacement, manager);
+            Assert.Equal(window.HighestSequence, unchanged.Record.ManagerOperations?.HighestSequence);
+            Assert.Empty(host.Daemon.Effects);
+            Assert.Single(provider.Requests);
+
+            var oldStatus = await ReadCombinedTicketAsync(direct, cutId);
+            Assert.Equal("writer_outcome_indeterminate", oldStatus.ErrorCode);
+            Assert.Equal("pending", oldStatus.WriterPhysicalState);
+            Assert.Equal("Completed", (await ReadCombinedTicketAsync(direct, paidId)).State);
+            await File.WriteAllBytesAsync(host.Release, [], ct);
+            await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == cutId && row.Dispatch is
+                { Acknowledged: true, Proof.Retirement: ManagerRetirement.Retired }) == true, "retired old exact use with the new writer", ct, replacement, manager, head);
+            Assert.Equal("retired", (await ReadCombinedTicketAsync(direct, cutId)).WriterPhysicalState);
+            Assert.Equal(3, File.ReadAllLines(host.ReceiptsA).Length);
+
+            var evidence = await ReadIngressEventsAsync(direct, caller, paidId, ct);
+            RequireIngressTicket(evidence, firstId, "request.completed", 1);
+            RequireIngressTicket(evidence, secondId, "request.completed", 1);
+            RequireIngressTicket(evidence, paidId, "request.completed", 1);
+            RequireIngressTicket(evidence, cutId, "request.failed", 1);
+
+            await QualifySensitivityAsync(replacement, manager);
+            await File.WriteAllLinesAsync(Path.Combine(artifacts, "combined-protected-writer.proof"),
+                [previous, replacement.Identity(0), manager.Identity(0), forwarder.Identity(0),
+                    "manager=" + firstId, "paid=" + paidId, "manager_during_paid=" + secondId,
+                    "writer_cut=" + cutId, "metered account retirement transferred", "stale activation, dispatch and cancellation fenced"], ct);
+
+            async Task QualifySensitivityAsync(StockChild replacement, StockChild manager)
+            {
+                provider.HoldNextHandshake = true;
+                var revoked = IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody(stream: false));
+                await provider.HandshakeHeld.Task.WaitAsync(ct);
+                var hold = authority.Groups.HoldNext(group.Group);
+                try
+                {
+                    authority.SendSensitivity(storeId, grant, "mark-sensitive", group.Revision);
+                    await hold.Entered.Task.WaitAsync(ct);
+                    var beat = authority.HeartbeatReceipts;
+                    await WaitAsync(() => authority.HeartbeatReceipts >= beat + 3, "heartbeat during held sensitivity CAS", ct, replacement, manager);
+                    Assert.False(authority.SensitivityApplied.Task.IsCompleted);
+                    provider.ReleaseHandshake.SetResult();
+                    await provider.RefusedBeforeHeaders.Task.WaitAsync(ct);
+                    using var refused = await revoked.WaitAsync(ct);
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable, refused.StatusCode);
+                    Assert.Single(provider.Requests);
+                }
+                finally { hold.Release.TrySetResult(); }
+                var applied = await authority.SensitivityApplied.Task.WaitAsync(ct);
+                Assert.Equal(group.Revision + 1, applied.Revision);
+                var previousReads = authority.CredentialReads;
+                using var denied = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody());
+                Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+                Assert.Equal(previousReads, authority.CredentialReads);
+
+                var successorBody = StockBody(host.B, "current-epoch-private", stream: true);
+                using var privateNow = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, successorBody, profileB.Profile);
+                await RequireRecoveryOkAsync(privateNow, "current writer activation after sensitivity escalation", ct);
+                await ValidateStockStreamAsync(privateNow, host.B.Key.Model, new(), ct);
+                var successorTicket = Ticket(privateNow);
+                await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == successorTicket && row.Activation?.Offer.Authorization?.Writer == current &&
+                    row.Dispatch?.Offer.Authorization?.Writer == current) == true, "current writer activation and dispatch", ct, replacement, manager, head);
+                Assert.Equal(["stop", "vacant", "create", "start"], host.Daemon.Effects);
+                Assert.Single(File.ReadAllLines(host.ReceiptsB));
+                Assert.Single(provider.Requests);
+            }
+
+            async Task<TicketSnapshot> ReadCombinedTicketAsync(HttpClient ingress, string id)
+            {
+                using var result = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/tickets/" + id, caller, ct);
+                Assert.Equal(HttpStatusCode.OK, result.StatusCode);
+                return Assert.IsType<TicketSnapshot>(JsonSerializer.Deserialize(await result.Content.ReadAsByteArrayAsync(ct),
+                    AirServerJson.AirServerContext.Default.TicketSnapshot));
+            }
+
+            async Task SetWriterEnrollmentAsync(CommercialManagedIngress managed)
+            {
+                var enrollment = new CommercialServerEnrollment(1, authority.Domain, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configText))),
+                    new(authority.Endpoint, authorityTls.Pin, 10_000), callerOwner, group.Group, period, spendingKey,
+                    [caller.Enrollment, freeOnly.Enrollment], [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name,
+                        engine.Endpoint.AbsoluteUri, engine.ModelsEndpoint, EngineRuntime.ServingProbePath(engine), PrivateDestinationCapability.Chat))],
+                    [new(declaration.Name, declaration.ChatUri.AbsoluteUri, ["127.0.0.1"], tariff.OutputCapField, tariff.MaxProjectedBytes,
+                        tariff.InputTokensPerByte, tariff.InputTemplateTokens, tariff.MaxOutputTokens, tariff.MaximumCacheMicroUsd,
+                        tariff.MaximumFeesMicroUsd, providerRoot.RawData)], budgets, [], managed);
+                Assert.True(managed.IsValid());
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(enrollment, CommercialServerJson.Default.CommercialServerEnrollment);
+                authority.Manifest = Convert.ToHexString(SHA256.HashData(bytes));
+                authority.ApprovedManagedWriter = managed.OpenFor(managed.Ingress.Recovery!);
+                await File.WriteAllBytesAsync(Path.Combine(root, "commercial.json"), bytes, ct);
+                StockSetMode(Path.Combine(root, "commercial.json"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            async Task WriteKeyAsync(string name, StockPeerKey key)
+            {
+                await WritePrivateAsync(root, name + "-certificate.pem", Encoding.UTF8.GetBytes(key.Certificate.ExportCertificatePem()), 0, ct);
+                await WritePrivateAsync(root, name + "-key.pem", Encoding.UTF8.GetBytes(key.PrivateKey), 0, ct);
+            }
+
+            IngressCaller Caller(OwnedInferencePermission granted)
+            {
+                var proof = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+                return new(proof, group.Group, new(Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))), group.Owner,
+                    group.Group, granted, null, null));
+            }
+        }
+
+        static string Ticket(HttpResponseMessage response) => Assert.Single(response.Headers.GetValues(ProtectedIngressProtocol.Ticket));
+        static byte[] PaidBody(bool stream = true) => Encoding.UTF8.GetBytes(
+            $$"""{"model":"public","stream":{{(stream ? "true" : "false")}},"max_completion_tokens":10,"messages":[{"role":"user","content":"metered-writer-fixture"}]}""");
+    }
+
+    private static string? ReadStockModel(byte[] body)
+    {
+        using var json = JsonDocument.Parse(body);
+        return json.RootElement.GetProperty("model").GetString();
+    }
+
+    private static async Task ReadPaidEventAsync(StreamReader reader, bool terminal, CancellationToken ct)
+    {
+        while (await reader.ReadLineAsync(ct) is { } line)
+        {
+            if (!line.StartsWith("data: ", StringComparison.Ordinal)) continue;
+            Assert.Equal(string.Empty, await reader.ReadLineAsync(ct));
+            if (terminal) Assert.Equal("data: [DONE]", line);
+            else Assert.Contains("\"content\":\"metered-only\"", line, StringComparison.Ordinal);
+            return;
+        }
+        Assert.Fail("The expected paid SSE event did not arrive.");
+    }
+
+    private sealed class StockPaidCapture : IAsyncDisposable
+    {
+        private static readonly byte[] Prefix = "data: {\"model\":\"actual\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"metered-only\"}}]}\r\n\r\n"u8.ToArray();
+        private static readonly byte[] Tail = "data: [DONE]\r\n\r\n"u8.ToArray();
+        private readonly TcpListener _listener = new(IPAddress.Loopback, 0);
+        private readonly CancellationTokenSource _stop = new();
+        private readonly ConcurrentBag<Task> _clients = [];
+        private readonly Task _loop;
+        private readonly X509Certificate2 _certificate;
+
+        internal StockPaidCapture(X509Certificate2 certificate)
+        {
+            _certificate = certificate;
+            _listener.Start();
+            Endpoint = new UriBuilder("https", "localhost", ((IPEndPoint)_listener.LocalEndpoint).Port).Uri;
+            _loop = AcceptAsync();
+        }
+
+        internal Uri Endpoint { get; }
+        internal ConcurrentQueue<(string Head, byte[] Body)> Requests { get; } = [];
+        internal TaskCompletionSource ReleaseTail { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource HandshakeHeld { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource ReleaseHandshake { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource RefusedBeforeHeaders { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal volatile bool HoldNextHandshake;
+
+        private async Task AcceptAsync()
+        {
+            try
+            {
+                while (true) _clients.Add(HandleAsync(await _listener.AcceptTcpClientAsync(_stop.Token)));
+            }
+            catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+        }
+
+        [System.Diagnostics.CodeAnalysis.SuppressMessage("IDisposableAnalyzers.Correctness", "IDISP007:Don't dispose injected",
+            Justification = "Each accepted fixture connection transfers its sole ownership to this reader.")]
+        private async Task HandleAsync(TcpClient client)
+        {
+            using (client)
+            using (var tls = new SslStream(client.GetStream()))
+            {
+                var ct = _stop.Token;
+                var held = HoldNextHandshake;
+                try
+                {
+                    if (held)
+                    {
+                        HoldNextHandshake = false;
+                        HandshakeHeld.TrySetResult();
+                        await ReleaseHandshake.Task.WaitAsync(ct);
+                    }
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _certificate,
+                        ApplicationProtocols = [SslApplicationProtocol.Http11] }, ct);
+                    var headers = new byte[4096];
+                    var offset = 0;
+                    while (offset < headers.Length && await tls.ReadAsync(headers.AsMemory(offset, 1), ct) != 0)
+                    {
+                        offset++;
+                        if (offset >= 4 && headers.AsSpan(offset - 4, 4).SequenceEqual("\r\n\r\n"u8)) break;
+                    }
+                    if (held)
+                    {
+                        Assert.Equal(0, offset);
+                        RefusedBeforeHeaders.SetResult();
+                        return;
+                    }
+                    var header = Encoding.ASCII.GetString(headers, 0, offset);
+                    var length = Assert.Single(header.Split("\r\n", StringSplitOptions.None), value =>
+                        value.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+                    var body = new byte[int.Parse(length.AsSpan("Content-Length:".Length), System.Globalization.CultureInfo.InvariantCulture)];
+                    await tls.ReadExactlyAsync(body, ct);
+                    Requests.Enqueue((header, body));
+                    var response = Encoding.ASCII.GetBytes(FormattableString.Invariant($"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {Prefix.Length + Tail.Length}\r\nConnection: close\r\n\r\n"));
+                    await tls.WriteAsync(response, ct);
+                    await tls.WriteAsync(Prefix, ct);
+                    await ReleaseTail.Task.WaitAsync(ct);
+                    await tls.WriteAsync(Tail, ct);
+                }
+                catch (OperationCanceledException) when (_stop.IsCancellationRequested) { }
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _stop.CancelAsync();
+            await _loop;
+            await Task.WhenAll(_clients);
+            _listener.Stop();
+            _stop.Dispose();
+        }
+    }
+}

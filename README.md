@@ -38,6 +38,8 @@ AIR gives OpenAI-compatible clients one HTTP endpoint for local inference engine
 
 ### In progress
 
+- **Combined private and metered writer.** The protected commercial entrypoint can share one anchored writer and queue between approved host managers and metered HTTPS providers through direct and forwarded ingress. The isolated process fixture exercises both transports and writer replacement. Installed deployment and real billing still require qualification. [Combined serving contract](SPEC.md#573-protected-commercial-serve)
+
 - **Commercial provider qualification.** The protected serve path uses controlled HTTPS and external authority fixtures. Actual Isoquant and DeepRelay enrollment, tariff and settlement behavior still require provider and deployment evidence. [Direct chat contract](SPEC.md#57-configured-direct-chat-transport)
 
 - **Owned private inference policy.** The opt-in server composition takes externally verified scope, persists policy before admission and confines requests to explicitly enrolled private transports. The optional mutable store adds privileged sensitivity escalation with a group-specific authority. Group-scoped status, catalog, tickets and events exercise the real handlers with controlled endpoints. Deployment still needs an external verifier, rollback-resistant policy heads and a singleton writer and on-host confinement evidence. [Owned policy contract](SPEC.md#56-owned-private-inference-policy)

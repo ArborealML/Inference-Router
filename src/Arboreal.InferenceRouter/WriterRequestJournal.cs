@@ -9,10 +9,12 @@ namespace Arboreal.InferenceRouter;
 
 internal sealed record WriterManagerWatermark(ManagerAuthorityBinding Authority, long Sequence);
 
-internal sealed record WriterManagerUse(ManagerOffer Offer, ManagerDisposition? Proof = null, bool Acknowledged = false)
+internal sealed record WriterManagerUse(ManagerOffer Offer, ManagerDisposition? Proof = null, bool Acknowledged = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? FrameSha256 = null)
 {
     internal bool IsValid(string ticket, Guid writer, ManagerOfferKind kind) => Offer is { } offer && offer.IsValid() &&
         offer.Ticket == ticket && offer.Authority.Writer == writer && offer.Kind == kind && offer.RetainProofUntilAdopted &&
+        (offer.Authorization is null ? FrameSha256 is null : OperationHeadProtocol.IsCanonicalDigest(FrameSha256)) &&
         (Proof is null ? !Acknowledged : IsRetirementProof(offer, Proof));
 
     internal static bool IsRetirementProof(ManagerOffer offer, ManagerDisposition proof) =>
@@ -32,6 +34,19 @@ internal sealed record WriterDirectUse(string Engine, Uri Endpoint, int BodyLeng
         BodyLength > 0 && OperationHeadProtocol.IsCanonicalDigest(BodyDigest);
 }
 
+internal enum WriterCommercialDisposition { Pending, NoUse, AccountOwns, AccountRetired }
+
+internal sealed record WriterCommercialUse(Guid Domain, Guid Session, Guid Attempt, string Ticket, string Account, string Provider,
+    string ProjectionSha256, long CredentialEpoch, long MaximumMicroUsd, string BindingStamp,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] WriterCommercialDisposition Disposition = WriterCommercialDisposition.Pending)
+{
+    internal bool IsValid(Guid domain, string ticket) => Domain != Guid.Empty && Domain == domain && Session != Guid.Empty &&
+        Attempt != Guid.Empty && Ticket == ticket && OwnedPrivatePolicy.IsIdentifier(Account) && OwnedPrivatePolicy.IsIdentifier(Provider) &&
+        CommercialSpendStore.HexDigest(ProjectionSha256) && CommercialSpendStore.HexDigest(BindingStamp) && CredentialEpoch > 0 &&
+        MaximumMicroUsd >= 0 && Disposition is WriterCommercialDisposition.Pending or WriterCommercialDisposition.AccountOwns or
+            WriterCommercialDisposition.AccountRetired;
+}
+
 internal sealed record WriterTicketTerminal(TicketState State, string? Code, long Event, DateTimeOffset At)
 {
     internal bool IsValid(long accepted, long head) => State is TicketState.Completed or TicketState.Cancelled or TicketState.Failed &&
@@ -41,12 +56,14 @@ internal sealed record WriterTicketTerminal(TicketState State, string? Code, lon
 
 internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, string Thread, string Model, DateTimeOffset Created, DateTimeOffset Deadline,
     long AcceptedEvent, long? SelectedEvent = null, DateTimeOffset? SelectedAt = null, string? Engine = null, WriterTicketTerminal? Terminal = null,
-    WriterManagerUse? Activation = null, WriterManagerUse? Dispatch = null, WriterDirectUse? Direct = null)
+    WriterManagerUse? Activation = null, WriterManagerUse? Dispatch = null, WriterDirectUse? Direct = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriterCommercialUse? Commercial = null)
 {
     private static readonly SearchValues<char> CanonicalHex = SearchValues.Create("0123456789abcdef");
 
     internal bool CanForget => Terminal is not null &&
-        (Activation?.Acknowledged ?? true) && (Dispatch?.Acknowledged ?? true) && (Direct?.Ended ?? true);
+        (Activation?.Acknowledged ?? true) && (Dispatch?.Acknowledged ?? true) && (Direct?.Ended ?? true) &&
+        Commercial?.Disposition != WriterCommercialDisposition.Pending;
 
     internal bool IsValid(WriterJournalSnapshot state)
     {
@@ -63,7 +80,9 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
             (Terminal is null || Terminal.IsValid(SelectedEvent ?? AcceptedEvent, state.EventHead)) &&
             (Activation is null || IsValidUse(Activation, ManagerOfferKind.Activate, state)) &&
             (Dispatch is null || IsValidUse(Dispatch, ManagerOfferKind.Dispatch, state)) &&
-            (Direct is null || Direct.Engine == Engine && Direct.IsValid() && Activation is null && Dispatch is null);
+            (Direct is null || Direct.Engine == Engine && Direct.IsValid() && Activation is null && Dispatch is null) &&
+            (Commercial is null || Commercial.IsValid(state.CommercialDomain, Id) && Activation is null && Dispatch is null && Direct is null &&
+                (Engine is null || Engine == Commercial.Provider));
     }
 
     private bool IsValidUse(WriterManagerUse use, ManagerOfferKind kind, WriterJournalSnapshot state) =>
@@ -73,7 +92,8 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
 }
 
 internal sealed record WriterJournalSnapshot(Guid Writer, long Revision, string? Predecessor, long Epoch, Guid Ingress,
-    long TicketCeiling, long EventHead, ImmutableArray<WriterManagerWatermark> Managers, ImmutableArray<WriterTicketRecord> Tickets)
+    long TicketCeiling, long EventHead, ImmutableArray<WriterManagerWatermark> Managers, ImmutableArray<WriterTicketRecord> Tickets,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid CommercialDomain = default)
 {
     internal static WriterJournalSnapshot Genesis(Guid writer) => new(writer, 0, null, 0, Guid.Empty, 0, 0, [], []);
 
@@ -81,7 +101,7 @@ internal sealed record WriterJournalSnapshot(Guid Writer, long Revision, string?
         !Managers.IsDefault && !Tickets.IsDefault && Writer != Guid.Empty &&
         (revision == 0
             ? Predecessor is null && Epoch == 0 && Ingress == Guid.Empty && TicketCeiling == 0 && EventHead == 0 &&
-              Managers.IsEmpty && Tickets.IsEmpty
+              Managers.IsEmpty && Tickets.IsEmpty && CommercialDomain == Guid.Empty
             : OperationHeadProtocol.IsCanonicalDigest(Predecessor) && Epoch > 0 && Ingress != Guid.Empty && Ingress != Writer &&
               TicketCeiling > 0 && EventHead >= 0 && Managers.Length <= 16 && Tickets.Length <= WriterRequestJournal.RecordLimit &&
               Managers.All(row => row is { Sequence: > 0 and < long.MaxValue, Authority: { } authority } &&
@@ -128,7 +148,8 @@ internal sealed class WriterRequestJournal
     internal bool Recovered(string ticket) => _recovered.Contains(ticket);
 
     internal static WriterRequestJournal Open(HostReservationScope scope, Guid writer, IServingBrokerAnchor anchor,
-        long epoch, Guid ingress, TimeProvider clock, int maxSubscribers, Func<WriterJournalSnapshot, bool>? verify = null)
+        long epoch, Guid ingress, TimeProvider clock, int maxSubscribers, Func<WriterJournalSnapshot, bool>? verify = null,
+        Guid commercialDomain = default, Func<WriterCommercialUse, WriterCommercialDisposition>? commercialRecovery = null)
     {
         var root = scope.AuthorityDirectory;
         var store = new AnchoredSnapshotFile<WriterJournalSnapshot>(scope, Path.Combine(root, RecordsName), anchor,
@@ -137,15 +158,18 @@ internal sealed class WriterRequestJournal
             static state => state.Predecessor);
         if (store.Read() is not { } initial || initial.Record.Epoch == long.MaxValue || epoch != initial.Record.Epoch + 1 ||
             ingress == initial.Record.Ingress || initial.Record.TicketCeiling > long.MaxValue - TicketsPerEpoch ||
+            initial.Record.CommercialDomain != Guid.Empty && initial.Record.CommercialDomain != commercialDomain ||
+            (commercialDomain == Guid.Empty) != (commercialRecovery is null) ||
             verify?.Invoke(initial.Record) == false)
             throw new IOException("The independently anchored writer epoch could not be opened.");
         var journal = new WriterRequestJournal(store, initial, maxSubscribers);
-        if (!journal.StartEpoch(epoch, ingress, clock.GetUtcNow()))
+        if (!journal.StartEpoch(epoch, ingress, clock.GetUtcNow(), commercialDomain, commercialRecovery))
             throw new IOException("The independently anchored writer epoch could not be advanced.");
         return journal;
     }
 
-    private bool StartEpoch(long epoch, Guid ingress, DateTimeOffset now)
+    private bool StartEpoch(long epoch, Guid ingress, DateTimeOffset now, Guid commercialDomain,
+        Func<WriterCommercialUse, WriterCommercialDisposition>? commercialRecovery)
     {
         var state = _current.Record;
         var head = state.EventHead;
@@ -153,15 +177,21 @@ internal sealed class WriterRequestJournal
         for (var index = 0; index < tickets.Count; index++)
         {
             var ticket = tickets[index];
+            if (ticket.Commercial is { } commercial)
+            {
+                var reconciled = commercialRecovery!(commercial);
+                if (reconciled == WriterCommercialDisposition.Pending) return false;
+                tickets[index] = ticket = ticket with { Commercial = Resolve(commercial, reconciled) };
+            }
             if (ticket.Terminal is not null) continue;
             if (head == long.MaxValue) return false;
-            var possibleUse = ticket.Activation is not null || ticket.Dispatch is not null || ticket.Direct is not null;
+            var possibleUse = ticket.Activation is not null || ticket.Dispatch is not null || ticket.Direct is not null || ticket.Commercial is not null;
             tickets[index] = ticket with { Terminal = possibleUse
                 ? new(TicketState.Failed, "writer_outcome_indeterminate", ++head, now)
                 : new(TicketState.Cancelled, "cancelled", ++head, now) };
         }
         if (!Save(state with { Epoch = epoch, Ingress = ingress, TicketCeiling = state.TicketCeiling + TicketsPerEpoch,
-                EventHead = head, Tickets = tickets.ToImmutable() })) return false;
+                EventHead = head, Tickets = tickets.ToImmutable(), CommercialDomain = commercialDomain })) return false;
         Events.RestoreRecordedHead(head);
         return true;
     }
@@ -199,12 +229,12 @@ internal sealed class WriterRequestJournal
     }
 
     internal ManagerOffer? PrepareManagerUse(string ticket, ManagerAuthorityBinding authority, long sequenceFloor,
-        ManagerOfferKind kind, Func<long, ManagerOffer> materialize)
+        ManagerOfferKind kind, Func<long, ManagerOffer> materialize, Func<ManagerOffer, string>? frameDigest = null)
     {
         using var guard = _gate.EnterScope();
         var state = _current.Record;
         var index = IndexOf(state, ticket);
-        if (!Available || index < 0 || state.Tickets[index] is not { Terminal: null } row || row.Direct is not null ||
+        if (!Available || index < 0 || state.Tickets[index] is not { Terminal: null } row || row.Direct is not null || row.Commercial is not null ||
             kind == ManagerOfferKind.Dispatch && row.SelectedEvent is null || Use(row, kind) is not null) return null;
 
         var mark = state.Managers.FirstOrDefault(item => item.Authority == authority);
@@ -215,7 +245,9 @@ internal sealed class WriterRequestJournal
             kind == ManagerOfferKind.Dispatch && offer.Recipe.Engine != row.Engine || !offer.RetainProofUntilAdopted) return null;
         var next = new WriterManagerWatermark(authority, offer.Sequence);
         var marks = mark is null ? state.Managers.Add(next) : state.Managers.Replace(mark, next);
-        return Update(state with { Managers = marks }, index, SetUse(row, kind, new(offer))) ? offer : null;
+        var use = new WriterManagerUse(offer, FrameSha256: frameDigest?.Invoke(offer));
+        return use.IsValid(ticket, state.Writer, kind) && Update(state with { Managers = marks }, index, SetUse(row, kind, use))
+            ? offer : null;
     }
 
     internal bool Adopt(ManagerOffer offer, ManagerDisposition proof, bool acknowledged = false)
@@ -246,8 +278,51 @@ internal sealed class WriterRequestJournal
     }
 
     internal bool PrepareDirectUse(string ticket, WriterDirectUse use) => ChangeDirectUse(ticket,
-        row => row.Direct is null && row.Terminal is null && row.Engine == use.Engine && row.Activation is null && row.Dispatch is null
+        row => row.Direct is null && row.Terminal is null && row.Engine == use.Engine && row.Activation is null && row.Dispatch is null && row.Commercial is null
             ? row with { Direct = use } : null);
+
+    internal bool PrepareCommercialUse(WriterCommercialUse use)
+    {
+        using var guard = _gate.EnterScope();
+        var state = _current.Record;
+        var index = IndexOf(state, use.Ticket);
+        return Available && index >= 0 && use.IsValid(state.CommercialDomain, use.Ticket) &&
+            state.Tickets[index] is { Terminal: null, SelectedEvent: null, Activation: null, Dispatch: null, Direct: null, Commercial: null } row &&
+            Update(state, index, row with { Commercial = use });
+    }
+
+    internal bool AllowsChoice(string ticket, string engine, bool commercial)
+    {
+        var state = Read();
+        var index = IndexOf(state, ticket);
+        if (!Available || index < 0 || state.Tickets[index] is not { Terminal: null } row) return false;
+        return commercial ? row is { Activation: null, Dispatch: null, Direct: null } &&
+            (row.Commercial is null || row.Commercial is { Disposition: WriterCommercialDisposition.Pending } use && use.Provider == engine)
+            : row.Commercial is null;
+    }
+
+    internal bool ConfirmsCommercialUse(WriterCommercialUse use)
+    {
+        var state = Read();
+        var index = IndexOf(state, use.Ticket);
+        return Available && index >= 0 && state.Tickets[index] is { Terminal: null, SelectedEvent: not null } row && row.Commercial == use;
+    }
+
+    internal void ResolveCommercialUse(WriterCommercialUse use, WriterCommercialDisposition disposition)
+    {
+        if (disposition == WriterCommercialDisposition.Pending) return;
+        using var guard = _gate.EnterScope();
+        var state = _current.Record;
+        var index = IndexOf(state, use.Ticket);
+        if (!Available || index < 0 || state.Tickets[index] is not { Commercial: { } prior } row ||
+            prior != (use with { Disposition = prior.Disposition }) ||
+            prior.Disposition == WriterCommercialDisposition.AccountRetired && disposition == WriterCommercialDisposition.AccountOwns) return;
+        var resolved = Resolve(prior, disposition);
+        if (resolved != prior) _ = Update(state, index, row with { Commercial = resolved });
+    }
+
+    private static WriterCommercialUse? Resolve(WriterCommercialUse use, WriterCommercialDisposition disposition) =>
+        disposition == WriterCommercialDisposition.NoUse ? null : use with { Disposition = disposition };
 
     internal bool EndDirectUse(string ticket, WriterDirectUse use) => ChangeDirectUse(ticket,
         row => row.Direct == use ? row with { Direct = use with { Ended = true } } : null);

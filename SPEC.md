@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.187)
+Status: draft, continuously revised (v0.12.189)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.189 — combine protected private manager placement and metered HTTPS inference behind one fenced writer, both protected ingresses and one queue. Bind manager effects to the current commercial delegation and retain exact paid attempts and terminal outcomes across restart (§§5.7.3, 12.1–12.1.1).
 - v0.12.187 — add controlled progressive single-model tuning with matched request bytes, measured occupied overlap, bounded cap propagation and advisory evidence (§11.4).
 - v0.12.186 — bound ordinary queue admission with a 300-second monotonic default. Preserve exact positive SDK windows, expire nonpositive windows immediately and enforce the same boundary at queue publication, timer expiry and final take. Keep the router's queue verdict reachable from the inference CLI (§§5.5, 6–7, 11, 14.1).
 - v0.12.185 — reopen a fenced protected writer from anchored admission, use and terminal records. Preserve scoped ticket and event identities, check the manager's pinned settlement capability before recording possible use, and require exact manager proof before releasing recovered physical liability (§§6.1, 12.1–12.1.1).
@@ -3187,8 +3188,8 @@ On Linux x64, `air serve --commercial-authority DIRECTORY` uses the same inferen
 ticket and queue handlers as ordinary serve. AIR reads `commercial.json` and
 `router.toml` from a protected directory owned by the serving user. The directory
 requires mode `0700` and each input requires a regular single-link `0600` file.
-AIR pins those inputs while reading and checks the TOML digest. This invocation
-binds the exact configured literal loopback HTTP listener. It accepts no argument
+AIR pins those inputs while reading and checks the TOML digest. Without a managed
+ingress enrollment it binds the exact configured literal loopback HTTP listener. It accepts no argument
 overrides or live configuration reload. The same protected option is available
 in the standalone server. The [protected enrollment record](src/Arboreal.InferenceRouter.Server/CommercialServer.cs)
 defines the manifest fields.
@@ -3240,6 +3241,46 @@ permissions spent or fenced.
 An operator must fence credentials or provider egress before starting an older
 binary. Production provisioning, provider tariff behavior and real settlement
 require independent qualification.
+
+An optional `Managed` enrollment uses the same protected TLS listeners and forwarder wire as
+§12.1.1. It supplies the stable writer reservation, next anchored recovery epoch, private manager
+placement, writer and manager-client TLS pins, and authority sensitivity grants. It uses the live
+authority-backed policy store and one queue with the metered paths. Omitting `Managed` keeps the
+loopback protected commercial listener. The private-only ingress role remains available.
+
+The commercial authority authenticates and fences the writer before issuing one signed delegation
+per manager. The signature is ECDSA P-256 over SHA-256 of the versioned domain prefix and the
+source-generated JSON grant. It binds the stable writer reservation, recovery epoch and ingress
+identity, current commercial domain and session, manifest digest, manager binding and router TLS
+pin. The configured manager pins the public SPKI of that authority and a separate settlement
+signer. Its broker commits the grant before exposing it in protected inventory. Same-incarnation
+renewal extends expiry without changing the binding. Once a higher recovery epoch commits, any new
+effect or mutable control from the previous incarnation is fenced independently of its offer sequence.
+
+The writer anchors the exact manager offer and frame digest before sending a possible effect. Its
+separate activation and dispatch intents bind the same operation identity and scoped policy
+revision. A fresh, authenticated HTTP/1.1 stream consumes the intent using the current policy and
+authority immediately before its first application byte, including headers. At the manager the
+current delegation and expiry are checked when accepting the effect, before the first activation
+claim and in the final worker first-write decision. A previous effect remains accountable until the
+manager proves its exact settlement. Matching old offers remain readable, and the current writer can
+record a no-use cancellation when the broker can prove the original had no effect.
+
+The writer anchors the ticket, attempt, session, provider, account, tariff commitment, credential
+epoch and exact projected body digest before proposing the account arm. The first provider write
+requires the same selected, anchored attempt. Recovery reconciles that pointer against the
+authoritative account head. A matching account obligation can retain liability, occupied capacity
+or an unknown rate restriction after the bounded writer record transfers custody. A definitive
+absence or confirmed no-use releases the pointer. Logical completion is independent. For a paid
+stream the writer withholds the validated terminal until the prefix drains and one logical terminal
+and event sequence commit. Account retirement and public flush are separate.
+
+On the authority control stream a sensitivity command names its current manifest and session,
+enrolled grant, group and store, operation identity and expected revision. The update acknowledgment
+confirms delivery to a bounded worker. This worker uses the ordinary scoped policy escalation and
+acknowledges application on a separate authenticated exchange after the anchored policy commit and
+local publication. Heartbeats continue independently during the group CAS. The authority may
+retry the same bound operation after an uncertain acknowledgment.
 
 ## 6. HTTP surface (server project)
 

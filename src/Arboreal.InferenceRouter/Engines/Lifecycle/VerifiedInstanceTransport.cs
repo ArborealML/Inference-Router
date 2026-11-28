@@ -126,9 +126,10 @@ internal sealed class VerifiedInstanceTransport(
     private int _started;
 
     internal async Task<VerifiedInstanceExchange> SendAsync(
-        VerifiedInstanceInvocation invocation, ReadOnlyMemory<byte> body, string? authorization, CancellationToken ct)
+        VerifiedInstanceInvocation invocation, ReadOnlyMemory<byte> body, string? authorization, CancellationToken ct,
+        ReadOnlyMemory<byte> frame = default)
     {
-        var operation = Start(invocation, body, authorization, certified: false, ct);
+        var operation = Start(invocation, body, authorization, certified: false, ct, frame);
         try
         {
             return new VerifiedInstanceExchange(await operation.Primary.ConfigureAwait(false), operation);
@@ -148,16 +149,16 @@ internal sealed class VerifiedInstanceTransport(
 
     private VerifiedTransportOperation Start(
         VerifiedInstanceInvocation invocation, ReadOnlyMemory<byte> body, string? authorization,
-        bool certified, CancellationToken ct)
+        bool certified, CancellationToken ct, ReadOnlyMemory<byte> frame = default)
     {
         var operation = new VerifiedTransportOperation();
-        _ = RunExchangeAsync(operation, invocation, body, authorization, certified, ct);
+        _ = RunExchangeAsync(operation, invocation, body, authorization, certified, frame, ct);
         return operation;
     }
 
     private async Task RunExchangeAsync(
         VerifiedTransportOperation operation, VerifiedInstanceInvocation invocation, ReadOnlyMemory<byte> body,
-        string? authorization, bool certified, CancellationToken ct)
+        string? authorization, bool certified, ReadOnlyMemory<byte> frame, CancellationToken ct)
     {
         VerifiedInstanceGrant? grant = null;
         FirstWriteStream? stream = null;
@@ -206,7 +207,7 @@ internal sealed class VerifiedInstanceTransport(
 
             matchingTransfer = true;
             stream = new FirstWriteStream(grant, issuer, ct);
-            await UseChannelAsync(stream, logical, body, authorization, operation, ct).ConfigureAwait(false);
+            await UseChannelAsync(stream, logical, body, authorization, operation, frame, ct).ConfigureAwait(false);
         }
         catch (Exception error)
         {
@@ -237,7 +238,7 @@ internal sealed class VerifiedInstanceTransport(
 
     private static async Task UseChannelAsync(
         FirstWriteStream stream, Uri logical, ReadOnlyMemory<byte> body, string? authorization,
-        VerifiedTransportOperation operation, CancellationToken ct)
+        VerifiedTransportOperation operation, ReadOnlyMemory<byte> frame, CancellationToken ct)
     {
         // The stream is above any issuer TLS. HTTP on this synthetic URI selects only the
         // serializer; the single-use ConnectCallback supplies its only possible connection.
@@ -246,13 +247,13 @@ internal sealed class VerifiedInstanceTransport(
         {
             Version = HttpVersion.Version11,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-            Content = new ReadOnlyMemoryContent(body),
+            Content = frame.IsEmpty ? new ReadOnlyMemoryContent(body) : new FramedManagerContent(frame, body),
         };
         request.Headers.Host = logical.Authority;
         request.Headers.ConnectionClose = true;
         if (authorization is not null)
             request.Headers.TryAddWithoutValidation("Authorization", authorization);
-        request.Content.Headers.TryAddWithoutValidation("Content-Type", "application/json");
+        request.Content.Headers.TryAddWithoutValidation("Content-Type", frame.IsEmpty ? "application/json" : "application/octet-stream");
         using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,

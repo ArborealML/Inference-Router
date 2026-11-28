@@ -21,28 +21,34 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     private readonly CancellationTokenSource _stop = new();
     private readonly Channel<CommercialSpendReceipt> _receipts = Channel.CreateBounded<CommercialSpendReceipt>(
         new BoundedChannelOptions(128) { SingleReader = true, SingleWriter = true });
+    private readonly Channel<CommercialSensitivityCommand> _commands = Channel.CreateBounded<CommercialSensitivityCommand>(
+        new BoundedChannelOptions(16) { SingleReader = true, SingleWriter = true });
     private readonly Task _watch;
     private readonly IReadOnlyDictionary<string, DirectChatProvider> _providers;
     private readonly Dictionary<string, long> _highestEpoch = new(StringComparer.Ordinal);
     private Dictionary<string, CommercialCredentialEpoch> _epochs;
+    private readonly CommercialManagedWriterOpen? _managed;
+    private Dictionary<ManagerAuthorityBinding, SignedManagerWriterGrant> _grants;
     private Action<bool>? _changed;
     private long _heardAt;
     private bool _current = true;
     private int _opened;
 
     private CommercialAuthorityClient(CommercialAuthorityPeer peer, string manifest, SslStream lease,
-        IReadOnlyDictionary<string, DirectChatProvider> providers, CommercialAuthorityReply grant)
+        IReadOnlyDictionary<string, DirectChatProvider> providers, CommercialAuthorityReply grant, CommercialManagedWriterOpen? managed)
     {
         _peer = peer;
         _manifest = manifest;
         _lease = lease;
         _providers = providers;
+        _managed = managed;
         _access = grant.Access;
         Domain = grant.Domain;
         Epoch = grant.Writer;
         EnrollmentStamp = grant.Enrollment!;
         ProvisionSpend = grant.ProvisionSpend;
         _epochs = ValidateEpochs(grant.Credentials);
+        _grants = ValidateManagerGrants(grant.ManagerGrants);
         foreach (var item in _epochs.Values) _highestEpoch.Add(item.Provider, item.Epoch);
         _heardAt = TimeProvider.System.GetTimestamp();
         _watch = WatchAsync();
@@ -53,6 +59,14 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     public string EnrollmentStamp { get; }
     internal bool ProvisionSpend { get; }
     internal IAsyncEnumerable<CommercialSpendReceipt> ReadReconciliationAsync(CancellationToken ct) => _receipts.Reader.ReadAllAsync(ct);
+    internal IAsyncEnumerable<CommercialSensitivityCommand> ReadSensitivityAsync(CancellationToken ct) => _commands.Reader.ReadAllAsync(ct);
+    internal ManagerWriterIncarnation? Incarnation => _managed is null ? null : new(_managed.RecoveryEpoch, _managed.Ingress, Domain, Epoch, _manifest);
+    internal SignedManagerWriterGrant? ManagerGrant(ManagerAuthorityBinding authority)
+    {
+        lock (_gate)
+            return CurrentUnderGate() && _grants.GetValueOrDefault(authority) is { } signed &&
+                signed.Grant.IsCurrent(DateTimeOffset.UtcNow) ? signed : null;
+    }
     public bool IsCurrent { get { lock (_gate) return CurrentUnderGate(); } }
 
     private bool CurrentUnderGate() => _current &&
@@ -63,18 +77,18 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "A valid session transfers the authenticated stream to the client. Failed starts close it here.")]
     internal static async Task<CommercialAuthorityClient> OpenAsync(CommercialAuthorityPeer peer, Guid domain, string manifest,
-        IReadOnlyDictionary<string, DirectChatProvider> providers, CancellationToken ct)
+        IReadOnlyDictionary<string, DirectChatProvider> providers, CancellationToken ct, CommercialManagedWriterOpen? managed = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(peer.TimeoutMs));
         var connection = await ConnectAsync(peer, deadline.Token).ConfigureAwait(false);
         try
         {
-            var request = NewRequest(CommercialAuthorityOperation.Open, domain, manifest, Guid.Empty, Guid.Empty);
+            var request = NewRequest(CommercialAuthorityOperation.Open, domain, manifest, Guid.Empty, Guid.Empty) with { ManagedWriter = managed };
             var grant = await ExchangeAsync(connection, request, deadline.Token).ConfigureAwait(false);
             if (!grant.Accepted || grant.Access == Guid.Empty || !OperationHeadProtocol.IsCanonicalDigest(grant.Enrollment?.ToUpperInvariant()))
                 throw Unavailable();
-            return new(peer, manifest, connection, providers, grant);
+            return new(peer, manifest, connection, providers, grant, managed);
         }
         catch
         {
@@ -104,6 +118,24 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         return result;
     }
 
+    private Dictionary<ManagerAuthorityBinding, SignedManagerWriterGrant> ValidateManagerGrants(SignedManagerWriterGrant[]? grants)
+    {
+        if (_managed is null)
+        {
+            if (grants is not null) throw Unavailable();
+            return [];
+        }
+        if (grants is null || grants.Length != _managed.Managers.Length) throw Unavailable();
+        var incarnation = Incarnation;
+        var result = new Dictionary<ManagerAuthorityBinding, SignedManagerWriterGrant>();
+        foreach (var signed in grants)
+            if (signed?.Grant is not { } grant || !grant.IsValid() || !grant.IsCurrent(DateTimeOffset.UtcNow) ||
+                grant.Incarnation != incarnation || !_managed.Managers.Contains(grant.Authority) ||
+                grant.RouterLeafSha256 != _managed.RouterLeafSha256 || signed.Signature is not { Length: 88 } ||
+                !result.TryAdd(grant.Authority, signed)) throw Unavailable();
+        return result;
+    }
+
     private async Task WatchAsync()
     {
         long sequence = 0;
@@ -118,6 +150,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                 if (update.Version != CommercialAuthorityRequest.CurrentVersion || update.Domain != Domain || update.Writer != Epoch ||
                     update.Sequence != checked(sequence + 1)) throw Unavailable();
                 var next = ValidateEpochs(update.Credentials);
+                var grants = update.ManagerGrants is null ? null : ValidateManagerGrants(update.ManagerGrants);
                 Action<bool>? changed;
                 lock (_gate)
                 {
@@ -133,6 +166,15 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                     _heardAt = TimeProvider.System.GetTimestamp();
                     var same = next.Count == _epochs.Count && next.All(pair => _epochs.GetValueOrDefault(pair.Key) == pair.Value);
                     _epochs = next;
+                    if (grants is not null)
+                    {
+                        foreach (var (manager, signed) in grants)
+                        {
+                            var prior = _grants[manager].Grant;
+                            if (signed.Grant != prior && !signed.Grant.Advances(prior)) throw Unavailable();
+                        }
+                        _grants = grants;
+                    }
                     _current = update.Current;
                     changed = !same || !update.Current ? _changed : null;
                 }
@@ -143,6 +185,12 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                     foreach (var receipt in receipts)
                         if (receipt is null || !_receipts.Writer.TryWrite(receipt)) throw Unavailable();
                 }
+                if (update.Sensitivity is { } command && (!update.Current || _managed is null ||
+                    command.Domain != Domain || command.Writer != Epoch || command.Manifest != _manifest ||
+                    command.PolicyStore == Guid.Empty || command.Grant == Guid.Empty || !command.Sensitive ||
+                    command.ExpectedRevision <= 0 || !OwnedPrivatePolicy.IsIdentifier(command.Operation) ||
+                    !OwnedPrivatePolicy.IsIdentifier(command.Owner) || !Guid.TryParseExact(command.Group, "N", out _) ||
+                    !_commands.Writer.TryWrite(command))) throw Unavailable();
                 sequence = update.Sequence;
                 await BoundedJsonFrame.WriteAsync(_lease, new CommercialAuthorityUpdateAck(update.Version, Domain, Epoch, sequence),
                     CommercialAuthorityJson.Default.CommercialAuthorityUpdateAck, CommercialAuthorityRequest.FrameLimit, deadline.Token)
@@ -151,7 +199,11 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
             }
         }
         catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error)) { Fence(); }
-        finally { _receipts.Writer.TryComplete(); }
+        finally
+        {
+            _receipts.Writer.TryComplete();
+            _commands.Writer.TryComplete();
+        }
     }
 
     private void Fence()
@@ -245,6 +297,10 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         CancellationToken cancellationToken) =>
         (await CallAsync(Request(CommercialAuthorityOperation.AcknowledgeRate) with { Account = ingress.Account, RateIngress = ingress,
             ProposedAccount = confirmed }, cancellationToken).ConfigureAwait(false)).Accepted;
+
+    internal async ValueTask<bool> AcknowledgeSensitivityAsync(CommercialSensitivityApplied applied, CancellationToken ct) =>
+        (await CallAsync(Request(CommercialAuthorityOperation.AcknowledgeSensitivity) with { Sensitivity = applied }, ct)
+            .ConfigureAwait(false)).Accepted;
 
     private CommercialAuthorityRequest Request(CommercialAuthorityOperation operation) => NewRequest(operation, Domain, _manifest, Epoch, _access);
 

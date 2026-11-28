@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
@@ -10,13 +11,15 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class DirectChatTransportTests
 {
-    private sealed class ExternalCommercialAuthority : IAsyncDisposable
+    internal sealed class ExternalCommercialAuthority : IAsyncDisposable
     {
         private readonly Socket _listener = new(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         private readonly CancellationTokenSource _stop = new();
         private readonly object _gate = new();
         private readonly ConcurrentBag<Task> _connections = [];
         private readonly ConcurrentQueue<CommercialSpendReceipt> _reconciliation = [];
+        private readonly ConcurrentQueue<CommercialSensitivityCommand> _sensitivity = [];
+        private readonly Dictionary<string, CommercialSensitivityCommand> _sentCommands = new(StringComparer.Ordinal);
         private readonly Dictionary<string, CommercialSpendHead> _accounts = new(StringComparer.Ordinal);
         private readonly Dictionary<Guid, CommercialRateIngress> _pending = [];
         private readonly HashSet<CommercialSpendReceipt> _verified = [];
@@ -27,6 +30,7 @@ public sealed partial class DirectChatTransportTests
         private long _desired;
         private long _applied;
         private int _readCredentials;
+        private long _heartbeatReceipts;
 
         internal ExternalCommercialAuthority(string endpoint, X509Certificate2 certificate)
         {
@@ -46,7 +50,12 @@ public sealed partial class DirectChatTransportTests
         internal TaskCompletionSource AccountCommitEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseAccountCommit { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int CredentialReads => Volatile.Read(ref _readCredentials);
+        internal long HeartbeatReceipts => Interlocked.Read(ref _heartbeatReceipts);
         internal bool HasWriter { get { lock (_gate) return _session is not null; } }
+        internal CommercialManagedWriterOpen? ApprovedManagedWriter { get; set; }
+        internal X509Certificate2? ManagerGrantCertificate { get; set; }
+        internal SignedManagerWriterGrant[]? LatestManagerGrants { get; private set; }
+        internal TaskCompletionSource<CommercialSensitivityApplied> SensitivityApplied { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal int PendingRates { get { lock (_gate) return _pending.Count; } }
 
         internal async Task ChangeCredentialsAsync(CommercialCredentialEpoch[] credentials, CancellationToken ct)
@@ -72,6 +81,18 @@ public sealed partial class DirectChatTransportTests
         }
 
         internal void Redeliver(CommercialSpendReceipt receipt) => _reconciliation.Enqueue(receipt);
+
+        internal void SendSensitivity(Guid store, CommercialSensitivityGrant grant, string operation, long revision)
+        {
+            lock (_gate)
+            {
+                var session = _session ?? throw new InvalidOperationException();
+                var command = new CommercialSensitivityCommand(Domain, session.Writer, Manifest, store, grant.Id,
+                    grant.Owner, grant.Group, operation, revision, Sensitive: true);
+                _sentCommands[operation] = command;
+                _sensitivity.Enqueue(command);
+            }
+        }
 
         private async Task AcceptAsync()
         {
@@ -124,11 +145,12 @@ public sealed partial class DirectChatTransportTests
             CommercialAuthorityReply reply;
             lock (_gate)
             {
-                if (_session is null && request.Writer == Guid.Empty && request.Access == Guid.Empty)
+                if (_session is null && request.Writer == Guid.Empty && request.Access == Guid.Empty && ManagedApproved(request.ManagedWriter))
                 {
                     _session = session = new(Guid.NewGuid(), Guid.NewGuid());
+                    LatestManagerGrants = request.ManagedWriter is { } managed ? Sign(managed, session.Writer, request.Manifest) : null;
                     reply = shell with { Accepted = true, Writer = session.Writer, Access = session.Access, Enrollment = Enrollment,
-                        Credentials = _credentials, ProvisionSpend = _accounts.Count == 0 };
+                        Credentials = _credentials, ProvisionSpend = _accounts.Count == 0, ManagerGrants = LatestManagerGrants };
                 }
                 else reply = shell;
             }
@@ -147,19 +169,40 @@ public sealed partial class DirectChatTransportTests
                         generation = _desired;
                     }
                     CommercialSpendReceipt[]? receipts = _reconciliation.TryDequeue(out var receipt) ? [receipt] : null;
+                    _sensitivity.TryDequeue(out var command);
                     await BoundedJsonFrame.WriteAsync(tls, new(CommercialAuthorityRequest.CurrentVersion, Domain, session.Writer,
-                        sequence, Current: true, credentials, receipts), CommercialAuthorityJson.Default.CommercialAuthorityUpdate,
+                        sequence, Current: true, credentials, receipts, Sensitivity: command), CommercialAuthorityJson.Default.CommercialAuthorityUpdate,
                         CommercialAuthorityRequest.FrameLimit, _stop.Token);
                     var ack = await BoundedJsonFrame.ReadAsync(tls, CommercialAuthorityJson.Default.CommercialAuthorityUpdateAck,
                         CommercialAuthorityRequest.FrameLimit, _stop.Token);
                     Assert.Equal(new(CommercialAuthorityRequest.CurrentVersion, Domain, session.Writer, sequence), ack);
                     Interlocked.Exchange(ref _applied, generation);
+                    Interlocked.Increment(ref _heartbeatReceipts);
                     await Task.Delay(TimeSpan.FromMilliseconds(40), _stop.Token);
                 }
             }
             finally
             {
                 lock (_gate) if (ReferenceEquals(session, _session)) _session = null;
+            }
+        }
+
+        private bool ManagedApproved(CommercialManagedWriterOpen? proposed) => ApprovedManagedWriter is not { } expected
+            ? proposed is null : proposed is not null && proposed.Reservation == expected.Reservation &&
+                proposed.RecoveryEpoch == expected.RecoveryEpoch && proposed.Ingress == expected.Ingress &&
+                proposed.RouterLeafSha256 == expected.RouterLeafSha256 && proposed.Managers.SequenceEqual(expected.Managers);
+
+        private SignedManagerWriterGrant[] Sign(CommercialManagedWriterOpen managed, Guid writer, string manifest)
+        {
+            using var key = ManagerGrantCertificate!.GetECDsaPrivateKey()!;
+            var incarnation = new ManagerWriterIncarnation(managed.RecoveryEpoch, managed.Ingress, Domain, writer, manifest);
+            var now = DateTimeOffset.UtcNow;
+            return [.. managed.Managers.Select(manager => Create(manager))];
+
+            SignedManagerWriterGrant Create(ManagerAuthorityBinding manager)
+            {
+                var grant = new ManagerWriterGrant(manager, incarnation, managed.RouterLeafSha256, now.AddSeconds(-5), now.AddMinutes(4));
+                return new(grant, Convert.ToBase64String(key.SignHash(ManagerWriterGate.Digest(grant))));
             }
         }
 
@@ -210,6 +253,15 @@ public sealed partial class DirectChatTransportTests
                         if (_pending.GetValueOrDefault(ingress.Attempt) != ingress ||
                             _accounts.GetValueOrDefault(ingress.Account) != request.ProposedAccount) return reply;
                         _pending.Remove(ingress.Attempt);
+                        return reply with { Accepted = true };
+                    }
+                case CommercialAuthorityOperation.AcknowledgeSensitivity when request.Sensitivity is { } applied:
+                    lock (_gate)
+                    {
+                        if (_sentCommands.GetValueOrDefault(applied.Command.Operation) != applied.Command ||
+                            applied.Command.Writer != _session?.Writer || applied.Revision <= applied.Command.ExpectedRevision ||
+                            applied.PossibleExposures < 0) return reply;
+                        SensitivityApplied.TrySetResult(applied);
                         return reply with { Accepted = true };
                     }
                 default:

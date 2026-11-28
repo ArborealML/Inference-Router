@@ -5,7 +5,6 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Arboreal.InferenceRouter.Lifecycle;
-using Arboreal.InferenceRouter.Server.Commissioning;
 
 namespace Arboreal.InferenceRouter.Server;
 
@@ -19,7 +18,27 @@ internal sealed record CommercialRouteEnrollment(string Provider, string ChatUri
 internal sealed record CommercialServerEnrollment(int Version, Guid Domain, string ConfigurationSha256, CommercialAuthorityPeer Authority,
     string PayingOwner, string PayingGroup, string BillingPeriod, byte[] BindingKey, ProtectedCallerEnrollment[] Callers,
     CommercialPrivateEnrollment[] Private, CommercialRouteEnrollment[] Routes, CommercialBudget[] Budgets,
-    Dictionary<string, string> PrivateEquivalences);
+    Dictionary<string, string> PrivateEquivalences,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialManagedIngress? Managed = null);
+
+internal sealed record CommercialSensitivityGrant(Guid Id, string Owner, string Group)
+{
+    internal bool IsValid() => Id != Guid.Empty && OwnedPrivatePolicy.IsIdentifier(Owner) &&
+        Guid.TryParseExact(Group, "N", out var parsed) && parsed.ToString("N") == Group;
+}
+
+internal sealed record CommercialManagedIngress(ProtectedWriterIngress Ingress, string WriterLeafSha256, string RouterLeafSha256,
+    CommercialSensitivityGrant[] SensitivityGrants)
+{
+    internal bool IsValid() => Ingress is { Recovery: not null, Managers.Length: > 0 } ingress && ingress.IsValid() &&
+        OperationHeadProtocol.IsCanonicalDigest(WriterLeafSha256) && OperationHeadProtocol.IsCanonicalDigest(RouterLeafSha256) &&
+        WriterLeafSha256 != RouterLeafSha256 && WriterLeafSha256 != Ingress.ForwarderLeafSha256 && RouterLeafSha256 != Ingress.ForwarderLeafSha256 &&
+        SensitivityGrants is { Length: > 0 and <= 32 } && SensitivityGrants.All(grant => grant is not null && grant.IsValid()) &&
+        SensitivityGrants.Select(grant => grant.Id).Distinct().Count() == SensitivityGrants.Length;
+
+    internal CommercialManagedWriterOpen OpenFor(ProtectedWriterRecovery recovery) => new(Ingress.WriterFence.Identity,
+        recovery.Epoch, recovery.IngressIdentity, RouterLeafSha256, [.. Ingress.Managers.Select(manager => manager.Authority)]);
+}
 
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
     RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
@@ -28,7 +47,6 @@ internal sealed partial class CommercialServerJson : JsonSerializerContext;
 
 internal static class CommercialServer
 {
-    private const int FileLimit = 2 * 1024 * 1024;
     private const OwnedInferencePermission Permissions = OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
         OwnedInferencePermission.Cancel | OwnedInferencePermission.ControlThread | OwnedInferencePermission.EscalateSensitivity |
         OwnedInferencePermission.CommercialInference;
@@ -39,14 +57,18 @@ internal static class CommercialServer
         Justification = "Finally calls DisposeAndWaitForWriterAsync on the owned policy store before closing the authority session.")]
     internal static async Task<int> RunAsync(string directory, CancellationToken ct)
     {
-        var (enrollment, config, manifest) = Read(directory);
-        var listen = ReadListen(config.Listen);
+        var (enrollment, config, manifest, writerIdentity, routerIdentity) = Read(directory);
+        using var ownIdentity = writerIdentity;
+        using var managerIdentity = routerIdentity;
+        using var reservation = enrollment.Managed is { } managed ? HostReservation.OpenEnrolled(managed.Ingress.WriterFence) : null;
+        var listen = enrollment.Managed is null ? ReadListen(config.Listen) : null;
         var enabled = config.CommercialProviders.Where(static entry => entry.Value.Enabled).ToDictionary(StringComparer.Ordinal);
         var (routes, tariffs) = EnrollRoutes(enrollment, enabled);
         var destinations = enrollment.Private.Select(static item => new PrivateDestinationEnrollment(item.Engine,
             new Uri(item.Endpoint, UriKind.Absolute), item.ModelsPath, item.ServingProbePath, item.Capabilities)).ToArray();
         var verifier = new ProtectedCallerVerifier(enrollment.Callers, Permissions);
-        var authority = await CommercialAuthorityClient.OpenAsync(enrollment.Authority, enrollment.Domain, manifest, enabled, ct)
+        var managedWriter = enrollment.Managed?.Ingress.Recovery is { } recovery ? enrollment.Managed.OpenFor(recovery) : null;
+        var authority = await CommercialAuthorityClient.OpenAsync(enrollment.Authority, enrollment.Domain, manifest, enabled, ct, managedWriter)
             .ConfigureAwait(false);
         OwnedPolicyStore? policy = null;
         try
@@ -55,7 +77,7 @@ internal static class CommercialServer
                 cancellationToken: ct).ConfigureAwait(false);
             policy.BindWriterFence(() => authority.IsCurrent, authority.TryConsumeWriter);
             var owned = new OwnedPrivateServerComposition(policy, destinations, verifier.VerifyAsync);
-            owned.Policy.ValidateTopology(config, unqualifiedComposition: false);
+            if (enrollment.Managed is null) owned.Policy.ValidateTopology(config, unqualifiedComposition: false);
             foreach (var caller in verifier.Scopes)
             {
                 if (!owned.Policy.ValidRestrictions(caller) ||
@@ -72,29 +94,24 @@ internal static class CommercialServer
             await using var spend = await CommercialSpendStore.OpenAsync(directory, enrollment.Domain, spendEnrollment, authority,
                 authority.ProvisionSpend, ct).ConfigureAwait(false);
             var dispatch = new EnrolledDirectChat(spend, authority, routes, enrollment.PrivateEquivalences);
+            if (enrollment.Managed is { } combined && combined.Ingress.Recovery is { } next && ownIdentity is not null && managerIdentity is not null)
+            {
+                foreach (var grant in combined.SensitivityGrants)
+                {
+                    var scope = new VerifiedInferenceScope(grant.Owner, OwnedInferencePermission.EscalateSensitivity, existingGroup: grant.Group);
+                    if (await policy.ResolveAsync(scope, grant.Group, false, ct).ConfigureAwait(false) is not { } group ||
+                        !owned.Policy.ValidRestrictions(group)) throw InvalidEnrollment();
+                }
+                var ingress = new ProtectedIngressWriter(combined.Ingress, ownIdentity, config.MaxRequestBodyBytes,
+                    () => combined.Ingress.OpenJournal(next, config, spend), combinedCommercial: true);
+                return await RemoteRouterProgram.ServeAsync([], config, combined.Ingress.Managers, managerIdentity, ct, owned, ingress,
+                    dispatch, (app, router, shutdown) => RunApplicationAsync(app, router, authority, policy, combined.SensitivityGrants, shutdown),
+                    authority).ConfigureAwait(false);
+            }
             await using var app = ServerApp.Build([], null, config, TimeProvider.System, ownedComposition: owned, directChat: dispatch,
                 protectedListen: listen);
             var router = app.Services.GetRequiredService<RouterCore>();
-            authority.OnChanged(current =>
-            {
-                router.CommercialAuthorityChanged();
-                if (!current) app.Lifetime.StopApplication();
-            });
-            using var stopReceipts = CancellationTokenSource.CreateLinkedTokenSource(ct, app.Lifetime.ApplicationStopping);
-            var receipts = ReceiveReconciliationAsync(authority, router, stopReceipts.Token);
-            try
-            {
-                if (!authority.IsCurrent) throw InvalidEnrollment();
-                await app.StartAsync(ct).ConfigureAwait(false);
-                await app.WaitForShutdownAsync(ct).ConfigureAwait(false);
-            }
-            finally
-            {
-                authority.OnChanged(null);
-                await stopReceipts.CancelAsync().ConfigureAwait(false);
-                await receipts.ConfigureAwait(false);
-            }
-            return 0;
+            return await RunApplicationAsync(app, router, authority, policy, [], ct).ConfigureAwait(false);
         }
         finally
         {
@@ -104,6 +121,57 @@ internal static class CommercialServer
             }
             finally { await authority.CloseAsync().ConfigureAwait(false); }
         }
+    }
+
+    private static async Task<int> RunApplicationAsync(WebApplication app, RouterCore router, CommercialAuthorityClient authority,
+        OwnedPolicyStore policy, CommercialSensitivityGrant[] grants, CancellationToken ct)
+    {
+        authority.OnChanged(current =>
+        {
+            router.CommercialAuthorityChanged();
+            if (!current) app.Lifetime.StopApplication();
+        });
+        using var stopWorkers = CancellationTokenSource.CreateLinkedTokenSource(ct, app.Lifetime.ApplicationStopping);
+        var receipts = ReceiveReconciliationAsync(authority, router, stopWorkers.Token);
+        var sensitivity = grants.Length == 0 ? Task.CompletedTask : ApplySensitivityAsync(authority, policy, router, grants, stopWorkers.Token);
+        try
+        {
+            if (!authority.IsCurrent) throw InvalidEnrollment();
+            await app.StartAsync(ct).ConfigureAwait(false);
+            await app.WaitForShutdownAsync(ct).ConfigureAwait(false);
+            return 0;
+        }
+        finally
+        {
+            authority.OnChanged(null);
+            await stopWorkers.CancelAsync().ConfigureAwait(false);
+            await Task.WhenAll(receipts, sensitivity).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ApplySensitivityAsync(CommercialAuthorityClient authority, OwnedPolicyStore policy, RouterCore router,
+        CommercialSensitivityGrant[] grants, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var command in authority.ReadSensitivityAsync(ct).ConfigureAwait(false))
+            {
+                if (command.PolicyStore != policy.Identity || !grants.Contains(new(command.Grant, command.Owner, command.Group))) continue;
+                try
+                {
+                    var scope = new VerifiedInferenceScope(command.Owner, OwnedInferencePermission.EscalateSensitivity, existingGroup: command.Group);
+                    if (await policy.ResolveAsync(scope, command.Group, false, ct).ConfigureAwait(false) is not { } group) continue;
+                    var applied = await router.EscalateOwnedSensitivityAsync(group, command.Operation, command.ExpectedRevision, ct).ConfigureAwait(false);
+                    if (applied.Sensitive)
+                        _ = await authority.AcknowledgeSensitivityAsync(new(command, applied.Revision, applied.PossibleExposures), ct).ConfigureAwait(false);
+                }
+                catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
+                {
+                    // The authority retains and can repeat the exact unapplied command or lost acknowledgment.
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
     private static async Task ReceiveReconciliationAsync(CommercialAuthorityClient authority, RouterCore router, CancellationToken ct)
@@ -123,13 +191,10 @@ internal static class CommercialServer
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
     }
 
-    private static (CommercialServerEnrollment Enrollment, RouterConfig Config, string Manifest) Read(string directoryPath)
+    private static (CommercialServerEnrollment Enrollment, RouterConfig Config, string Manifest, X509Certificate2? Writer,
+        X509Certificate2? Router) Read(string directoryPath) => ProtectedServingFiles.Read(directoryPath, read =>
     {
-        if (!OperationHeadLinux.Supported || !ExactPath(directoryPath)) throw InvalidEnrollment();
-        using var directory = OperationHeadLinux.OpenDirectory(directoryPath);
-        var entry = OperationHeadLinux.DirectoryEntry(directory, OperationHeadLinux.EffectiveUid(), runtime: false);
-        using var descriptors = OperationHeadLinux.OpenDescriptors();
-        var bytes = ReadFixed("commercial.json");
+        var bytes = read("commercial.json");
         var enrollment = JsonSerializer.Deserialize(bytes, CommercialServerJson.Default.CommercialServerEnrollment);
         if (enrollment is not { Version: 1, Domain: var domain, Authority: { } authority } || domain == Guid.Empty ||
             !ExactPath(authority.SocketPath) || !OperationHeadProtocol.IsCanonicalDigest(authority.LeafSha256) ||
@@ -137,29 +202,33 @@ internal static class CommercialServer
             !Guid.TryParseExact(enrollment.PayingGroup, "N", out var group) || group.ToString("N") != enrollment.PayingGroup ||
             enrollment.Private is not { Length: >= 1 and <= 32 } || enrollment.Routes is not { Length: >= 1 and <= 32 } ||
             enrollment.BindingKey.Length != 32 || enrollment.PrivateEquivalences.Count > 128 ||
-            enrollment.PrivateEquivalences.Values.Any(static equivalent => !OwnedPrivatePolicy.IsIdentifier(equivalent)))
+            enrollment.PrivateEquivalences.Values.Any(static equivalent => !OwnedPrivatePolicy.IsIdentifier(equivalent)) ||
+            enrollment.Managed is { } managed && !managed.IsValid())
             throw InvalidEnrollment();
-        var toml = ReadFixed("router.toml");
+        var toml = read("router.toml");
         if (Convert.ToHexString(SHA256.HashData(toml)) != enrollment.ConfigurationSha256) throw InvalidEnrollment();
         var config = RouterConfigLoader.Load(new UTF8Encoding(false, true).GetString(toml));
         if (!config.OwnedPrivatePolicy || config.Engines.Values.Any(static engine => engine.ApiKey is not null || engine.ApiKeyFile is not null))
             throw InvalidEnrollment();
-        return (enrollment, config, Convert.ToHexString(SHA256.HashData(bytes)));
-
-        byte[] ReadFixed(string name)
+        var manifest = Convert.ToHexString(SHA256.HashData(bytes));
+        if (enrollment.Managed is not { } combined) return (enrollment, config, manifest, null, null);
+        X509Certificate2? writer = null;
+        X509Certificate2? router = null;
+        try
         {
-            using var pinned = OperationHeadLinux.Pin(directory, name);
-            var initial = OperationHeadLinux.CheckRegular(pinned, entry);
-            using var data = OperationHeadLinux.ReopenRegular(descriptors, pinned, entry, initial);
-            using var stream = new FileStream(data, FileAccess.Read);
-            var file = new byte[FileLimit + 1];
-            var count = stream.ReadAtLeast(file, file.Length, throwOnEndOfStream: false);
-            using var current = OperationHeadLinux.Pin(directory, name);
-            if (count is 0 or > FileLimit || OperationHeadLinux.CheckRegular(current, entry) != initial ||
-                OperationHeadLinux.CheckRegular(data, entry) != initial) throw InvalidEnrollment();
-            return file[..count];
+            writer = ProtectedIngressStartup.ReadCertificate(read, "writer");
+            router = ProtectedIngressStartup.ReadCertificate(read, "router");
+            if (writer.GetCertHashString(HashAlgorithmName.SHA256) != combined.WriterLeafSha256 ||
+                router.GetCertHashString(HashAlgorithmName.SHA256) != combined.RouterLeafSha256) throw InvalidEnrollment();
+            return (enrollment, config, manifest, (X509Certificate2?)writer, (X509Certificate2?)router);
         }
-    }
+        catch
+        {
+            writer?.Dispose();
+            router?.Dispose();
+            throw;
+        }
+    });
 
     private static (EnrolledCommercialRoute[] Routes, CommercialTariff[] Tariffs) EnrollRoutes(
         CommercialServerEnrollment enrollment, IReadOnlyDictionary<string, DirectChatProvider> providers)

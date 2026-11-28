@@ -1020,7 +1020,7 @@ public sealed partial class DirectChatTransportTests
             [new("account-budget", new(CommercialScopeKind.Account, "example"), 100)], config.CommercialProviders.Values);
     }
 
-    private static string MeteredDeclaration(Uri origin, string name = "fixture", string model = "public", string account = "example", bool root = true) =>
+    internal static string MeteredDeclaration(Uri origin, string name = "fixture", string model = "public", string account = "example", bool root = true) =>
         Declaration(origin, name: name, model: model, root: root)
             .Replace("account = \"example\"", $"account = \"{account}\"", StringComparison.Ordinal)
             .Replace("allows_reasoning = true", "allows_reasoning = false", StringComparison.Ordinal)

@@ -1,5 +1,4 @@
 using System.Collections.Immutable;
-using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -19,16 +18,35 @@ internal sealed record ProtectedIngressWriterBootstrap(int Version, HostReservat
     PrivateDestinationEnrollment[] Destinations, ImmutableArray<RemoteManagerEndpoint> Managers,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null)
 {
-    internal bool IsValid() => Version == 1 && WriterFence is { } fence && OperationHeadProtocol.IsScopeValid(fence) &&
+    internal ProtectedWriterIngress Ingress() => new(WriterFence, Direct, Forwarded, ForwarderIdentity, ForwarderLeafSha256,
+        DeadlineMs, ClockSkewMs, Managers, Recovery);
+
+    internal bool IsValid() => Version == 1 && Ingress().IsValid() &&
+        ProtectedIngressStartup.IsCanonicalPath(PolicySnapshot) && ProtectedIngressStartup.IsCanonicalPath(PolicyHeadDirectory) &&
+        Path.GetDirectoryName(PolicySnapshot) != PolicyHeadDirectory &&
+        Destinations is { Length: > 0 and <= 32 } && Destinations.All(destination => destination is not null);
+}
+
+internal sealed record ProtectedWriterIngress(HostReservationScope WriterFence, ProtectedIngressListener Direct,
+    ProtectedIngressListener Forwarded, Guid ForwarderIdentity, string ForwarderLeafSha256, int DeadlineMs, int ClockSkewMs,
+    ImmutableArray<RemoteManagerEndpoint> Managers,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ProtectedWriterRecovery? Recovery = null)
+{
+    internal bool IsValid() => WriterFence is { } fence && OperationHeadProtocol.IsScopeValid(fence) &&
         Direct is { } direct && direct.IsValid() && Forwarded is { } forwarded && forwarded.IsValid() && direct.Port != forwarded.Port &&
         ForwarderIdentity != Guid.Empty && ForwarderIdentity != WriterFence.Identity &&
         OperationHeadProtocol.IsCanonicalDigest(ForwarderLeafSha256) && ProtectedIngressStartup.ValidDeadline(DeadlineMs) &&
         ClockSkewMs is >= 0 and <= 1000 && ClockSkewMs < DeadlineMs &&
-        ProtectedIngressStartup.IsCanonicalPath(PolicySnapshot) && ProtectedIngressStartup.IsCanonicalPath(PolicyHeadDirectory) &&
-        Path.GetDirectoryName(PolicySnapshot) != PolicyHeadDirectory &&
-        Destinations is { Length: > 0 and <= 32 } && Destinations.All(destination => destination is not null) &&
         !Managers.IsDefault && (Managers.IsEmpty || new RemoteRouterBootstrap(1, WriterFence, Managers).IsValid()) &&
         (Recovery is null || Recovery.IsValid(fence, ForwarderIdentity) && Managers.All(manager => manager.AdoptionSignerSha256 is not null));
+
+    internal WriterRequestJournal OpenJournal(ProtectedWriterRecovery recovery, RouterConfig config,
+        CommercialSpendStore? spend = null) => WriterRequestJournal.Open(recovery.Scope,
+        WriterFence.Identity, OperationHeadServingBrokerAnchor.ForWriter(recovery.Scope,
+            new UnixDomainSocketEndPoint(recovery.HeadSocket), recovery.HeadLeafSha256), recovery.Epoch, recovery.IngressIdentity,
+        TimeProvider.System, config.MaxEventSubscribers, recovered => recovered.Managers.All(mark =>
+            Managers.Any(manager => manager.Authority == mark.Authority)), spend?.Domain ?? Guid.Empty,
+        spend is null ? null : spend.ResolveWriterUse);
 }
 
 internal sealed record ProtectedWriterRecovery(HostReservationScope Scope, string HeadSocket, string HeadLeafSha256,
@@ -41,15 +59,7 @@ internal sealed record ProtectedWriterRecovery(HostReservationScope Scope, strin
         Epoch > 0 && IngressIdentity != Guid.Empty && IngressIdentity != writer.Identity && IngressIdentity != forwarder &&
         IngressIdentity == IdentityFor(writer.Identity, Epoch);
 
-    internal static Guid IdentityFor(Guid writer, long epoch)
-    {
-        Span<byte> identity = stackalloc byte[24];
-        writer.TryWriteBytes(identity, bigEndian: true, out _);
-        BinaryPrimitives.WriteInt64BigEndian(identity[16..], epoch);
-        Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
-        SHA256.HashData(identity, hash);
-        return new Guid(hash[..16], bigEndian: true);
-    }
+    internal static Guid IdentityFor(Guid writer, long epoch) => ManagerWriterIncarnation.IngressFor(writer, epoch);
 }
 
 internal sealed record ProtectedIngressForwarderBootstrap(int Version, HostReservationScope ForwarderFence,
@@ -106,8 +116,9 @@ internal static class ProtectedIngressStartup
                     throw Unavailable();
             }
 
-            var transport = new ProtectedIngressWriter(bootstrap, certificate, config.MaxRequestBodyBytes,
-                bootstrap.Recovery is { } recovery ? () => OpenJournal(recovery) : null);
+            var settings = bootstrap.Ingress();
+            var transport = new ProtectedIngressWriter(settings, certificate, config.MaxRequestBodyBytes,
+                bootstrap.Recovery is { } recovery ? () => settings.OpenJournal(recovery, config) : null);
             if (bootstrap.Managers.IsEmpty)
             {
                 await using var app = ServerApp.Build([], null, config, TimeProvider.System, ownedComposition: composition,
@@ -121,12 +132,6 @@ internal static class ProtectedIngressStartup
             if (managerPin == ownPin || managerPin == bootstrap.ForwarderLeafSha256) throw Unavailable();
             return await RemoteRouterProgram.ServeAsync([], config, bootstrap.Managers, managerIdentity, ct, composition, transport)
                 .ConfigureAwait(false);
-
-            WriterRequestJournal OpenJournal(ProtectedWriterRecovery recovery) => WriterRequestJournal.Open(recovery.Scope,
-                bootstrap.WriterFence.Identity, OperationHeadServingBrokerAnchor.ForWriter(recovery.Scope,
-                    new UnixDomainSocketEndPoint(recovery.HeadSocket), recovery.HeadLeafSha256), recovery.Epoch, recovery.IngressIdentity,
-                TimeProvider.System, config.MaxEventSubscribers, recovered => recovered.Managers.All(mark =>
-                    bootstrap.Managers.Any(manager => manager.Authority == mark.Authority)));
         }
     }
 
@@ -156,7 +161,7 @@ internal static class ProtectedIngressStartup
     internal static bool IsCanonicalPath(string path) => Path.IsPathFullyQualified(path) && !path.Contains('\0', StringComparison.Ordinal) &&
         Path.GetFullPath(path) == path;
 
-    private static X509Certificate2 ReadCertificate(Func<string, byte[]> read, string role) =>
+    internal static X509Certificate2 ReadCertificate(Func<string, byte[]> read, string role) =>
         X509Certificate2.CreateFromPem(Encoding.UTF8.GetString(read(role + "-certificate.pem")),
             Encoding.UTF8.GetString(read(role + "-key.pem")));
 
