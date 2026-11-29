@@ -263,7 +263,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             records.some(entry => entry.data?.required);
         active = {id, file, lifetime: new AbortController(), waiting: [], reading: false, ui: context.ui,
             guarded, protectedHistory, sessionSetting: validLocal ? local : {revision: 1, sensitive: guarded}, pending: saved?.pending,
-            confirmed: saved?.confirmed, transport: saved?.transport, loweringIntent: saved?.loweringIntent,
+            confirmed: saved?.confirmed, releasedAt: saved?.releasedAt, escalationEpoch: 0, transport: saved?.transport, loweringIntent: saved?.loweringIntent,
             observation: saved?.observation ?? (saved?.confirmed && {...saved.confirmed, sensitive: true}),
             ordinary: new AbortController()};
         const session = active;
@@ -418,10 +418,11 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             session.confirmation = {key, store, revision: confirmed.Revision, sensitive: confirmed.Sensitive,
                 inference: Boolean(binding.inferencePath)};
             const intent = session.loweringIntent;
-            if (session.guarded && !session.pending && !session.changing && !confirmed.Sensitive &&
-                intent?.scope === scope && store && store === intent.store && confirmed.Revision > intent.expectedRevision &&
-                (!pinned || (pinned.scope === scope && confirmed.Revision > pinned.revision))) {
-                // Recheck the anchored observation on reload. A saved request alone cannot release the guard.
+            const release = session.releasedAt;
+            if (session.guarded && !session.pending && !session.changing && !confirmed.Sensitive && store &&
+                ((release?.scope === scope && release.store === store && confirmed.Revision >= release.revision) ||
+                (!intent?.supersededByOn && intent?.scope === scope && store === intent.store && confirmed.Revision > intent.expectedRevision &&
+                (!pinned || (pinned.scope === scope && confirmed.Revision > pinned.revision))))) {
                 session.guarded = false;
             }
             if (!session.lowering && intent?.direct && intent.awaitingReceipt && !confirmed.Sensitive && intent.scope === scope &&
@@ -457,8 +458,13 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         const session = active;
         const reply = result => {
             try {
-                const unsafeOff = peer && session?.guarded && result.scope !== "session" && result.sensitivity === "insensitive";
-                query.reply(session === active && !unsafeOff ? result : unknownSensitivity);
+                const scoped = result.scope !== "session" || session?.transport || session?.protectedHistory || rootRequired;
+                const guardedGroup = peer && session?.guarded && scoped;
+                const unsafe = guardedGroup && (session.changing || session.pending || result.sensitivity === "insensitive" ||
+                    session.loweringIntent?.supersededByOn);
+                if (!session || session !== active || unsafe) query.reply(unknownSensitivity);
+                else if (peer && !scoped) query.reply(sessionSensitivity(session));
+                else query.reply(result);
             }
             catch { /* A second extension owns its callback. */ }
         };
@@ -483,12 +489,14 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         session.id === context.sessionManager.getSessionId() && session.file === context.sessionManager.getSessionFile();
     function remember(session, observation = session.observation) {
         pi.appendEntry(sensitivityGuardEntry, {required: session.guarded, sessionSetting: session.sessionSetting, pending: session.pending,
-            confirmed: session.confirmed, transport: session.transport, loweringIntent: session.loweringIntent, observation});
+            confirmed: session.confirmed, releasedAt: session.releasedAt, transport: session.transport, loweringIntent: session.loweringIntent, observation});
     }
     function requireSensitive(session) {
         session.guarded = true;
         session.confirmed = undefined;
-        session.loweringIntent = undefined;
+        session.releasedAt = undefined;
+        session.escalationEpoch++;
+        if (session.loweringIntent) session.loweringIntent = {...session.loweringIntent, supersededByOn: true};
         session.ordinary.abort();
         remember(session);
         session.ui.setStatus("air-sensitivity", "AIR group: awaiting confirmation · inference blocked");
@@ -532,6 +540,11 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 session.confirmation?.store !== store)
                 throw new SensitivityDiagnostic("The bound policy or Pi session changed before escalation.");
             signal.throwIfAborted();
+            const lowering = session.loweringIntent;
+            if (session.lowering || lowering && (lowering.scope !== scope || lowering.store !== store ||
+                status.revision <= lowering.expectedRevision))
+                throw new SensitivityDiagnostic("An earlier off command could still commit. Inference is blocked. Retry on after its revision changes. If receipt was lost, use /sensitive off to reconcile that command first.");
+            session.loweringIntent = undefined;
             if (!prior && status.sensitivity === "sensitive") {
                 session.confirmed = {scope, store, revision: status.revision};
                 remember(session);
@@ -595,6 +608,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         return session.lowering;
 
         async function propose() {
+            const epoch = session.escalationEpoch;
             const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(sensitivityTimeout)]);
             const binding = await resolveBinding(session);
             const key = JSON.stringify(binding);
@@ -607,7 +621,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             const proof = direct ? await readUserLoweringProof(binding) : await readPolicyChangeProof(binding);
             const ca = binding.caPath === undefined ? undefined : await readSensitivityFile(binding.caPath, 64 * 1024, false);
             if (key !== JSON.stringify(await resolveBinding(session)) ||
-                !sameSession(session, context) || session.changing || session.pending ||
+                !sameSession(session, context) || session.changing || session.pending || session.escalationEpoch !== epoch ||
                 session.confirmation?.key !== key || session.confirmation?.revision !== status.revision ||
                 session.confirmation?.store !== store || session.confirmation?.sensitive !== true)
                 throw new SensitivityDiagnostic("The AIR policy or Pi session changed before submission. Check /sensitive.");
@@ -623,6 +637,11 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             if (intent?.scope !== scope || intent.store !== store || intent.expectedRevision !== status.revision || Boolean(intent.direct) !== direct) {
                 intent = {scope, store, operation: sensitivityOperation(), expectedRevision: status.revision,
                     ...(direct && {direct: true, awaitingReceipt: true})};
+                session.loweringIntent = intent;
+                remember(session);
+            }
+            if (intent.supersededByOn) {
+                intent = {...intent, supersededByOn: false};
                 session.loweringIntent = intent;
                 remember(session);
             }
@@ -764,6 +783,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 }
                 return;
             }
+            const escalationEpoch = session?.escalationEpoch;
             const off = option === "off" || option === "insensitive";
             if (option && !off)
                 return context.ui.notify("Use /sensitive to read the group, or /sensitive on or /sensitive off.", "warning");
@@ -797,7 +817,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                     pi.events.emit(sensitivityRefreshEvent, undefined);
                 return;
             }
-            if (session.changing || session.pending)
+            if (session.changing || session.pending || escalationEpoch !== session.escalationEpoch)
                 return context.ui.notify(status + " An escalation is unresolved. Retry /sensitive on. " + blockedInference, "warning");
             if (result.sensitivity === "sensitive") {
                 try {
@@ -829,8 +849,23 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 }
                 return;
             }
-            context.ui.notify(status + " Already off." + (session.guarded ? " " + blockedInference : ""),
-                session.guarded ? "warning" : "info");
+            const previouslyGuarded = session.guarded;
+            if (previouslyGuarded) {
+                const confirmation = session.confirmation;
+                let binding;
+                try { binding = await resolveBinding(session); } catch { /* A missing binding keeps the guard. */ }
+                if (!sameSession(session, context) || !binding || confirmation !== session.confirmation ||
+                    confirmation?.key !== JSON.stringify(binding) || !isPolicyStoreId(confirmation.store) ||
+                    confirmation.sensitive !== false || confirmation.revision !== result.revision ||
+                    session.changing || session.pending || escalationEpoch !== session.escalationEpoch)
+                    return context.ui.notify(unknownStatus, "warning");
+                session.releasedAt = {scope: policyScope(binding), store: confirmation.store, revision: result.revision};
+                session.guarded = false;
+                remember(session);
+            }
+            const controlOnly = previouslyGuarded && !session.confirmation?.inference;
+            context.ui.notify(status + " Already off." + (controlOnly ? " " + blockedInference : ""),
+                controlOnly ? "warning" : "info");
             pi.events.emit(sensitivityRefreshEvent, undefined);
         },
     };

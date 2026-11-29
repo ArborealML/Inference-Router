@@ -263,7 +263,8 @@ class StatusHandler(BaseHTTPRequestHandler):
                 return reply(409, {"error": {"code": "policy_revision_conflict"}})
             if server.intent_result == "lost-before":
                 return reply(503, {"error": {"code": "authority_unavailable"}})
-            server.status = (revision + 1, False, "confirmed")
+            if server.intent_result != "deferred":
+                server.status = (revision + 1, False, "confirmed")
             if server.intent_result == "lost-after":
                 return reply(503, {"error": {"code": "authority_unavailable"}})
             return reply(202, {"Operation": body["operation"], "PolicyStore": server.store, "Group": GROUP,
@@ -442,6 +443,87 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertEqual([], status.intents)
                 self.assertEqual([], status.chats)
                 self.assertEqual(1, len(ordinary.snapshot()))
+
+    def test_enrolled_commands_order_delayed_off_and_peer_delivery(self):
+        with tempfile.TemporaryDirectory(prefix="air-sensitivity-order-") as scratch:
+            directory = Path(scratch)
+            agent = directory / "agent"
+            agent.mkdir()
+            entry, bindings, saved = directory / "air.mjs", directory / "bindings.json", directory / "session.jsonl"
+            results = directory / "results.jsonl"
+            entry.write_bytes(extension_source())
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            for name, proof in (("read", PROOF), ("raise", ESCALATE), ("lower", LOWER), ("infer", INFER)):
+                protected_write(directory / name, proof)
+            with ScopedStatus(directory).running() as status, FakeRouter(numeric=True).running() as ordinary:
+                env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "AIR_API_KEY": "fixture", "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings), "PI_AIR_SENSITIVITY_FIXTURE_RESULTS": str(results)}
+                def start():
+                    return pi_process(directory, env, [entry, ROOT / "sensitivity-reader-fixture.mjs"], saved)
+                def notice(pi, cmd, text):
+                    start_at = len(pi.seen)
+                    pi.prompt(cmd)
+                    match = lambda row: row.get("method") == "notify" and text in row.get("message", "")
+                    if not any(match(row) for row in pi.seen[start_at:]):
+                        pi.wait(match)
+                def check_peer(pi, label, expected):
+                    pi.prompt("/fixture-read-sensitivity " + label)
+                    self.assertEqual(wait_for_result(results, {label}, session), expected)
+                with start() as pi:
+                    pi.prompt("ordinary seed")
+                    pi.settled()
+                    session = pi.send("get_state")["sessionId"]
+                    wait_for_result(results, {"refresh", "load"}, session, SESSION_OFF)
+                    row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
+                           "group": GROUP, "caFile": str(status.certificate), "readProofFile": str(directory / "read"),
+                           "escalateProofFile": str(directory / "raise"), "lowerProofFile": str(directory / "lower"),
+                           "inferenceProofFile": str(directory / "infer")}
+                    protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+                    status.status = (12, True, "confirmed")
+                    status.hold.clear()
+                    pi.prompt("/fixture-read-sensitivity held-before-on")
+                    self.assertEqual(("/admin/status", True, GROUP), status.requests.get(timeout=3))
+                    req = pi.request("prompt", message="/sensitive on")
+                    def requested():
+                        return any(json.loads(line).get("data", {}).get("required") is True
+                                   for line in saved.read_text().splitlines())
+                    deadline = time.monotonic() + 2
+                    while not requested() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    try:
+                        self.assertTrue(requested())
+                    finally:
+                        status.hold.set()
+                    pi.response(req)
+                    self.assertEqual(wait_for_result(results, {"held-before-on"}, session), UNKNOWN)
+                    check_peer(pi, "confirmed-on", {"sensitivity": "sensitive", "revision": 12})
+                    # A different authorized actor lowers first. This user explicitly accepts the confirmed state.
+                    status.status = (13, False, "confirmed")
+                    check_peer(pi, "old-guard", UNKNOWN)
+                    notice(pi, "/sensitive off", "Already off.")
+                    check_peer(pi, "accepted-off", {"sensitivity": "insensitive", "revision": 13})
+                    self.assertFalse(status.user_lowerings)
+                with start() as pi:
+                    check_peer(pi, "restored-off", {"sensitivity": "insensitive", "revision": 13})
+                    notice(pi, "/sensitive on", "confirmed sensitive at policy revision 14")
+                    status.intent_result = "deferred"
+                    notice(pi, "/sensitive off", "Waiting for the confirmed policy revision.")
+                    notice(pi, "/sensitive on", "earlier off command could still commit")
+                with start() as pi:
+                    status.status = (15, False, "confirmed")
+                    check_peer(pi, "late-off-after-reload", UNKNOWN)
+                    pi.prompt("blocked after delayed lowering")
+                    pi.settled()
+                    self.assertEqual([], status.chats)
+                    notice(pi, "/sensitive on", "confirmed sensitive at policy revision 16")
+                    check_peer(pi, "restored-on", {"sensitivity": "sensitive", "revision": 16})
+                    status.intent_result = "lost-before"
+                    notice(pi, "/sensitive off", "did not confirm receipt")
+                    notice(pi, "/sensitive on", "earlier off command could still commit")
+                    self.assertEqual(2, len(status.mutations))
+                    self.assertEqual(2, len(status.user_lowerings))
+                    self.assertEqual(1, len(ordinary.snapshot()))
 
     def test_scoped_picker_withdraws_all_rows_on_failed_bind_and_refresh(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-scoped-catalog-") as scratch:

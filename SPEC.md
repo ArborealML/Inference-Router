@@ -6553,6 +6553,9 @@ polls scoped status while the session is active for up to one minute from intake
 result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
 sessions stops that wait. A restored session can resume the remaining wait. An unresolved
 escalation keeps dependent inference blocked. Peer readers receive unknown while an outstanding guard conflicts with an older insensitive group observation. An ambiguous direct off command retries the same operation at the same revision. A confirmed newer off resolves it, and a newer sensitive revision requires a fresh user decision.
+If an earlier off could still commit, a later on keeps inference blocked across reload and requires a fresh on after the earlier revision changes.
+An explicit off accepts a fresh insensitive observation from the same bound group and store when no escalation is pending. It retains the protected inference route.
+Peer reads check the current guard again when delivering the observation.
 
 After exact intake and a fresh same-store, same-revision sensitive read, Pi can show the
 token-free workstation approval command for that operation. The optional popup requires
