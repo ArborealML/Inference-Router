@@ -4028,13 +4028,16 @@ The dotted object path is relative to that row. Leave it unset when the backend 
 architecture limit, an engine-wide gauge, or a value whose serving meaning is unverified.
 
 For a forward-only engine explicitly declared with `lifecycle_owner = "external"` or
-`remote = true`, this field enables ordinary model-row dispatch. Declare a positive
-`capabilities.max_slots` for the shared endpoint. Alternatively, when every catalog model
-has explicit positive `serving[].max_slots` values, AIR uses the smallest declared value
-across those models and tiers as the endpoint cap. Models outside that catalog require an
-explicit endpoint cap. Startup and reload refuse an incomplete explicit model-row declaration.
-The endpoint cap is constrained by the scheduler cap and any smaller reported slot limit.
-This cap is an admission bound shared by models on that endpoint.
+`remote = true`, combine this selector with a positive `capabilities.max_slots` for
+ordinary model-row dispatch. Alternatively, when every catalog model has explicit positive
+`serving[].max_slots` values, AIR uses the smallest declared value across those models and
+tiers as the endpoint cap. Models outside that catalog require an explicit endpoint cap.
+A selector without a cap remains valid at load and reload and publishes discovery only.
+Legacy inference can continue to use a fitting name-bound serving gauge. Inference that
+requires a model-row window returns a typed configuration error if the cap is absent and
+no usable alternative exists. Explicit nonpositive endpoint caps are rejected at load and
+reload. The endpoint cap is constrained by the scheduler cap and any smaller reported slot
+limit. This cap is an admission bound shared by models on that endpoint.
 
 For example, when the provider's canonical loaded rows establish `max_model_len` as the
 effective serving window:

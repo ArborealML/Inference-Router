@@ -69,37 +69,14 @@ public sealed class HostedModelContextTests
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = bound.Token;
         using var provider = new HostedHandler();
-        var declaration = Root + Engine("host", rowPath, parallelism);
+        var declaration = Engine("host", rowPath, parallelism);
+        var config = Config(declaration, _ => provider);
         if (rowPath)
         {
-            var startup = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(declaration));
-            var reload = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.LoadForReload(declaration, "fixture.toml"));
-            Assert.Equal(startup.Message, reload.Message);
-            Assert.Contains(WideModel, startup.Message, StringComparison.Ordinal);
-            Assert.Contains("capabilities.max_slots", startup.Message, StringComparison.Ordinal);
-
-            // A library caller can still construct a forward-only definition without the file parser.
-            // The HTTP runtime must not treat the old default of one slot as a positive declaration.
+            var reload = RouterConfigLoader.LoadForReload(Root + declaration, "fixture.toml");
+            Assert.Equal("max_model_len", reload.Config.Engines["host"].ModelsContextWindowPath);
+            Assert.Null(reload.Config.Engines["host"].ConfiguredHostedParallelism);
         }
-        var config = rowPath
-            ? new RouterConfig
-            {
-                DefaultModel = WideModel,
-                Engines = new Dictionary<string, EngineDefinition>
-                {
-                    ["host"] = new()
-                    {
-                        Name = "host", Endpoint = new("http://127.0.0.1:9/v1/"), Remote = true,
-                        ModelsContextWindowPath = "max_model_len",
-                        Catalog = new Dictionary<string, EngineModelDefinition>
-                        {
-                            [WideModel] = new() { Name = WideModel },
-                        },
-                    },
-                },
-                HttpHandlerFactory = _ => provider,
-            }
-            : Config(Engine("host", rowPath, parallelism), _ => provider);
         await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
         await app.StartAsync(ct);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
@@ -121,14 +98,14 @@ public sealed class HostedModelContextTests
     [InlineData(0)]
     [InlineData(-1)]
     [InlineData(2)]
-    public void JsonExternalRowDeclarationRequiresAPositiveSharedBound(int? limit)
+    public void JsonExternalRowDeclarationAllowsDiscoveryOrAPositiveSharedBound(int? limit)
     {
         var cap = limit is { } maximum ? FormattableString.Invariant($",\"capabilities\":{{\"max_slots\":{maximum}}}") : "";
         var json = $$"""
             {"engine":{"host":{"kind":"openai-compatible","lifecycle_owner":"external",
             "endpoint":"http://127.0.0.1:9/v1/","models_context_window_path":"max_model_len"{{cap}} } } }
             """;
-        if (limit is > 0)
+        if (limit is null or > 0)
         {
             var config = RouterConfigLoader.Load(json, isJson: true);
             Assert.Equal(limit, config.Engines["host"].ConfiguredHostedParallelism);
@@ -138,6 +115,38 @@ public sealed class HostedModelContextTests
             var error = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(json, isJson: true));
             Assert.Contains("capabilities.max_slots", error.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task DiscoveryOnlyRowsLeaveThePositiveNameBoundLegacyGaugeUsable()
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = bound.Token;
+        using var provider = new HostedHandler
+        {
+            Rows = """{"data":[{"id":"wide","max_model_len":32768}]}""",
+            NCtx = 262_144,
+            TotalSlots = 1,
+        };
+        var config = Config(Engine("host", rowPath: true, parallelism: null), _ => provider);
+        await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
+        await app.StartAsync(ct);
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var router = app.Services.GetRequiredService<RouterCore>();
+        var runtime = router.Engines["host"];
+        Assert.True(await runtime.ProbeHealthOnceAsync(ct));
+        var observation = runtime.Capability;
+        Assert.False(runtime.UsesHostedModelWindows);
+        Assert.Equal(32_768, observation.ModelContextWindows[WideModel]);
+        Assert.Equal(262_144, observation.Serving.WindowFor(WideModel));
+        Assert.Equal(1, observation.Serving.TotalSlots);
+
+        using var request = Request(WideModel, "legacy name-bound context", 262_144, stream: true);
+        using var response = await http.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        Assert.Contains("data: [DONE]", await response.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        Assert.Equal("legacy name-bound context", Assert.Single(provider.ExecutionOrder));
+        Assert.Equal(1, provider.CompletionCalls);
     }
 
     [Fact(Timeout = 20_000)]

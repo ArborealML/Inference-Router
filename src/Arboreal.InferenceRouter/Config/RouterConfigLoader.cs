@@ -475,12 +475,11 @@ public static class RouterConfigLoader
                 tiers.All(static tier => tier?.MaxSlots is > 0))
             ? models.Values.Min(static model => model.Serving!.Min(static tier => tier!.MaxSlots!.Value))
             : (int?)null;
-        if (forwardOnly && e.ModelsContextWindowPath is not null &&
-            (capabilities.DeclaredMaxSlots ?? catalogParallelism) is not > 0)
+        if (forwardOnly && e.ModelsContextWindowPath is not null && capabilities.DeclaredMaxSlots is <= 0)
         {
             var first = catalog.Keys.FirstOrDefault();
             var scope = first is null ? "" : $" for model {WireText.Ident(first)}";
-            throw new RouterConfigException($"engine.{WireText.Ident(name)}{scope}: model context window discovery (models_context_window_path) requires positive maximum parallelism (capabilities.max_slots or explicit serving.max_slots for every catalog model)");
+            throw new RouterConfigException($"engine.{WireText.Ident(name)}{scope}: maximum parallelism (capabilities.max_slots) must be positive when specified for model-row dispatch");
         }
 
         var definition = new EngineDefinition

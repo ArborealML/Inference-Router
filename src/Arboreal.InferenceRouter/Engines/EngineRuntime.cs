@@ -2491,7 +2491,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     }
 
     internal bool IsHostedForwarder => _hostedForwarder;
-    internal bool UsesHostedModelWindows => _hostedForwarder && _def.ModelsContextWindowPath is not null;
+    internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;
     internal bool HasDeclaredCatalog => _catalog.Count != 0;
     internal bool MayHaveHostedWindow(string model, EngineCapability cap) => UsesHostedModelWindows &&
         (DeclaresModel(model) || _hostedEndpointCap && (!cap.Healthy || cap.ModelRoster.Contains(model, StringComparer.OrdinalIgnoreCase)));
@@ -2502,37 +2502,48 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     internal RouterRequestException? ReadHostedCapacityFailure(EngineCapability cap, string model, long required, bool explicitMinimum)
     {
         if (!_hostedForwarder) return null;
-        var rowPath = _def.ModelsContextWindowPath;
-        var needsRowPath = rowPath is null && explicitMinimum && cap.Healthy && cap.Serving.WindowFor(model) == 0 &&
-            (cap.ModelRoster.Count > 1 || _def.Health is null && cap.ModelRoster.Contains(model, StringComparer.OrdinalIgnoreCase));
-        if (needsRowPath || rowPath is not null && _hostedParallelism is null)
+        if (!UsesHostedModelWindows)
         {
+            var legacyWindow = cap.Serving.WindowFor(model);
+            if (!cap.Healthy || !cap.ModelRoster.Contains(model, StringComparer.OrdinalIgnoreCase) ||
+                legacyWindow >= Math.Max(1, required)) return null;
+
             const string context = "the model context window (models_context_window_path)";
             const string parallelism = "positive maximum parallelism (capabilities.max_slots or serving.max_slots)";
-            var fields = needsRowPath ? _hostedParallelism is null ? $"{context} and {parallelism}" : context : parallelism;
-            return new RouterRequestException("hosted_capacity_unconfigured",
-                $"Hosted engine {WireText.Ident(Name)} cannot route model {WireText.Ident(model)}. Configure {fields}.");
+            if (_def.ModelsContextWindowPath is not null)
+            {
+                if (!explicitMinimum && ProfilesForModel(model).Count == 0) return null;
+                return MissingHostedCapacity(model, parallelism);
+            }
+
+            if (!explicitMinimum || legacyWindow > 0 || _def.Health is not null && cap.ModelRoster.Count <= 1)
+                return null;
+            return MissingHostedCapacity(model, _hostedParallelism is null ? $"{context} and {parallelism}" : context);
         }
 
-        if (UsesHostedModelWindows && !_hostedEndpointCap && !DeclaresModel(model))
+        if (!_hostedEndpointCap && !DeclaresModel(model))
             return new RouterRequestException("hosted_capacity_unconfigured",
                 $"Hosted engine {WireText.Ident(Name)} requires positive maximum parallelism (capabilities.max_slots) to route model {WireText.Ident(model)} outside its configured catalog.");
 
-        if (UsesHostedModelWindows && cap.Healthy && cap.MissingHostedWindows.Contains(model))
+        if (cap.Healthy && cap.MissingHostedWindows.Contains(model))
             return new RouterRequestException("hosted_capacity_unconfigured",
                 $"Hosted engine {WireText.Ident(Name)} has no positive context window for model {WireText.Ident(model)}. Check models_context_window_path against the provider's model row.");
 
-        if (UsesHostedModelWindows && ReadHostedModelWindow(cap, model) is > 0 and var window && window < required)
+        if (ReadHostedModelWindow(cap, model) is > 0 and var window && window < required)
             return new RouterRequestException("context_does_not_fit", FormattableString.Invariant(
                 $"Hosted engine {WireText.Ident(Name)} reports {window} tokens for model {WireText.Ident(model)}. This request needs {required}."));
         return null;
     }
 
+    private RouterRequestException MissingHostedCapacity(string model, string fields) =>
+        new("hosted_capacity_unconfigured",
+            $"Hosted engine {WireText.Ident(Name)} cannot route model {WireText.Ident(model)}. Configure {fields}.");
+
     internal void RequireHostedModelFit(string model, long required)
     {
         if (!UsesHostedModelWindows) return;
         var cap = Capability;
-        if (_hostedParallelism is null || ReadHostedModelWindow(cap, model) < Math.Max(1, required))
+        if (ReadHostedModelWindow(cap, model) < Math.Max(1, required))
             throw new RouterRequestException("hosted_context_unavailable",
                 $"Hosted engine {WireText.Ident(Name)} no longer confirms a fitting window for model {WireText.Ident(model)}.");
     }
