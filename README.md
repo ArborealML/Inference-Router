@@ -101,7 +101,9 @@ Installed sensitivity controls require provisioning the trusted root launcher an
 independent human approval authority for that deployment.
 The workstation authority can hold scope, policy and approval state in a separate
 local OS service. Serving protected Pi requests through a live workstation's
-existing queue still requires the protected writer connection.
+existing queue still requires the protected writer connection and mixed listener
+qualification. The shared-admission core uses the same local resident lease for
+ordinary and enrolled protected requests.
 
 ### Planned features
 

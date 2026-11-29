@@ -9,6 +9,8 @@ relative to the checkout unless the example specifies an absolute path.
 
 - v0.12.230 — require authoritative root snapshot evidence before activating a workstation caller's scoped proofs (§§5.6.2, 14).
 
+- v0.12.229 — exercise workstation private generation through the ordinary native resident lease and current owned policy in one router (§§5.6.2, 14).
+
 - v0.12.228 — bind workstation caller scopes to the enrolled private engine and restrict the inference credential to generation (§5.6.2).
 
 - v0.12.227 — add a stock independent workstation policy authority and OS-controlled scoped caller enrollment (§§5.6.2, 11, 14).
@@ -3111,6 +3113,17 @@ that shares the existing queue and physical admission for each enrolled device.
 An authority process or enrolled caller alone supplies no confirmed Pi session
 state. The client displays policy after a scoped writer read confirms its binding
 and current journal.
+
+The shared-admission core accepts one explicitly enrolled local Docker engine and
+model. Ordinary and protected requests enter the same scheduler and contend for
+the same local lifecycle group and serving capacity. Before a protected request
+can consume its final one-use intent, it must still hold that exact ticket's
+active resident lease for the enrolled engine and model. The protected transport
+uses the frozen body and the qualified loopback destination with redirects,
+ambient proxies and cookies disabled. Each ticket's scope governs error
+sanitization and cache hints. A private thread cache hint requires explicit
+enrollment. Protected auxiliary operations and CLI or HTTP startup for the mixed
+configuration remain in qualification.
 
 ### 5.7 Configured direct chat transport
 
@@ -6308,6 +6321,12 @@ actual provider's admission contract.
   authenticated writer over the authority's Unix socket. Reject a different
   writer certificate and verify that a recorded intent produces an application
   command only after separate approval.
+- **Workstation shared admission** (`LocalLifecycleGroupTests`): hold a physical
+  slot with an ordinary request and prepare a protected request to the same
+  engine. Pass the existing resident lease to the final protected handoff and
+  fence an older policy revision there. Verify the new revision reaches the
+  same resident without another launch, preserving the ordinary cache hint and
+  the private route's narrower capabilities.
 
 - **Unit**: priority comparability, queue ordering/overflow, scheduler
   scoring (affinity vs busy), serving-profile escalation decisions (fit, smallest

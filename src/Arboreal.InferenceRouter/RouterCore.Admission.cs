@@ -192,7 +192,8 @@ public sealed partial class RouterCore
     private ValueTask<RouterTicket> EnqueueAsync(string? threadId, InferenceRequest request, bool httpRequest, CancellationToken ct,
         OwnedTicketPolicy? policy = null, OwnedHttpAdmission? admission = null)
     {
-        if (OwnedPolicyEnabled != (policy is not null)) throw ScopeRequired();
+        if (policy is null ? OwnedPolicyEnabled && _workstationRoute is null : !OwnedPolicyEnabled)
+            throw ScopeRequired();
         var httpStream = httpRequest && request.Stream;
         var displayId = threadId;
         if (policy is not null && threadId is not null) threadId = ScopedThreadKey(policy.Key, threadId);

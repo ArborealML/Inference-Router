@@ -37,6 +37,9 @@ public sealed partial class RouterCore
         if (!policy.Scope.Permits(OwnedInferencePermission.Inference) || policy.Scope.Owner != policy.Group.Owner ||
             (policy.Scope.ExistingGroup is { } group ? group != policy.Group.Group : policy.Scope.NewRootIntent != policy.Group.RootIntent))
             throw ScopeRequired();
+        if (_workstationRoute is not null && (request.Options?.NumericContextMinimum is not null ||
+            request.Options?.AutomaticContextFit == true || request.Tuning is not null))
+            throw new RouterRequestException("policy_capability_unavailable", "the shared private route qualifies generation only");
         return EnqueueAsync(threadId, request, httpRequest: true, cancellationToken, policy, admission);
     }
 
@@ -49,11 +52,15 @@ public sealed partial class RouterCore
             ? _directChat is EnrolledDirectChat commercial && commercial.Allows(policy, provider)
             : authority.Allows(policy, engine.Name));
 
-    private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine) => _ownedPolicy is null ||
-        ticket.OwnedPolicy is { } policy && AllowsOwnedRoute(policy, engine) &&
-        (_writerJournal is null || (!_combinedCommercial || _writerJournal.AllowsChoice(ticket.Id, engine.Name, engine.DirectChat is not null)) &&
-            (engine.DirectChat is not null && _combinedCommercial ||
-                _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine.Name), engine.Definition.Endpoint)));
+    private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine)
+    {
+        if (ticket.OwnedPolicy is not { } policy) return _ownedPolicy is null || _workstationRoute is not null;
+        if (_workstationRoute is { } route && (route.Engine != engine.Name || route.Model != ticket.Model)) return false;
+        return AllowsOwnedRoute(policy, engine) &&
+            (_writerJournal is null || (!_combinedCommercial || _writerJournal.AllowsChoice(ticket.Id, engine.Name, engine.DirectChat is not null)) &&
+                (engine.DirectChat is not null && _combinedCommercial ||
+                    _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine.Name), engine.Definition.Endpoint)));
+    }
 
     private void RequireOwnedDispatchRoute(QueuedRequest request, EngineRuntime engine)
     {
@@ -66,6 +73,8 @@ public sealed partial class RouterCore
         string? canonical = null;
         foreach (var engine in generation.Engines.Values)
         {
+            if (_workstationRoute is { } route && (engine.Name != route.Engine ||
+                engine.CanonicalModel(requested) != route.Model)) continue;
             if (!AllowsOwnedRoute(policy, engine)) continue;
             foreach (var model in engine.Definition.Catalog.Values)
             {

@@ -232,7 +232,7 @@ public sealed partial class RouterCore
         {
             await AbortUnstartedInvocationAsync(ticket, invocation).ConfigureAwait(false);
             candidate.LocalLease?.Release();
-            if (attempted && !OwnedPolicyEnabled) engine.RecordPrefix(candidate.Messages());
+            if (attempted && ticket.OwnedPolicy is null) engine.RecordPrefix(candidate.Messages());
             if (UsesOwnedJournal(ticket, engine) || engine.DirectChat is not null)
             {
                 EndEngineRequest(candidate, engine, invocation: null);
@@ -321,7 +321,7 @@ public sealed partial class RouterCore
                 Fail(ticket, refusal.Code, refusal.Message);
             else
                 Fail(ticket, "engine_unreachable", engine.DirectChat is not null ? "the configured chat exchange failed" :
-                    OwnedPolicyEnabled ? "the private upstream exchange failed" : error.Message);
+                    ticket.OwnedPolicy is not null ? "the private upstream exchange failed" : error.Message);
         }
     }
 

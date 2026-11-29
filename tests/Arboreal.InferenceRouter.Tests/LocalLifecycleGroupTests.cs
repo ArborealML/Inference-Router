@@ -5,6 +5,112 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed class LocalLifecycleGroupTests
 {
+    [Fact(Timeout = 30000)]
+    public async Task WorkstationPrivateRequestsShareAnOrdinaryResidentLeaseAndRecheckPolicyAtSend()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = timeout.Token;
+        var directory = Directory.CreateTempSubdirectory("air-workstation-admission-");
+        try
+        {
+            const string engine = "workstation";
+            const string model = "fixture-model";
+            var capture = new OwnedPrivatePolicyTests.Capture();
+            await using var backend = capture.Build();
+            await backend.StartAsync(ct);
+            var endpoint = new Uri(backend.Urls.Single() + "/v1");
+            var definition = new EngineDefinition
+            {
+                Name = engine, Endpoint = endpoint, Lifecycle = EngineLifecycleKind.Docker,
+                LifecycleOwner = EngineLifecycleOwner.Router, LifecycleGroup = "workstation-device",
+                Docker = new DockerLifecycleConfig { Image = "fixture", RouterId = "fixture" },
+                Health = new HealthProbeDefinition { Path = "/props", IntervalMs = 20 },
+                Catalog = new Dictionary<string, EngineModelDefinition> { [model] = new() { Name = model } },
+            };
+            var config = new RouterConfig
+            {
+                AutoSwitch = true,
+                Engines = new Dictionary<string, EngineDefinition> { [engine] = definition },
+                Scheduler = new() { MaxInflightPerEngine = 1 },
+            };
+            var rootHead = new OwnedPrivatePolicyTests.Authority();
+            var groupHead = new OwnedPrivatePolicyTests.GroupAuthority();
+            using var store = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(directory.FullName, "policy"),
+                rootHead, groupHead, initialize: true, ct);
+            var privatePolicy = new OwnedPrivatePolicy(store, [new(engine, endpoint, "/models", "/props", PrivateDestinationCapability.Chat)]);
+            var provider = new Provider();
+            await using var router = new RouterCore(config, scheduler: null, events: null, clock: TimeProvider.System,
+                lifecycleFactory: _ => provider, ownedPolicy: privatePolicy, workstationRoute: new(engine, model));
+            var root = new VerifiedInferenceScope("owner", OwnedInferencePermission.Inference, newRootIntent: "conversation");
+            var original = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(root, null, mayCreate: true, ct));
+            var scope = new VerifiedInferenceScope(root.Owner, OwnedInferencePermission.Inference, existingGroup: original.Group);
+            var privateAtHandoff = new TaskCompletionSource<OwnedPrivateAttempt>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseHandoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            privatePolicy.BeforeHandoffForTests = async attempt =>
+            {
+                if (privateAtHandoff.TrySetResult(attempt)) await releaseHandoff.Task.WaitAsync(ct);
+            };
+            router.Start();
+            capture.HoldNextInference();
+            var ordinary = await router.EnqueueHttpAsync("ordinary", Request(), ct);
+            try
+            {
+                await capture.InferenceEntered.Task.WaitAsync(ct);
+                var waiting = await router.EnqueueOwnedHttpAsync("protected", Request(),
+                    new(original, scope, PrivateDestinationCapability.Chat), ct);
+                await WaitForIntentAsync();
+                Assert.Single(capture.Inferences);
+                Assert.False(privateAtHandoff.Task.IsCompleted);
+                Assert.False(waiting.CompletionTask.IsCompleted);
+
+                capture.AllowInference.TrySetResult();
+                await ordinary.CompletionTask.WaitAsync(ct);
+                var attempt = await privateAtHandoff.Task.WaitAsync(ct);
+                Assert.True(attempt.HoldsLocalLease());
+                Assert.Same(waiting, attempt.Ticket);
+                Assert.Single(capture.Inferences);
+                var raised = await router.EscalateOwnedSensitivityAsync(original, "raise", original.Revision, ct);
+                releaseHandoff.TrySetResult();
+                await Assert.ThrowsAsync<RouterRequestException>(() => waiting.CompletionTask.WaitAsync(ct));
+                Assert.False(attempt.Consumed);
+                Assert.Single(capture.Inferences);
+
+                var current = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(scope, original.Group, false, ct));
+                Assert.Equal(raised.Revision, current.Revision);
+                var renewed = await router.EnqueueOwnedHttpAsync("protected", Request(),
+                    new(current, scope, PrivateDestinationCapability.Chat), ct);
+                await renewed.CompletionTask.WaitAsync(ct);
+                Assert.Equal(engine, renewed.Engine);
+                Assert.Equal(2, capture.Inferences.Count);
+                Assert.NotEmpty(capture.Inferences.First().Hint);
+                Assert.Empty(capture.Inferences.Last().Hint);
+                Assert.Single(provider.Calls, static call => call == "launch");
+            }
+            finally
+            {
+                capture.AllowInference.TrySetResult();
+                releaseHandoff.TrySetResult();
+                await router.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                await store.DisposeAndWaitForWriterAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            }
+
+            async Task WaitForIntentAsync()
+            {
+                while (store.ReadEffectivePolicy(original.Key)?.UnresolvedAttempts != 1)
+                    await Task.Delay(TimeSpan.FromMilliseconds(10), ct);
+            }
+
+            static InferenceRequest Request() => new()
+            {
+                Model = model,
+                Body = """{"model":"fixture-model","messages":[{"role":"user","content":"offline fixture"}]}"""u8.ToArray(),
+                Options = new(),
+            };
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Theory(Timeout = 30_000)]
     [InlineData(false, false)]
     [InlineData(true, false)]

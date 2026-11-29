@@ -36,6 +36,8 @@ public enum PrivateDestinationCapability
 public sealed record PrivateDestinationEnrollment(string Engine, Uri Endpoint, string ModelsPath, string ServingProbePath,
     PrivateDestinationCapability Capabilities);
 
+internal sealed record WorkstationLocalRoute(string Engine, string Model);
+
 /// <summary>Values supplied by the deployment's verified credential adapter.</summary>
 public sealed class VerifiedInferenceScope
 {
@@ -130,6 +132,22 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
                 (enrollment.Capabilities & (PrivateDestinationCapability.Chat | PrivateDestinationCapability.Text)) == PrivateDestinationCapability.None)
                 throw new RouterConfigException("An owned private engine has no matching qualified destination enrollment.");
         }
+    }
+
+    internal void ValidateWorkstationRoute(RouterConfig config, WorkstationLocalRoute route)
+    {
+        if (config.OwnedPrivatePolicy || !store.UsesGroupJournals || config.HttpHandlerFactory is not null ||
+            _destinations.Count != 1 || !_destinations.TryGetValue(route.Engine, out var enrollment) ||
+            !config.Engines.TryGetValue(route.Engine, out var engine) || engine.Name != route.Engine ||
+            !IsIdentifier(route.Engine) || engine.Kind != EngineKind.OpenAiCompatible ||
+            !engine.HasExplicitRouterLifecycle || engine.Lifecycle != EngineLifecycleKind.Docker ||
+            engine.LifecycleGroup is null || !IsPrivateLiteral(engine.Endpoint) || engine.Endpoint != enrollment.Endpoint ||
+            engine.ModelsEndpoint != enrollment.ModelsPath || EngineRuntime.ServingProbePath(engine) != enrollment.ServingProbePath ||
+            !IsProbePath(enrollment.ModelsPath) || !IsProbePath(enrollment.ServingProbePath) ||
+            !enrollment.Capabilities.HasFlag(PrivateDestinationCapability.Chat) ||
+            !engine.Catalog.TryGetValue(route.Model, out var model) || model.Name != route.Model ||
+            engine.InferenceHeaders.Enabled || config.CommercialProviders.Values.Any(static provider => provider.Enabled))
+            throw new RouterConfigException("Shared workstation admission requires one exact enrolled local Docker route.");
     }
 
     internal bool ValidRestrictions(VerifiedInferenceScope scope) => ValidNames(scope.Allow) && ValidNames(scope.Deny);
