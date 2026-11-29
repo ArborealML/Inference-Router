@@ -131,7 +131,7 @@ class Provider(BaseHTTPRequestHandler):
         if self.path.endswith("/models"):
             body = json.dumps(dict(data=[dict(id="qwen-3.8-flash-next", meta=dict(n_ctx=131072))])).encode()
         else:
-            body = b'{"total_slots":8,"default_generation_settings":{"n_ctx":131072}}'
+            body = b'{"n_ctx":131072,"total_slots":8}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -192,14 +192,22 @@ def check_relay(binary, credit):
             finally:
                 connection.close()
 
-        def wait_for(check):
+        def wait_for(check, name):
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 with suppress(ConnectionError, http.client.HTTPException):
                     if check():
                         return
                 time.sleep(.05)
-            raise AssertionError("Timed out waiting for the synthetic relay or terminal.")
+            raise AssertionError(f"Timed out waiting for {name}.")
+
+        def ready():
+            status, _, response = read("/admin/status")
+            return status == 200 and any(
+                engine["Healthy"] and "qwen-3.8-flash-next" in engine["LoadedModels"]
+                and engine["ActiveProfile"] == "128k" and engine["ActiveContextWindow"] == 131072
+                for engine in json.loads(response)["Engines"]
+            )
 
         def post():
             body = json.dumps(dict(model="qwen-3.8-flash-next", stream=True, messages=[
@@ -225,10 +233,10 @@ def check_relay(binary, credit):
             router = subprocess.Popen([str(binary), "serve", "--foreground", "--config", str(config)],
                                       stdout=log, stderr=subprocess.STDOUT)
             try:
-                wait_for(lambda: b"qwen-3.8-flash-next" in read("/v1/models")[2])
+                wait_for(ready, "the healthy fixture model and its verified serving profile")
                 tmux("new-session", "-d", "-s", "monitor", "-x", "100", "-y", "48",
                      shlex.join([str(binary), "top", "-s", route]))
-                wait_for(lambda: "[Engines]" in tmux("capture-pane", "-pt", "monitor"))
+                wait_for(lambda: "[Engines]" in tmux("capture-pane", "-pt", "monitor"), "the monitor")
                 tmux("send-keys", "-t", "monitor", "Left")
                 in_flight = pool.submit(post)
                 for gate, words in zip(provider.gates[:-1], stages, strict=True):
@@ -239,7 +247,7 @@ def check_relay(binary, credit):
                         assert "\u202e" not in rendered and "\x1b" not in rendered
                         return all(word in rendered for word in words)
 
-                    wait_for(drawn)
+                    wait_for(drawn, ", ".join(words))
                     assert not in_flight.done(), "Expected an in-flight preview."
                 status, cache, preview = read("/admin/thread-previews")
                 detail = json.loads(preview)["Detail"]

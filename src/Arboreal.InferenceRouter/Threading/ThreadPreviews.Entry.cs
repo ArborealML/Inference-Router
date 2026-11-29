@@ -23,7 +23,7 @@ internal sealed partial class ThreadPreviews
         private readonly Choice _primary;
         private readonly string _user;
         private List<Choice>? _alternates;
-        private List<Call>? _tools;
+        private Call?[]? _tools;
         internal ThreadPreviewRow Row;
         internal bool Closed;
         internal bool Omitted;
@@ -79,24 +79,42 @@ internal sealed partial class ThreadPreviews
             (reasoning ? choice.Reasoning! : choice.Content).Append(text);
         }
 
-        internal Call? ResolveCall(int choice, int? index, string? id, bool legacy)
+        internal Call? ResolveCall(int choice, int? index, string? id, bool legacy, bool hasText)
         {
+            var tools = _tools ??= new Call?[MaxTools];
             Call? indexed = null;
             Call? identified = null;
-            if (_tools is not null)
-                foreach (var call in _tools)
-                {
-                    if (call.Choice != choice || call.Legacy != legacy) continue;
-                    if (legacy) return call;
-                    if (index is not null && call.Index == index) indexed = call;
-                    if (id is not null && call.Id == id) identified = call;
-                }
-            if ((indexed is not null && identified is not null && indexed != identified) ||
-                (indexed?.Id is { } establishedId && id is not null && establishedId != id) ||
+            foreach (var call in tools)
+            {
+                if (call is null || call.Choice != choice || call.Legacy != legacy) continue;
+                if (legacy) return call;
+                if (index is not null && call.Index == index) indexed = call;
+                if (id is not null && call.Id == id) identified = call;
+            }
+            if ((indexed?.Id is { } establishedId && id is not null && establishedId != id) ||
                 (identified?.Index is { } establishedIndex && index is not null && establishedIndex != index))
             {
                 Omitted = true;
                 return null;
+            }
+            if (hasText)
+            {
+                if (AddChoice(choice) is null) return null;
+                PrepareStructured();
+            }
+
+            if (indexed is not null && identified is not null && indexed != identified)
+            {
+                // A binding delta can join complementary histories. When both aliases
+                // already carry the same field, their fragment order is unproved.
+                if (indexed.Name.HasText && identified.Name.HasText || indexed.Arguments.HasText && identified.Arguments.HasText)
+                {
+                    Omitted = true;
+                    return null;
+                }
+                if (identified.Name.HasText) indexed.Name.CopyFrom(identified.Name);
+                if (identified.Arguments.HasText) indexed.Arguments.CopyFrom(identified.Arguments);
+                tools[identified.Slot] = null;
             }
             if ((indexed ?? identified) is { } known)
             {
@@ -105,18 +123,18 @@ internal sealed partial class ThreadPreviews
                 return known;
             }
 
-            _tools ??= new List<Call>(MaxTools);
-            if (_tools.Count == MaxTools || AddChoice(choice) is null)
+            int slot = Array.FindIndex(tools, static call => call is null);
+            if (slot < 0)
             {
                 Omitted = true;
-                return null;
+                if (!hasText) return null;
+                slot = Array.FindIndex(tools, static call => call is { HasText: false });
+                if (slot < 0) return null;
             }
-            PrepareStructured();
-            var start = ToolsStart + _tools.Count * ToolBytes;
-            var added = new Call(choice, index, id, legacy, new TextTail(_bytes.AsMemory(start, ToolNameBytes)),
+            var start = ToolsStart + slot * ToolBytes;
+            var added = new Call(slot, choice, index, id, legacy, new TextTail(_bytes.AsMemory(start, ToolNameBytes)),
                 new TextTail(_bytes.AsMemory(start + ToolNameBytes, ToolArgumentsBytes)));
-            _tools.Add(added);
-            return added;
+            return tools[slot] = added;
         }
 
         internal ThreadPreviewDetail Snapshot()
@@ -138,7 +156,7 @@ internal sealed partial class ThreadPreviews
             var tools = new List<ThreadPreviewToolCall>();
             if (_tools is not null)
                 foreach (var call in _tools)
-                    if (call.Choice == choice.Index && (call.Name.HasText || call.Arguments.HasText))
+                    if (call is { HasText: true } && call.Choice == choice.Index)
                         tools.Add(new(call.Index, call.Id, call.Name.Read(), call.Arguments.Read())
                         {
                             Legacy = call.Legacy,
@@ -158,14 +176,16 @@ internal sealed partial class ThreadPreviews
         internal TextTail? Reasoning;
     }
 
-    private sealed class Call(int choice, int? index, string? id, bool legacy, TextTail name, TextTail arguments)
+    private sealed class Call(int slot, int choice, int? index, string? id, bool legacy, TextTail name, TextTail arguments)
     {
+        internal readonly int Slot = slot;
         internal readonly int Choice = choice;
         internal readonly bool Legacy = legacy;
         internal int? Index = index;
         internal string? Id = id;
         internal readonly TextTail Name = name;
         internal readonly TextTail Arguments = arguments;
+        internal bool HasText => Name.HasText || Arguments.HasText;
     }
 
     private sealed class TextTail(Memory<byte> storage)
@@ -175,6 +195,14 @@ internal sealed partial class ThreadPreviews
         private int _length;
         internal bool Truncated { get; private set; }
         internal bool HasText => _length > 0;
+
+        internal void CopyFrom(TextTail other)
+        {
+            other._buffer.CopyTo(_buffer);
+            _end = other._end;
+            _length = other._length;
+            Truncated = other.Truncated;
+        }
 
         internal void Append(ReadOnlySpan<byte> bytes)
         {

@@ -249,6 +249,57 @@ public sealed class ThreadPreviewTests
     }
 
     [Fact]
+    public void LaterToolIdentityEvidenceJoinsOnlyComplementaryHistories()
+    {
+        var previews = new ThreadPreviews();
+        var ticket = Ticket("structured", "thread");
+        previews.Start(ticket, "current");
+        Event(previews, ticket, """
+            {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"loo"}},{"id":"linked","function":{"arguments":"{"}},
+            {"index":1,"function":{"arguments":"indexed"}},{"id":"ambiguous","function":{"arguments":"identified"}}]}}]}
+            """.ReplaceLineEndings(""));
+        Event(previews, ticket, """
+            {"choices":[{"index":0,"delta":{"tool_calls":[
+            {"id":"linked","index":0,"function":{"name":"kup","arguments":"\"path\":"}},
+            {"id":"ambiguous","index":1,"function":{"arguments":"unproved"}}]}}]}
+            """.ReplaceLineEndings(""));
+        Event(previews, ticket, """{"choices":[{"index":0,"delta":{"tool_calls":[{"id":"linked","function":{"arguments":"\"file\"}"}}]}}]}""");
+
+        var detail = Assert.IsType<ThreadPreviewDetail>(previews.Snapshot(ticket.Id).Detail);
+        Assert.True(detail.Omitted);
+        Assert.Collection(Assert.Single(detail.Choices).ToolCalls,
+            call => Assert.Equal(new(0, "linked", "lookup", "{\"path\":\"file\"}"), call),
+            call => Assert.Equal(new(1, null, "", "indexed"), call),
+            call => Assert.Equal(new(null, "ambiguous", "", "identified"), call));
+    }
+
+    [Fact]
+    public void EmptyToolPlaceholdersKeepAliasesWithoutBlockingNewContent()
+    {
+        var previews = new ThreadPreviews();
+        var ticket = Ticket("structured", "thread");
+        previews.Start(ticket, "current");
+        for (int index = 0; index < 6; index++)
+            Event(previews, ticket, FormattableString.Invariant($$$"""
+                {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call-{{{index}}}","index":{{{index}}}}]}}]}
+                """));
+        Event(previews, ticket, "{\"choices\":[{\"delta\":{\"content\":\"" + new string('x', 16384) + "\"}}]}");
+        var unclaimed = Assert.IsType<ThreadPreviewDetail>(previews.Snapshot(ticket.Id).Detail);
+        Assert.Empty(unclaimed.Choices);
+        Assert.Equal(16384, unclaimed.Reply.Length);
+
+        Event(previews, ticket, """
+            {"choices":[{"index":0,"delta":{"tool_calls":[{"id":"call-0","function":{"arguments":"{}"}},
+            {"index":7,"function":{"name":"new","arguments":"[]"}}]}}]}
+            """.ReplaceLineEndings(""));
+        var detail = Assert.IsType<ThreadPreviewDetail>(previews.Snapshot(ticket.Id).Detail);
+        Assert.True(detail.Omitted);
+        Assert.Collection(Assert.Single(detail.Choices).ToolCalls,
+            call => Assert.Equal(new(0, "call-0", "", "{}"), call),
+            call => Assert.Equal(new(7, null, "new", "[]"), call));
+    }
+
+    [Fact]
     public void InvalidAndOversizedEventsCannotMutateRetainedTextAndDoneSealsIt()
     {
         var previews = new ThreadPreviews();

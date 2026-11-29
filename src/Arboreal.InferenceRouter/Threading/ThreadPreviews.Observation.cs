@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
@@ -14,8 +15,8 @@ internal sealed partial class ThreadPreviews
     {
         lock (entry)
         {
-            // Keep a single data line borrowed. A joined event and decoder scratch
-            // each rent at most one fixed-size buffer, only when needed.
+            // Keep a single data line borrowed. Both scratch buffers grow only
+            // as needed and remain within the observation ceiling.
             ReadOnlySpan<byte> first = default;
             byte[]? joined = null;
             byte[]? scratch = null;
@@ -45,7 +46,7 @@ internal sealed partial class ThreadPreviews
                         else if (!hasData) first = value;
                         else
                         {
-                            joined ??= ArrayPool<byte>.Shared.Rent(MaxObservationBytes);
+                            EnsureScratch(ref joined, previous + value.Length, length);
                             if (length == 0)
                             {
                                 first.CopyTo(joined);
@@ -218,7 +219,7 @@ internal sealed partial class ThreadPreviews
         // Identity-only deltas can bind both aliases for later output. Empty calls without
         // that evidence should not take a slot in the shared preview.
         if (!hasName && !hasArguments && (index is null || id is null)) return;
-        if (entry.ResolveCall(choice, index, id, legacy) is not { } call) return;
+        if (entry.ResolveCall(choice, index, id, legacy, hasName || hasArguments) is not { } call) return;
         if (hasName) call.Name.Append(Decode(name, ref scratch));
         if (hasArguments) call.Arguments.Append(Decode(arguments, ref scratch));
     }
@@ -242,8 +243,20 @@ internal sealed partial class ThreadPreviews
     private static ReadOnlySpan<byte> Decode(Utf8JsonReader reader, scoped ref byte[]? scratch)
     {
         if (!reader.ValueIsEscaped) return reader.ValueSpan;
-        scratch ??= ArrayPool<byte>.Shared.Rent(MaxObservationBytes);
+        EnsureScratch(ref scratch, reader.ValueSpan.Length);
         int count = reader.CopyString(scratch);
         return scratch.AsSpan(0, count);
+    }
+
+    private static void EnsureScratch([NotNull] ref byte[]? buffer, int required, int preserve = 0)
+    {
+        if (buffer is not null && buffer.Length >= required) return;
+        var resized = ArrayPool<byte>.Shared.Rent(required);
+        if (buffer is not null)
+        {
+            buffer.AsSpan(0, preserve).CopyTo(resized);
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: true);
+        }
+        buffer = resized;
     }
 }

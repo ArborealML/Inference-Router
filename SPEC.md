@@ -5220,8 +5220,10 @@ up to four choices, including the primary choice, and six tool calls across them
 Each choice carries its content and the reasoning text the provider actually emitted.
 A nonempty `reasoning_content` takes precedence over `reasoning` within a delta.
 Modern calls are grouped by choice and the tool's explicit index or complete ID (up to
-128 UTF-8 bytes). A fragment with both can associate the two. Unidentified and
-conflicting fragments are omitted. Legacy `function_call` has a distinct slot per
+128 UTF-8 bytes). A fragment with both can associate the two and join complementary
+earlier text. Conflicting or unidentified fragments and associations with unproved
+text order are omitted. Identity-only placeholders yield their slots to text.
+Legacy `function_call` has a distinct slot per
 choice. Names and arguments append as text. Argument fragments may contain incomplete
 JSON and are presented with their literal inner escapes.
 
