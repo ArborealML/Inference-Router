@@ -4368,8 +4368,8 @@ DeepSeek text rendering and output-limit behavior. A local managed enrollment al
 needs a router-owned Docker lifecycle group and a pinned image. Enrollment requires a
 positive engine `response_timeout_ms`, which bounds count and inference preparation
 under the owning request budget. Every request-derived count and the inference handoff
-check the monotonic cutoff as well as cancellation. A count returning at that cutoff
-cannot authorize generation.
+check the monotonic cutoff as well as cancellation. In buffered, ordinary streaming
+and bounded streaming modes, a count returning at that cutoff cannot authorize generation.
 
 The first qualified request shape accepts text strings or typed text parts, a positive
 integer `max_tokens` or `max_completion_tokens`, and explicit thinking off.

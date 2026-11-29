@@ -217,16 +217,17 @@ public sealed class NumericContextIngressTests
     }
 
     [Theory(Timeout = 20_000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task CountReturningAtCutoffCannotSendEvenWithDelayedTimer(bool stream)
+    [InlineData(false, 0)]
+    [InlineData(true, 0)]
+    [InlineData(true, 4096)]
+    public async Task CountReturningAtCutoffCannotSendEvenWithDelayedTimer(bool stream, int streamBuffer)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
         using var backend = new MayaFixture { HoldCount = true };
         var clock = new ReadinessDeadlineTests.ManualClock();
         await using var app = ServerApp.Build([], configPath: null,
-            configOverride: MakeConfig(backend, enrolled: true, responseTimeout: 30_000));
+            configOverride: MakeConfig(backend, enrolled: true, responseTimeout: 30_000, streamBuffer: streamBuffer));
         await app.StartAsync(ct);
         var router = app.Services.GetRequiredService<RouterCore>();
         router.ResponseTimeoutClockForTests = clock;
@@ -241,11 +242,11 @@ public sealed class NumericContextIngressTests
         backend.ReleaseCount.TrySetResult();
         using var response = await pending.WaitAsync(ct);
         var output = await response.Content.ReadAsStringAsync(ct);
+        Assert.Empty(backend.InferenceBodies);
         Assert.Equal(stream ? HttpStatusCode.OK : HttpStatusCode.GatewayTimeout, response.StatusCode);
         Assert.Contains("engine_timeout", output, StringComparison.Ordinal);
         if (stream) Assert.Single(output.Split('\n'), line => line == "data: [DONE]");
         Assert.Single(backend.CountBodies);
-        Assert.Empty(backend.InferenceBodies);
     }
 
     [Theory(Timeout = 25_000)]
@@ -326,12 +327,13 @@ public sealed class NumericContextIngressTests
     public void RefusesUnqualifiedRenderShapes(string find, string replace) => Assert.Throws<RouterRequestException>(() =>
         MayaContextFit.ReadOutputLimit(Encoding.UTF8.GetBytes(Chat.Replace(find, replace, StringComparison.Ordinal))));
 
-    internal static RouterConfig MakeConfig(HttpMessageHandler backend, bool enrolled, Uri? endpoint = null, bool owned = false, int responseTimeout = 600_000) => new()
+    internal static RouterConfig MakeConfig(HttpMessageHandler backend, bool enrolled, Uri? endpoint = null, bool owned = false, int responseTimeout = 600_000, int streamBuffer = 0) => new()
     {
         Listen = "http://127.0.0.1:0",
         DefaultModel = Model,
         AutoSwitch = false,
         OwnedPrivatePolicy = owned,
+        StreamBufferLimitBytes = streamBuffer,
         HttpHandlerFactory = owned ? null : _ => backend,
         Engines = new Dictionary<string, EngineDefinition>
         {
