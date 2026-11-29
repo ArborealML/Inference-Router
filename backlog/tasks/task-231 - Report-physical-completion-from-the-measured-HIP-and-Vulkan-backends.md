@@ -36,5 +36,7 @@ Reuse the existing native terminal protocol and connection-per-use relay. Preser
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Plan review found the serial HIP worker can enqueue after visible output. Join all producers before checked device synchronization. The Vulkan scheduler must retain cancelled and popped task identities through slot cleanup and checked completion on each participating device. Register dispatched legs before forwarding and seal their set before reporting release. The incumbent stays in place until physical qualification. Both unmodified backends rebuilt independently from isolated sources. The derived HIP worker arguments match the measured launch.
+The [candidate](https://github.com/ArborealML/Inference-Router/pull/132) joins producer completion, accepted socket closure and durable retirement. Controlled stock processes passed both release orders and cancellation. One post-retirement manager restart failed intermittently; four diagnostic repeats passed. Cause remains open.
+
+The physical buffered trial used the rebuilt Vulkan 27B worker, a private loopback network and the shipped broker with test-owned authority. Two requests served in order; process DRM readback showed 6.06 GiB resident. Backend logs recorded one 8,192-token slot and two application tasks. The Vulkan streaming run reached the first native task but timed out before the first response prefix. The HIP worker refused startup after its default suffix drafter expanded the configured two-token verification window to four. The adapter checked the expanded value against two. These failures leave physical streaming, held work, installed authority and cross-host progress open.
 <!-- SECTION:NOTES:END -->

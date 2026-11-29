@@ -196,7 +196,9 @@ public sealed partial class RouterCore
         var displayId = threadId;
         if (policy is not null && threadId is not null) threadId = ScopedThreadKey(policy.Key, threadId);
         var opts = request.Options;
-        var explicitContext = opts?.RequiredContext ?? 0;
+        var numeric = opts?.NumericContextMinimum is not null;
+        var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
+        if (numeric) MayaContextFit.ValidateBody(request);
         var promptChars = PromptCharsProbe(request.Body);
         var createdAt = _clock.GetUtcNow();
         var timestamp = ReadQueueTimestamp();
@@ -221,7 +223,8 @@ public sealed partial class RouterCore
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
             var required = request.Tuning?.RequiredContext ?? (opts?.Profile is not null ? Math.Max(estimated, explicitContext)
                 : explicitContext > 0 ? explicitContext : estimated);
-            var commercialService = ReadCommercialService(generation, model, request, estimated, policy);
+            var commercialService = numeric ? null : ReadCommercialService(generation, model, request, estimated, policy);
+            if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy);
             var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
                 generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model) &&
                     (policy is null || AllowsOwnedRoute(policy, e))) &&
@@ -231,7 +234,7 @@ public sealed partial class RouterCore
                 (policy is null || AllowsOwnedRoute(policy, engine)) &&
                 engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
             var hopeless = CapabilityScan.DefinitelyHopeless(generation.Capabilities, model);
-            var noFit = policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler
+            var noFit = !numeric && policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler
                 ? LargestInsufficientConfiguredTier(generation, model, explicitContext)
                 : null;
             BeforeEnqueueCommitForTests?.Invoke();
@@ -268,7 +271,8 @@ public sealed partial class RouterCore
                 {
                     IsStateless = threadId is null,
                     OwnedPolicy = policy,
-                    WriterDeadline = _writerJournal is null ? null : admission?.Deadline,
+                    WriterDeadline = admission?.Deadline,
+                    TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,
                     ScopedThreadKey = policy is null ? null : threadId,
                     IsStreamingRequest = request.Stream,
                     IsHttpRequest = httpRequest,
@@ -342,7 +346,7 @@ public sealed partial class RouterCore
                 // Its queue reservation stays ineligible, and publication rechecks the original
                 // deadline and scope before allowing any external effect.
                 if (publishRegistration || publishItem) _ = Task.Run(Publish);
-                return new(accepted.Task.WaitAsync(ct));
+                return AwaitWriterAdmissionAsync(accepted.Task, ct);
             }
             Publish();
             return ValueTask.FromResult(queued.Ticket);
@@ -353,6 +357,26 @@ public sealed partial class RouterCore
                 else if (publishItem) PublishEnqueue(queued);
             }
         }
+    }
+
+    private static async ValueTask<RouterTicket> AwaitWriterAdmissionAsync(Task<RouterTicket> admission, CancellationToken caller)
+    {
+        try { return await admission.WaitAsync(caller).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (caller.IsCancellationRequested)
+        {
+            // The HTTP handler never received the ticket. Retire its delivery after the
+            // publication owner has installed the acknowledgment and finished the handoff.
+            _ = DiscardUnclaimedDeliveryAsync(admission);
+            throw;
+        }
+    }
+
+    private static async Task DiscardUnclaimedDeliveryAsync(Task<RouterTicket> admission)
+    {
+        var ticket = await admission.ConfigureAwait(false);
+        ticket.WriterStreamFlush?.TrySetResult(false);
+        ticket.RemoteBufferedDelivery?.TrySetResult(false);
+        ticket.HttpDelivery?.StopAndDiscard(ticket);
     }
 
     private ModelQueue GetOrCreateQueue(string model, int capacity, long creationOrdinal)

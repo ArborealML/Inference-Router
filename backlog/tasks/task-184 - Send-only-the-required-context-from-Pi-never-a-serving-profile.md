@@ -1,11 +1,11 @@
 ---
 id: TASK-184
 title: Send only the required context from Pi; never a serving profile
-status: Waiting
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-29T00:46:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -17,9 +17,7 @@ ordinal: 176000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Wake when TASK-183 lands additive numeric ingress.
-
-Pi separates conversation/compaction ceiling, intentional hard floor and actual per-request fit. Remove Pi's bundled physical-profile selection without changing old third-party wire semantics; policy-aware catalog/compaction belongs to TASK-209.
+Pi separates its conversation and compaction ceiling, an intentional request minimum and the capacity AIR selects. AIR owns physical parallelism. An explicit-floor preview is under integration; automatic fit and verified installation remain open.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -41,5 +39,5 @@ Reuse catalog/session controls and existing tracked extension; use current/priva
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Old plan sent the selected window on every call, defeating dynamic allocation. Installed migration remains unqualified.
+The [explicit-floor preview](https://github.com/ArborealML/Inference-Router/pull/138) at 651cff4 passed 32 Pi loopback tests including both sensitivity extension load orders, plus 115 router tests. A 1M conversation ceiling can accompany a 64K intentional minimum. Restoring a saved opt-in selection with preview disabled refuses before sending. Stream buffering preserves the count deadline. The deployed client still needs verified no-floor automatic fit and installation.
 <!-- SECTION:NOTES:END -->

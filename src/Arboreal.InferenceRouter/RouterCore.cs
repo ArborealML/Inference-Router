@@ -287,6 +287,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (state != TicketState.Queued || !ReferenceEquals(Volatile.Read(ref t.DispatchWait)?.Report, wait)) wait = null;
             var upstream = state is TicketState.Completed or TicketState.Cancelled or TicketState.Failed
                 ? t.StreamObservation : null;
+            var numericFit = Volatile.Read(ref t.ContextFit);
             var effective = t.OwnedPolicy is { } admitted ? _ownedPolicy?.Store.ReadEffectivePolicy(admitted.Key) : null;
             return new TicketSnapshot
             {
@@ -315,6 +316,10 @@ public sealed partial class RouterCore : IInferenceRouter
                     2 => true,
                     _ => null,
                 },
+                RequiredContext = numericFit?.Required,
+                AllocatedContext = numericFit?.Window,
+                PhysicalSlots = numericFit?.Lanes,
+                AdmissionTarget = numericFit?.AdmissionTarget,
                 DestinationTrust = t.OwnedPolicy is null ? null : SelectedDestinationTrust(t.Engine, t.SelectedCommercial),
                 CommercialMayHaveSent = t.CommercialMayHaveSent ? true : null,
                 CommercialEvidence = t.CommercialEvidence,
@@ -617,6 +622,8 @@ public sealed partial class RouterCore : IInferenceRouter
         // candidate can serve or activate. They must not displace an actual route awaiting capacity.
         var refuseCold = _admission is not null && _hostManager is null || routes is null || routes.TrueForAll(route => route.Target.SwitchRequired &&
             !HasLifecycleRoute(request, generation.Engines[route.Engine.Name]));
+        var numericHasReadyRoute = request.Request.Options?.NumericContextMinimum is not null &&
+            routes?.Exists(static route => !route.Target.SwitchRequired) == true;
         var routeCount = routes?.Count ?? 1;
         var spendRefusals = 0;
         for (var routeIndex = 0; routeIndex < routeCount; routeIndex++)
@@ -633,6 +640,11 @@ public sealed partial class RouterCore : IInferenceRouter
             var candidate = selection.Request;
             var engine = generation.Engines[selection.Decision.Engine!];
             var info = routes is null ? Array.Find(infos, item => item.Name == engine.Name)! : routes[routeIndex].Engine;
+            if (numericHasReadyRoute && selection.Decision.SwitchRequired)
+            {
+                evaluation.Record(info, "skipped", new("context_fit_resident_preferred", engine.Name));
+                continue;
+            }
             if (!refuseCold && selection.Decision.SwitchRequired && !HasLifecycleRoute(candidate, engine))
             {
                 var noLifecycle = new Blocker("engine_lifecycle_unavailable", engine.Name);
@@ -1462,6 +1474,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var group = LocalGroup(engine.Name);
         var named = candidate.Request.Options?.Profile;
         var serving = observation.Capability.Serving;
+        if (candidate.Request.Options?.NumericContextMinimum is not null && !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy))
+            return new(profile, group, new("context_fit_unavailable", engine.Name));
         if (candidate.Ticket.CommercialPreparation is { } metered && !ReferenceEquals(metered.Engine, engine))
             return new(profile, group, new("commercial_spend_preparing"));
         if (engine.DirectChat is { } provider && ProbeCommercial(candidate, provider) is { } commercial)
@@ -1542,6 +1556,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var capability = observation.Capability;
         var model = request.Ticket.Model;
         var group = LocalGroup(engine.Name);
+        var numeric = request.Request.Options?.NumericContextMinimum is not null;
+        var numericEligible = !numeric || SupportsNumericCandidate(engine, model, request.Ticket.OwnedPolicy);
         var managed = _hostManager?.Owns(engine.Name) == true;
         var resident = managed ? _hostManager!.Admission.ReadManagedResident(engine.Name) : null;
         PrefixAwareScheduler.NamedRoute? named = null;
@@ -1555,7 +1571,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     : engine.MatchesNamedResident(model, profile, capability));
             else named = new(null, false);
         }
-        return new(capability.Healthy, capability.SwitchingToward is not null, engine.CanServeModel(model, capability),
+        return new(capability.Healthy, capability.SwitchingToward is not null, numericEligible && engine.CanServeModel(model, capability),
             group is not null || managed && CanSwitchEngine(engine, model),
             request.Request.Options?.Profile is not null && CanSwitchEngine(engine, model),
             (group is null || group.IsResident(engine.Name, model)) && (!managed || resident is not null)
@@ -1809,21 +1825,22 @@ public sealed partial class RouterCore : IInferenceRouter
                     // which is disarmed when the request ends or when the engine delivers what it owed.
                     using var gate = new ResponseGate(responseTimeout.Value, ResponseTimeoutClockForTests);
                     var delay = Task.Delay(Timeout.Infinite, gate.Token);
-                    var send = SendAsync(engine, body, suffix, candidate, servingProof, cts.Token);
+                    var send = SendAsync(engine, body, suffix, candidate, servingProof, cts.Token, gate);
                     HttpResponseMessage? res = null;
                     bool silent;
                     try
                     {
                         if (await Task.WhenAny(send, delay).ConfigureAwait(false) == send)
                         {
-                            res = await send.ConfigureAwait(false);
                             try
                             {
+                                res = await send.ConfigureAwait(false);
                                 await FinishWithResponseAsync(engine, candidate, res, upstreamModel, choices, gate,
                                     executionToken, cts.Token).ConfigureAwait(false);
                                 silent = false;
                             }
-                            catch (Exception) when (gate.Tripped && !cts.IsCancellationRequested)
+                            catch (Exception) when (gate.Tripped && !cts.IsCancellationRequested &&
+                                (res is not null || candidate.Request.Options?.NumericContextMinimum is not null))
                             {
                                 // The gate tripped while the body was still owed. The caller did not go
                                 // away and the engine is not unreachable: it answered and then stalled.
@@ -1863,9 +1880,7 @@ public sealed partial class RouterCore : IInferenceRouter
                         }
 
                         ticket.ObserveStreamRefusal();
-                        Fail(ticket, "engine_timeout",
-                            $"engine {WireText.Ident(engine.Name)} sent no response to {WireText.Ident(ticket.Model)} within " +
-                            $"{responseTimeout.Value.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)} ms");
+                        Fail(ticket, "engine_timeout", ResponseTimeoutMessage(engine, ticket, responseTimeout.Value));
                         return;
                     }
                 }
@@ -1952,8 +1967,13 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private async Task<HttpResponseMessage> SendAsync(
-        EngineRuntime engine, byte[] body, string suffix, QueuedRequest candidate, SwitchServingProof? proof, CancellationToken ct)
+        EngineRuntime engine, byte[] body, string suffix, QueuedRequest candidate, SwitchServingProof? proof,
+        CancellationToken ct, ResponseGate? gate = null)
     {
+        var floor = candidate.Request.Options?.NumericContextMinimum;
+        using var fitLifetime = floor is not null && gate is not null
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token) : null;
+        var forwardToken = fitLifetime?.Token ?? ct;
         RequireOwnedDispatchRoute(candidate, engine);
         if (UsesOwnedJournal(candidate.Ticket, engine))
         {
@@ -1965,9 +1985,31 @@ public sealed partial class RouterCore : IInferenceRouter
         using var direct = MakeUpstreamRequest(engine, body, suffix, candidate.Ticket);
         return await ForwardAsync(direct).ConfigureAwait(false);
 
+        void RequireFitTime()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (gate?.HasElapsed == true)
+                throw new RouterRequestException("engine_timeout",
+                    ResponseTimeoutMessage(engine, candidate.Ticket, engine.ResponseTimeout!.Value));
+            forwardToken.ThrowIfCancellationRequested();
+        }
+
         async Task<HttpResponseMessage> ForwardAsync(HttpRequestMessage request)
         {
             var ticket = candidate.Ticket;
+            if (floor is { } minimum)
+            {
+                if (!SupportsNumericCandidate(engine, ticket.Model, ticket.OwnedPolicy) || suffix != "chat/completions" || request.Content is null)
+                    throw MayaContextFit.Unavailable();
+                RequireFitTime();
+                var frozen = await request.Content.ReadAsByteArrayAsync(forwardToken).ConfigureAwait(false);
+                var fit = await engine.ProveMayaFitAsync(ticket.Model, minimum, frozen, ticket.OwnedPolicy, candidate.LocalLease,
+                    RequireFitTime, forwardToken).ConfigureAwait(false);
+                RequireFitTime();
+                RequireOwnedDispatchRoute(candidate, engine);
+                if (!engine.HasCurrentMayaFit(ticket.Model, fit, candidate.LocalLease)) throw MayaContextFit.Unavailable();
+                Volatile.Write(ref ticket.ContextFit, fit);
+            }
             engine.ObserveFirstForward(proof, ticket.Model, ct);
             if (RecordWriterDirectUse(ticket, engine.Name, request.RequestUri!, body) is not null)
             {
@@ -1984,7 +2026,9 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             try
             {
-                return await engine.InferenceHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
+                if (floor is not null) RequireFitTime();
+                return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);
             }
             catch (Exception error) when (error is HttpRequestException or IOException && !ct.IsCancellationRequested)
             {
@@ -2112,12 +2156,26 @@ public sealed partial class RouterCore : IInferenceRouter
     /// <see cref="Tripped"/> is what tells "the engine went quiet" apart from "we let the timer go" —
     /// and a caller's own cancellation lives on a different token entirely, which is what keeps a client
     /// that hangs up reported as cancelled.</summary>
+    private static string ResponseTimeoutMessage(EngineRuntime engine, RouterTicket ticket, TimeSpan duration) =>
+        $"engine {WireText.Ident(engine.Name)} sent no response to {WireText.Ident(ticket.Model)} within " +
+        $"{duration.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)} ms";
+
     private sealed class ResponseGate : IDisposable
     {
         private readonly CancellationTokenSource _cts;
+        private readonly TimeProvider _clock;
+        private readonly long _started;
+        private readonly TimeSpan _duration;
         private int _passed;
 
-        public ResponseGate(TimeSpan dueIn, TimeProvider clock) => _cts = new CancellationTokenSource(dueIn, clock);
+        public ResponseGate(TimeSpan dueIn, TimeProvider clock)
+        {
+            _clock = clock;
+            _started = clock.GetTimestamp();
+            _duration = dueIn;
+            _cts = new CancellationTokenSource(dueIn, clock);
+        }
+        public bool HasElapsed => _clock.GetElapsedTime(_started) >= _duration;
         public CancellationToken Token => _cts.Token;
         public void Pass() { Interlocked.Exchange(ref _passed, 1); _cts.Cancel(); }
         public bool Tripped => Volatile.Read(ref _passed) == 0 && _cts.IsCancellationRequested;
@@ -2649,6 +2707,14 @@ public sealed record TicketSnapshot
     public bool? Sensitive { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DestinationTrust { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? RequiredContext { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? AllocatedContext { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PhysicalSlots { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AdmissionTarget { get; init; }
 }
 
 public interface IInferenceRouter : IAsyncDisposable

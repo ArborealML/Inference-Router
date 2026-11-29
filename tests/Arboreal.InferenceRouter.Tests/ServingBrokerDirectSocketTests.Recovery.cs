@@ -336,7 +336,8 @@ public sealed partial class ServingBrokerDirectSocketTests
         internal Anchor Head { get; }
         internal ServingBrokerFileStore Store { get; }
         internal ServingBrokerFileStore Open() => ServingBrokerFileStore.OpenWriter(Binding.Scope, Head);
-        internal ServingBrokerLedger Ledger() => new(Binding.Scope, Epoch, Open());
+        internal ServingBrokerLedger Ledger(int timeout = ManagedOperationDeadline.DefaultMilliseconds) =>
+            new(Binding.Scope, Epoch, Open(), managedOperationTimeoutMs: timeout);
         public void Dispose() => _scratch.Delete(recursive: true);
     }
 

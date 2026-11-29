@@ -92,6 +92,17 @@ public static class RouterConfigLoader
                 });
                 DockerLaunchResources.CheckJson(doc.RootElement);
                 DockerTargetPlans.CheckJson(doc.RootElement);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    var seenHost = false;
+                    foreach (var host in doc.RootElement.EnumerateObject())
+                    {
+                        if (!host.NameEquals("host")) continue;
+                        if (seenHost) throw new RouterConfigException("duplicate host configuration");
+                        CheckManagedHost(ConfigDeclaration.Read(host.Value));
+                        seenHost = true;
+                    }
+                }
                 if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("commercial_provider", out _))
                     DirectChatProvider.CheckDeclaration(ConfigDeclaration.Read(doc.RootElement).Fields!["commercial_provider"]);
                 onJson?.Invoke(doc.RootElement);
@@ -103,6 +114,7 @@ public static class RouterConfigLoader
                 if (TomlSerializer.Deserialize(text, ConfigTomlDocumentContext.Default.TomlTable) is { } document)
                 {
                     DockerTargetPlans.CheckTargetDeclarationsToml(document);
+                    if (document.TryGetValue("host", out var host)) CheckManagedHost(ConfigDeclaration.Read(host));
                     if (document.TryGetValue("commercial_provider", out var commercial))
                         DirectChatProvider.CheckDeclaration(ConfigDeclaration.Read(commercial));
                     onToml?.Invoke(document);
@@ -123,6 +135,28 @@ public static class RouterConfigLoader
         }
     }
 
+    private static void CheckManagedHost(ConfigDeclaration host)
+    {
+        if (host.Fields is not { } fields)
+            throw new RouterConfigException("host must be a configuration table");
+        foreach (var field in fields)
+        {
+            if (field.Key != "managed_operation_timeout_ms")
+                throw new RouterConfigException("unknown host configuration property");
+            var valid = field.Value.Scalar switch
+            {
+                JsonElement { ValueKind: JsonValueKind.Number } number => number.TryGetInt32(out var timeout) && timeout > 0,
+                long timeout => timeout is > 0 and <= int.MaxValue,
+                int timeout => timeout > 0,
+                _ => false,
+            };
+            if (!valid) throw InvalidManagedOperationTimeout();
+        }
+    }
+
+    private static RouterConfigException InvalidManagedOperationTimeout() =>
+        new("host.managed_operation_timeout_ms must be a positive 32-bit integer");
+
     // ── DTO → domain mapping (fail-fast, path-precise) ──────────────────────
 
     public static RouterConfig FromDto(ConfigDto dto, string source)
@@ -137,7 +171,13 @@ public static class RouterConfigLoader
         var streamBufferLimit = dto.StreamBufferLimitBytes.GetValueOrDefault();
         if (streamBufferLimit < 0)
             throw new RouterConfigException("stream_buffer_limit_bytes must be >= 0 (0 uses the route default)");
-        var cfg = new RouterConfig { StreamBufferLimitBytes = streamBufferLimit, OwnedPrivatePolicy = dto.OwnedPrivatePolicy == true };
+        if (dto.Host?.OperationTimeoutMs is <= 0) throw InvalidManagedOperationTimeout();
+        var cfg = new RouterConfig
+        {
+            StreamBufferLimitBytes = streamBufferLimit,
+            OwnedPrivatePolicy = dto.OwnedPrivatePolicy == true,
+            ManagedOperationTimeoutMs = dto.Host?.OperationTimeoutMs ?? ManagedOperationDeadline.DefaultMilliseconds,
+        };
         if (dto.Listen is { } listen) cfg.Listen = listen;
         if (dto.DefaultModel is { } dm) cfg.DefaultModel = dm;
         if (dto.AutoSwitch is { } autoSwitch) cfg.AutoSwitch = autoSwitch;
@@ -440,6 +480,7 @@ public static class RouterConfigLoader
             ModelsEndpoint = e.ModelsEndpoint ?? "/models",
             ModelsContextWindowPath = e.ModelsContextWindowPath,
             LoadedRequiresStatusLoaded = e.LoadedRequiresStatusLoaded ?? false,
+            MayaContextFit = ParseMayaContextFit(e.MayaContextFit, name, kind, endpoint, owner, e.LifecycleGroup, docker, catalog, responseTimeoutMs),
             Capabilities = capabilities,
             Catalog = catalog,
             Remote = e.Remote ?? false,
@@ -456,6 +497,24 @@ public static class RouterConfigLoader
             throw new RouterConfigException($"engine.{name}.lifecycle_group requires an explicit nonempty Docker resource group");
         _ = definition.ResolveLifecycleOwner();
         return definition;
+    }
+
+    private static MayaContextFitDefinition? ParseMayaContextFit(MayaContextFitDto? fit, string name, EngineKind kind,
+        Uri endpoint, EngineLifecycleOwner owner, string? group, DockerLifecycleConfig? docker,
+        IReadOnlyDictionary<string, EngineModelDefinition> catalog, int responseTimeoutMs)
+    {
+        if (fit is null) return null;
+        if (responseTimeoutMs <= 0)
+            throw new RouterConfigException($"engine.{name}.maya_context_fit requires a positive response_timeout_ms.");
+        if (kind != EngineKind.OpenAiCompatible || !OwnedPrivatePolicy.IsPrivateLiteral(endpoint) ||
+            endpoint.AbsolutePath is not ("/v1" or "/v1/") ||
+            owner != EngineLifecycleOwner.External && !(owner == EngineLifecycleOwner.Router && group is not null && docker?.ImageIdentity is not null) ||
+            fit.Renderer != MayaContextFit.Renderer || fit.Model is not { Length: > 0 and <= 128 } model || !catalog.ContainsKey(model) ||
+            fit.Version is not { Length: > 0 and <= 128 } version || version != version.Trim() ||
+            fit.TemplateSha256 is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigit) ||
+            fit.ContextReserve is not >= 8)
+            throw new RouterConfigException($"engine.{name}.maya_context_fit requires a loopback Maya /v1 endpoint, renderer deepseek-text-v1, a catalog model, version, template SHA-256 and a context reserve of at least eight tokens. Router-managed enrollment requires a local Docker group and pinned image.");
+        return new(fit.Renderer, model, version, digest.ToUpperInvariant(), fit.ContextReserve.Value);
     }
 
     private static string? ParseDockerEntrypoint(string? value, string engine)

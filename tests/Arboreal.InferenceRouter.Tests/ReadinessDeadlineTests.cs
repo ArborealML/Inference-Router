@@ -447,9 +447,14 @@ public sealed partial class ReadinessDeadlineTests
             get { lock (_gate) return _timers.Min(static timer => (long?)timer.Deadline); }
         }
 
-        internal Action CaptureCallback()
+        internal bool HasTimerAt(long dueAt)
         {
-            lock (_gate) return Assert.Single(_timers).Invoke;
+            lock (_gate) return _timers.Any(timer => timer.Deadline == dueAt);
+        }
+
+        internal Action CaptureCallback(long? dueAt = null)
+        {
+            lock (_gate) return Assert.Single(_timers, timer => dueAt is null || timer.Deadline == dueAt).Invoke;
         }
 
         public void AdvanceTo(int milliseconds, bool fireTimers = true) => AdvanceToTicks(Ms(milliseconds).Ticks, fireTimers);

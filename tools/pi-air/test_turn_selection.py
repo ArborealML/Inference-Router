@@ -30,7 +30,7 @@ def message_text(content):
 
 
 class FakeRouter(ThreadingHTTPServer):
-    def __init__(self, retry_summaries=False):
+    def __init__(self, retry_summaries=False, numeric=False):
         super().__init__(("127.0.0.1", 0), RouterHandler)
         self.posts = []
         self.lock = threading.Lock()
@@ -38,6 +38,7 @@ class FakeRouter(ThreadingHTTPServer):
         self.held_response_started = threading.Event()
         self.release_held_response = threading.Event()
         self.retry_summaries = retry_summaries
+        self.numeric = numeric
 
     @contextmanager
     def running(self):
@@ -77,6 +78,9 @@ class RouterHandler(BaseHTTPRequestHandler):
         if self.path == "/admin/catalog":
             profiles = [{"Name": name, "MaxContext": window, "MaxSlots": 1}
                         for name, window in WINDOWS.items()]
+            if self.server.numeric:
+                profiles.extend([{"Name": name, "MaxContext": 1048576, "MaxSlots": slots}
+                                 for name, slots in [("large-one", 1), ("large-two", 2)]])
             models = [{"Id": model, "DefaultProfile": "standard", "Aliases": [], "Profiles": profiles}
                       for model in MODELS]
             self.write_response(200, "application/json", json.dumps({
@@ -87,7 +91,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                         {"Id": "mixed.fixture", "DefaultProfile": "wide", "Aliases": [], "Profiles": profiles},
                     ]},
                 ],
-            }).encode())
+            }).encode(), headers={"X-Air-Context-Protocol": "numeric-floor-v1"} if self.server.numeric else None)
         elif self.path in {"/admin/tickets/cancel-test", "/admin/tickets/fail-test"}:
             cancelled = self.path.endswith("cancel-test")
             state = {"Id": self.path.split("/")[-1], "ThreadId": self.server.snapshot()[-1]["thread"],
@@ -113,6 +117,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             "path": self.path, "model": body.get("model"), "user": last_user, "users": users,
             "thread": self.headers["X-Inference-Thread"], "profile": self.headers["X-Inference-Profile"],
             "context": self.headers["X-Inference-Required-Context"], "output_limit": body.get("max_tokens"),
+            "floor": self.headers["X-Inference-Context"], "priority": self.headers["X-Inference-Priority"],
+            "preferred": self.headers["X-Inference-Preferred-Profile"],
             "has_tool_result": any(message["role"] == "tool" for message in messages), "summary": summary,
         })
         if self.path != "/v1/chat/completions":
@@ -139,9 +145,11 @@ class RouterHandler(BaseHTTPRequestHandler):
         self.write_response(200, "text/event-stream", b"data: " + chunk + b"\n\ndata: [DONE]\n\n",
                             ticket={**tickets, "cancel status": "cancel-test", "fail status": "fail-test"}.get(last_user))
 
-    def write_response(self, status, mime, body, ticket=None):
+    def write_response(self, status, mime, body, ticket=None, headers=None):
         self.send_response(status)
         self.send_header("Content-Type", mime)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         if ticket:
             self.send_header("X-Inference-Ticket", ticket)
         self.end_headers()
@@ -222,27 +230,171 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None):
+def pi_session(router, compaction=None, numeric_preview=False, session=None):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
             "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 10, "provider": {"maxRetries": 0}},
             "compaction": compaction or {"enabled": False},
         }))
-        entry = str(ROOT / "index.mjs")
+        entry = os.environ.get("AIR_PI_TEST_ENTRY", str(ROOT / "index.mjs"))
         env = {**os.environ, "PI_CODING_AGENT_DIR": directory, "PI_OFFLINE": "1",
                "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1",
                "PI_AIR_FIXTURE_EXTENSION": entry}
         env.pop("AIR_API_KEY", None)
+        env.pop("PI_AIR_NUMERIC_CONTEXT_PREVIEW", None)
+        if numeric_preview:
+            env["PI_AIR_NUMERIC_CONTEXT_PREVIEW"] = "1"
         args = ["pi", "--no-extensions", "-e", entry, "-e", str(ROOT / "turn-fixture.mjs"),
-                "--mode", "rpc", "--tools", "fixture_hold", "--no-session", "--provider", "air",
-                "--model", MODELS[0]]
+                "--mode", "rpc", "--tools", "fixture_hold", "--provider", "air", "--model", MODELS[0]]
+        args.extend(["--no-session"] if session is None else ["--session", str(session)])
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              text=True, env=env, cwd=directory) as process:
+                              text=True, env=env, cwd=session.parent if session else directory) as process:
             pi = Pi(process)
             try:
                 yield pi
             finally:
                 pi.close()
+
+
+class NumericContextTest(unittest.TestCase):
+    def test_ceiling_is_local_and_one_floor_reaches_the_original_only(self):
+        with FakeRouter(numeric=True).running() as router, pi_session(router, numeric_preview=True) as pi:
+            pi.prompt("/context 1m")
+            pi.prompt("/context floor auto")
+            self.assertTrue(any("Automatic exact fit is unavailable" in event.get("message", "") for event in pi.seen))
+            pi.prompt("/context")
+            window = next(e["message"] for e in reversed(pi.seen) if "configured windows" in e.get("message", ""))
+            self.assertEqual(1, window.split("configured windows ", 1)[1].count("1048576"))
+            pi.prompt("Wait for ordinary auto")
+            pi.settled()
+            pi.prompt("/context floor 64k")
+            pi.prompt("/priority high")
+            pi.prompt("Send one independent floor")
+            pi.settled()
+            self.assertEqual([None, "65536"], [post["floor"] for post in router.snapshot()])
+            self.assertEqual([None, "high"], [post["priority"] for post in router.snapshot()])
+            self.assertEqual([32768, 32768], [post["output_limit"] for post in router.snapshot()])
+            for request in router.snapshot():
+                self.assertIsNone(request["profile"])
+                self.assertIsNone(request["preferred"])
+                self.assertIsNone(request["context"])
+
+    def test_reload_keeps_floor_separate_from_a_legacy_ceiling(self):
+        with FakeRouter().running() as router, pi_session(router, numeric_preview=True) as pi:
+            pi.prompt("/context wide")
+            router.numeric = True
+            pi.prompt("/fixture-reload")
+            pi.prompt("Inherited ceiling only")
+            pi.settled()
+            pi.prompt("/context floor 64k")
+            pi.prompt("/fixture-reload")
+            pi.prompt("Restored explicit floor")
+            pi.settled()
+            self.assertEqual(131072, pi.send("get_state")["model"]["contextWindow"])
+            self.assertEqual([None, "65536"], [post["floor"] for post in router.snapshot()])
+            first, second = router.snapshot()
+            self.assertEqual(("wide", "131072"), (first["profile"], first["context"]))
+            self.assertEqual((None, None), (second["profile"], second["context"]))
+
+    def test_saved_floor_blocks_when_preview_is_removed_until_explicitly_cleared(self):
+        with tempfile.TemporaryDirectory() as directory, FakeRouter(numeric=True).running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, numeric_preview=True, session=session) as pi:
+                pi.prompt("/context 1m")
+                pi.prompt("/context floor 64k")
+                pi.prompt("With preview")
+                pi.settled()
+                thread = pi.send("get_state")["sessionId"]
+            with pi_session(router, session=session) as pi:
+                self.assertEqual(thread, pi.send("get_state")["sessionId"])
+                pi.prompt("/context narrow")
+                pi.prompt("Requires an explicit decision")
+                error = pi.wait(lambda e: e["type"] == "message_end" and e["message"].get("stopReason") == "error")
+                self.assertIn("A saved AIR context floor is active", error["message"]["errorMessage"])
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()))
+                pi.prompt("/context floor off")
+                pi.prompt("Restored legacy selection")
+                pi.settled()
+            first, second = router.snapshot()
+            self.assertEqual("65536", first["floor"])
+            self.assertIsNone(second["floor"])
+            self.assertEqual(("standard", "65536"), (second["profile"], second["context"]))
+
+    def test_saved_ceiling_alone_does_not_activate_preview_when_disabled(self):
+        with tempfile.TemporaryDirectory() as directory, FakeRouter(numeric=True).running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, numeric_preview=True, session=session) as pi:
+                pi.prompt("/context 1m")
+                pi.prompt("Numeric ceiling only")
+                pi.settled()
+            with pi_session(router, session=session) as pi:
+                pi.prompt("Legacy ceiling restored")
+                pi.settled()
+            first, second = router.snapshot()
+            self.assertEqual((None, None, None), (first["profile"], first["context"], first["floor"]))
+            self.assertEqual(("standard", "65536", None), (second["profile"], second["context"], second["floor"]))
+
+    def test_unadvertised_ingress_cannot_receive_numeric_request(self):
+        with FakeRouter(numeric=True).running() as router, pi_session(router, numeric_preview=True) as pi:
+            pi.prompt("/context 1m")
+            pi.prompt("/context floor 65536")
+            router.numeric = False
+            pi.prompt("Never reach older ingress")
+            pi.settled()
+            self.assertEqual([], router.snapshot())
+
+    def test_registry_and_summary_keep_scoped_numeric_choices(self):
+        settings = {"enabled": False, "keepRecentTokens": 1}
+        with FakeRouter(numeric=True).running() as router, pi_session(router, settings, numeric_preview=True) as pi:
+            pi.model("child.fixture")
+            pi.prompt("/context 1m")
+            pi.prompt("/context floor 64k")
+            pi.prompt("/priority high")
+            pi.hold("interrupt Hy4")
+            pi.prompt("/context floor 32k")
+            pi.prompt("/priority low")
+            router.release_held_response.set()
+            pi.prompt("/fixture-registry same-session")
+            pi.prompt("/fixture-release")
+            pi.settled()
+            pi.prompt("another regular user question")
+            pi.settled()
+            pi.send("compact", customInstructions="preserve original")
+            posts = router.snapshot()
+            self.assertEqual(6, len(posts))
+            self.assertEqual(["65536", "32768", "65536", "32768", "32768", "32768"], [post["floor"] for post in posts])
+            self.assertEqual(["high", "low", "high", "low", "low", "low"], [post["priority"] for post in posts])
+            self.assertTrue(all(post["thread"] == posts[0]["thread"] for post in posts[:4]))
+            for summary in posts[4:]:
+                self.assertNotEqual(posts[0]["thread"], summary["thread"])
+                self.assertTrue(summary["summary"])
+
+
+    def test_priority_preserves_registry_override_and_other_session_default(self):
+        with FakeRouter(numeric=True).running() as router, pi_session(router) as pi:
+            pi.prompt("/priority high")
+            pi.hold("interrupt Hy4")
+            router.release_held_response.set()
+            pi.prompt("/fixture-registry caller-priority")
+            pi.prompt("/fixture-child inherited")
+            pi.prompt("/fixture-release")
+            pi.settled()
+            pi.prompt("/priority default")
+            pi.prompt("Ordinary configured priority")
+            pi.settled()
+            posts = router.snapshot()
+            self.assertEqual(["high", "interactive:3", None, "high", None], [post["priority"] for post in posts])
+
+
+    def test_discovery_alone_keeps_default_profile_dispatch(self):
+        with FakeRouter(numeric=True).running() as router, pi_session(router) as pi:
+            pi.prompt("/context floor 64k")
+            self.assertTrue(any("numeric floor preview requires" in e.get("message", "") for e in pi.seen))
+            pi.prompt("Using the legacy selection")
+            pi.settled()
+            post, = router.snapshot()
+            self.assertEqual(("standard", "65536", None), (post["profile"], post["context"], post["floor"]))
 
 
 class TurnSelectionTest(unittest.TestCase):
@@ -365,7 +517,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("hy4.fixture", "compact", "start Hy4", True),
                 ("qwen.fixture", "wide", "next user", True),
             ])
-            self.assertEqual([2048, 2048, 2048, 8192], [post["output_limit"] for post in requests])
+            self.assertEqual([2048, 2048, 2048, 32768], [post["output_limit"] for post in requests])
             self.assertEqual(["start Hy4", "next user"], requests[-1]["users"])
             self.assertEqual(1, sum(event["type"] == "auto_retry_start" for event in pi.seen))
 
@@ -410,7 +562,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("hy4.fixture", "compact", prompt, True),
                 ("hy4.fixture", "wide", prompt, True),
             ])
-            self.assertEqual([2048, 2048, 8192], [post["output_limit"] for post in requests])
+            self.assertEqual([2048, 2048, 32768], [post["output_limit"] for post in requests])
             self.assertEqual([prompt, prompt], requests[-1]["users"])
 
     def test_pending_downgrade_revalidates_at_dispatch(self):
@@ -481,7 +633,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("hy4.fixture", "wide", THRESHOLD_PROMPT, True),
                 ("qwen.fixture", "compact", follow_up, True),
             ])
-            self.assertEqual([8192, 8192, 8192], [post["output_limit"] for post in requests[:3]])
+            self.assertEqual([32768, 32768, 32768], [post["output_limit"] for post in requests[:3]])
             self.assertLessEqual(requests[3]["output_limit"], 2048)
             summary_threads = {post["thread"] for post in requests[4:]}
             self.assertTrue(all(summary_threads))
@@ -641,7 +793,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("hy4.fixture", "compact", "interrupt Hy4", False),
                 ("child.fixture", "wide", "direct registry call", False),
             ])
-            self.assertEqual([2048, 8192], [post["output_limit"] for post in requests])
+            self.assertEqual([2048, 32768], [post["output_limit"] for post in requests])
             replies = [event["message"] for event in pi.seen
                        if event.get("method") == "notify" and event["message"].startswith("Registry call ")]
             self.assertEqual(["Registry call stop", "Registry call error: AIR needs a Pi session identity"], replies)
@@ -658,7 +810,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("child.fixture", "wide", "registry with loop options", False),
                 ("hy4.fixture", "compact", "interrupt Hy4", True),
             ])
-            self.assertEqual([2048, 8192, 2048], [post["output_limit"] for post in requests])
+            self.assertEqual([2048, 32768, 2048], [post["output_limit"] for post in requests])
 
     def test_explicit_output_cap_controls_fit_and_survives_retry(self):
         with FakeRouter().running() as router, pi_session(router) as pi:

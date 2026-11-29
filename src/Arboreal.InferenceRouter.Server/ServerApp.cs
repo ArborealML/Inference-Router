@@ -185,7 +185,7 @@ public static partial class ServerApp
     // ── inference endpoints ─────────────────────────────────────────────────
 
     private static async Task HandleInference(HttpContext ctx, RouterCore router, TimeProvider streamClock,
-        byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null)
+        byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null, Action? checkCutoff = null)
     {
         var ct = ctx.RequestAborted;
         var owned = ReadOwnedRequest(ctx);
@@ -198,10 +198,12 @@ public static partial class ServerApp
         // Priority and identity defects are decided before consuming the body (§6).
         ThreadPriority? declaredPriority;
         string? threadId;
+        long? numericContext;
         try
         {
             declaredPriority = PriorityFromHeader(ctx);
             threadId = InferenceThreadFromHeader(ctx);
+            numericContext = NumericContextFromHeader(ctx);
             if (owned is not null && threadId is { Length: > 96 })
                 throw new RouterRequestException("invalid_request", "the owned thread name exceeds its limit");
         }
@@ -224,7 +226,7 @@ public static partial class ServerApp
         PrivateDestinationCapability? requiredCapability = null;
         try
         {
-            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = owned is null });
+            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = owned is null && numericContext is null });
             if (owned is not null)
                 requiredCapability = RouterCore.CheckOwnedWorkload(doc.RootElement,
                     !ctx.Request.Path.Value!.TrimEnd('/').Equals("/v1/completions", StringComparison.OrdinalIgnoreCase));
@@ -249,6 +251,7 @@ public static partial class ServerApp
 
         var affinity = ctx.Request.Headers["X-Inference-Affinity"].ToString() is { Length: > 0 } a ? a : null;
 
+        checkCutoff?.Invoke();
         RouterTicket ticket;
         try
         {
@@ -265,6 +268,7 @@ public static partial class ServerApp
                     CacheAffinityHash = owned is null ? affinity : null,
                     Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx),
                     RequiredContext = tuning?.RequiredContext ?? RequiredContextFromHeader(ctx),
+                    NumericContextMinimum = numericContext,
                 },
             };
             if (owned is null) ticket = await router.EnqueueHttpAsync(threadId, request, ct).ConfigureAwait(false);
@@ -279,6 +283,7 @@ public static partial class ServerApp
         }
         catch (RouterRequestException ex)
         {
+            checkCutoff?.Invoke();
             await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             return;
         }
@@ -303,24 +308,28 @@ public static partial class ServerApp
         // when SSE was requested. Its ticket index entry cannot acknowledge admission.
         if (stream && (!protectedRequest || ticket.AcceptedByQueue))
         {
-            await StreamTicketAsync(ctx, ticket, streamClock, router).ConfigureAwait(false);
+            await StreamTicketAsync(ctx, ticket, streamClock, router, checkCutoff).ConfigureAwait(false);
         }
         else
         {
             var delivered = false;
             try
             {
+                checkCutoff?.Invoke();
                 var result = await ticket.CompletionTask.WaitAsync(ct).ConfigureAwait(false);
+                checkCutoff?.Invoke();
                 ctx.Response.Headers.ContentType = "application/json";
                 await ctx.Response.Body.WriteAsync(result.AsMemory(), ct).ConfigureAwait(false);
                 if (ticket.RemoteBufferedDelivery is not null)
                 {
                     await ctx.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+                    checkCutoff?.Invoke();
                     delivered = !ct.IsCancellationRequested;
                 }
             }
             catch (RouterRequestException ex)
             {
+                checkCutoff?.Invoke();
                 await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             }
             finally { ticket.RemoteBufferedDelivery?.TrySetResult(delivered); }
@@ -334,6 +343,18 @@ public static partial class ServerApp
         var raw = ctx.Request.Headers["X-Inference-Required-Context"].ToString();
         if (raw.Length == 0) return null;
         return long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
+    }
+
+    private static long? NumericContextFromHeader(HttpContext ctx)
+    {
+        var headers = ctx.Request.Headers;
+        if (!headers.TryGetValue(ProtectedIngressProtocol.NumericContext, out var values)) return null;
+        if (headers.ContainsKey("X-Inference-Profile") || headers.ContainsKey("X-Inference-Required-Context") ||
+            values.Count != 1 || values[0] is not { Length: >= 1 and <= 19 } raw || raw[0] == '0' ||
+            raw.AsSpan().IndexOfAnyExceptInRange('0', '9') >= 0 ||
+            !long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var minimum))
+            throw new RouterRequestException("invalid_context", "X-Inference-Context requires one positive decimal floor without legacy context or profile headers.");
+        return minimum;
     }
 
     private static string? InferenceThreadFromHeader(HttpContext ctx)
@@ -374,7 +395,7 @@ public static partial class ServerApp
 
     /// <summary>SSE passthrough with keepalive comments until a complete upstream block or terminal result.</summary>
     internal static async Task StreamTicketAsync(HttpContext ctx, RouterTicket ticket, TimeProvider clock,
-        RouterCore? router = null)
+        RouterCore? router = null, Action? checkCutoff = null)
     {
         var ct = ctx.RequestAborted;
         var writerFlushed = false;
@@ -390,17 +411,16 @@ public static partial class ServerApp
             var output = ticket.HttpDelivery is null && ticket.IsHttpStream ? new DefaultStreamOutput() : null;
             var sink = new InferenceStreamSink(writer, ticket, router, clock, output);
             ct.ThrowIfCancellationRequested();
-            var (reader, first) = await ReadFirstChunkAsync(sink, ticket, clock, ct).ConfigureAwait(false);
+            var (reader, first) = await ReadFirstChunkAsync(sink, ticket, clock, checkCutoff, ct).ConfigureAwait(false);
             // Commissioned selection installs delivery before publishing its stream reader.
             var delivery = ticket.HttpDelivery;
-            if (delivery is not null && ticket.HttpOutputEnded) throw new OperationCanceledException(ct);
             if (reader is not null)
             {
-                await sink.WritePayloadAsync(first, ct).ConfigureAwait(false);
+                await sink.WritePayloadAsync(first, checkCutoff, ct).ConfigureAwait(false);
                 while (await WaitForStreamDataAsync(reader, delivery, ct).ConfigureAwait(false))
                 {
                     while (reader.TryRead(out var chunk))
-                        await sink.WritePayloadAsync(chunk, ct).ConfigureAwait(false);
+                        await sink.WritePayloadAsync(chunk, checkCutoff, ct).ConfigureAwait(false);
                     if (delivery is null)
                     {
                         var result = await writer.FlushAsync(ct).ConfigureAwait(false);
@@ -410,6 +430,8 @@ public static partial class ServerApp
             }
 
             ct.ThrowIfCancellationRequested();
+            checkCutoff?.Invoke();
+            if (delivery is not null && ticket.HttpOutputEnded) throw new OperationCanceledException(ct);
             if (delivery is not null && delivery.Sealed.IsCompletedSuccessfully)
             {
                 delivery.AcknowledgeFlush(ticket.ExecCts, ct);
@@ -417,6 +439,7 @@ public static partial class ServerApp
                 try { await ticket.CompletionTask.WaitAsync(ct).ConfigureAwait(false); }
                 catch (RouterRequestException) { }
             }
+            checkCutoff?.Invoke();
             var defaultShutdown = delivery is null && ticket.State is TicketState.Cancelled && ticket.DefaultStreamReadShutdown &&
                 ctx.Response.HasStarted && ctx.Response.StatusCode == 200 && output?.CanAppendTerminal == true;
             if (ticket.WriterTerminalUnavailable)
@@ -435,8 +458,13 @@ public static partial class ServerApp
             {
                 var terminal = ticket.WriterStreamTail ?? (ticket.WriterStreamDone ? WriterStreamDoneFrame : null);
                 if (terminal is not null) await sink.WriteFrameAsync(terminal, ct).ConfigureAwait(false);
+                checkCutoff?.Invoke();
                 writerFlushed = !ct.IsCancellationRequested;
             }
+        }
+        catch (OperationCanceledException) when (checkCutoff is not null && ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception) when (ticket.HttpDelivery is { } delivery)
         {
@@ -455,7 +483,7 @@ public static partial class ServerApp
         finally
         {
             ticket.WriterStreamFlush?.TrySetResult(writerFlushed);
-            ticket.HttpDelivery?.StopAndDiscard(ticket.StreamChannel?.Reader);
+            ticket.HttpDelivery?.StopAndDiscard(ticket);
         }
     }
 
@@ -480,8 +508,9 @@ public static partial class ServerApp
     }
 
     private static async Task<(ChannelReader<ReadOnlyMemory<byte>>? Reader, ReadOnlyMemory<byte> First)> ReadFirstChunkAsync(
-        InferenceStreamSink sink, RouterTicket ticket, TimeProvider clock, CancellationToken ct)
+        InferenceStreamSink sink, RouterTicket ticket, TimeProvider clock, Action? checkCutoff, CancellationToken ct)
     {
+        checkCutoff?.Invoke();
         var lastStatus = await WriteKeepaliveAsync(sink, ticket, 0, "", ct).ConfigureAwait(false);
         var sequence = 1;
         using var stopHeartbeat = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -525,6 +554,7 @@ public static partial class ServerApp
                 ct.ThrowIfCancellationRequested();
                 if (progress.IsCompleted || ticket.IsTerminal || reader?.TryPeek(out _) == true) return;
 
+                checkCutoff?.Invoke();
                 lastStatus = await WriteKeepaliveAsync(sink, ticket, sequence++, lastStatus, ct).ConfigureAwait(false);
                 heartbeat = null;
             }
@@ -601,7 +631,7 @@ public static partial class ServerApp
 
     private static int MapStatus(string code) => code switch
     {
-        "invalid_profile" or "invalid_priority" or "commercial_request_unsupported" or "commercial_provider_bad_request" or "commercial_charge_unbounded" => 400,
+        "invalid_profile" or "invalid_priority" or "invalid_context" or "context_does_not_fit" or "commercial_request_unsupported" or "commercial_provider_bad_request" or "commercial_charge_unbounded" => 400,
         "policy_revision_conflict" or "policy_transition_pending" => 409,
         "commercial_provider_billing" or "commercial_budget_exhausted" => 402,
         "commercial_provider_model_unavailable" => 404,
@@ -613,7 +643,7 @@ public static partial class ServerApp
         "deadline_exceeded" => 408,
         "cancelled" => 499,
         RouterCore.WriterAuthorityUnavailable => 503,
-        "switch_failed" or "model_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
+        "switch_failed" or "model_unavailable" or "context_fit_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,
         "engine_error" or "engine_unreachable" => 502,
@@ -677,6 +707,7 @@ public static partial class ServerApp
         if (router.OwnedPolicyEnabled && owned?.Group is null) return OwnedScopeError(ctx);
         var generation = router.CurrentGeneration;
         var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}\"");
+        ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
         if (owned is null)
         {
             ctx.Response.Headers.ETag = tag;
