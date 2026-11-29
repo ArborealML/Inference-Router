@@ -689,13 +689,13 @@ class SessionSensitivityTest(unittest.TestCase):
                         offset = len(pi.seen)
                         status.intent_result = outcome
                         notice("/sensitive off", warning)
-                        notice("/sensitivity", "sensitive (policy revision 12)")
+                        notice("/sensitivity", "on (policy revision 12)")
                         require_no_approval(offset)
 
                     offset = len(pi.seen)
                     status.intent_result = "advanced"
                     notice("/sensitivity off", "accepted the request for separate human approval")
-                    notice("/sensitive", "insensitive (policy revision 13)")
+                    notice("/sensitive", "off (policy revision 13)")
                     require_no_approval(offset)
 
                     status.status = (14, True, "confirmed")
@@ -751,7 +751,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 with pi_process(directory, env, [reader, entry], legacy_file) as pi:
                     state = pi.send("get_state")
                     session = state["sessionId"]
-                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, session, CONSERVATIVE_ON), CONSERVATIVE_ON)
+                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, session, SESSION_OFF), SESSION_OFF)
                     pi.prompt("existing ordinary transcript")
                     pi.settled()
                     self.assertTrue(legacy_file.exists())
@@ -925,7 +925,7 @@ class SessionSensitivityTest(unittest.TestCase):
                     notice(pi, "/sensitive on", "confirmed sensitive at policy revision 12")
                     self.assertEqual(status.mutations[-2], status.mutations[-1])
                     self.assertTrue(all(valid and group == GROUP for valid, group, _ in status.mutations))
-                    notice(pi, "/sensitivity", "sensitive (policy revision 12)")
+                    notice(pi, "/sensitivity", "on (policy revision 12)")
                     self.assertEqual([], status.chats)
                     prompt(pi, "private ordinary")
                     notice(pi, "/fixture-sensitivity-auxiliary", "stop")
@@ -966,7 +966,7 @@ class SessionSensitivityTest(unittest.TestCase):
                     status.intent_result = None
                     notice(pi, "/sensitive off", "AIR accepted the request for separate human approval.")
                     self.assertEqual([status.intents[0]] * 4, status.intents)
-                    notice(pi, "/sensitive", "sensitive (policy revision 12)")
+                    notice(pi, "/sensitive", "on (policy revision 12)")
                     before = len(status.chats)
                     for store, revision in ((None, 13), (OTHER_STORE, 13), (STORE, 11), (STORE, 12)):
                         with self.subTest(store=store, revision=revision):

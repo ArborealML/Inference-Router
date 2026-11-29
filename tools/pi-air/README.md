@@ -103,7 +103,7 @@ Use the approved direct or forwarded HTTPS origin of the mutable protected write
 and hostname. The file authorizes the saved session and its normal conversation turns.
 An independently authorized restored session can reuse its binding at the same path and ID.
 A fork, a new session, or a restored copy at another path needs its own authorization.
-An unbound session returns `unknown`.
+An ordinary unbound session starts off. A protected session that loses its binding reports effective on.
 
 For a new authorized root, a trusted launcher may start stock Pi with
 `--session-id PI_ROOT_UUID --session-dir /path/to/private/sessions` and set
@@ -160,7 +160,7 @@ Register for `air:sensitivity:refresh:v1` when loading the peer extension. This 
 has no payload and also follows confirmed off commands. Query on `session_start` and
 again on refresh using the current context.
 That handles either extension load order. The peer should discard a callback if its own
-view has switched sessions, or show `unknown` if no bridge replies. Each available
+view has switched sessions. Without a bridge reply, the peer has no authority to treat the conversation as off. Each available
 read fetches fresh scoped status. Queries arriving during a read wait for a new read and
 receive replies in order. If the waiting list is full, the active session returns effective on. Query
 again after a policy change or when refreshing an open view. The event bus carries no group or proof

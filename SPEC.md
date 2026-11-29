@@ -6586,7 +6586,7 @@ Pi session ID and a reply callback. AIR loads the saved session's externally aut
 HTTPS origin, group and enrolled read-proof reference from its private operator binding.
 The scoped `GET /admin/status` request uses that proof and the canonical group header.
 A confirmed group result contains `sensitivity` and the positive policy `revision`.
-Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
+Pi requires a fresh, confirmed `Policy.Effective` to report a group revision. Missing protected
 bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
 yield effective on for the active protected session, with `scope: "session"` and a Pi revision. Pi retains the highest observed revision and its store for the bound group
 across reloads and credential rotation. A read-only binding can query a legacy store-less response
