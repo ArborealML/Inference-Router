@@ -22,7 +22,7 @@ public sealed partial class RouterCore
             var cap = engine.Capability;
             if (!engine.CanServeModel(model, cap))
             {
-                if (!cap.Healthy && (!engine.HasDeclaredCatalog || engine.CanDiscoverUncatalogedHostedModel)) return null;
+                if (engine.MayHaveHostedWindow(model, cap) || !cap.Healthy && !engine.HasDeclaredCatalog) return null;
                 continue;
             }
 

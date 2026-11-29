@@ -150,7 +150,7 @@ public sealed partial class RouterCore
         (string Engine, ServingProfile Tier)? largest = null;
         foreach (var engine in generation.Engines.Values)
         {
-            if (engine.UsesHostedModelWindows && engine.CanServeModel(model)) return null;
+            if (engine.MayHaveHostedWindow(model, engine.Capability)) return null;
             if (!engine.DeclaresModel(model)) continue;
 
             // Dispatch uses the ordinal ladder for the resolved ticket model. With no ladder,
@@ -235,9 +235,6 @@ public sealed partial class RouterCore
                 (policy is null || AllowsOwnedRoute(policy, engine)) &&
                 engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
             var hopeless = CapabilityScan.DefinitelyHopeless(generation.Capabilities, model);
-            var noFit = !numeric && policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler
-                ? LargestInsufficientConfiguredTier(generation, model, explicitContext)
-                : null;
             BeforeEnqueueCommitForTests?.Invoke();
             QueuedRequest queued;
             bool publishRegistration;
@@ -255,6 +252,8 @@ public sealed partial class RouterCore
 
                 var hostedFailure = policy is null && !numeric && opts?.Profile is null ?
                     ReadHostedRouteFailure(generation, model, required, explicitContext > 0, commercialService) : null;
+                var noFit = !numeric && policy is null && !hopeless && hostedFailure is null && explicitContext > 0 &&
+                    _scheduler is PrefixAwareScheduler ? LargestInsufficientConfiguredTier(generation, model, explicitContext) : null;
 
                 if (!profileFits)
                     throw new RouterRequestException("invalid_profile", FormattableString.Invariant(

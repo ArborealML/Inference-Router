@@ -193,15 +193,21 @@ public sealed class HostedModelContextTests
     }
 
     [Theory(Timeout = 20_000)]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task UnobservedAlternateCanServeAnOffCatalogModelOnlyWithAnEndpointCap(bool endpointCap)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task UnobservedAlternateCanServeAnOffCatalogModelOnlyWithAnEndpointCap(bool endpointCap, bool undersizedLegacy)
     {
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = bound.Token;
         var fetching = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var publish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var broken = new HostedHandler();
+        if (undersizedLegacy)
+        {
+            broken.Rows = """{"data":[{"id":"wide"}]}""";
+            broken.NCtx = 32_768;
+        }
         using var alternate = new HostedHandler
         {
             BeforeModels = async token =>
@@ -210,7 +216,16 @@ public sealed class HostedModelContextTests
                 await publish.Task.WaitAsync(token);
             },
         };
-        var invalid = Engine("broken", rowPath: true, parallelism: 1)
+        var invalid = undersizedLegacy ? """
+            [engine.broken]
+            kind = "openai-compatible"
+            endpoint = "http://127.0.0.1:9/v1/"
+            remote = true
+            [engine.broken.health_probe]
+            interval_ms = 3600000
+            [engine.broken.catalog.wide]
+            serving = [{name="32k",max_context=32768,max_slots=1}]
+            """ + "\n" : Engine("broken", rowPath: true, parallelism: 1)
             .Replace("max_model_len", "incorrect_context_field", StringComparison.Ordinal);
         var discovering = Engine("alternate", rowPath: true, parallelism: endpointCap ? 1 : null,
             tiers: true, models: ["short"]);
@@ -223,7 +238,9 @@ public sealed class HostedModelContextTests
         {
             await fetching.Task.WaitAsync(ct);
             Assert.True(await router.Engines["broken"].ProbeHealthOnceAsync(ct));
-            Assert.Contains(WideModel, router.Engines["broken"].Capability.MissingHostedWindows);
+            var legacyCapability = router.Engines["broken"].Capability;
+            if (undersizedLegacy) Assert.Equal(32_768, legacyCapability.Serving.WindowFor(WideModel));
+            else Assert.Contains(WideModel, legacyCapability.MissingHostedWindows);
             var unseen = router.Engines["alternate"];
             Assert.False(unseen.Capability.Healthy);
             Assert.False(unseen.DeclaresModel(WideModel));
@@ -231,7 +248,7 @@ public sealed class HostedModelContextTests
             var admitted = new TaskCompletionSource<RouterTicket>(TaskCreationOptions.RunContinuationsAsynchronously);
             router.BeforeEnqueueEligibilityForTests = ticket => admitted.TrySetResult(ticket);
 
-            using var request = Request(WideModel, "original during discovery", 262_144);
+            using var request = Request(WideModel, "original during discovery", 262_144, stream: undersizedLegacy);
             var sent = http.SendAsync(request, ct);
             if (endpointCap)
             {
@@ -244,6 +261,8 @@ public sealed class HostedModelContextTests
                 response.EnsureSuccessStatusCode();
                 Assert.Equal(original.Id, Ticket(response));
                 Assert.Equal("alternate", router.TryGetTicket(original.Id)?.Engine);
+                if (undersizedLegacy)
+                    Assert.Contains("data: [DONE]", await response.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
                 Assert.Equal("original during discovery", Assert.Single(alternate.ExecutionOrder));
             }
             else

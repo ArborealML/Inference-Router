@@ -2492,8 +2492,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal bool IsHostedForwarder => _hostedForwarder;
     internal bool UsesHostedModelWindows => _hostedForwarder && _def.ModelsContextWindowPath is not null;
-    internal bool CanDiscoverUncatalogedHostedModel => UsesHostedModelWindows && _hostedEndpointCap;
     internal bool HasDeclaredCatalog => _catalog.Count != 0;
+    internal bool MayHaveHostedWindow(string model, EngineCapability cap) => UsesHostedModelWindows &&
+        (DeclaresModel(model) || _hostedEndpointCap && (!cap.Healthy || cap.ModelRoster.Contains(model, StringComparer.OrdinalIgnoreCase)));
     internal long ReadHostedModelWindow(EngineCapability cap, string model) =>
         _hostedParallelism is not null && cap.Healthy && cap.SwitchingToward is null && (_hostedEndpointCap || DeclaresModel(model))
             ? cap.ModelContextWindows.GetValueOrDefault(model) : 0;
