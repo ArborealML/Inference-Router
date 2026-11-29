@@ -56,6 +56,20 @@ Run the catalog checks with `node --test tools/pi-air/catalog.test.mjs`. With Pi
 
 `python3 tools/pi-air/test_turn_selection.py` checks the request model and captured context during a held tool call, retry, queued follow-up, and cancellation. It also checks child-session attribution, direct registry calls with the caller's thread and cancellation, threshold and retention settings for automatic compaction, and separate routing for manual and automatic summaries.
 
+## Configure request fields for an AIR route
+
+Pi uses standard OpenAI chat fields for a model that can route to an unknown or hosted engine. The common request keeps the transcript, tools and output limit. A route only receives a top-level `reasoning_effort` when every candidate supports that field and value. This check includes candidate aliases and applies to retries, summary requests and direct registry calls. Existing qualified local engines retain their chat template and native progress fields when all candidate engines support them.
+
+Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json`, or set `PI_AIR_WIRE_CAPABILITIES_FILE` to another path. Use the exact engine and canonical model names from AIR's catalog. Enter only capabilities confirmed by the upstream. Run `/reload` in Pi to load changes.
+
+```json
+{"engines":{"example-hosted":{"dialect":"openai","models":{
+  "example-model":{"reasoningEfforts":["none","low","high","max"],"optionalParameters":["temperature","response_format"]}
+}}}}
+```
+
+`none` enables the Pi off choice. An empty effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. Set an engine's `dialect` to `llama` or `hyper` only for a qualified local adapter. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST.
+
 ## Read current session sensitivity from another extension
 
 An external operator can authorize a saved Pi session to read one existing AIR policy group.
