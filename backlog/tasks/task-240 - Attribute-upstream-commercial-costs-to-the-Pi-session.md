@@ -1,11 +1,11 @@
 ---
 id: TASK-240
 title: Attribute upstream commercial costs to the Pi session
-status: In Progress
+status: Done
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:00:00Z'
-updated_date: '2026-11-29T15:01:00Z'
+updated_date: '2026-11-29T15:26:00Z'
 labels: []
 milestone: m-20
 dependencies: []
@@ -25,7 +25,7 @@ Integrate the protected ticket cost lookup with the current Pi transport. Attrib
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A priced stream and subsequent tool continuation appear once each in Pi session totals and survive reopen. Private requests sharing the model id do not acquire a commercial charge.
-- [ ] #2 Configured provider evidence carries currency, units, source and attempt identity. Missing usage, retries, aborts or ambiguous charges cannot silently substitute zero, double count or settle actual spending from estimates.
+- [x] #2 Configured provider evidence carries currency, units, source and attempt identity. Missing usage, retries, aborts or ambiguous charges cannot silently substitute zero, double count or settle actual spending from estimates.
 - [x] #3 An explicitly unmetered serving host produces zero incremental cost without a Pi warning. A metered host serving the same model still reports the charge or warns when attribution fails.
 <!-- AC:END -->
 
@@ -38,7 +38,7 @@ Declare metering for each serving host and resolve it on the selected engine. Pr
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [ordinary cost implementation](https://github.com/ArborealML/Inference-Router/pull/161) attributes terminal usage and charge evidence on the selected route. The [host metering change](https://github.com/ArborealML/Inference-Router/pull/175) passed 35 focused Release cases, hosted CI and a native interactive Pi check: one model produced verified zero and no warning on an unmetered host, then unknown and a warning on a metered host with no price evidence. Independent review found an earlier never-sent reservation could hide a legitimate zero; the corrected fixture verified the exception, conflicting evidence and the persisted session total after reopen. The [protected receipt change](https://github.com/ArborealML/Inference-Router/pull/165) remains separate.
+[Ordinary ticket costs](https://github.com/ArborealML/Inference-Router/pull/161), [per-host metering](https://github.com/ArborealML/Inference-Router/pull/175) and [protected Pi receipts](https://github.com/ArborealML/Inference-Router/pull/184) landed. Protected lookup uses the bound read credential and validates the group, route, attempt and receipt. Uncertain dispatches remain unpriced. Reopening preserves known and estimated amounts and the unpriced count.
 
-The [current integration](https://github.com/ArborealML/Inference-Router/pull/184) passed four protected Pi cases, ordinary session-cost persistence and the protected HTTPS server case at 7927d3a. Review identified ambiguous dispatch without response headers and credential rotation during receipt lookup. The corrected candidate passed the protected dispatch, receipt and reopen checks. Independent review found that two router instances can issue the same ticket ID. The correction distinguishes invocations across restarts and deduplicates saved copies.
+Independent review found a router restart could reissue a ticket ID. Persisted invocation identities distinguish independent calls and deduplicate copied receipts. At a9cee66 the coordinator ran two protected stock Pi cases and the ordinary interactive cost case. A forced collision kept both charges, and the header-loss and cancellation controls retained their unknowns after reopen. The complete hosted gates passed. The exercise used disposable providers.
 <!-- SECTION:NOTES:END -->
