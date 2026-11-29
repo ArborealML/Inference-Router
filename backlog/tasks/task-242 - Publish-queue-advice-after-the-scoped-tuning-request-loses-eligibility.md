@@ -1,10 +1,11 @@
 ---
 id: TASK-242
 title: Publish queue advice after the scoped tuning request loses eligibility
-status: Preparing
+status: Done
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:24:00Z'
+updated_date: '2026-11-29T03:43:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,7 +20,7 @@ A protected queue test saw no explanation after a stale tuning request lost elig
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Both shared and independent thread scenarios report tuning_original_ineligible on the original scoped ticket and preserve independent progress.
+- [x] #1 Both shared and independent thread scenarios report tuning_original_ineligible on the original scoped ticket and preserve independent progress.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -31,5 +32,5 @@ Reproduce the null observation. Tie the check to the relevant scheduler and owne
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-On c4d3acc the [build and test job](https://github.com/ArborealML/Inference-Router/actions/runs/46219182383) failed in ScopedQueueAdviceTracksATuneFenceWithoutBlockingAnIndependentRoute(false) at the QueueDispatchObservation assertion.
+Both targeted queue-advice cases passed. The [hosted Release suite](https://github.com/ArborealML/Inference-Router/actions/runs/46221483070) passed, and [PR 162](https://github.com/ArborealML/Inference-Router/pull/162) merged the repair.
 <!-- SECTION:NOTES:END -->

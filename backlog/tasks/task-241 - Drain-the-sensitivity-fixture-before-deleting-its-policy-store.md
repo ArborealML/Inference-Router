@@ -1,10 +1,11 @@
 ---
 id: TASK-241
 title: Drain the sensitivity fixture before deleting its policy store
-status: Preparing
+status: Done
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-29T03:20:00Z'
+updated_date: '2026-11-29T03:43:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -19,7 +20,7 @@ CI failed during recursive cleanup of the sensitivity test store. Identify the o
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The sensitivity fence matrix and the affected hosted suite complete with every test store cleanly retired.
+- [x] #1 The sensitivity fence matrix and the affected hosted suite complete with every test store cleanly retired.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -31,5 +32,5 @@ Determine which policy write can outlive the losing permission test. Await the a
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The build and test job at [run 46219274729](https://github.com/ArborealML/Inference-Router/actions/runs/46219274729) on 8f31127 failed in OwnedPrivatePolicyTests.Dispose after SensitivityFenceOrdersTheFinalHttpHandoffAndLeavesOtherGroupsLive(false, false). The directory was still nonempty during recursive removal.
+All four targeted policy cases passed. The [hosted Release suite](https://github.com/ArborealML/Inference-Router/actions/runs/46221483070) passed, and [PR 162](https://github.com/ArborealML/Inference-Router/pull/162) merged the repair.
 <!-- SECTION:NOTES:END -->
