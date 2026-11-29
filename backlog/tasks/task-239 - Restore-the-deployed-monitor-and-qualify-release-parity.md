@@ -1,7 +1,7 @@
 ---
 id: TASK-239
 title: Restore the deployed monitor and qualify release parity
-status: In Progress
+status: Testing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:00:00Z'
@@ -30,3 +30,9 @@ An installed update replaced independently deployed monitor and routing features
 <!-- SECTION:PLAN:BEGIN -->
 Compare the exact previous and new deployment commits. Forward-port each missing behavior onto the current public code and qualify the combined native release with an interactive terminal and synthetic chat traffic before installation.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The [combined source](https://github.com/ArborealML/Inference-Router/pull/158) restores the four-tab monitor and the routing features lost from the installed binary. A native monitor build passed actual tab navigation and a held synthetic reply with one upstream POST. The installed executable and running service matched after an idle restart; the preview endpoint and engine request records returned successfully. The combined source passed 171 selected tests. Final qualification includes original preferred-profile visibility before installation of the public build.
+<!-- SECTION:NOTES:END -->
