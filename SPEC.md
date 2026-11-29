@@ -9,6 +9,8 @@ relative to the checkout unless the example specifies an absolute path.
 
 - v0.12.226 — refuse new sensitivity lowering intents for insensitive groups and exhausted operation journals while preserving exact replay (§§6, 14).
 
+- v0.12.225 — fence unresolved Pi root enrollment, retain observed store and revision across reload and proof rotation, and refresh peers after confirmed human approval (§13.2).
+
 - v0.12.224 — register both Pi sensitivity commands, read a new enrolled root before inference, and submit off requests for separate human approval with confirmed same-store readback (§13.2).
 
 - v0.12.223 — bind pre-enrolled protected roots and apply revision-bound sensitivity lowering through independent human authority (§§5.6, 5.7.3, 6, 13.2, 14).
@@ -6082,8 +6084,10 @@ A bare command reads the confirmed level and revision for the AIR policy group b
 It reports `unknown` when the binding or confirmation is unavailable. Both spellings accept `on` or
 `sensitive` to request escalation with the separate protected group escalation proof. The one-way
 `set_thread_sensitivity` tool uses the same escalation path. The operation uses the last confirmed
-revision and retains its operation ID across an ambiguous response. Dependent AIR sends require the
-matching acknowledgment and fresh sensitive state, or an already-confirmed sensitive group.
+revision and retains its operation ID across an ambiguous response. Pi retries an unresolved
+operation only in its original store and scope. A legacy unresolved operation without a store
+identifier requires external reconciliation. Dependent AIR sends require the matching acknowledgment
+and fresh sensitive state in that store, or an already-confirmed sensitive group.
 
 The reader resolves an explicit binding file or the conventional private per-user binding file
 before each observation. A trusted launcher may instead provision a fresh root with a pinned
@@ -6092,6 +6096,8 @@ Pi starts enrollment on session startup even when its transcript file is still l
 requires the canonical scoped group in the confirmed root response and saves the resulting
 binding for the exact session ID and file. A peer can obtain the confirmed policy before the
 first inference. An existing transcript or derived session needs its own established binding.
+Explicit root mode fences the ordinary route until Pi resolves its exact authorized root or a
+separately enrolled exact binding. A missing saved path or mismatched root identity blocks inference.
 
 With either command, `off` or `insensitive` reads policy first. An already-insensitive group needs
 no mutation or approval. A confirmed sensitive group with an enrolled policy change proof can submit
@@ -6099,9 +6105,11 @@ an intent to the bound AIR listener. Pi retains the operation ID at the observed
 revision for retries. A matching intake receipt means the request awaits separate human approval.
 Pi reports a lowered policy after a fresh, confirmed scoped read. When Pi previously required
 sensitivity for the session, it releases that guard only on a confirmed insensitive read at a
-strictly newer revision in the same store and group as the request. It rechecks that read after
-restore. Confirmed off results emit the peer refresh event. An unresolved escalation keeps
-dependent inference blocked.
+strictly newer revision in the same store and group as the request. For an accepted request, Pi
+polls scoped status while the session is active for up to one minute from intake. A confirmed off
+result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
+sessions stops that wait. A restored session can resume the remaining wait. An unresolved
+escalation keeps dependent inference blocked.
 
 Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference
 proof. Failed escalation, unavailable inference authority or a changed protected binding blocks
@@ -6116,10 +6124,13 @@ The scoped `GET /admin/status` request uses that proof and the canonical group h
 Its result contains only `sensitivity` and, for a known value, the positive policy `revision`.
 Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
 bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
-produce `unknown`. One read can be in flight per active binding. Later queries can share a
+produce `unknown`. Pi retains the highest observed revision and its store for the bound group
+across reloads and credential rotation. A read-only binding can query a legacy store-less response
+until it confirms a store identity. To activate mutation or inference, Pi needs a store-identified
+response at a consistent revision. One read can be in flight per active binding. Later queries can share a
 fresh read started after their arrival. Replies follow read order. The bounded waiting list
 returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
-Switches, forks, tree changes and reload discard outstanding observations and resolve scope
+Switches, forks, tree changes and reload discard outstanding reads and resolve scope
 from the current session. A matching saved-session binding is required on restore.
 
 A trusted launcher can bind one independently enrolled new conversation root through §6 before

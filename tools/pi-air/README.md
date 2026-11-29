@@ -129,7 +129,8 @@ The authenticated root response identifies the canonical group and store. Pi sav
 exact session path and ID with that association, then reads the scoped policy. Keep the
 state file and the exact session file for restore. Existing conversations require explicit
 binding or their own previously saved root association. Forks and new session IDs need
-their own enrollment.
+their own enrollment. A process started with a root manifest requires an exact root or
+separately authorized session binding before inference.
 
 The peer extension can query through Pi's event bus. It receives a callback with
 `{sensitivity: "sensitive", revision: N}`, `{sensitivity: "insensitive", revision: N}`,
@@ -159,7 +160,11 @@ and is shared by extensions already trusted to run inside the Pi process.
 
 The first query can return `unknown` while the session binds. It also returns `unknown`
 when the protected writer denies the read, the request times out, or the writer cannot
-confirm its effective policy. Old or conflicting revisions get the same result.
+confirm its effective policy. Pi retains its latest observed revision and store across
+reloads and proof rotation. It reports `unknown` for older or conflicting revisions.
+Read-only bindings can still query a listener that omits the store ID. Mutation and
+protected inference require an identified store and a consistent confirmed revision.
+After Pi verifies a store, subsequent reads require that identity.
 A local legacy writer or a protected ingress serving a fixed policy snapshot does not
 provide this observation. Session changes cancel old reads and invalidate their replies.
 `/sensitive on` (also `/sensitivity on` or the argument `sensitive`) and the one-way agent tool
@@ -173,15 +178,19 @@ The policy operation contains only its operation ID, expected revision and targe
 Escalation records a local requirement before the request. AIR must acknowledge the operation
 at the expected policy revision, then a fresh scoped read must confirm the result. An ambiguous
 response can be retried with `/sensitivity on`, including after reload of the same saved session.
-Pi reuses the original operation ID and revision. A stale revision requires a new explicit request.
+Pi reuses the original operation ID and revision in its original store and group.
+A stale revision requires a new explicit request. An unresolved escalation saved by an
+older Pi client without a store ID needs operator reconciliation.
 The footer reports the latest group observation and whether inference is blocked.
 
 Both command spellings accept `off` or `insensitive`. If AIR already confirms the group is
 insensitive, the command reports its revision. If AIR confirms it is sensitive, the command
 uses the escalation proof to submit a request for separate human approval. It reports receipt
 only after AIR accepts the request. If receipt is uncertain, retry `/sensitive off` to reuse
-the original operation at that revision. Check `/sensitive` for AIR's confirmed policy after
-the approval. Pi releases a prior local sensitivity requirement only after it confirms
+the original operation at that revision. Pi checks for confirmed lowering for up to one
+minute while the session is active and refreshes peers when it sees the approval take
+effect. Use `/sensitive` to check AIR's confirmed policy at any time. Pi releases a local
+sensitivity requirement only after it confirms
 insensitive policy at a later revision in the same store and group. It continues to use the
 bound protected inference route. The agent tool remains escalation-only.
 

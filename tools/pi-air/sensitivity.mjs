@@ -5,12 +5,15 @@ import { request as requestSensitivityStatus } from "node:https";
 import { homedir as sensitivityHomeDirectory } from "node:os";
 import { Readable as SensitivityReadable } from "node:stream";
 import { dirname as sensitivityDirectory, isAbsolute as isAbsoluteSensitivityPath, join as joinSensitivityPath } from "node:path";
+import { setTimeout as delaySensitivity } from "node:timers/promises";
 
 const sensitivityReadEvent = "air:sensitivity:read:v1";
 const sensitivityRefreshEvent = "air:sensitivity:refresh:v1";
 const unknownSensitivity = Object.freeze({ sensitivity: "unknown" });
 const sensitivityTimeout = 3000;
 const sensitivityQueueLimit = 32;
+const approvalWatchInterval = 1000;
+const approvalWatchDuration = 60_000;
 const sensitivityGuardEntry = "air-sensitivity-required-v1";
 const blockedInference = "Dependent AIR inference is blocked until this session has confirmed sensitivity and an enrolled inference transport.";
 class SensitivityDiagnostic extends Error {}
@@ -163,6 +166,12 @@ function policyScope(binding) {
     return sensitivityHash("sha256").update(JSON.stringify([binding.origin, binding.group])).digest("hex");
 }
 
+function conflictsWithPolicyObservation(previous, current) {
+    return previous && (previous.scope !== current.scope || (previous.store && previous.store !== current.store) ||
+        previous.revision > current.revision ||
+        (previous.revision === current.revision && previous.sensitive !== current.sensitive));
+}
+
 function scopedChat(binding, proof, ca, init, signal) {
     const allowed = ["x-inference-thread", "x-inference-priority", "x-inference-required-context"];
     const headers = Object.fromEntries([...init.headers].filter(([name]) => allowed.includes(name)));
@@ -196,6 +205,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
     bindingsPath ??= joinSensitivityPath(configHome && isAbsoluteSensitivityPath(configHome) ? configHome :
         joinSensitivityPath(sensitivityHomeDirectory(), ".config"), "arboreal", "pi-sensitivity-bindings.json");
     const rootPath = process.env.PI_AIR_SENSITIVITY_ROOT_FILE;
+    const rootRequired = rootPath !== undefined;
     let active;
     function bind(event, context) {
         clear();
@@ -203,12 +213,13 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         const id = context.sessionManager.getSessionId();
         const records = context.sessionManager.getEntries().filter(entry =>
             entry.type === "custom" && entry.customType === sensitivityGuardEntry);
+        const saved = records.at(-1)?.data;
         active = {id, file, lifetime: new AbortController(), waiting: [], reading: false, ui: context.ui,
-            guarded: records.some(entry => entry.data?.required), pending: records.at(-1)?.data?.pending,
-            confirmed: records.at(-1)?.data?.confirmed, transport: records.at(-1)?.data?.transport,
-            loweringIntent: records.at(-1)?.data?.loweringIntent,
+            guarded: records.some(entry => entry.data?.required), pending: saved?.pending,
+            confirmed: saved?.confirmed, transport: saved?.transport, loweringIntent: saved?.loweringIntent,
+            observation: saved?.observation ?? (saved?.confirmed && {...saved.confirmed, sensitive: true}),
             ordinary: new AbortController()};
-        if (rootPath && file) {
+        if (rootRequired && file) {
             const header = context.sessionManager.getHeader();
             const pristine = event.type === "session_start" && event.reason === "startup" && header && !header.parentSession &&
                 context.sessionManager.getEntries().every(entry => entry.type === "model_change" ||
@@ -218,6 +229,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         context.ui.setStatus("air-sensitivity", active.guarded ? "AIR group: unknown · inference blocked" : "AIR group: unknown");
         if (file) read({sessionId: id, reply() {}});
         pi.events.emit(sensitivityRefreshEvent, undefined);
+        watchLowering(active);
     }
     function clear() {
         active?.lifetime.abort();
@@ -238,9 +250,9 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
     async function resolveBinding(session) {
         const existing = await configuredBinding(session);
         if (existing) return existing;
+        if (!rootRequired) return null;
         const root = await session.root;
-        if (!root) return null;
-        if (root.failed || root.key !== JSON.stringify(await readSensitivityRoot(rootPath)) ||
+        if (!root || root.failed || root.key !== JSON.stringify(await readSensitivityRoot(rootPath)) ||
             root.state !== JSON.stringify(await readSensitivityRootState(root.statePath)))
             throw new Error("Could not verify the Pi root binding");
         return root.binding;
@@ -270,13 +282,21 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 result.AdmissionState !== "confirmed") throw new Error("Unconfirmed root policy");
             signal.throwIfAborted();
             await saveSensitivityRootState(root.statePath,
-                {manifest, id: session.id, file: session.file, group: result.Group, store: result.PolicyStore});
+                {manifest, id: session.id, file: session.file, group: result.Group, store: result.PolicyStore,
+                    revision: result.Revision, sensitive: result.Sensitive});
             state = await readSensitivityRootState(root.statePath);
         }
         if (state?.manifest !== manifest || state.id !== session.id || state.file !== session.file ||
             !isSensitivityGroup(state.group) || !isPolicyStoreId(state.store)) throw new Error("Unmatched root session binding");
+        const binding = {...root.binding, group: state.group, store: state.store};
+        if (state.revision !== undefined || state.sensitive !== undefined) {
+            if (!Number.isSafeInteger(state.revision) || state.revision <= 0 || typeof state.sensitive !== "boolean")
+                throw new Error("Invalid saved root observation");
+            binding.initialObservation = {scope: policyScope(binding), store: state.store,
+                revision: state.revision, sensitive: state.sensitive};
+        }
         return {key, statePath: root.statePath, state: JSON.stringify(state),
-            binding: {...root.binding, group: state.group, store: state.store}};
+            binding};
     }
 
     async function observe(session, signal) {
@@ -299,17 +319,19 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 !Number.isSafeInteger(confirmed.Revision) || confirmed.Revision <= 0) return unknownSensitivity;
             const store = confirmed.PolicyStore;
             const pinned = session.confirmed;
-            if ((store !== undefined && !isPolicyStoreId(store)) ||
-                (binding.store && binding.store !== store) ||
-                (pinned?.store && pinned.store !== store) ||
-                (pinned?.scope === scope && (confirmed.Revision < pinned.revision ||
-                    confirmed.Revision === pinned.revision && !confirmed.Sensitive))) return unknownSensitivity;
+            const previous = session.observation;
+            const observation = {scope, store, revision: confirmed.Revision, sensitive: confirmed.Sensitive};
+            if ((store === undefined ? (binding.inferencePath || binding.escalationPath) : !isPolicyStoreId(store)) ||
+                (binding.store && binding.store !== store) || (session.pending?.store && session.pending.store !== store) ||
+                conflictsWithPolicyObservation(binding.initialObservation, observation) ||
+                conflictsWithPolicyObservation(previous, observation)) return unknownSensitivity;
             const key = JSON.stringify(binding);
             if (key !== JSON.stringify(await resolveBinding(session)) || signal.aborted || session !== active)
                 return unknownSensitivity;
-            const prior = session.confirmation;
-            if (prior?.key === key && ((prior.store && prior.store !== store) || confirmed.Revision < prior.revision ||
-                confirmed.Revision === prior.revision && confirmed.Sensitive !== prior.sensitive)) return unknownSensitivity;
+            if (!previous || previous.revision !== observation.revision || previous.store !== observation.store) {
+                remember(session, observation);
+                session.observation = observation;
+            }
             session.confirmation = {key, store, revision: confirmed.Revision, sensitive: confirmed.Sensitive,
                 inference: Boolean(binding.inferencePath)};
             const intent = session.loweringIntent;
@@ -339,6 +361,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         }
         for (const reply of session.waiting.splice(0)) reply(unknownSensitivity);
         session.reading = false;
+        if (session.approvalRefresh) announceApprovalAfterReads(session);
     }
 
     function read(query) {
@@ -362,9 +385,9 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
     const currentRead = session => new Promise(reply => read({sessionId: session.id, reply}));
     const sameSession = (session, context) => session && session === active &&
         session.id === context.sessionManager.getSessionId() && session.file === context.sessionManager.getSessionFile();
-    function remember(session) {
+    function remember(session, observation = session.observation) {
         pi.appendEntry(sensitivityGuardEntry, {required: session.guarded, pending: session.pending,
-            confirmed: session.confirmed, transport: session.transport, loweringIntent: session.loweringIntent});
+            confirmed: session.confirmed, transport: session.transport, loweringIntent: session.loweringIntent, observation});
     }
     function requireSensitive(session) {
         session.guarded = true;
@@ -395,23 +418,28 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             const binding = await resolveBinding(session);
             const key = JSON.stringify(binding);
             if (!binding || session.confirmation?.key !== key) throw new SensitivityDiagnostic("The AIR binding changed. Check /sensitivity.");
+            const store = session.confirmation.store;
+            const prior = session.pending;
+            if (prior && !prior.store)
+                throw new SensitivityDiagnostic("The unresolved escalation predates policy store identification. Ask the operator to reconcile it.");
+            if (!isPolicyStoreId(store))
+                throw new SensitivityDiagnostic("AIR did not identify the confirmed policy store. Ask the operator to update the bound listener.");
             const proof = await readPolicyChangeProof(binding);
             const scope = policyScope(binding);
-            if (session.transport && session.transport !== scope)
-                throw new SensitivityDiagnostic("The AIR group changed. Ask the operator to reconcile the session binding.");
-            session.transport = scope;
-            const prior = session.pending;
-            if (prior && prior.scope !== scope) throw new SensitivityDiagnostic("The AIR binding changed during an unresolved escalation. Ask the operator to reconcile the previous group.");
+            if (prior && (prior.scope !== scope || prior.store !== store))
+                throw new SensitivityDiagnostic("The AIR group or policy store changed during an unresolved escalation. Ask the operator to reconcile it.");
+            const ca = binding.caPath === undefined ? undefined : await readSensitivityFile(binding.caPath, 64 * 1024, false);
+            if (key !== JSON.stringify(await resolveBinding(session)) || !sameSession(session, context) ||
+                session.confirmation?.key !== key || session.confirmation?.revision !== status.revision ||
+                session.confirmation?.store !== store)
+                throw new SensitivityDiagnostic("The bound policy or Pi session changed before escalation.");
+            signal.throwIfAborted();
             if (!prior && status.sensitivity === "sensitive") {
-                session.confirmed = {scope, store: session.confirmation.store, revision: status.revision};
+                session.confirmed = {scope, store, revision: status.revision};
                 remember(session);
                 return "AIR already confirms this policy group is sensitive at revision " + status.revision + ".";
             }
-            const ca = binding.caPath === undefined ? undefined : await readSensitivityFile(binding.caPath, 64 * 1024, false);
-            if (!sameSession(session, context) || key !== JSON.stringify(await resolveBinding(session)))
-                throw new SensitivityDiagnostic("The bound group or Pi session changed before escalation.");
-            signal.throwIfAborted();
-            const attempt = prior ?? {scope, operation: sensitivityOperation(), expectedRevision: status.revision};
+            const attempt = prior ?? {scope, store, operation: sensitivityOperation(), expectedRevision: status.revision};
             if (!prior) {
                 session.pending = attempt;
                 remember(session);
@@ -436,10 +464,11 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 outcome.CurrentRevision < outcome.Revision || !Number.isSafeInteger(outcome.PossibleExposures) || outcome.PossibleExposures < 0)
                 throw new SensitivityDiagnostic("AIR returned an unmatched acknowledgment. Retry /sensitivity on to reconcile the same operation.");
             const verified = await currentRead(session);
-            if (!sameSession(session, context) || session.confirmation?.key !== key || verified.sensitivity !== "sensitive" ||
+            if (!sameSession(session, context) || session.confirmation?.key !== key || session.confirmation?.store !== store ||
+                verified.sensitivity !== "sensitive" ||
                 verified.revision < outcome.CurrentRevision) throw new SensitivityDiagnostic("AIR could not confirm current group sensitivity after the acknowledgment.");
             session.pending = undefined;
-            session.confirmed = {scope, store: session.confirmation.store, revision: verified.revision};
+            session.confirmed = {scope, store, revision: verified.revision};
             remember(session);
             return "AIR confirmed sensitive at policy revision " + verified.revision + " for this session’s bound group." +
                 (outcome.PossibleExposures ? " Earlier requests with possible exposure: " + outcome.PossibleExposures + "." : "");
@@ -505,7 +534,51 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 receipt.ExpectedRevision !== intent.expectedRevision || receipt.Sensitive !== false ||
                 receipt.PolicyStore !== store)
                 throw new SensitivityDiagnostic("AIR returned an unmatched approval receipt. Retry /sensitive off to reconcile it.");
+            if (!sameSession(session, context) || session.loweringIntent !== intent)
+                throw new SensitivityDiagnostic("The active Pi session or policy request changed.");
+            if (!(intent.watchUntil > Date.now())) {
+                session.loweringIntent = {...intent, watchUntil: Date.now() + approvalWatchDuration};
+                remember(session);
+            }
+            watchLowering(session);
             return "AIR accepted the request for separate human approval. Use /sensitive to check the confirmed policy.";
+        }
+    }
+
+    function announceApprovalAfterReads(session) {
+        session.approvalRefresh = true;
+        // Let callbacks from the current read finish before changing the peer's generation.
+        setImmediate(() => {
+            if (session !== active || session.reading || !session.approvalRefresh) return;
+            session.approvalRefresh = false;
+            pi.events.emit(sensitivityRefreshEvent, undefined);
+        });
+    }
+
+    function watchLowering(session) {
+        const intent = session.loweringIntent;
+        const remaining = intent?.watchUntil - Date.now();
+        if (session.watchingLowering || !(remaining > 0)) return;
+        const signal = AbortSignal.any([session.lifetime.signal,
+            AbortSignal.timeout(Math.min(remaining, approvalWatchDuration))]);
+        session.watchingLowering = true;
+        void watch().catch(() => {}).finally(() => {
+            session.watchingLowering = false;
+            if (session === active && session.loweringIntent !== intent) watchLowering(session);
+        });
+
+        async function watch() {
+            while (session === active && session.loweringIntent === intent) {
+                await delaySensitivity(approvalWatchInterval, undefined, {signal, ref: false});
+                if (session !== active || session.loweringIntent !== intent) return;
+                const result = await currentRead(session);
+                if (signal.aborted || session !== active || session.loweringIntent !== intent) return;
+                const observed = session.observation;
+                if (observed?.scope === intent.scope && observed.store === intent.store && result.revision > intent.expectedRevision) {
+                    if (result.sensitivity === "insensitive") announceApprovalAfterReads(session);
+                    return;
+                }
+            }
         }
     }
     pi.registerTool({
@@ -576,7 +649,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         const session = active;
         if (!session) return false;
         if (session.guarded || session.transport) return true;
-        if (!session.file) return false;
+        if (!session.file) return rootRequired;
         try { return Boolean(await resolveBinding(session)) || session !== active || session.guarded; }
         catch { return true; }
     }
