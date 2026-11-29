@@ -395,7 +395,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 CommercialEvidence = t.CommercialEvidence,
                 CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
                 CommercialLiability = liability,
-                InferenceCost = includeCost && state == TicketState.Completed ? ReadInferenceCost(t, liability) : null,
+                InferenceCost = includeCost ? ReadInferenceCost(t, state, liability) : null,
                 WriterPhysicalState = t.WriterManagedUseHeld ? "pending" : t.WriterDurable ? ReadWriterPhysicalState(t.Id) : null,
             };
         }
@@ -1480,6 +1480,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 ticket.Engine = engine.Name;
                 ticket.SelectedCommercial = commercial;
                 ticket.IsPrivateCostRoute = engine.IsPrivateCostRoute;
+                ticket.IsExplicitlyUnmetered = engine.IsExplicitlyUnmetered;
                 if (ticket.OwnedPolicy is null && !switchRequired) ticket.DispatchedProfile = engine.ActiveProfile;
             }
             Previews?.UpdateState(ticket);

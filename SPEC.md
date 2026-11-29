@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.244)
+Status: draft, continuously revised (v0.12.245)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.245 — attribute zero incremental cost to interrupted requests assigned to explicitly unmetered hosts (§§7, 13.2).
 
 - v0.12.244 — persist sensitivity for ordinary Pi sessions and expose user changes to peer extensions and accept a distinct workstation user grant for direct group lowering (§§6, 13.2).
 
@@ -4415,6 +4417,9 @@ See the [forward-only inventory fixture](samples/router.hosts-inventory.toml).
 
 When the selected host is unmetered, the completed ticket reports `Kind = "local"`
 and zero incremental microUSD, including for a remote or externally managed host.
+Cancelled and failed tickets can carry the same zero receipt after assignment to an explicitly
+unmetered host. Pi accepts only this verified receipt on those terminal states when the provider
+returns usable output, including a tool call.
 A metered host uses the existing receipt and tariff rules; absence of charge evidence
 leaves the amount unknown. Omission of `metering_host` preserves the legacy route
 classification. Possible previous charges on another route preclude reporting zero.

@@ -4,9 +4,11 @@ namespace Arboreal.InferenceRouter;
 
 public sealed partial class RouterCore
 {
-    private static TicketCostEvidence? ReadInferenceCost(RouterTicket ticket, CommercialAttemptLiability? liability)
+    private static TicketCostEvidence? ReadInferenceCost(RouterTicket ticket, TicketState state, CommercialAttemptLiability? liability)
     {
-        if (ticket.Engine is not { } route) return null;
+        var completed = state == TicketState.Completed;
+        if (ticket.Engine is not { } route || !completed &&
+            (!ticket.IsExplicitlyUnmetered || state is not (TicketState.Cancelled or TicketState.Failed))) return null;
         if (ticket.IsPrivateCostRoute)
         {
             // A previous attempt may already have incurred a charge. Its liability names
@@ -15,7 +17,7 @@ public sealed partial class RouterCore
             if (ticket.InferenceCost is not null || ticket.CommercialMayHaveSent || ticket.CommercialEvidence is not null ||
                 prior is { Disposition: not "never_sent" } or { SettledMicroUsd: not null } or { ObservedSubscription: not (null or "unknown") } ||
                 Volatile.Read(ref ticket.CommercialAttemptState) is not (null or "never_sent"))
-                return new(prior?.Attempt.ToString("N") ?? ticket.Id, route, "unknown");
+                return completed ? new(prior?.Attempt.ToString("N") ?? ticket.Id, route, "unknown") : null;
             return new(ticket.Id, route, "local") { Amount = 0 };
         }
 
