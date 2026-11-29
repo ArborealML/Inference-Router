@@ -47,6 +47,7 @@ installer and use `/reload` in Pi.
 - **Check sensitivity** with `/sensitivity`. It shows the confirmed level and policy revision for the AIR policy group bound to the current Pi session. An unbound session or an unavailable confirmation displays `unknown`. Policy changes require separate AIR authorization.
 - **Set the request priority** with `/priority normal`, `/priority high` or `/priority low`. Use `/priority default` to defer to the router’s configured priority. The session saves the choice for its branch.
 - **Follow a request** in the Pi footer or with `/air-status`. The extension reads the ticket returned by the original inference response. While the displayed ticket is queued, the composer shows **Waiting**. Dispatch restores Pi’s usual working indicator. The footer clears when the stream ends. Pi shows the result in the transcript, and the command can read the latest ticket on this branch after completion. `/air-cancel` aborts this session’s active inference connection. If several calls overlap on one branch, run `/air-cancel` to list their IDs and use `/air-cancel ID` for the intended call. Pi’s ordinary abort also propagates to AIR.
+- **See session cost** with `/session`. AIR attributes each response to its completed ticket and selected route, including later responses in the same tool turn. Pi saves the reported, estimated, local or settled source alongside the assistant message. If AIR cannot attribute an amount, the session total omits it. Configure hosted response evidence and rates in AIR. [Cost configuration](../../SPEC.md#7-configuration-toml)
 
 Live Pi qualification verified 32k and 256k inference. With two requests in flight, cancelling the selected ticket left the other request running through completion.
 
@@ -64,11 +65,11 @@ Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json
 
 ```json
 {"engines":{"example-hosted":{"dialect":"openai","models":{
-  "example-model":{"reasoningEfforts":["none","low","high","max"],"optionalParameters":["temperature","response_format"]}
+  "example-model":{"reasoningEfforts":["none","low","high","max"],"optionalParameters":["temperature","response_format","stream_options"]}
 }}}}
 ```
 
-`none` enables the Pi off choice. An empty effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. Set an engine's `dialect` to `llama` or `hyper` only for a qualified local adapter. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST.
+`none` enables the Pi off choice. An empty effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. Set an engine's `dialect` to `llama` or `hyper` only for a qualified local adapter. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST. For providers with a final usage frame, `stream_options` requests `include_usage: true` when every candidate route declares support. Hosted estimates use AIR's confirmed per-model rates and their recorded timestamp. Ordinary Pi attributes ordinary tickets. Protected ticket reads require separate policy-group authorization.
 
 ## Read current session sensitivity from another extension
 

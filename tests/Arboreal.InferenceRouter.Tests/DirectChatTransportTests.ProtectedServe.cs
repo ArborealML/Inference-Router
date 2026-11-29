@@ -165,7 +165,10 @@ public sealed partial class DirectChatTransportTests
                 Assert.Empty(handshakes);
                 using var localRequest = await SendMeteredAsync(privateClient, "private-model", ct);
                 Assert.Equal(HttpStatusCode.OK, localRequest.StatusCode);
-                Assert.Equal("private", (await TicketAsync(privateClient, localRequest, ct)).GetProperty("DestinationTrust").GetString());
+                var localTicket = await TicketAsync(privateClient, localRequest, ct);
+                Assert.Equal("private", localTicket.GetProperty("DestinationTrust").GetString());
+                Assert.Equal("local", localTicket.GetProperty("InferenceCost").GetProperty("Kind").GetString());
+                Assert.Equal(0m, localTicket.GetProperty("InferenceCost").GetProperty("Amount").GetDecimal());
                 using var smallDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 smallDeadline.CancelAfter(TimeSpan.FromMilliseconds(100));
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SendMeteredAsync(paidClient, "copy", smallDeadline.Token));
@@ -180,6 +183,13 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal("commercial", ticket.GetProperty("DestinationTrust").GetString());
             Assert.True(ticket.GetProperty("CommercialMayHaveSent").GetBoolean());
             Assert.Equal(MeteredMaximum, ticket.GetProperty("CommercialLiability").GetProperty("MaximumMicroUsd").GetInt64());
+            var cost = ticket.GetProperty("InferenceCost");
+            Assert.Equal("unknown", cost.GetProperty("Kind").GetString());
+            Assert.False(cost.TryGetProperty("Amount", out _));
+            Assert.Equal(ticket.GetProperty("CommercialLiability").GetProperty("Attempt").GetGuid().ToString("N"),
+                cost.GetProperty("Attempt").GetString());
+            using var crossScope = await privateClient.GetAsync("/admin/tickets/" + ticket.GetProperty("Id").GetString(), ct);
+            Assert.Equal(HttpStatusCode.NotFound, crossScope.StatusCode);
             using var secondAlias = await SendMeteredAsync(paidClient, "copy", ct);
             Assert.Equal(HttpStatusCode.OK, secondAlias.StatusCode);
             Assert.Equal(2, handshakes.Count);

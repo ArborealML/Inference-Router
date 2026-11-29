@@ -1,5 +1,5 @@
 import { estimateTokens, getPackageDir, SettingsManager, shouldCompact } from "@earendil-works/pi-coding-agent";
-import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
+import { createAssistantMessageEventStream, openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -21,6 +21,11 @@ const entryType = "air-context";
 const numericHeader = "X-Inference-Context";
 const numericCapability = "X-Air-Context-Protocol";
 const numericProtocol = "numeric-floor-v1";
+const policyGroupHeader = "X-Inference-Policy-Group";
+const costProtocol = "X-Air-Cost-Protocol";
+const costVersion = "usd-micro-v1";
+const airTicket = /^t[0-9a-f]{8,21}-[0-9a-f]{4}$/;
+const commercialAttempt = /^[0-9a-f]{32}$/;
 const priorityValues = ["normal", "high", "low"];
 const priorityType = "air-priority";
 const ticketStates = new Set(["Queued", "WaitingForModel", "Executing", "Completed", "Cancelled", "Failed"]);
@@ -204,16 +209,23 @@ export default async function air(pi) {
         return ["AIR", ticket, state.State, state.Model, state.Engine, state.ErrorCode, state.Error].filter(Boolean).map(clean).join(" · ");
     }
 
-    async function inspect(req, signal) {
-        const response = await admin("tickets/" + encodeURIComponent(req.ticket), {signal: boundedSignal(signal)});
+    async function readTicket(ticket, thread, signal) {
+        const response = await admin("tickets/" + encodeURIComponent(ticket), {signal});
         if (!response.ok) {
             const message = "Ticket HTTP " + response.status;
+            await response.body?.cancel();
             if (response.status >= 500 || response.status === 429 || response.status === 408) throw new Error(message);
             throw new PermanentTicketError(message);
         }
         const state = await response.json();
-        if (state?.Id !== req.ticket || state.ThreadId !== req.thread) throw new PermanentTicketError("Ticket identity mismatch");
+        if (state?.Id !== ticket || state.ThreadId !== thread) throw new PermanentTicketError("Ticket identity mismatch");
         if (!ticketStates.has(state.State)) throw new PermanentTicketError("Unrecognized ticket state");
+        return state;
+    }
+
+    async function inspect(req, signal) {
+        const state = await readTicket(req.ticket, req.thread, boundedSignal(signal));
+        if (state.State === "Completed") req.completedSnapshot = state;
         if (req.branch === branch) {
             // A manual status read and the poll may return out of order. A dispatched ticket never requeues.
             if (req.dispatched && state.State === "Queued") return false;
@@ -265,6 +277,58 @@ export default async function air(pi) {
             }
             await delay(intervalMs, undefined, {signal: req.watch.signal}).catch(() => {});
         }
+    }
+
+    async function completedCost(ticket, thread, model, signal, observed) {
+        const deadline = AbortSignal.timeout(1250);
+        const wait = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        let state = observed;
+        // Pi can receive the SSE terminator before the server publishes the ticket's final state.
+        do {
+            state ??= await readTicket(ticket, thread, wait);
+            if (state.State === "Failed" || state.State === "Cancelled") return;
+            if (state.State === "Completed") return ticketCost(state, ticket, model);
+            state = undefined;
+            await delay(60, undefined, {signal: wait});
+        } while (!wait.aborted);
+    }
+
+    function ticketCost(state, ticket, model) {
+        const raw = state.InferenceCost;
+        if (state.Model !== model || !raw || raw.Route !== state.Engine || !state.Engine ||
+            raw.Currency !== "USD" || raw.Unit !== "microusd" ||
+            raw.Attempt !== ticket && !commercialAttempt.test(raw.Attempt)) return;
+        const liability = state.CommercialLiability;
+        if (liability && (typeof liability.Attempt !== "string" || liability.Attempt.replaceAll("-", "") !== raw.Attempt)) return;
+        const amount = raw.Amount;
+        const validAmount = Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER;
+        const details = {kind: raw.Kind, ticket, attempt: raw.Attempt, route: raw.Route, currency: "USD", unit: "microusd"};
+        switch (raw.Kind) {
+            case "local":
+                if (raw.Attempt !== ticket || amount !== 0) return;
+                break;
+            case "provider_reported":
+                if (!validAmount || amount !== raw.ProviderReported || !["header", "json"].includes(raw.ReportedSource)) return;
+                details.source = raw.ReportedSource;
+                break;
+            case "estimate":
+                if (!validAmount || !Number.isSafeInteger(amount) || amount !== raw.Estimated ||
+                    raw.EstimateSource !== "configured_provider_rates") return;
+                details.source = raw.EstimateSource;
+                if (typeof raw.RatesAsOf === "string" && Number.isFinite(Date.parse(raw.RatesAsOf))) details.ratesAsOf = raw.RatesAsOf;
+                break;
+            case "settled":
+                if (!validAmount || !Number.isSafeInteger(amount) || liability?.Disposition !== "settled" ||
+                    amount !== liability.SettledMicroUsd) return;
+                break;
+            case "invalid":
+            case "unknown":
+                if (amount != null) return;
+                return details;
+            default:
+                return;
+        }
+        return {...details, amount};
     }
 
     function streamSimple(model, transcript, options = {}) {
@@ -321,6 +385,8 @@ export default async function air(pi) {
         }
         const underlying = options.fetch ?? fetch;
         let sent = false;
+        let costTicket;
+        let protectedTicket = false;
         const original = adapter.streamSimple({...requestModel, ...wireModel, contextWindow: capacity, maxTokens}, transcript, {
             ...options, signal: req?.signal ?? options.signal, maxTokens: reserve, maxRetries: 0,
             onPayload: async (payload, providerModel) => {
@@ -391,8 +457,13 @@ export default async function air(pi) {
                 if (JSON.stringify(wire) !== JSON.stringify(catalog.models.get(requestModel.id)?.wire))
                     throw new Error("AIR model routing capabilities changed. Retry with the current model.");
                 const response = await underlying(input, {...init, headers, redirect: "error"});
-                if (!req) return response;
-                req.ticket = response.headers.get("X-Inference-Ticket");
+                const ticket = response.headers.get("X-Inference-Ticket");
+                if (response.ok && response.headers.get(costProtocol) === costVersion && airTicket.test(ticket)) costTicket = ticket;
+                protectedTicket = headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
+                    response.headers.has("X-Air-Accepted-Ticket");
+                // The ordinary loopback client holds no read proof for a protected ticket.
+                if (!req || protectedTicket) return response;
+                req.ticket = ticket;
                 if (req.ticket && req.branch === branch) {
                     req.text = snapshotText(null, {State: "admitted"});
                     updateTicketUI();
@@ -401,10 +472,30 @@ export default async function air(pi) {
                 return response;
             }
         });
-        if (!req) return original;
+        const attributed = createAssistantMessageEventStream();
+        void (async () => {
+            for await (const event of original) {
+                if (costTicket && (event.type === "done" || event.type === "error")) {
+                    const message = event.type === "done" ? event.message : event.error;
+                    const signal = req?.signal ?? options.signal;
+                    const lookup = requestBranch && signal ? AbortSignal.any([signal, requestBranch.signal]) : signal;
+                    const cost = event.type === "done" && !protectedTicket && !lookup?.aborted
+                        ? await completedCost(costTicket, thread, requestModel.id, lookup, req?.completedSnapshot).catch(() => undefined)
+                        : undefined;
+                    const details = cost ?? {kind: "unknown", ticket: costTicket};
+                    (message.diagnostics ??= []).push({type: "air-cost", timestamp: Date.now(), details});
+                    if (cost?.amount != null) message.usage.cost.total = cost.amount / 1_000_000;
+                    else if (event.type === "done" && mainRequest && requestBranch === branch && !lookup?.aborted)
+                        notify("AIR could not attribute a cost to this response. Pi session totals omit it.", "warning");
+                }
+                attributed.push(event);
+            }
+            attributed.end(await original.result());
+        })();
+        if (!req) return attributed;
         const onAbort = () => { if (req.branch === branch) updateTicketUI(); };
         req.signal.addEventListener("abort", onAbort, {once: true});
-        void original.result().finally(() => req.signal.removeEventListener("abort", onAbort)).then(async message => {
+        void attributed.result().finally(() => req.signal.removeEventListener("abort", onAbort)).then(async message => {
             req.watch.abort();
             active.delete(req);
             if (req.branch !== branch) return;
@@ -417,7 +508,7 @@ export default async function air(pi) {
             active.delete(req);
             if (req.branch === branch) updateTicketUI();
         });
-        return original;
+        return attributed;
     }
 
     async function follow(signal) {
