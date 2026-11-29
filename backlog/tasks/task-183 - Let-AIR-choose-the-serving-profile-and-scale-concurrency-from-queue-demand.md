@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:49:00Z'
-updated_date: '2026-11-29T00:48:00Z'
+updated_date: '2026-11-29T01:27:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -44,5 +44,5 @@ Add an independently advertised automatic protocol and an explicit version on re
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [explicit-floor preview](https://github.com/ArborealML/Inference-Router/pull/138) passed 115 focused router cases. Its opt-in meter covers only the qualified subset. Ordinary forced-tool and repeated-result requests exposed errors in the installed counter. The [native proof](https://github.com/ArborealML/project-maya/pull/3) matched measured generation on all three replays. Cross-recipe compatibility and cold counting require separate evidence. A model name or template alone cannot authorize either.
+The [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) and the [Maya native planner](https://github.com/ArborealML/project-maya/pull/3) landed. The [automatic warm route](https://github.com/ArborealML/Inference-Router/pull/144) passed 98 focused Release tests and Native AOT with zero warnings. Buffered and streamed requests through the compiled server and real Maya fit handler each sent one authenticated application POST. Generation used a scripted worker. Cold measurement, equivalent recipe proof and installed qualification remain open.
 <!-- SECTION:NOTES:END -->
