@@ -449,6 +449,7 @@ class SessionSensitivityTest(unittest.TestCase):
             directory = Path(scratch)
             agent = directory / "agent"
             agent.mkdir()
+            (agent / "settings.json").write_text(json.dumps({"retry": {"enabled": False}}))
             entry, bindings, saved = directory / "air.mjs", directory / "bindings.json", directory / "session.jsonl"
             results = directory / "results.jsonl"
             entry.write_bytes(extension_source())
@@ -513,11 +514,17 @@ class SessionSensitivityTest(unittest.TestCase):
                 with start() as pi:
                     status.status = (15, False, "confirmed")
                     check_peer(pi, "late-off-after-reload", UNKNOWN)
+                    begin = len(pi.seen)
                     pi.prompt("blocked after delayed lowering")
                     pi.settled()
+                    self.assertTrue(any(event["type"] == "message_end" and event["message"].get("stopReason") == "error"
+                                        for event in pi.seen[begin:]))
                     self.assertEqual([], status.chats)
                     notice(pi, "/sensitive on", "confirmed sensitive at policy revision 16")
                     check_peer(pi, "restored-on", {"sensitivity": "sensitive", "revision": 16})
+                    pi.prompt("after confirmed escalation")
+                    pi.settled()
+                    self.assertEqual(1, len(status.chats))
                     status.intent_result = "lost-before"
                     notice(pi, "/sensitive off", "did not confirm receipt")
                     notice(pi, "/sensitive on", "earlier off command could still commit")
