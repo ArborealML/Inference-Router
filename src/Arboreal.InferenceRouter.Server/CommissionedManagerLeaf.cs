@@ -21,7 +21,7 @@ internal sealed partial class CommissionedManagerLeaf(ManagerAuthorityBinding au
             resident?.Target, current.Slots, resident?.TotalSlots ?? 0, resident?.MeasuredWindow ?? 0,
             resident?.Credential.Epoch ?? 0,
             TuningCapabilitySha256: resident is not null && tuning?.Matches(resident.Target) == true && resident.TotalSlots == 1
-                ? tuning.CapabilitySha256 : null) : null;
+                ? tuning.CapabilitySha256 : null, ManagedOperationTimeoutMs: ledger.ManagedOperationTimeoutMs) : null;
     }
 
     public ManagerOfferReply ReadDisposition(ManagerOffer offer) => ledger.ReconcileManager(offer);

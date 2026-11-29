@@ -66,7 +66,8 @@ public sealed partial class HostClosedRouteStagingTests
             const string period = "fixture-period";
             var declaration = config.CommercialProviders["fixture"];
             var tariff = new CommercialTariff(declaration, "max_completion_tokens", 1024, 2, 12, 16, 2, 3);
-            IngressCaller caller, freeOnly;
+            IngressCaller caller, freeOnly, readOnly, inferenceOnly;
+            string unrelatedGroup;
             OwnedPolicyGroup group;
             Guid storeId;
             using (var policy = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(root, "policy"), authority.Policy,
@@ -77,6 +78,10 @@ public sealed partial class HostClosedRouteStagingTests
                 storeId = policy.Identity;
                 caller = Caller(permissions);
                 freeOnly = Caller(permissions & ~OwnedInferencePermission.CommercialInference);
+                readOnly = Caller(OwnedInferencePermission.Read);
+                inferenceOnly = Caller(OwnedInferencePermission.Inference);
+                unrelatedGroup = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(new(callerOwner, OwnedInferencePermission.Read,
+                    newRootIntent: "unrelated-read-group"), null, mayCreate: true, ct)).Group;
                 authority.Enrollment = new CommercialSpendEnrollment(policy, group, period, spendingKey, [tariff], budgets,
                     config.CommercialProviders.Values, enrolledHttps: true).Stamp;
             }
@@ -98,6 +103,15 @@ public sealed partial class HostClosedRouteStagingTests
             await WaitForRouterAsync(direct, writer, ct);
             await WaitForRouterAsync(forwarded, forwarder, ct);
             var oldSigned = Assert.Single(Assert.IsType<SignedManagerWriterGrant[]>(authority.LatestManagerGrants));
+            Assert.Equal((group.Revision, false, "confirmed"), await ReadSensitivityAsync(direct));
+            Assert.Equal((group.Revision, false, "confirmed"), await ReadSensitivityAsync(forwarded));
+            foreach (var ingress in new[] { direct, forwarded })
+            {
+                using var wrongGroup = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/status", readOnly with { Group = unrelatedGroup }, ct);
+                Assert.Equal(HttpStatusCode.Forbidden, wrongGroup.StatusCode);
+                using var wrongPermission = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/status", inferenceOnly, ct);
+                Assert.Equal(HttpStatusCode.Forbidden, wrongPermission.StatusCode);
+            }
 
             using (var unpaid = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", freeOnly, ct, PaidBody()))
                 Assert.Equal(HttpStatusCode.Forbidden, unpaid.StatusCode);
@@ -352,6 +366,8 @@ public sealed partial class HostClosedRouteStagingTests
                 finally { hold.Release.TrySetResult(); }
                 var applied = await authority.SensitivityApplied.Task.WaitAsync(ct);
                 Assert.Equal(group.Revision + 1, applied.Revision);
+                Assert.Equal((applied.Revision, true, "confirmed"), await ReadSensitivityAsync(direct));
+                Assert.Equal((applied.Revision, true, "confirmed"), await ReadSensitivityAsync(renewedIngress));
                 var previousReads = authority.CredentialReads;
                 using var denied = await IngressSendAsync(direct, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody());
                 Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
@@ -370,6 +386,17 @@ public sealed partial class HostClosedRouteStagingTests
                 return successorTicket;
             }
 
+            async Task<(long Revision, bool Sensitive, string? AdmissionState)> ReadSensitivityAsync(HttpClient ingress)
+            {
+                using var reply = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/status", readOnly, ct);
+                Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+                Assert.True(reply.Headers.CacheControl?.NoStore);
+                using var body = JsonDocument.Parse(await reply.Content.ReadAsByteArrayAsync(ct));
+                var effective = body.RootElement.GetProperty("Policy").GetProperty("Effective");
+                return (effective.GetProperty("Revision").GetInt64(), effective.GetProperty("Sensitive").GetBoolean(),
+                    effective.GetProperty("AdmissionState").GetString());
+            }
+
             async Task<TicketSnapshot> ReadCombinedTicketAsync(HttpClient ingress, string id)
             {
                 using var result = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/tickets/" + id, caller, ct);
@@ -382,7 +409,7 @@ public sealed partial class HostClosedRouteStagingTests
             {
                 var enrollment = new CommercialServerEnrollment(1, authority.Domain, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configText))),
                     new(authority.Endpoint, authorityTls.Pin, 10_000), callerOwner, group.Group, period, spendingKey,
-                    [caller.Enrollment, freeOnly.Enrollment], [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name,
+                    [caller.Enrollment, freeOnly.Enrollment, readOnly.Enrollment, inferenceOnly.Enrollment], [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name,
                         engine.Endpoint.AbsoluteUri, engine.ModelsEndpoint, EngineRuntime.ServingProbePath(engine), PrivateDestinationCapability.Chat))],
                     [new(declaration.Name, declaration.ChatUri.AbsoluteUri, ["127.0.0.1"], tariff.OutputCapField, tariff.MaxProjectedBytes,
                         tariff.InputTokensPerByte, tariff.InputTemplateTokens, tariff.MaxOutputTokens, tariff.MaximumCacheMicroUsd,

@@ -97,6 +97,10 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
                     new(TuningBrokerOutcome.Unknown);
 
             case WriterTuningAction.Start:
+                if (await manager.ReadInventoryAsync(token).ConfigureAwait(false) is not { AcceptingOperations: true } inventory ||
+                    !ManagedOperationDeadline.MatchesTuningPolicy(acquire.ManagedOperationTimeoutMs, inventory.ManagedOperationTimeoutMs) ||
+                    token.IsCancellationRequested)
+                    return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterPolicy);
                 var allowance = TuningBrokerProtocol.ReadTextAllowance(body, target.Model);
                 if (allowance == 0) return new(TuningBrokerOutcome.Refused);
                 return await manager.TuneAsync(new(ManagerTuningAction.Claim, acquire, Guid.Empty, request.Original,
@@ -120,7 +124,7 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
                 Original: { Phase: TuningOriginalPhase.Claimed, Count: { } count } original } && original.Request == request.Original &&
             count.IsValid() && count.BodySha256 == TuningBrokerProtocol.Digest(body))
             return new(new(request.Lease, original.Request), reservation.Acquire.Target, reservation.Acquire.Route,
-                original.Count.PromptTokens + (long)original.Count.OutputAllowance);
+                original.Count.PromptTokens + (long)original.Count.OutputAllowance, reservation.Acquire.ManagedOperationTimeoutMs);
         return null;
     }
 
@@ -134,6 +138,8 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
                     new(TuningBrokerOutcome.Unknown);
             if (!prior.Released) return new(TuningBrokerOutcome.Refused);
         }
+        if (await manager.ReadInventoryAsync(token).ConfigureAwait(false) is not { AcceptingOperations: true } inventory || token.IsCancellationRequested)
+            return new(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.ManagerEnrollment);
         var now = DateTimeOffset.UtcNow;
         if (TuningBrokerProtocol.IssuedAt(request.Lease) is not { } start || start > now + TuningBrokerProtocol.ClockSkew ||
             start + TuningBrokerProtocol.LeaseLifetime <= now ||
@@ -142,7 +148,8 @@ internal sealed class ProtectedWriterTuning(ProtectedWriterTuningGrant grant, Ma
         var writer = manager.TuningWriter;
         if (manager.RequiresTuningWriter && writer is null) return new(TuningBrokerOutcome.Refused);
         var acquire = new TuningAcquire(request.Lease, grant.OwnerSha256, authority, target, resident.Route,
-            resident.Credential.Epoch, grant.Target.CapabilitySha256, OriginWriter: writer);
+            resident.Credential.Epoch, grant.Target.CapabilitySha256, OriginWriter: writer,
+            ManagedOperationTimeoutMs: inventory.ManagedOperationTimeoutMs);
         if (!router.TryFenceTuning(acquire, policy)) return new(TuningBrokerOutcome.Refused);
         if (!journal.RegisterTuning(acquire))
         {
@@ -189,6 +196,8 @@ public static partial class ServerApp
             return;
         }
         var token = ctx.RequestAborted;
+        var ingressAdmission = (OwnedHttpAdmission)ctx.Items[ProtectedInferenceRequest]!;
+        var ingressCutoff = ingressAdmission.Deadline!.Value;
         var router = ctx.RequestServices.GetRequiredService<RouterCore>();
         var transportLimit = RemoteManagerProtocol.MaximumBody + RemoteManagerProtocol.MaximumMetadata + sizeof(int);
         if (ctx.Connection.LocalPort != ingress.DirectPort || ingress.Journal is not { } journal ||
@@ -203,70 +212,58 @@ public static partial class ServerApp
         ctx.Response.Headers.CacheControl = "no-store";
         UseCountedIngressBody(ctx);
         WriterTuningRequest command;
-        byte[] payload;
         try
         {
             command = await BoundedJsonFrame.ReadAsync(ctx.Request.Body, TuningTransportJson.Default.WriterTuningRequest,
                 RemoteManagerProtocol.MaximumMetadata, token).ConfigureAwait(false);
-            if (!command.IsValid() || !tuning.Admits(scope, command))
-            {
-                await OwnedScopeError(ctx).ConfigureAwait(false);
-                return;
-            }
-            if (command.BodyLength > router.MaxRequestBodyBytes)
-            {
-                await IngressBodyTooLarge(ctx).ConfigureAwait(false);
-                return;
-            }
-            payload = new byte[command.BodyLength];
-            await ctx.Request.Body.ReadExactlyAsync(payload, token).ConfigureAwait(false);
-            if (await ctx.Request.Body.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
-                throw new IOException("Unexpected tuning payload.");
         }
         catch (Exception error) when (!token.IsCancellationRequested && OperationHeadTransport.IsUnavailable(error))
         {
-            await WriteErrorAsync(ctx, 400, "invalid_request", "the tuning request could not be read").ConfigureAwait(false);
+            await InvalidTuningBodyAsync(ctx).ConfigureAwait(false);
             return;
         }
-
-        OwnedPolicyGroup group;
-        try { group = await router.ResolveOwnedPolicyAsync(scope, scope.ExistingGroup, OwnedInferencePermission.Tune, false, token)
-                .ConfigureAwait(false); }
-        catch (RouterRequestException)
+        if (!command.IsValid() || !tuning.Admits(scope, command))
         {
             await OwnedScopeError(ctx).ConfigureAwait(false);
             return;
         }
-
-        var policy = new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat);
-        var reply = await tuning.ActAsync(router, journal, policy, command, payload, token).ConfigureAwait(false);
-        if (command.Action == WriterTuningAction.Acquire && reply.Outcome == TuningBrokerOutcome.Held)
-            reply = reply with { MaximumBodyBytes = Math.Min(router.MaxRequestBodyBytes, RemoteManagerProtocol.MaximumBody) };
-
-        if (command.Action == WriterTuningAction.Start)
+        if (command.BodyLength > router.MaxRequestBodyBytes)
         {
-            if (ProtectedWriterTuning.ToAuthorizedSample(journal, command, payload, reply) is not { } sample)
-            {
-                if (reply.Original is { Ticket: { } ticket } existing && existing.Request == command.Original)
-                    ctx.Response.Headers[ProtectedIngressProtocol.Ticket] = ticket;
-                await WriteErrorAsync(ctx, 409, "tuning_original_unavailable", "the original tuning sample was not admitted")
-                    .ConfigureAwait(false);
-                return;
-            }
-            ctx.Items[OwnedRequestKey] = new OwnedHttpRequest(scope, group.Group, group);
-            ctx.Items[ProtectedInferenceRequest] = new OwnedHttpAdmission(forwarded: false)
-            {
-                Deadline = clock.GetUtcNow() + ingress.Deadline,
-            };
-            await HandleInference(ctx, router, clock, payload, sample).ConfigureAwait(false);
+            await IngressBodyTooLarge(ctx).ConfigureAwait(false);
             return;
         }
 
-        if (reply.Observation is { Target: { } target } observation && target.DeadlinePolicySha256.Value is { } backendDeadline)
+        if (command.Action == WriterTuningAction.Start)
         {
-            var deadlinePolicy = FormattableString.Invariant(
-                $"air-tuning-deadlines-v1\n{backendDeadline}\n{ingress.Deadline.Ticks}\n{RemoteManagerProtocol.DispatchOperationBudget.Ticks}");
-            var digest = TuningBrokerProtocol.Digest(Encoding.UTF8.GetBytes(deadlinePolicy)).ToLowerInvariant();
+            var reservation = journal.Read().Tuning?.Acquire;
+            if (reservation is not { Expires: { } leaseCutoff } || reservation.Id != command.Lease)
+            {
+                await TuningOriginalUnavailableAsync(ctx).ConfigureAwait(false);
+                return;
+            }
+            if (leaseCutoff < ingressCutoff) ingressCutoff = leaseCutoff;
+            var remaining = ingressCutoff - clock.GetUtcNow();
+            token.ThrowIfCancellationRequested();
+            if (remaining <= TimeSpan.Zero)
+            {
+                await IngressDeadline(ctx).ConfigureAwait(false);
+                return;
+            }
+            await RunWithinIngressDeadlineAsync(ctx, StartSampleAsync, remaining, clock).ConfigureAwait(false);
+            return;
+        }
+
+        if (await ReadTuningArgumentsAsync().ConfigureAwait(false) is not { } arguments) return;
+        var observationLease = journal.Read().Tuning?.Acquire;
+        var reply = await tuning.ActAsync(router, journal, new(arguments.Group, scope, PrivateDestinationCapability.Chat),
+            command, arguments.Payload, token).ConfigureAwait(false);
+        if (command.Action == WriterTuningAction.Acquire && reply.Outcome == TuningBrokerOutcome.Held)
+            reply = reply with { MaximumBodyBytes = Math.Min(router.MaxRequestBodyBytes, RemoteManagerProtocol.MaximumBody) };
+
+        if (reply.Observation is { Target: { } target } observation && target.DeadlinePolicySha256.Value is { } backendDeadline &&
+            observationLease is { } acquire && acquire.Id == command.Lease)
+        {
+            var digest = TuningDeadlineDigest(backendDeadline, ingress.Deadline, acquire);
             reply = reply with { Observation = observation with
             {
                 Target = target with { DeadlinePolicySha256 = new TuneFact<string> { Kind = "known", Value = digest } },
@@ -274,5 +271,83 @@ public static partial class ServerApp
         }
         await BoundedJsonFrame.WriteAsync(ctx.Response.Body, reply, TuningTransportJson.Default.ManagerTuningReply,
             RemoteManagerProtocol.MaximumMetadata, token).ConfigureAwait(false);
+
+        async Task<(byte[] Payload, OwnedPolicyGroup Group)?> ReadTuningArgumentsAsync(Action? checkCutoff = null)
+        {
+            var readToken = ctx.RequestAborted;
+            var payload = new byte[command.BodyLength];
+            try
+            {
+                checkCutoff?.Invoke();
+                await ctx.Request.Body.ReadExactlyAsync(payload, readToken).ConfigureAwait(false);
+                checkCutoff?.Invoke();
+                if (await ctx.Request.Body.ReadAsync(new byte[1], readToken).ConfigureAwait(false) != 0)
+                    throw new IOException("Unexpected tuning payload.");
+                checkCutoff?.Invoke();
+            }
+            catch (Exception error) when (!readToken.IsCancellationRequested && OperationHeadTransport.IsUnavailable(error))
+            {
+                checkCutoff?.Invoke();
+                await InvalidTuningBodyAsync(ctx).ConfigureAwait(false);
+                return null;
+            }
+
+            try
+            {
+                var group = await router.ResolveOwnedPolicyAsync(scope, scope.ExistingGroup, OwnedInferencePermission.Tune, false, readToken)
+                    .ConfigureAwait(false);
+                return (payload, group);
+            }
+            catch (RouterRequestException)
+            {
+                checkCutoff?.Invoke();
+                await OwnedScopeError(ctx).ConfigureAwait(false);
+                return null;
+            }
+        }
+
+        async Task StartSampleAsync(HttpContext context, CancellationTokenSource expiry)
+        {
+            var sampleToken = context.RequestAborted;
+            if (await ReadTuningArgumentsAsync(CheckCutoff).ConfigureAwait(false) is not { } sampleArguments) return;
+            CheckCutoff();
+            var claim = await tuning.ActAsync(router, journal, new(sampleArguments.Group, scope, PrivateDestinationCapability.Chat),
+                command, sampleArguments.Payload, sampleToken).ConfigureAwait(false);
+            CheckCutoff();
+            if (ProtectedWriterTuning.ToAuthorizedSample(journal, command, sampleArguments.Payload, claim) is not { } sample)
+            {
+                if (claim.Original is { Ticket: { } ticket } existing && existing.Request == command.Original)
+                    context.Response.Headers[ProtectedIngressProtocol.Ticket] = ticket;
+                await TuningOriginalUnavailableAsync(context).ConfigureAwait(false);
+                return;
+            }
+            context.Items[OwnedRequestKey] = new OwnedHttpRequest(scope, sampleArguments.Group.Group, sampleArguments.Group);
+            ingressAdmission.Deadline = ingressCutoff;
+            await HandleInference(context, router, clock, sampleArguments.Payload, sample, CheckCutoff).ConfigureAwait(false);
+
+            void CheckCutoff()
+            {
+                sampleToken.ThrowIfCancellationRequested();
+                if (clock.GetUtcNow() < ingressCutoff) return;
+                // A late timer callback cannot turn a crossed cutoff into an upload, claim or reply.
+                expiry.Cancel();
+                sampleToken.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
+    private static Task InvalidTuningBodyAsync(HttpContext context) =>
+        WriteErrorAsync(context, 400, "invalid_request", "the tuning request could not be read");
+
+    private static Task TuningOriginalUnavailableAsync(HttpContext context) =>
+        WriteErrorAsync(context, 409, "tuning_original_unavailable", "the original tuning sample was not admitted");
+
+    internal static string TuningDeadlineDigest(string backendDeadline, TimeSpan ingressDeadline, TuningAcquire acquire)
+    {
+        var host = acquire.Authority;
+        var duration = acquire.ManagedOperationTimeoutMs ?? ManagedOperationDeadline.LegacyMilliseconds;
+        var policy = FormattableString.Invariant(
+            $"air-tuning-deadlines-v2\n{backendDeadline}\n{ingressDeadline.Ticks}\n{host.Domain}\n{host.Generation}\n{host.Manager:N}\n{host.Writer:N}\n{duration}");
+        return TuningBrokerProtocol.Digest(Encoding.UTF8.GetBytes(policy)).ToLowerInvariant();
     }
 }

@@ -1,12 +1,15 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.194)
+Status: draft, continuously revised (v0.12.197)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
+- v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
+- v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
 - v0.12.194 — bind measured serial HIP and single-lane Vulkan native release to the existing accepted socket and original-use broker proof. Qualify the HIP window using the requested `--spec 2` and the measured default suffix expansion (§12.1).
 - v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
@@ -3675,6 +3678,23 @@ carries its ticket id back on the response as `X-Inference-Ticket`, which is how
 `GET|DELETE /admin/tickets/{id}` (watch / cancel) without scraping the event stream. Body-only
 callers use request-scoped admission and the configured default priority.
 
+`X-Inference-Context: <tokens>` independently opts into exact numeric context fit. Supply one
+positive ASCII decimal integer within the signed 64-bit range, without a sign, whitespace or
+leading zeros. A present named profile or legacy context header conflicts with this mode. A
+malformed value or unqualified request shape returns 400 `invalid_context`. The current mode
+accepts an explicit floor for chat completions. Catalog responses carry
+`X-Air-Context-Protocol: numeric-floor-v1`, including over supporting protected forwarders.
+A client must observe that header at its actual ingress, since an older forwarder can strip
+the request header. Wire support is independent of route enrollment and availability.
+
+A candidate requires an explicitly enrolled loopback Maya endpoint and current model,
+window, slot, version and template evidence. An owned request also requires current Chat
+and Tokenize authority for the same destination under a fixed policy snapshot. Mutable
+owned-policy journals need a durable auxiliary-use grant before they can count.
+The protected text dialect remains
+in effect. This increment excludes remotely managed, journal-fenced and commercial
+routes. Ordinary requests without the numeric header use the existing routing rules.
+
 `X-Inference-Priority` carries one value, and the whole value has to match the grammar: one of the five
 class names `background`, `low`, `normal`, `high`, `interactive` written in lowercase exactly as spelled
 here, optionally followed by `:` and a sub-priority written as one to three ASCII decimal digits — unsigned,
@@ -3933,6 +3953,27 @@ a cardinality limit. The detailed host transcript is held outside the repository
 
 The server loads its startup file before serving. A file-backed server can optionally apply changes
 from that same path as described in §7.7.
+A commissioned manager reads `managed_operation_timeout_ms` from the `[host]` table in its
+protected `router.toml`. The JSON configuration equivalent is
+`"host": {"managed_operation_timeout_ms": 600000}`. The value is a positive whole number of
+milliseconds through `2147483647`. Omission gives a new manager `300000` (five minutes).
+Changing a host setting takes effect when that manager starts with the new file. The writer
+learns the value from authenticated inventory (§12.1).
+
+The first manager’s `router.toml` can set a 90-second budget.
+
+```toml
+[host]
+managed_operation_timeout_ms = 90000
+```
+
+The second manager’s `router.toml` can set a ten-minute budget.
+
+```toml
+[host]
+managed_operation_timeout_ms = 600000
+```
+
 For HTTP SSE, `stream_buffer_limit_bytes` is a top-level nonnegative byte count.
 A positive value sets the payload credit. With zero, ordinary legacy streams have no byte
 credit limit, selected commissioned routes use 64 KiB (§5.3.1), and owned private
@@ -4339,6 +4380,47 @@ settings and host fit require separate qualification. With the pinned Maya eight
 reserve, nominal 96k leaves 98,296 usable tokens and 32,760 output tokens after a
 65,536-token rendered prompt. The literal full split needs at least 98,312 nominal
 tokens on that path and separate workload qualification.
+
+#### Numeric context fit for enrolled Maya
+
+The optional per-engine `maya_context_fit` table enrolls one canonical catalog `model`
+on a literal loopback `/v1` endpoint. It requires `renderer = "deepseek-text-v1"`,
+the exact renderer `version` and `template_sha256`, and an explicit integer
+`context_reserve` of at least eight tokens. Enrollment identifies the specific
+DeepSeek text rendering and output-limit behavior. A local managed enrollment also
+needs a router-owned Docker lifecycle group and a pinned image. Enrollment requires a
+positive engine `response_timeout_ms`, which bounds count and inference preparation
+under the owning request budget. Every request-derived count and the inference handoff
+check the monotonic cutoff as well as cancellation. In buffered, ordinary streaming
+and bounded streaming modes, a count returning at that cutoff cannot authorize generation.
+
+The first qualified request shape accepts text strings or typed text parts, a positive
+integer `max_tokens` or `max_completion_tokens`, and explicit thinking off.
+Ordinary requests can declare function tool schemas. Assistant/tool history, force
+choices, media, thinking and unsupported renderer options require further renderer
+evidence. Native loop-guard behavior remains in effect. Maya's current token-count
+API omits the generation handler's shared defaults, history rewrite, forced prefill
+and thinking continuation. An `approximate: false` count is insufficient for those shapes.
+
+With a reserved candidate, AIR counts the same projected body bytes it will send for
+inference. It checks the model list, health and template before and after the count and
+requires a nonapproximate text count for the observed window. A local Docker candidate
+also holds its resident lease and verifies the launch observation across the count.
+The required window is the greater of the explicit floor and the rendered input count
+plus the enforced output cap and configured reserve. Generation proceeds only while
+the resident evidence remains current and fits that sum. A too-small proven window
+returns `context_does_not_fit`. Missing or changed proof returns `context_fit_unavailable`.
+Both cases refuse inference without retry. The optional scoped ticket fields
+`RequiredContext`, `AllocatedContext`, `PhysicalSlots` and `AdmissionTarget` describe
+the qualified attempt.
+
+A warm verified resident can fit a floor without matching a named tier. If fitting
+residents are busy, numeric routing waits or uses an independently eligible ready route.
+A permitted local cold activation uses the smallest configured floor-fitting tier and
+the existing lifecycle checks. It then counts on the newly verified resident. If the
+count proves that this resident is too small, the original fails before generation.
+Automatic escalation for rendered demand and coordination with Docker writers outside
+AIR's lifecycle group require separate authority.
 
 ### 7.7 Runtime configuration reload
 
@@ -5039,10 +5121,21 @@ manager. A manager restart that cannot reattach the exact resident and settle re
 exposes read-only disposition and keeps that domain fenced. The anchored broker record with
 tuning state uses format 2, which older readers cannot open.
 
-This path uses the two-minute manager operation deadline, the five-minute offer horizon and
-the 2 MiB body ceiling. The deadline fingerprint binds the backend's deadline policy to the
-configured protected ingress and manager operation limits. Installed Maya final-preparation and native-counter certification and
-an authorized hardware measurement window remain separate qualifications. Strata, HY4,
+A Tune sample keeps the original protected ingress cutoff established before authorization and
+claim. Once valid Start metadata identifies the lease, the earlier ingress or lease cutoff
+bounds the remaining upload, claim, queue and reply. The request checks the absolute cutoff
+at admission and delivery even when the timer callback is late. The stream sink returns the
+credit for dequeued bytes when expiry or closed output prevents their write. If a caller
+stops waiting for durable admission, AIR discards any delivery that caller never took. Deadline expiry before
+response headers returns `408 deadline_exceeded`. An expired response already underway is aborted. The broker refuses a new Tune offer past the
+lease expiry, including offers that omit the negotiated host policy. The generation offer also
+respects the selected manager’s operation budget and the Tune caller’s own cancellation. The writer and broker retain the
+host budget in the exact lease and refuse a fresh sample when that policy changes. Exact reads
+and release remain available for the existing lease. The versioned deadline fingerprint binds
+the backend policy, configured ingress limit, selected manager identity and host budget.
+Read-only and control exchanges keep their short bounds. The manager transport retains its
+2 MiB body ceiling. Installed Maya final-preparation and native-counter certification and an
+authorized hardware measurement window remain separate qualifications. Strata, HY4,
 multi-lane admission, progressive hardware measurement and the long-decode cell still need
 their own backend and workload evidence.
 
@@ -5176,8 +5269,9 @@ Revision 5 is also the successor head's initial floor. The applied checkpoint an
 held handler, worker and bound listener determine the candidate closed broker record. Its
 create-once compare-and-set uses the same operation authority and the separately pinned broker
 marker. Before broker installation, startup can wait within the selected recipe's readiness
-window for read-only evidence of the exact applied resident. Expiry leaves the launch committed
-and admission closed. A restart can finish only the identical candidate or reopen an already anchored broker.
+window for read-only evidence of the exact applied resident. Each retry uses the original deadline.
+Startup checks it again after confirming the authority and before reading the listener. Expiry leaves
+the launch committed and admission closed. A restart can finish only the identical candidate or reopen an already anchored broker.
 The normal manager attach still requires both exact protected probes to retire and verifies the
 held generation before opening checkout. Native terminal instrumentation for each installed
 backend and independent on-host proof of exclusion remain deployment qualifications.
@@ -5278,10 +5372,28 @@ offer nor opens an application connection.
 
 Metadata uses a four-byte big-endian length and a JSON payload of at most 16 KiB. A dispatch adds
 the committed body bytes, up to 2 MiB, and the leaf limits concurrent uploads and relays to 16.
-The router gives new operations a two-minute absolute deadline and limits control, upload and
-connect separately. Inference response headers can use the remainder of that original deadline
-or a shorter caller deadline. Reconciliation reads the original operation without extending it.
-Before any upstream request bytes, the manager rechecks the accepted operation and obtains the
+The writer obtains the selected host’s budget from authenticated inventory. Each activation and
+dispatch for the original ticket has its own immutable offer and issue time. Its deadline is the
+earlier of the original ingress or caller cutoff, when present, and the issue time plus the
+selected host’s budget. The leaf enforces its configured budget before accepting a new offer.
+It checks the offered interval from issuance so a delayed offer cannot fit a lower policy merely
+by arriving late. Previously accepted offers retain their exact cutoff after a policy change.
+Reconciliation reads that original offer, including when its cutoff has passed. Expiry leaves
+physical retirement subject to the same exact proof and cannot authorize another operation for
+the original effect.
+
+The default inventory shape stays readable by older writers. Updated writers request the host
+budget through `X-Air-Manager-Host-Deadline: 1`. A manager without the new field receives the
+legacy offer shape and the writer uses the former `120000` ms window. An older writer sending
+new work to a manager configured below `120000` ms must be upgraded before that work is accepted.
+Upgrade strict readers of shared protected state, including observer binaries, before storing
+new-format offers and Tune leases. Previously stored records with omitted fields remain readable.
+
+Control, upload and connect retain separate short limits. Queue expiry, lifecycle readiness,
+inference response and idle limits also apply independently. Headers may use the remaining
+signed operation window. When a response timeout applies, a stream still owes its first body
+byte and a buffered response owes its complete body. Before any upstream request bytes, the
+manager rechecks the accepted operation and obtains the
 current instance’s local first-write permit. The HTTPS response is relayed with a bounded copy and
 the public router uses its commissioned SSE byte credit. The manager records response end before
 delivery acknowledgment. Public flush or departure and exact physical retirement are separate
@@ -5527,6 +5639,28 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
 
 ### 13.2 Design (research-pass disposition)
 
+With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, Pi's `/context` command chooses a
+conversation ceiling in tokens and deduplicates equal windows across serving tiers.
+The ceiling controls local compaction and output budgeting. `/context floor <tokens>`
+persists an independent hard floor for that branch and model. `/context floor off`
+returns to ordinary AIR routing. Discovery preserves existing profile selection and its
+legacy wire behavior. Switching to numeric controls requires a manual context choice.
+A recognized legacy profile can supply the initial local ceiling for that choice.
+Reopening an explicit floor with the preview disabled refuses requests for that model
+until the caller clears the floor or enables the preview. A saved preview ceiling
+without an explicit floor leaves legacy routing in effect while the preview is disabled.
+
+Pi captures the model, ceiling, explicit floor, output cap and priority at a turn's
+start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
+is retained, and a different session does not inherit the active session’s choice.
+Routine completions, direct registry calls and summaries use the same final
+HTTP projection. For a numeric request, Pi removes inherited physical or legacy
+context headers and checks the current catalog response from the same ingress before
+sending an explicit floor. It refuses before inference when the capability response
+is absent. A summary uses its own Pi routing identity and its captured context
+selection. Clearing the floor or starting an independent invocation never replays an
+earlier request.
+
 - **Shape**: a **native Pi provider extension** (not a models.json entry alone).
   `models.json` carries URL/key, metadata overrides, and emergency static fallback;
   the extension owns discovery, thread identity, switching, waiting, cancellation, and UI.
@@ -5602,6 +5736,22 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
   `registerProvider`, `refreshModels`, `before_provider_headers`, `pi.setModel`, and UI
   status hooks; it lacks `provider_stream_event`, so do not plan to parse control chunks
   through that hook.
+
+**Pi sensitivity reads.** A peer extension can send `air:sensitivity:read:v1` with the current
+Pi session ID and a reply callback. AIR loads the saved session's externally authorized
+HTTPS origin, group and enrolled read-proof reference from its private operator binding.
+The scoped `GET /admin/status` request uses that proof and the canonical group header.
+Its result contains only `sensitivity` and, for a known value, the positive policy `revision`.
+Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
+bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
+produce `unknown`. One read can be in flight per active binding. Later queries can share a
+fresh read started after their arrival. Replies follow read order. The bounded waiting list
+returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
+Switches, forks, tree changes and reload discard outstanding observations and resolve scope
+from the current session. A matching saved-session binding is required on restore.
+`air:sensitivity:refresh:v1` announces a context change without any payload. Peer extensions
+query on load, on refresh and after policy changes. The read adds no authorization for
+policy mutations or inference.
 
 ### 13.3 AIR surface still needed (delta from what ships today)
 

@@ -130,6 +130,7 @@ public sealed partial class HostClosedRouteStagingTests
     [InlineData("delayed")]
     [InlineData("deadline")]
     [InlineData("different-instance")]
+    [InlineData("late-authority-read")]
     public async Task CatalogFirstLaunchWaitsOnlyForItsOwnAppliedListener(string outcome)
     {
         if (!OperatingSystem.IsLinux()) return;
@@ -143,26 +144,49 @@ public sealed partial class HostClosedRouteStagingTests
         using var deadline = ReadinessDeadline.Start(clock, TimeSpan.FromMilliseconds(150), CancellationToken.None);
         var witness = new HeldServingGeneration(null!, new(plan.Model, plan.Tier!, 8192, 1));
         var observations = 0;
+        var authorityReadEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var authorityRead = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var result = CatalogInitialLaunch.WaitForServingAsync(deadline, genesis, instance, _ =>
         {
             var step = Interlocked.Increment(ref observations);
             CatalogInitialHostEvidence? evidence = outcome == "different-instance"
                 ? new(fixture.Approval, false, new string('B', 64), true, witness)
-                : outcome == "delayed" && step > 1 ? new(fixture.Approval, false, instance, true, witness) : null;
+                : outcome == "late-authority-read" || step > 1
+                    ? new(fixture.Approval, false, instance, true, witness) : null;
             return ValueTask.FromResult(evidence);
-        }, _ => Task.FromResult(true));
-
-        if (outcome != "different-instance")
+        }, _ =>
         {
-            while (clock.NextDue != TimeSpan.FromMilliseconds(75).Ticks)
+            if (outcome != "late-authority-read") return Task.FromResult(true);
+            authorityReadEntered.TrySetResult();
+            return authorityRead.Task;
+        });
+
+        if (outcome == "late-authority-read")
+        {
+            await authorityReadEntered.Task.WaitAsync(fallback.Token);
+            clock.AdvanceTo(150, fireTimers: false);
+            authorityRead.TrySetResult(true);
+        }
+        else if (outcome != "different-instance")
+        {
+            var pollDue = TimeSpan.FromMilliseconds(75).Ticks;
+            while (clock.NextDue != pollDue)
                 await Task.Delay(1, fallback.Token);
-            clock.AdvanceTo(outcome == "delayed" ? 75 : 150);
+            if (outcome == "delayed") clock.AdvanceTo(75);
+            else
+            {
+                // Deliver the poll wake at expiry before the owner timer can deliver cancellation.
+                var pollWake = clock.CaptureCallback(pollDue);
+                clock.AdvanceTo(150, fireTimers: false);
+                pollWake();
+            }
         }
 
         var loaded = await result.WaitAsync(fallback.Token);
         if (outcome == "delayed") Assert.Same(witness, loaded?.Serving);
         else Assert.Null(loaded);
-        Assert.Equal(outcome == "delayed" ? 2 : 1, Volatile.Read(ref observations));
+        var expectedObservations = outcome == "delayed" ? 2 : outcome == "late-authority-read" ? 0 : 1;
+        Assert.Equal(expectedObservations, Volatile.Read(ref observations));
         Assert.Equal(HostEffectCheckpointState.Genesis, HostEffectCheckpoint.ReadInstalledState(fixture.Checkpoint));
     }
 }

@@ -62,8 +62,10 @@ class PromptBudgetTest(unittest.TestCase):
             installation.mkdir()
             entry = installation / "index.mjs"
             helper = installation / "catalog.mjs"
-            # The earlier installation used a separate helper with a different export.
+            # The earlier installation used a separate catalog helper and predated the sensitivity bridge.
             old_entry = (source / entry.name).read_text().replace("requestFits", "previousFits")
+            old_entry = old_entry.replace('import { attachSessionSensitivity } from "./sensitivity.mjs";\n', "")
+            old_entry = old_entry.replace("    attachSessionSensitivity(pi);\n", "")
             entry.write_text(old_entry.replace("const headers = new Headers(init.headers);",
                                                'const headers = new Headers(init.headers); headers.set("X-Fixture-Old-Entry", "yes");'))
             helper.write_text((source / helper.name).read_text().replace("requestFits", "previousFits"))

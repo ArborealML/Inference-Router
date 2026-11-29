@@ -195,7 +195,8 @@ public sealed partial class HostClosedRouteStagingTests
         using var managerKey = new StockPeerKey("managed-ingress");
         using var managerRouterKey = new StockPeerKey("managed-writer");
         var writerFence = HostReservation.ProvisionEnrolled(StockPath("managed-writer.reservation"), new("fixture-managed-writer", 1));
-        var role = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29197, managerRouterKey.Pin, managerKey);
+        var role = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29197, managerRouterKey.Pin, managerKey,
+            ManagedOperationTimeoutMs: 600_000);
         await WithStockHostAsync(artifacts, alternate: false, role, async host =>
         {
             var peer = Peer(host, managerKey, host.A);
@@ -223,9 +224,10 @@ public sealed partial class HostClosedRouteStagingTests
                     Assert.Empty(host.Daemon.Effects);
                     await File.WriteAllLinesAsync(Path.Combine(artifacts, "protected-manager-ingress.proof"),
                         [roles.Writer.Identity(0), roles.Forwarder.Identity(0), manager.Identity(0), "forwarded=" + first.Id,
-                            first.Receipt, "direct=" + second.Id, second.Receipt], ct);
+                            first.Receipt, "forwarded_dispatch " + DescribeHostBudget(first.Offer), "direct=" + second.Id,
+                            second.Receipt, "direct_dispatch " + DescribeHostBudget(second.Offer)], ct);
 
-                    async Task<(string Id, string Receipt)> DeliverAndRetireAsync(HttpClient ingress, byte[] payload, int expectedPosts)
+                    async Task<(string Id, string Receipt, ManagerOffer Offer)> DeliverAndRetireAsync(HttpClient ingress, byte[] payload, int expectedPosts)
                     {
                         using var received = await IngressSendAsync(ingress, HttpMethod.Post, "/v1/chat/completions", caller, ct, payload, serving.Profile);
                         Assert.Equal(HttpStatusCode.OK, received.StatusCode);
@@ -235,6 +237,10 @@ public sealed partial class HostClosedRouteStagingTests
                             { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Pending } && HasIssuedUse(record, ticket),
                             "the exact protected ingress application", ct, manager, roles.Writer);
                         var offer = Assert.IsType<ManagerDisposition>(FindDispatch(snapshot.Record, ticket)).Offer;
+                        var policy = Assert.IsType<ManagedOperationDeadline>(offer.HostDeadline);
+                        Assert.Equal(600_000, policy.TimeoutMs);
+                        Assert.True(offer.Deadline > policy.IssuedAt);
+                        Assert.True(offer.Deadline - policy.IssuedAt <= TimeSpan.FromMilliseconds(roles.WriterSettings.DeadlineMs));
                         var use = RequireIssuedApplication(snapshot.Record, ticket, host.A.Target, payload, host.Initial.Identity);
                         var receipts = File.ReadAllLines(host.ReceiptsA);
                         Assert.Equal(expectedPosts, receipts.Length);
@@ -243,7 +249,7 @@ public sealed partial class HostClosedRouteStagingTests
                         await ReadStockBrokerAsync(host, record => FindDispatch(record, ticket) is
                             { Retirement: ManagerRetirement.Retired, IsSettled: true } retired && retired.Offer == offer,
                             "retirement of the protected ingress use", ct, manager, roles.Writer);
-                        return (ticket, receipts[^1]);
+                        return (ticket, receipts[^1], offer);
                     }
                 }, ct);
         }, ct);

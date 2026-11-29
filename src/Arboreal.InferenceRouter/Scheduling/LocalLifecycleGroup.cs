@@ -249,6 +249,12 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         internal bool CanRecover => !Budget.IsExpired && !Request.Ticket.IsTerminal &&
             !Request.CallerToken.IsCancellationRequested && !MutationToken.IsCancellationRequested;
 
+        internal bool HoldsResident(EngineRuntime engine, string model)
+        {
+            lock (group._gate)
+                return ReferenceEquals(Engine, engine) && group._uses.Contains(this) && group._resident == (engine.Name, model);
+        }
+
         internal async ValueTask<bool> OtherEnginesVacantAsync(LifecycleTarget target, CancellationToken ct)
         {
             foreach (var peer in group._engines.Values)
