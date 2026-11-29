@@ -1,10 +1,13 @@
 import { appendFileSync } from "node:fs";
 
 export default function reader(pi) {
-    let context;
+    let context, newestRead = 0;
     function read(label, sessionId = context.sessionManager.getSessionId()) {
+        const read = ++newestRead;
         pi.events.emit("air:sensitivity:read:v1", {sessionId, reply(result) {
-            appendFileSync(process.env.PI_AIR_SENSITIVITY_FIXTURE_RESULTS, JSON.stringify({label, sessionId, result}) + "\n");
+            const presented = read === newestRead;
+            appendFileSync(process.env.PI_AIR_SENSITIVITY_FIXTURE_RESULTS,
+                JSON.stringify({label, sessionId, result, presented}) + "\n");
         }});
     }
     pi.events.on("air:sensitivity:refresh:v1", value => {
@@ -15,7 +18,7 @@ export default function reader(pi) {
         context = next;
         read("load");
     });
-    pi.on("session_shutdown", () => { context = undefined; });
+    pi.on("session_shutdown", () => { context = undefined; newestRead++; });
     pi.registerCommand("fixture-read-sensitivity", {handler: label => read(label)});
     pi.registerCommand("fixture-read-other-sensitivity", {handler: id => read("other", id)});
 }

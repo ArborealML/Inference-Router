@@ -66,11 +66,11 @@ class StatusHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         proof = self.headers.get("Authorization")
         group = self.headers.get("X-Inference-Policy-Group")
+        status = self.server.status
         self.server.requests.put((self.path, proof == f"Bearer {PROOF}", group))
         if self.path != "/admin/status" or proof != f"Bearer {PROOF}" or group != GROUP:
             self.send_error(403)
             return
-        status = self.server.status
         self.server.hold.wait(6)
         policy = {"Revision": 1, "Sensitive": False}
         if status is not None:
@@ -208,13 +208,32 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertEqual(wait_for_result(results, {"other"}, unbound), UNKNOWN)
                 self.assertTrue(status.requests.empty())
 
+                sampled = {"sensitivity": "insensitive", "revision": 13}
+                sensitive = {"sensitivity": "sensitive", "revision": 14}
+                status.status = (13, False, "confirmed")
+                status.hold.clear()
+                pi.prompt("/fixture-read-sensitivity earlier-sample")
+                self.assertEqual(status.requests.get(timeout=5), ("/admin/status", True, GROUP))
+                status.status = (14, True, "confirmed")
+                pi.prompt("/fixture-read-sensitivity after-change")
+                self.assertTrue(status.requests.empty())
+                self.assertNotIn("after-change", results.read_text())
+                status.hold.set()
+                self.assertEqual(wait_for_result(results, {"after-change"}, session), sensitive)
+                self.assertEqual(status.requests.get(timeout=5), ("/admin/status", True, GROUP))
+                replies = [json.loads(line) for line in results.read_text().splitlines()]
+                race = [(row["label"], row["result"], row["presented"]) for row in replies
+                        if row["label"] in {"earlier-sample", "after-change"}]
+                self.assertEqual(race, [("earlier-sample", sampled, False), ("after-change", sensitive, True)])
+
                 status.hold.clear()
                 pi.prompt("/fixture-read-sensitivity held")
                 self.assertEqual(status.requests.get(timeout=5), ("/admin/status", True, GROUP))
-                read("read-in-flight", UNKNOWN)
+                pi.prompt("/fixture-read-sensitivity read-in-flight")
                 self.assertTrue(status.requests.empty())
                 self.assertFalse(pi.send("switch_session", sessionPath=str(unbound_file))["cancelled"])
                 self.assertEqual(wait_for_result(results, {"held"}, session), UNKNOWN)
+                self.assertEqual(wait_for_result(results, {"read-in-flight"}, session), UNKNOWN)
                 status.hold.set()
                 read("unbound", UNKNOWN, unbound)
                 self.assertTrue(status.requests.empty())

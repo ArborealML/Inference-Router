@@ -5593,8 +5593,9 @@ The scoped `GET /admin/status` request uses that proof and the canonical group h
 Its result contains only `sensitivity` and, for a known value, the positive policy `revision`.
 Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
 bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
-produce `unknown`. One read can be in flight per active binding. A concurrent query returns
-`unknown`. The active binding stays valid through ordinary turns in the same session.
+produce `unknown`. One read can be in flight per active binding. Later queries can share a
+fresh read started after their arrival. Replies follow read order. The bounded waiting list
+returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
 Switches, forks, tree changes and reload discard outstanding observations and resolve scope
 from the current session. A matching saved-session binding is required on restore.
 `air:sensitivity:refresh:v1` announces a context change without any payload. Peer extensions

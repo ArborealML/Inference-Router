@@ -59,20 +59,24 @@ The peer extension can query through Pi's event bus. It receives a callback with
 or `{sensitivity: "unknown"}`.
 
 ```js
+let newestRead = 0;
 function querySensitivity(pi, ctx, show) {
+    const read = ++newestRead;
     pi.events.emit("air:sensitivity:read:v1", {
         sessionId: ctx.sessionManager.getSessionId(),
-        reply: show,
+        reply: result => { if (read === newestRead) show(result); },
     });
 }
+// Also advance newestRead whenever the view is closed or changes session.
 ```
 
 Register for `air:sensitivity:refresh:v1` when loading the peer extension. This event
 has no payload. Query on `session_start` and again on refresh using the current context.
 That handles either extension load order. The peer should discard a callback if its own
 view has switched sessions, or show `unknown` if no bridge replies. Each available
-read fetches fresh scoped status. A query made while another read is in flight returns
-`unknown`. Query again after a policy change or when refreshing an open view. The event bus carries no group or proof
+read fetches fresh scoped status. Queries arriving during a read wait for a new read and
+receive replies in order. If the waiting list is full, a query returns `unknown`. Query
+again after a policy change or when refreshing an open view. The event bus carries no group or proof
 and is shared by extensions already trusted to run inside the Pi process.
 
 The first query can return `unknown` while the session binds. It also returns `unknown`

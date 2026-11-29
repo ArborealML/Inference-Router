@@ -7,6 +7,7 @@ const sensitivityReadEvent = "air:sensitivity:read:v1";
 const sensitivityRefreshEvent = "air:sensitivity:refresh:v1";
 const unknownSensitivity = Object.freeze({ sensitivity: "unknown" });
 const sensitivityTimeout = 3000;
+const sensitivityQueueLimit = 32;
 const sensitivityStatusLimit = 1024 * 1024;
 
 async function readSensitivityFile(path, maximum, secret) {
@@ -79,7 +80,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         const file = context.sessionManager.getSessionFile();
         const id = context.sessionManager.getSessionId();
         if (bindingsPath && file && typeof id === "string" && id && isAbsoluteSensitivityPath(file))
-            active = {id, file, lifetime: new AbortController()};
+            active = {id, file, lifetime: new AbortController(), waiting: [], reading: false};
         pi.events.emit(sensitivityRefreshEvent, undefined);
     }
     function clear() {
@@ -112,6 +113,19 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         }
     }
 
+    async function readWaiting(session) {
+        while (session === active && session.waiting.length) {
+            // A later query needs its own observation. Start one fresh read for the callers
+            // already waiting, then publish this batch before beginning the next one.
+            const replies = session.waiting.splice(0);
+            const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(sensitivityTimeout)]);
+            const result = await observe(session, signal);
+            for (const reply of replies) reply(result);
+        }
+        for (const reply of session.waiting.splice(0)) reply(unknownSensitivity);
+        session.reading = false;
+    }
+
     pi.events.on(sensitivityReadEvent, query => {
         if (typeof query?.reply !== "function") return;
         const session = active;
@@ -119,13 +133,15 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             try { query.reply(session === active ? result : unknownSensitivity); }
             catch { /* A second extension owns its callback. */ }
         };
-        if (!session || query.sessionId !== session.id || session.pending) {
+        if (!session || query.sessionId !== session.id || session.waiting.length >= sensitivityQueueLimit) {
             reply(unknownSensitivity);
             return;
         }
-        const signal = AbortSignal.any([session.lifetime.signal, AbortSignal.timeout(sensitivityTimeout)]);
-        session.pending = observe(session, signal).finally(() => { session.pending = undefined; });
-        void session.pending.then(reply);
+        session.waiting.push(reply);
+        if (!session.reading) {
+            session.reading = true;
+            void readWaiting(session);
+        }
     });
     pi.on("session_start", bind);
     pi.on("session_tree", bind);
