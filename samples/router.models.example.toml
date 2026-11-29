@@ -1,0 +1,36 @@
+# Forward-only example for two running OpenAI-compatible backends.
+# Run air config -c samples/router.models.example.toml to validate offline.
+# Replace the loopback upstream ports and the quoted canonical model table keys
+# with the URLs and IDs reported by your backends. Keep the aliases to reuse the
+# README's calls. Configure the backend's own weight path, such as
+# /path/to/models/deepseek-v3.gguf or /path/to/models/qwen3-30b-a3b.gguf.
+# Use a weight format and quantization supported by that backend.
+# The optional serving probe reads the current context and slot count. Adjust
+# its paths for your backend. Pi needs context evidence for the selected model.
+listen = "http://127.0.0.1:8399"
+default_model = "deepseek"
+auto_switch = false
+
+[engine.deepseek]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:8000/v1"
+lifecycle_owner = "external"
+models_endpoint = "/v1/models"
+health_probe = { path = "/props", context_path = "default_generation_settings.n_ctx", slots_path = "total_slots" }
+# Optional placeholder. Use the path to an owner-readable credential file.
+# api_key_file = "/path/to/deepseek-api-key"
+
+[engine.deepseek.catalog."deepseek-v3"]
+aliases = ["deepseek"]
+
+[engine.qwen]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:8001/v1"
+lifecycle_owner = "external"
+models_endpoint = "/v1/models"
+health_probe = { path = "/props", context_path = "default_generation_settings.n_ctx", slots_path = "total_slots" }
+# Optional placeholder. Use the path to an owner-readable credential file.
+# api_key_file = "/path/to/qwen-api-key"
+
+[engine.qwen.catalog."qwen3-30b-a3b"]
+aliases = ["qwen"]

@@ -1,9 +1,9 @@
 # Arboreal Inference Router — Specification
 
 Status: draft, continuously revised (v0.12.197)
-Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
-Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
-`~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
+Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
+Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
+relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
@@ -5683,7 +5683,7 @@ earlier request.
 - The Qwen 27B model (`qwen-3.8-27b`) offers `off`, `low`, `medium` and `xhigh` in Pi. Pi maps an unavailable `minimal` to `low` and `high` to `xhigh`. Switching back to a model whose highest level is `high` maps `xhigh` to `high` under Pi’s normal model-selection rules.
 - **Pi request ownership**: The turn capture requires a matching Pi session ID, the active
   agent signal, the transcript prepared for that agent request, and the request headers prepared by Pi's SDK hook. AIR recognizes the
-  header object and a message from the prepared turn in memory, including when CLM replaces the system message. A direct registry call with the
+  header object and a message from the prepared turn in memory, including when the caller replaces the system message. A direct registry call with the
   same ID and signal sends the supplied model and session profile on that thread. The
   direct caller owns cancellation, and the call stays outside the agent footer and
   ticket commands. Children loading AIR capture their own selections. A child inheriting
