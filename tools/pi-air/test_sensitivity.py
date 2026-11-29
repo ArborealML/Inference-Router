@@ -219,6 +219,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 read("unbound", UNKNOWN, unbound)
                 self.assertTrue(status.requests.empty())
                 self.assertFalse(pi.send("switch_session", sessionPath=str(session_file))["cancelled"])
+                self.assertEqual(wait_for_result(results, {"load", "refresh"}, session, sensitive), sensitive)
                 read("restored", sensitive)
                 self.assertEqual(status.requests.get(timeout=5), ("/admin/status", True, GROUP))
                 while not status.requests.empty():
