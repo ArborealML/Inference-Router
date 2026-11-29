@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.234)
+Status: draft, continuously revised (v0.12.235)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.235 — require the authority's exact human approval before it commits a workstation lowering and check the enrolled initial classification before activating session proofs (§§5.6.2, 14).
 
 - v0.12.234 — accept the advertised private Pi reasoning levels, continuous usage and bounded context warnings on enrolled text routes (§§5.6, 13.2).
 
@@ -3133,10 +3135,16 @@ operation, revision and false target. The authority retains approved intents
 until applied acknowledgment and redelivers them after a new writer lease.
 The workstation writer submits exact group snapshot evidence with each head
 advance. The authority records the confirmed policy revision and level under
-the same group lock that decides approval. Changes to the attempt journal can
-advance its sequence while leaving the policy revision eligible for approval.
-The group starts with an anchored policy record so a newly migrated sensitive
-root can request lowering immediately.
+the same group lock that decides approval. A change from sensitive to
+insensitive must contain the exact lowering operation and grant in its
+digest-verified mutation journal. The authority matches that mutation to its
+approved intent and the anchored predecessor policy revision before it commits
+the new head and application receipt together. Acknowledgment requires that
+durable application receipt. Changes to the attempt journal can advance its
+sequence while leaving the policy revision eligible for approval.
+Initial group publication requires revision one and the enrolled fresh or
+legacy sensitivity. Caller activation requires both the digest-verified root
+association and that confirmed initial group policy.
 Protected launcher and human authentication belong to the installation. The
 ordinary router, Pi and its tools receive only their scoped operations.
 
@@ -6406,7 +6414,10 @@ actual provider's admission contract.
   read, escalation and inference scope through recovery, and drive an
   authenticated writer over the authority's Unix socket. Reject a different
   writer certificate and verify that a recorded intent produces an application
-  command only after separate approval.
+  command only after separate approval. Reject an incorrect initial
+  classification, unapproved group advancement, a mismatched operation or grant,
+  and acknowledgment before an approved lowering commits. Recover and replay the
+  committed lowering before acknowledging the same operation.
 - **Workstation shared admission** (`LocalLifecycleGroupTests`): hold a physical
   slot with an ordinary request and prepare a protected request to the same
   engine. Pass the existing resident lease to the final protected handoff and

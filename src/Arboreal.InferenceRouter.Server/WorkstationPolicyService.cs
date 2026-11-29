@@ -66,7 +66,8 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
             return (enrolled, identity);
         });
         using (certificate)
-        using (var state = await WorkstationPolicyState.OpenAsync(directory, enrollment.Domain, initialize, ct).ConfigureAwait(false))
+        using (var state = await WorkstationPolicyState.OpenAsync(directory, enrollment.Domain, enrollment.HumanLoweringGrant,
+            initialize, ct).ConfigureAwait(false))
         {
             if (certificate.GetCertHashString(HashAlgorithmName.SHA256) == enrollment.WriterLeafSha256) throw Unavailable();
             if (initialize) return 0;

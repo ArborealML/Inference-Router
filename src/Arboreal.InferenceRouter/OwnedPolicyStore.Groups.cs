@@ -25,13 +25,16 @@ internal interface IOwnedPolicyGroupEvidenceAuthority : IOwnedPolicyGroupHeadAut
 
 internal sealed record OwnedConfirmedGroupPolicy(long Revision, bool Sensitive);
 
+internal sealed record OwnedGroupCommitEvidence(OwnedConfirmedGroupPolicy Policy, string? RootIntent,
+    OwnedPolicyStore.MutationRecord? LastMutation);
+
 public sealed class OwnedPolicyAuthorityUnavailableException() : IOException("The policy authority is unavailable.");
 
 internal sealed record OwnedSensitivityOutcome(string Operation, long Revision, bool Sensitive, long CurrentRevision,
     bool CurrentSensitive, int PossibleExposures);
 
 internal sealed record VerifiedHumanSensitivityApproval(Guid Store, string Owner, string Group, string Operation,
-    long ExpectedRevision, bool Sensitive);
+    long ExpectedRevision, bool Sensitive, Guid Grant = default);
 
 internal sealed record OwnedEffectivePolicy(Guid PolicyStore, long Revision, bool Sensitive, string AdmissionState, int UnresolvedAttempts,
     int MaximumUnresolvedAttempts,
@@ -147,15 +150,17 @@ public sealed partial class OwnedPolicyStore
         finally { journal.Writer.Release(); }
     }
 
-    internal static OwnedConfirmedGroupPolicy? ReadConfirmedGroupEvidence(byte[] evidence, OwnedPolicyHead head, string owner, string group)
+    internal static OwnedGroupCommitEvidence? ReadConfirmedGroupEvidence(byte[] evidence, OwnedPolicyHead head, string owner, string group)
     {
         if (evidence.Length is <= 0 or > MaxBytes || Digest(evidence) != head.Sha256) return null;
         try
         {
             var snapshot = JsonSerializer.Deserialize(evidence, OwnedPolicyJsonContext.Default.GroupSnapshot);
-            return snapshot is { Version: 1, Policy: { Revision: > 0 } policy } && snapshot.Store == head.Store &&
+            return snapshot is { Version: 1, Policy: { Revision: > 0 } policy, Operations.Length: <= MaxGroupOperations } &&
+                snapshot.Store == head.Store &&
                 snapshot.Sequence == head.Revision && policy.Owner == owner && policy.Group == group
-                ? new(policy.Revision, policy.Sensitive) : null;
+                ? new(new(policy.Revision, policy.Sensitive), policy.RootIntent,
+                    snapshot.Operations.Length == 0 ? null : snapshot.Operations[^1]) : null;
         }
         catch (JsonException) { return null; }
     }
@@ -187,11 +192,11 @@ public sealed partial class OwnedPolicyStore
         if (approval.Store != Identity || approval.Owner != group.Owner || approval.Group != group.Group || approval.Sensitive ||
             approval.ExpectedRevision <= 0 || !OwnedPrivatePolicy.IsIdentifier(approval.Operation))
             throw RouterCore.ScopeRequired();
-        return ChangeSensitivityAsync(group, approval.Operation, approval.ExpectedRevision, sensitive: false, cancellationToken);
+        return ChangeSensitivityAsync(group, approval.Operation, approval.ExpectedRevision, sensitive: false, cancellationToken, approval.Grant);
     }
 
     private async ValueTask<OwnedSensitivityOutcome> ChangeSensitivityAsync(OwnedPolicyGroup group, string operation,
-        long expectedRevision, bool sensitive, CancellationToken cancellationToken)
+        long expectedRevision, bool sensitive, CancellationToken cancellationToken, Guid grant = default)
     {
         if (_groupAuthority is null) throw new RouterRequestException("policy_capability_unavailable", "sensitivity changes are unavailable");
         using var storeOperation = EnterOperation() ?? throw GroupUnavailable();
@@ -232,7 +237,7 @@ public sealed partial class OwnedPolicyStore
                 {
                     Revision = checked(current.Policy.Revision + 1), Sensitive = sensitive,
                 };
-                var record = new MutationRecord(operation, expectedRevision, effective.Revision, exposures, Lowered: !sensitive);
+                var record = new MutationRecord(operation, expectedRevision, effective.Revision, exposures, Lowered: !sensitive, grant);
                 var proposed = current with { Sequence = checked(current.Sequence + 1), Policy = effective,
                     Operations = [.. current.Operations, record] };
                 await CommitGroupAsync(journal, prior, proposed, retiring: false, cancellationToken).ConfigureAwait(false);
@@ -468,7 +473,8 @@ public sealed partial class OwnedPolicyStore
 
     internal sealed record MutationRecord([property: JsonRequired] string Operation, [property: JsonRequired] long ExpectedRevision,
         [property: JsonRequired] long Revision, [property: JsonRequired] int PossibleExposures,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Lowered = false);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Lowered = false,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid Grant = default);
 
     internal sealed record AttemptRecord([property: JsonRequired] string Attempt, [property: JsonRequired] string Ticket,
         [property: JsonRequired] string Engine, [property: JsonRequired] long PolicyRevision, [property: JsonRequired] string Fingerprint);

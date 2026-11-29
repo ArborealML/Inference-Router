@@ -100,7 +100,9 @@ tuning across deployed backends remain in qualification.
 Installed sensitivity controls require provisioning the trusted root launcher and
 independent human approval authority for that deployment.
 The workstation authority can hold scope, policy and approval state in a separate
-local OS service. Its writer serves separate ordinary and protected listeners
+local OS service. It checks the initial conversation classification and the exact
+human approval before committing any change to insensitive. Its writer serves
+separate ordinary and protected listeners
 through the same local scheduler and resident lease. Installed Pi and OS
 authorization qualification remains in progress.
 

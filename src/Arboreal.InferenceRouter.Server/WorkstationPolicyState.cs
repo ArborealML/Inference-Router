@@ -47,8 +47,9 @@ internal sealed record WorkstationCaller(Guid Session, string Owner, Workstation
 internal sealed record WorkstationRootState(Guid Domain, OwnedPolicyHead? Head);
 internal sealed record WorkstationCallerState(Guid Domain, WorkstationCaller[] Callers);
 internal sealed record WorkstationGroupState(Guid Domain, Guid Store, string Owner, string Group, OwnedPolicyHead? Head,
-    WorkstationLowering[] Lowerings, OwnedConfirmedGroupPolicy? Effective = null);
-internal sealed record WorkstationLowering(CommercialSensitivityIntent Intent, bool Approved);
+    WorkstationLowering[] Lowerings, OwnedConfirmedGroupPolicy? Effective = null, Guid InitialSession = default);
+internal sealed record WorkstationLowering(CommercialSensitivityIntent Intent, bool Approved,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? AppliedRevision = null);
 
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
     RespectNullableAnnotations = true, RespectRequiredConstructorParameters = true)]
@@ -72,16 +73,18 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
     private readonly FileStream _ownership;
     private readonly Cell<WorkstationRootState> _root;
     private readonly Cell<WorkstationCallerState> _callers;
+    private readonly Guid _loweringGrant;
     private readonly ConcurrentDictionary<PolicyGroupKey, Cell<WorkstationGroupState>> _groups;
     private readonly object _groupEnrollment = new();
     private FrozenDictionary<string, WorkstationCaller> _proofs;
     internal Func<Task>? BeforeCallerBindingCommitForTests;
 
-    private WorkstationPolicyState(string directory, FileStream ownership, WorkstationRootState root,
+    private WorkstationPolicyState(string directory, FileStream ownership, Guid loweringGrant, WorkstationRootState root,
         WorkstationCallerState callers, Dictionary<PolicyGroupKey, Cell<WorkstationGroupState>> groups)
     {
         _directory = directory;
         _ownership = ownership;
+        _loweringGrant = loweringGrant;
         _root = new(Path.Combine(directory, "policy-root.json"), root);
         _callers = new(Path.Combine(directory, "policy-callers.json"), callers);
         _proofs = Proofs(callers);
@@ -94,9 +97,10 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         Justification = "The authority retains the exclusive lock and disposes it when it stops.")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("IDisposableAnalyzers.Correctness", "IDISP001:Dispose created",
         Justification = "The authority retains the exclusive lock and disposes it when it stops.")]
-    internal static async Task<WorkstationPolicyState> OpenAsync(string directory, Guid domain, bool initialize, CancellationToken ct)
+    internal static async Task<WorkstationPolicyState> OpenAsync(string directory, Guid domain, Guid loweringGrant,
+        bool initialize, CancellationToken ct)
     {
-        if (!OperatingSystem.IsLinux() || domain == Guid.Empty || !ProtectedIngressStartup.IsCanonicalPath(directory) ||
+        if (!OperatingSystem.IsLinux() || domain == Guid.Empty || loweringGrant == Guid.Empty || !ProtectedIngressStartup.IsCanonicalPath(directory) ||
             File.GetUnixFileMode(directory) != (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute))
             throw Unavailable();
         var ownership = new FileStream(Path.Combine(directory, "policy-writer.lock"), FileMode.OpenOrCreate,
@@ -132,11 +136,19 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                 if (group.Domain != domain || root.Head is not { } head || head.Store != group.Store || !ValidGroup(key) ||
                     GroupPath(directory, key) != path || group.Head is not { } groupHead || !ValidHead(groupHead) ||
                     groupHead.Store != group.Store || group.Effective is not { Revision: > 0 } || group.Lowerings is not { Length: <= MaxLowerings } ||
-                    group.Lowerings.Any(item => item is null || item.Intent is not { } intent || !ValidIntent(intent, group)) ||
+                    group.InitialSession == Guid.Empty ||
+                    !callers.Callers.Any(caller => caller.Session == group.InitialSession && caller.Owner == group.Owner) ||
+                    group.Lowerings.Any(item => item is null || item.Intent is not { } intent || !ValidIntent(intent, group, loweringGrant) ||
+                        item.AppliedRevision is { } applied &&
+                        (!item.Approved || item.Intent.ExpectedRevision == long.MaxValue || applied != item.Intent.ExpectedRevision + 1 ||
+                            applied > group.Effective.Revision)) ||
                     !groups.TryAdd(key, new(path, group)))
                     throw Unavailable();
             }
-            return new(directory, ownership, root, callers, groups);
+            if (callers.Callers.Any(caller => caller.Group is { } group &&
+                (!groups.TryGetValue(new(caller.Owner, group), out var cell) || cell.Read().InitialSession != caller.Session)))
+                throw Unavailable();
+            return new(directory, ownership, loweringGrant, root, callers, groups);
         }
         catch
         {
@@ -173,19 +185,25 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
     internal async ValueTask<bool> ConfirmCallerAsync(Guid session, Guid store, string owner, string group, string privateEngine,
         byte[] rootEvidence, CancellationToken ct)
     {
-        ValidateGroupScope(store, new(owner, group));
+        var key = new PolicyGroupKey(owner, group);
+        ValidateGroupScope(store, key);
         await _root.Writer.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_root.Read().Head is not { } root || root.Store != store ||
-                !OwnedPolicyStore.ProvesRoot(rootEvidence, root, owner, session.ToString("N"), group, privateEngine)) return false;
+            if (_root.Read().Head is not { } root || root.Store != store) return false;
             await _callers.Writer.WaitAsync(ct).ConfigureAwait(false);
             try
             {
                 var current = _callers.Read();
                 var caller = Array.Find(current.Callers, row => row.Session == session && row.Owner == owner);
                 if (caller is null || current.Callers.Any(row => row.Group == group && row.Session != session)) return false;
+                var sensitive = caller.Kind == WorkstationConversationKind.Legacy;
+                if (!OwnedPolicyStore.ProvesRoot(rootEvidence, root, owner, session.ToString("N"), group, privateEngine, sensitive))
+                    return false;
                 if (caller.Group is not null) return caller.Group == group;
+                if (_groups.GetValueOrDefault(key)?.Read() is not { InitialSession: var initial, Effective: { } policy } ||
+                    initial != session || policy != new OwnedConfirmedGroupPolicy(1, sensitive))
+                    return false;
                 var next = current with
                 {
                     Callers = [.. current.Callers.Select(row => row == caller ? row with { Group = group, RootProofRevision = root.Revision } : row)],
@@ -237,17 +255,40 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         var key = new PolicyGroupKey(owner, group);
         ValidateGroupScope(store, key);
         if (proposed.Store != store || !Advances(previous, proposed) ||
-            OwnedPolicyStore.ReadConfirmedGroupEvidence(evidence, proposed, owner, group) is not { } effective) return false;
+            OwnedPolicyStore.ReadConfirmedGroupEvidence(evidence, proposed, owner, group) is not { } commit ||
+            !Guid.TryParseExact(commit.RootIntent, "N", out var session) || session.ToString("N") != commit.RootIntent) return false;
         var cell = GetGroup(store, key);
         await cell.Writer.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var current = cell.Read();
-            if (current.Head != previous) return false;
-            if (current.Effective is { } prior && effective != prior &&
-                (effective.Sensitive == prior.Sensitive || prior.Revision == long.MaxValue ||
-                 effective.Revision != prior.Revision + 1)) return false;
-            await cell.CommitAsync(current with { Head = proposed, Effective = effective }, Json.WorkstationGroupState, ct).ConfigureAwait(false);
+            if (current.Head != previous || current.Effective is not null && current.InitialSession != session) return false;
+            var effective = commit.Policy;
+            var lowerings = current.Lowerings;
+            if (current.Effective is not { } prior)
+            {
+                if (Array.Find(_callers.Read().Callers, row => row.Session == session && row.Owner == owner) is not { } caller ||
+                    caller.Group is not null || effective.Revision != 1 ||
+                    effective.Sensitive != (caller.Kind == WorkstationConversationKind.Legacy) || commit.LastMutation is not null)
+                    return false;
+            }
+            else if (effective != prior)
+            {
+                if (effective.Sensitive == prior.Sensitive || prior.Revision == long.MaxValue || effective.Revision != prior.Revision + 1 ||
+                    !_callers.Read().Callers.Any(row => row.Group == group && row.Owner == owner)) return false;
+                if (!effective.Sensitive)
+                {
+                    if (commit.LastMutation is not { Lowered: true, PossibleExposures: 0 } mutation ||
+                        mutation.ExpectedRevision != prior.Revision || mutation.Revision != effective.Revision) return false;
+                    var intent = new CommercialSensitivityIntent(store, mutation.Grant, owner, group,
+                        mutation.Operation, mutation.ExpectedRevision, Sensitive: false);
+                    if (!ValidIntent(intent, current, _loweringGrant) || Array.Find(lowerings,
+                        row => row.Approved && row.AppliedRevision is null && row.Intent == intent) is not { } approval) return false;
+                    lowerings = [.. lowerings.Select(row => row == approval ? row with { AppliedRevision = effective.Revision } : row)];
+                }
+            }
+            await cell.CommitAsync(current with { Head = proposed, Effective = effective, Lowerings = lowerings, InitialSession = session },
+                Json.WorkstationGroupState, ct).ConfigureAwait(false);
             return true;
         }
         finally { cell.Writer.Release(); }
@@ -264,7 +305,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
 
     internal IEnumerable<WorkstationLowering> ReadLowerings() =>
         _groups.Values.SelectMany(cell => cell.Confirmed() is { } group
-            ? group.Lowerings.Where(row => row.Approved || group.Effective is { Sensitive: true } current &&
+            ? group.Lowerings.Where(row => row.AppliedRevision is not null || group.Effective is { Sensitive: true } current &&
                 current.Revision == row.Intent.ExpectedRevision)
             : []);
 
@@ -279,7 +320,8 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         try
         {
             var current = cell.Read();
-            if (current.Head is null || !ValidIntent(intent, current)) return false;
+            if (current.Head is null || !ValidIntent(intent, current, _loweringGrant) ||
+                !_callers.Read().Callers.Any(row => row.Group == key.Group && row.Owner == key.Owner)) return false;
             if (action != WorkstationLoweringAction.Acknowledge &&
                 (current.Effective is not { Sensitive: true } effective || effective.Revision != intent.ExpectedRevision)) return false;
             var prior = Array.Find(current.Lowerings, row => row.Intent.Operation == intent.Operation);
@@ -289,7 +331,8 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
             {
                 case WorkstationLoweringAction.Request:
                     if (prior is not null) return true;
-                    var valid = current.Lowerings.Where(row => row.Approved || row.Intent.ExpectedRevision >= intent.ExpectedRevision).ToArray();
+                    var valid = current.Lowerings.Where(row => row.AppliedRevision is not null ||
+                        row.Intent.ExpectedRevision >= intent.ExpectedRevision).ToArray();
                     if (valid.Length >= MaxLowerings || valid.Any(row => row.Intent.ExpectedRevision > intent.ExpectedRevision)) return false;
                     next = [.. valid, new(intent, Approved: false)];
                     break;
@@ -299,7 +342,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                     next = [.. current.Lowerings.Select(row => row == prior ? row with { Approved = true } : row)];
                     break;
                 case WorkstationLoweringAction.Acknowledge:
-                    if (prior is not { Approved: true }) return false;
+                    if (prior is not { Approved: true, AppliedRevision: not null }) return false;
                     next = [.. current.Lowerings.Where(row => row != prior)];
                     break;
                 default:
@@ -330,9 +373,9 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
     private static bool ValidGroup(PolicyGroupKey key) => OwnedPrivatePolicy.IsIdentifier(key.Owner) &&
         Guid.TryParseExact(key.Group, "N", out var parsed) && parsed.ToString("N") == key.Group;
 
-    private static bool ValidIntent(CommercialSensitivityIntent intent, WorkstationGroupState group) =>
+    private static bool ValidIntent(CommercialSensitivityIntent intent, WorkstationGroupState group, Guid loweringGrant) =>
         intent.PolicyStore == group.Store && intent.Owner == group.Owner && intent.Group == group.Group &&
-        intent.Grant != Guid.Empty && intent.ExpectedRevision > 0 && !intent.Sensitive && OwnedPrivatePolicy.IsIdentifier(intent.Operation);
+        intent.Grant == loweringGrant && intent.ExpectedRevision > 0 && !intent.Sensitive && OwnedPrivatePolicy.IsIdentifier(intent.Operation);
 
     private static bool ValidHead(OwnedPolicyHead head) => head.Store != Guid.Empty && head.Revision > 0 &&
         head.Sha256 is { Length: 64 } && head.Sha256.All(static ch => ch is >= 'a' and <= 'f' or >= '0' and <= '9');

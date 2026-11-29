@@ -127,7 +127,7 @@ internal static class WorkstationPolicyWriter
                     var group = await router.ResolveOwnedPolicyAsync(scope, command.Group, OwnedInferencePermission.EscalateSensitivity,
                         false, ct).ConfigureAwait(false);
                     var result = await router.LowerOwnedSensitivityAsync(group, new(command.PolicyStore, command.Owner, command.Group,
-                        command.Operation, command.ExpectedRevision, command.Sensitive), ct).ConfigureAwait(false);
+                        command.Operation, command.ExpectedRevision, command.Sensitive, command.Grant), ct).ConfigureAwait(false);
                     _ = await authority.AcknowledgeSensitivityAsync(new(command, result.Revision, result.PossibleExposures), ct)
                         .ConfigureAwait(false);
                 }

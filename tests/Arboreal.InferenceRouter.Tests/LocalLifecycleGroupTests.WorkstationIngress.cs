@@ -41,7 +41,7 @@ public sealed partial class LocalLifecycleGroupTests
             var grant = Guid.NewGuid();
             var authorityEnrollment = new WorkstationPolicyEnrollment(1, domain, owner, engine, new('A', 64),
                 writerCert.GetCertHashString(HashAlgorithmName.SHA256), grant, runtime.FullName, 1000);
-            using var state = await WorkstationPolicyState.OpenAsync(authorityDirectory.FullName, domain, initialize: true, ct);
+            using var state = await WorkstationPolicyState.OpenAsync(authorityDirectory.FullName, domain, grant, initialize: true, ct);
             var proofs = new[] { new string('a', 43), new string('b', 43), new string('c', 43), new string('d', 43) };
             var caller = new WorkstationCaller(Guid.NewGuid(), owner, new(Hash(0), Hash(1), Hash(2), Hash(3)),
                 WorkstationConversationKind.Fresh);
