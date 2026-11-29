@@ -193,6 +193,72 @@ public sealed class HostedModelContextTests
     }
 
     [Theory(Timeout = 20_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UnobservedAlternateCanServeAnOffCatalogModelOnlyWithAnEndpointCap(bool endpointCap)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = bound.Token;
+        var fetching = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var publish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var broken = new HostedHandler();
+        using var alternate = new HostedHandler
+        {
+            BeforeModels = async token =>
+            {
+                fetching.TrySetResult();
+                await publish.Task.WaitAsync(token);
+            },
+        };
+        var invalid = Engine("broken", rowPath: true, parallelism: 1)
+            .Replace("max_model_len", "incorrect_context_field", StringComparison.Ordinal);
+        var discovering = Engine("alternate", rowPath: true, parallelism: endpointCap ? 1 : null,
+            tiers: true, models: ["short"]);
+        var config = Config(invalid + discovering, definition => definition.Name == "broken" ? broken : alternate);
+        await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
+        await app.StartAsync(ct);
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var router = app.Services.GetRequiredService<RouterCore>();
+        try
+        {
+            await fetching.Task.WaitAsync(ct);
+            Assert.True(await router.Engines["broken"].ProbeHealthOnceAsync(ct));
+            Assert.Contains(WideModel, router.Engines["broken"].Capability.MissingHostedWindows);
+            var unseen = router.Engines["alternate"];
+            Assert.False(unseen.Capability.Healthy);
+            Assert.False(unseen.DeclaresModel(WideModel));
+            Assert.True(unseen.DeclaresModel("short"));
+            var admitted = new TaskCompletionSource<RouterTicket>(TaskCreationOptions.RunContinuationsAsynchronously);
+            router.BeforeEnqueueEligibilityForTests = ticket => admitted.TrySetResult(ticket);
+
+            using var request = Request(WideModel, "original during discovery", 262_144);
+            var sent = http.SendAsync(request, ct);
+            if (endpointCap)
+            {
+                Assert.Same(admitted.Task, await Task.WhenAny(admitted.Task, sent).WaitAsync(ct));
+                var original = await admitted.Task;
+                Assert.Equal(TicketState.Queued, original.State);
+                Assert.Equal(0, alternate.CompletionCalls);
+                publish.TrySetResult();
+                using var response = await sent;
+                response.EnsureSuccessStatusCode();
+                Assert.Equal(original.Id, Ticket(response));
+                Assert.Equal("alternate", router.TryGetTicket(original.Id)?.Engine);
+                Assert.Equal("original during discovery", Assert.Single(alternate.ExecutionOrder));
+            }
+            else
+            {
+                using var response = await sent;
+                await AssertError(response, HttpStatusCode.Conflict, "hosted_capacity_unconfigured", [WideModel], ct);
+                Assert.False(admitted.Task.IsCompleted);
+                Assert.Equal(0, alternate.CompletionCalls);
+            }
+            Assert.Equal(0, broken.CompletionCalls);
+        }
+        finally { publish.TrySetResult(); }
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData("""{"data":[{"id":"short","max_model_len":1048576}]}""")]
     [InlineData("""{"data":[{"id":"wide","max_model_len":1048576},{"id":"WIDE","max_model_len":1048576}]}""")]
     [InlineData("""{"data":[{"id":"wide","max_model_len":1,"max_model_len":1048576}]}""")]
@@ -319,7 +385,7 @@ public sealed class HostedModelContextTests
         return config;
     }
 
-    private static string Engine(string name, bool rowPath, int? parallelism, bool tiers = false)
+    private static string Engine(string name, bool rowPath, int? parallelism, bool tiers = false, string[]? models = null)
     {
         var source = $$"""
             [engine.{{name}}]
@@ -331,7 +397,7 @@ public sealed class HostedModelContextTests
         if (rowPath) source += "models_context_window_path = \"max_model_len\"\n";
         if (parallelism is { } limit) source += FormattableString.Invariant($"capabilities = {{ max_slots = {limit} }}\n");
         if (rowPath) source += $"[engine.{name}.health_probe]\ninterval_ms = 3600000\n";
-        foreach (var model in new[] { WideModel, "short" })
+        foreach (var model in models ?? [WideModel, "short"])
         {
             source += $"[engine.{name}.catalog.{model}]\n";
             if (model == WideModel && name != "broken") source += "aliases = [\"wide-alias\"]\n";
@@ -347,11 +413,13 @@ public sealed class HostedModelContextTests
     private sealed class HostedHandler : FakeEngineHandler
     {
         internal string Rows { get; set; } = LargeRows;
+        internal Func<CancellationToken, Task>? BeforeModels { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (!request.RequestUri!.AbsolutePath.EndsWith("/models", StringComparison.Ordinal))
                 return await base.SendAsync(request, cancellationToken);
+            if (BeforeModels is { } beforeModels) await beforeModels(cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent(Rows, Encoding.UTF8, "application/json"),

@@ -4303,7 +4303,8 @@ field establishes a capacity configuration error when no alternative can serve.
 A forward-only engine with multiple active models needs a per-model row selector for explicit
 context minimums. A legacy forwarder without that selector can still serve ordinary requests
 or use its current model-bound health gauge. A fitting alternative can serve immediately, and
-a full or temporarily unobserved alternative remains eligible to wake.
+a full or temporarily unobserved alternative remains eligible to wake. An unobserved
+endpoint with an explicit endpoint concurrency cap may discover models outside its catalog.
 
 GPU memory per slot scales with `n_ctx`, so an engine that always serves the maximum window
 costs concurrency. A model's **serving profiles** define its context tiers and slot counts.
