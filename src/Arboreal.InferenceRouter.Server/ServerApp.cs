@@ -298,6 +298,8 @@ public static partial class ServerApp
         // The ticket id is how a client (or an agent harness) reaches /admin/tickets/{id} to watch
         // or cancel this request; without it the id only exists in the event stream.
         ctx.Response.Headers["X-Inference-Ticket"] = ticket.Id;
+        if (stream && ticket.AcceptedByQueue)
+            ctx.Response.Headers[ProtectedIngressProtocol.CostProtocol] = ProtectedIngressProtocol.CostVersion;
         if (ticket.AcceptedByQueue && privateAdmission?.Forwarded == true)
             ctx.Response.Headers[ProtectedIngressProtocol.Accepted] = ticket.Id;
 

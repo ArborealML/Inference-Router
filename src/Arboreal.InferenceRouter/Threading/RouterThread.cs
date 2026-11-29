@@ -143,6 +143,8 @@ public sealed class RouterTicket
     internal volatile CommercialAttemptLiability? CommercialLiability;
     internal volatile bool CommercialMayHaveSent;
     internal volatile DirectChatEvidence? CommercialEvidence;
+    internal volatile TicketCostEvidence? InferenceCost;
+    internal bool IsPrivateCostRoute { get; set; }
     internal int PrivateAttemptDisposition;
     public string Model { get; }
     public DateTimeOffset QueuedAt { get; }

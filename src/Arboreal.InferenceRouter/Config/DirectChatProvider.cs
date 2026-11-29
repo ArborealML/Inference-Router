@@ -13,6 +13,7 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
     public TimeSpan SemanticIdleTimeout { get; init; } = TimeSpan.FromSeconds(60);
     public TimeSpan MaximumStreamDuration { get; init; } = TimeSpan.FromMinutes(15);
     internal ForcedInferenceHeaders InferenceHeaders { get; init; } = ForcedInferenceHeaders.Empty;
+    internal long? CacheReadPrice { get; init; }
     internal DirectChatLimits Limits { get; init; } = DirectChatLimits.Default;
     internal DirectChatResponseMapping Response { get; init; } = new(null, null, null, null, FrozenDictionary<string, string>.Empty);
 
@@ -40,7 +41,7 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
             !Uri.TryCreate(dto.Origin, UriKind.Absolute, out var origin) || origin.AbsolutePath != "/" ||
             origin.UserInfo.Length != 0 || origin.Query.Length != 0 || origin.Fragment.Length != 0 ||
             (origin.Scheme != "https" && !IsControlledLoopback(origin)) || !IsPath(dto.ChatPath) ||
-            dto.InputPrice is null or < 0 || dto.OutputPrice is null or < 0 || dto.AttemptCap is null or <= 0 ||
+            dto.InputPrice is null or < 0 || dto.OutputPrice is null or < 0 || dto.CacheReadPrice is < 0 || dto.AttemptCap is null or <= 0 ||
             dto.FirstOutputMs is < 1 or > 600_000 || dto.SemanticIdleMs is < 1 or > 600_000 ||
             dto.MaximumStreamMs is < 1 or > 3_600_000 || dto.MaximumStreamMs < (dto.FirstOutputMs ?? 30_000) ||
             dto.IdentityBufferBytes is < 1024 or > 1024 * 1024 ||
@@ -62,6 +63,7 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
             dto.InputPrice.Value, dto.OutputPrice.Value, dto.AttemptCap.Value, TimeSpan.FromMilliseconds(dto.FirstOutputMs ?? 30_000),
             dto.IdentityBufferBytes ?? 64 * 1024, dto.ResponseBodyBytes ?? 1024 * 1024, models.ToFrozenDictionary(StringComparer.Ordinal))
         {
+            CacheReadPrice = dto.CacheReadPrice,
             Limits = DirectChatLimits.Parse(dto.Limits),
             InferenceHeaders = ForcedInferenceHeaders.Parse(dto.InferenceHeaders, $"commercial_provider.{WireText.Ident(name)}"),
             SemanticIdleTimeout = TimeSpan.FromMilliseconds(dto.SemanticIdleMs ?? 60_000),
@@ -104,8 +106,9 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
             if (definition.Fields.TryGetValue("limits", out var limits)) Check(limits, context.DirectChatLimitsDto);
             if (!definition.Fields.TryGetValue("response", out var response)) continue;
             Check(response, context.DirectChatResponseDto);
-            foreach (var key in new[] { "retry_after", "usage_prompt", "usage_completion" })
+            foreach (var key in new[] { "retry_after", "usage_prompt", "usage_completion", "usage_cache_read" })
                 if (response.Fields!.TryGetValue(key, out var scalar)) Check(scalar, context.DirectChatScalarDto);
+            if (response.Fields!.TryGetValue("charge", out var charge)) Check(charge, context.ProviderChargeDto);
         }
 
         static void Check(ConfigDeclaration declaration, JsonTypeInfo type)
@@ -124,13 +127,7 @@ internal sealed record DirectChatScalar(DirectChatScalarSource Source, string Na
 {
     internal static DirectChatScalar Parse(DirectChatScalarDto input, bool tokens)
     {
-        if (input.Name is not { Length: > 0 and <= 128 } name) throw DirectChatProvider.Invalid();
-        var source = input.Source switch
-        {
-            "header" when DirectChatProvider.IsField(name) => DirectChatScalarSource.Header,
-            "json" when name.Split('.') is { Length: <= 5 } path && path.All(DirectChatProvider.IsField) => DirectChatScalarSource.Json,
-            _ => throw DirectChatProvider.Invalid(),
-        };
+        var (source, name) = ParseSource(input.Source, input.Name);
         var unit = input.Unit switch
         {
             "tokens" when tokens => DirectChatScalarUnit.Tokens,
@@ -142,11 +139,25 @@ internal sealed record DirectChatScalar(DirectChatScalarSource Source, string Na
         };
         return new(source, name, unit);
     }
+
+    internal static (DirectChatScalarSource Source, string Name) ParseSource(string? source, string? name)
+    {
+        if (name is not { Length: > 0 and <= 128 }) throw DirectChatProvider.Invalid();
+        return source switch
+        {
+            "header" when DirectChatProvider.IsField(name) => (DirectChatScalarSource.Header, name),
+            "json" when name.Split('.') is { Length: <= 5 } path && path.All(DirectChatProvider.IsField) => (DirectChatScalarSource.Json, name),
+            _ => throw DirectChatProvider.Invalid(),
+        };
+    }
 }
 
 internal sealed record DirectChatResponseMapping(string? ServedModelHeader, DirectChatScalar? RetryAfter, DirectChatScalar? Prompt,
     DirectChatScalar? Completion, IReadOnlyDictionary<string, string> Codes)
 {
+    internal DirectChatScalar? CacheRead { get; init; }
+    internal ProviderChargeMapping? Charge { get; init; }
+
     internal static DirectChatResponseMapping Parse(DirectChatResponseDto input)
     {
         var codes = input.Codes;
@@ -156,6 +167,10 @@ internal sealed record DirectChatResponseMapping(string? ServedModelHeader, Dire
         return new(input.ServedModelHeader, input.RetryAfter is { } retry ? DirectChatScalar.Parse(retry, tokens: false) : null,
             input.Prompt is { } prompt ? DirectChatScalar.Parse(prompt, tokens: true) : null,
             input.Completion is { } completion ? DirectChatScalar.Parse(completion, tokens: true) : null,
-            codes?.ToFrozenDictionary(StringComparer.Ordinal) ?? FrozenDictionary<string, string>.Empty);
+            codes?.ToFrozenDictionary(StringComparer.Ordinal) ?? FrozenDictionary<string, string>.Empty)
+        {
+            CacheRead = input.CacheRead is { } cacheRead ? DirectChatScalar.Parse(cacheRead, tokens: true) : null,
+            Charge = ProviderChargeMapping.Parse(input.Charge),
+        };
     }
 }

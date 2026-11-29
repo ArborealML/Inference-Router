@@ -205,6 +205,10 @@ internal sealed class CommercialSpendEnrollment
             result.Append(CultureInfo.InvariantCulture, $"{provider.FirstOutputDeadline.Ticks}|{provider.SemanticIdleTimeout.Ticks}|{provider.MaximumStreamDuration.Ticks}|{provider.IdentityBufferBytes}|{provider.ResponseBodyBytes}\n");
             result.Append(CultureInfo.InvariantCulture, $"{limits.ProviderScope}|{limits.KeyScope}|{limits.ProviderLimit}|{limits.AccountLimit}|{limits.ModelLimit}|{limits.KeyLimit}|{limits.RateScope}|{limits.RequestsPerWindow}|{limits.RateWindow.Ticks}|{limits.RemainingAfterAttemptHeader}|{limits.MissingRetry.Ticks}|{limits.Preference}\n");
             result.Append(CultureInfo.InvariantCulture, $"{response.ServedModelHeader}|{Scalar(response.RetryAfter)}|{Scalar(response.Prompt)}|{Scalar(response.Completion)}\n");
+            if (response.Charge is { } charge)
+                result.Append(CultureInfo.InvariantCulture, $"charge:{charge.Source}:{charge.Name}:{charge.Unit}:USD\n");
+            if (response.CacheRead is not null || provider.CacheReadPrice is not null)
+                result.Append(CultureInfo.InvariantCulture, $"cache_read:{Scalar(response.CacheRead)}:{provider.CacheReadPrice}\n");
             foreach (var (code, category) in response.Codes.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
                 result.Append(CultureInfo.InvariantCulture, $"{code}|{category}\n");
             foreach (var (model, configuration) in provider.Models.OrderBy(static pair => pair.Key, StringComparer.Ordinal))

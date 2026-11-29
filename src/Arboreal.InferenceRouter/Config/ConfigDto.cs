@@ -66,6 +66,7 @@ public sealed class EngineDto
     [JsonPropertyName("api_key_file")][TomlPropertyName("api_key_file")] public string? ApiKeyFile { get; set; }
     [JsonPropertyName("inference_headers")][TomlPropertyName("inference_headers")]
     public Dictionary<string, string>? InferenceHeaders { get; set; }
+    [JsonPropertyName("accounting")][TomlPropertyName("accounting")] public ProviderAccountingDto? Accounting { get; set; }
     [JsonPropertyName("models_endpoint")][TomlPropertyName("models_endpoint")] public string? ModelsEndpoint { get; set; }
     [JsonPropertyName("models_context_window_path")][TomlPropertyName("models_context_window_path")]
     public string? ModelsContextWindowPath { get; set; }
@@ -300,5 +301,8 @@ internal sealed partial class ConfigTomlDocumentContext : TomlSerializerContext;
 [JsonSerializable(typeof(DirectChatModelDto))]
 [JsonSerializable(typeof(DirectChatResponseDto))]
 [JsonSerializable(typeof(DirectChatScalarDto))]
+[JsonSerializable(typeof(ProviderAccountingDto))]
+[JsonSerializable(typeof(ProviderChargeDto))]
+[JsonSerializable(typeof(ProviderTokenPricesDto))]
 [JsonSerializable(typeof(DockerDto))]
 internal sealed partial class ConfigJsonContext : JsonSerializerContext;

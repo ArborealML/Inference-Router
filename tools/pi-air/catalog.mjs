@@ -60,7 +60,8 @@ export function parseCatalog(snapshot, capabilities = new Map()) {
     for (const model of models.values()) {
         const offers = bySpelling.get(model.id.toLowerCase());
         const common = (field, allowed) => allowed.filter(value => offers.every(
-            row => row.dialect === "openai" && row.offer[field]?.includes(value)));
+            row => (row.dialect === "openai" || value === "stream_options" && field === "optionalParameters") &&
+                row.offer[field]?.includes(value)));
         model.wire = {
             template: offers.every(row => row.dialect !== "openai"),
             hyper: offers.every(row => row.dialect === "hyper"),

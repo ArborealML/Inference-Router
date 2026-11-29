@@ -21,6 +21,8 @@ public sealed class DirectChatProviderDto
     public long? InputPrice { get; set; }
     [JsonPropertyName("output_price_microusd_per_million")][TomlPropertyName("output_price_microusd_per_million")]
     public long? OutputPrice { get; set; }
+    [JsonPropertyName("cache_read_price_microusd_per_million")][TomlPropertyName("cache_read_price_microusd_per_million")]
+    public long? CacheReadPrice { get; set; }
     [JsonPropertyName("maximum_attempt_microusd")][TomlPropertyName("maximum_attempt_microusd")] public long? AttemptCap { get; set; }
     [JsonPropertyName("first_output_ms")][TomlPropertyName("first_output_ms")] public int? FirstOutputMs { get; set; }
     [JsonPropertyName("semantic_idle_ms")][TomlPropertyName("semantic_idle_ms")] public int? SemanticIdleMs { get; set; }
@@ -46,6 +48,8 @@ public sealed class DirectChatResponseDto
     [JsonPropertyName("retry_after")][TomlPropertyName("retry_after")] public DirectChatScalarDto? RetryAfter { get; set; }
     [JsonPropertyName("usage_prompt")][TomlPropertyName("usage_prompt")] public DirectChatScalarDto? Prompt { get; set; }
     [JsonPropertyName("usage_completion")][TomlPropertyName("usage_completion")] public DirectChatScalarDto? Completion { get; set; }
+    [JsonPropertyName("usage_cache_read")][TomlPropertyName("usage_cache_read")] public DirectChatScalarDto? CacheRead { get; set; }
+    [JsonPropertyName("charge")][TomlPropertyName("charge")] public ProviderChargeDto? Charge { get; set; }
     [JsonPropertyName("codes")][TomlPropertyName("codes")] public Dictionary<string, string>? Codes { get; set; }
 }
 

@@ -51,10 +51,15 @@ internal sealed class DirectChatResponse : IDisposable
         return Volatile.Read(ref _timeout)!;
     }
     internal DirectChatMetrics Metrics { get; private set; } = null!;
+    private ProviderCostObservation Accounting { get; set; } = null!;
+
+    internal TicketCostEvidence CostEvidence(Guid attempt, string route) => Accounting.Complete(attempt.ToString("N"), route,
+        directChatPrices: new(_provider.InputPriceMicroUsdPerMillion, _provider.OutputPriceMicroUsdPerMillion, _provider.CacheReadPrice));
 
     internal void Bind(HttpResponseMessage response)
     {
         Metrics = new(_provider.Response, response.Headers, _clock);
+        Accounting = new(ProviderAccountingPlan.FromDirectChat(_provider), response.Headers);
         if (_provider.Response.ServedModelHeader is not { } name) return;
         var supplied = response.Headers.TryGetValues(name, out var values) ? DirectChatMetrics.Single(values) : null;
         _headerIdentity = supplied == _model.ServedId;
@@ -112,6 +117,7 @@ internal sealed class DirectChatResponse : IDisposable
                 using var metadata = DirectChatProtocol.Parse(data.ToArray());
                 if (!ValidateOutput(metadata.RootElement, "delta", verifyIndexes: true)) return Fail(DirectChatProtocol.BadResponse());
                 Metrics.Observe(metadata.RootElement);
+                Accounting.Observe(metadata.RootElement);
             }
             catch (JsonException) { return Fail(DirectChatProtocol.BadResponse()); }
         }
@@ -216,6 +222,7 @@ internal sealed class DirectChatResponse : IDisposable
             _firstSemantic = _clock.GetElapsedTime(_start).TotalMilliseconds;
             if (CheckDeadline(finished: true) is { } expiredAtRelease) throw expiredAtRelease;
             Metrics.Observe(json);
+            Accounting.Observe(json, buffered: true);
             return result;
         }
         catch (JsonException) when (!response.IsSuccessStatusCode) { throw Metrics.Refusal(default, (int)response.StatusCode); }

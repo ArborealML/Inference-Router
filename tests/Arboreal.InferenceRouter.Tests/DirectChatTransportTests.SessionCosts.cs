@@ -1,0 +1,142 @@
+using System.Net;
+using System.Text.Json;
+using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Arboreal.InferenceRouter.Tests;
+
+public sealed partial class DirectChatTransportTests
+{
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, false, "json", "provider_reported", 12000)]
+    [InlineData(false, true, "header", "provider_reported", 12000)]
+    [InlineData(true, false, "header", "provider_reported", 12000)]
+    [InlineData(true, false, "json", "provider_reported", 12000)]
+    [InlineData(false, false, "missing", "estimate", 1700)]
+    [InlineData(false, false, "zero", "provider_reported", 0)]
+    [InlineData(false, false, "duplicate", "invalid", null)]
+    [InlineData(false, false, "overflow", "invalid", null)]
+    [InlineData(false, false, "after_done", "invalid", null)]
+    [InlineData(false, false, "truncated", "unknown", null)]
+    [InlineData(false, false, "wrong_model", "unknown", null)]
+    public async Task SessionCostIsScopedToTheCompletedUpstreamResponse(bool commercial, bool idleDeadline, string evidence,
+        string expectedKind, int? expectedAmount)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var stream = Started + "data: {\"model\":\"actual\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40," +
+            "\"prompt_tokens_details\":{\"cached_tokens\":20}" + (evidence switch
+            {
+                "zero" => ",\"charge\":0",
+                "json" or "after_done" => ",\"charge\":0.012",
+                "overflow" => ",\"charge\":999999999999999999999999",
+                "duplicate" => ",\"charge\":0.012,\"charge\":0",
+                _ => "",
+            }) + "}}\n\n";
+        if (evidence != "truncated") stream += Done;
+        if (evidence == "after_done") stream += "data: {\"usage\":{\"charge\":0}}\n\n";
+        if (!commercial && evidence != "wrong_model")
+            stream = stream.Replace("\"actual\"", "\"public\"", StringComparison.Ordinal);
+
+        var capture = new Capture(stream, stream: true)
+        {
+            Write = async context =>
+            {
+                if (HttpMethods.IsGet(context.Request.Method))
+                {
+                    await context.Response.WriteAsync("""{"data":[{"id":"public"}]}""", context.RequestAborted);
+                    return;
+                }
+                if (evidence == "header") context.Response.Headers["X-Fixture-Charge"] = "12000";
+                context.Response.ContentType = "text/event-stream";
+                await context.Response.WriteAsync(stream, context.RequestAborted);
+            },
+        };
+        await using var upstream = await capture.StartAsync(ct);
+        var origin = new Uri(upstream.Urls.Single());
+        var selector = evidence == "header" ? """source = "header", name = "X-Fixture-Charge", unit = "microusd", currency = "USD" """ :
+            """source = "json", name = "usage.charge", unit = "usd", currency = "USD" """;
+        var config = RouterConfigLoader.Load(commercial ? Declaration(origin) +
+            "\n[commercial_provider.fixture.response]\ncharge = { " + selector + "}\n" :
+            HostedHeaders(origin, null) + (idleDeadline ? "stream_idle_timeout_ms = 5000\n" : "") +
+            """
+            [engine.fixture.accounting]
+
+            """ + "charge = { " + selector + "}\n" + """
+            [engine.fixture.accounting.model.public]
+            input_price_microusd_per_million = 10000000
+            output_price_microusd_per_million = 20000000
+            cache_read_price_microusd_per_million = 5000000
+            rates_as_of_utc = "2026-11-29T03:33:39Z"
+            """);
+        await using var app = commercial ? await RouterAsync(config, PermitAll(), ct) :
+            ServerApp.Build(["--urls=http://127.0.0.1:0", "--Logging:LogLevel:Default=Warning"], configOverride: config);
+        if (!commercial)
+        {
+            await app.StartAsync(ct);
+            Assert.True(await app.Services.GetRequiredService<RouterCore>().Engines["fixture"].ProbeHealthOnceAsync(ct));
+        }
+        using var transport = DirectHandler();
+        using var client = ClientAt(app, transport);
+        using var response = await SendAsync(client, Chat, Request("public", stream: true), ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("usd-micro-v1", Assert.Single(response.Headers.GetValues("X-Air-Cost-Protocol")));
+        Assert.Equal(stream, StripRouterComments(await response.Content.ReadAsStringAsync(ct)));
+        var ticket = await TicketAsync(client, response, ct);
+        var cost = ticket.GetProperty("InferenceCost");
+        Assert.Equal(expectedKind, cost.GetProperty("Kind").GetString());
+        Assert.Equal("USD", cost.GetProperty("Currency").GetString());
+        Assert.Equal("microusd", cost.GetProperty("Unit").GetString());
+        Assert.Equal("fixture", cost.GetProperty("Route").GetString());
+        if (commercial)
+            Assert.True(Guid.TryParseExact(cost.GetProperty("Attempt").GetString(), "N", out _));
+        else
+            Assert.Equal(ticket.GetProperty("Id").GetString(), cost.GetProperty("Attempt").GetString());
+        if (expectedAmount is { } expected)
+            Assert.Equal((decimal)expected, cost.GetProperty("Amount").GetDecimal());
+        else
+            Assert.False(cost.TryGetProperty("Amount", out _));
+        if (expectedKind == "provider_reported")
+            Assert.Equal(evidence == "header" ? "header" : "json", cost.GetProperty("ReportedSource").GetString());
+        if (expectedKind == "estimate")
+        {
+            Assert.Equal(100, cost.GetProperty("PromptTokens").GetInt64());
+            Assert.Equal(40, cost.GetProperty("CompletionTokens").GetInt64());
+            Assert.Equal(20, cost.GetProperty("CachedPromptTokens").GetInt64());
+            Assert.Equal("configured_provider_rates", cost.GetProperty("EstimateSource").GetString());
+            Assert.Equal(new DateTimeOffset(2026, 11, 29, 3, 33, 39, TimeSpan.Zero),
+                cost.GetProperty("RatesAsOf").GetDateTimeOffset());
+        }
+    }
+
+    [Fact]
+    public void SessionCostMapsNonstandardUsageWithoutTreatingMissingCachedTokensAsZero()
+    {
+        using var response = new HttpResponseMessage();
+        response.Headers.Add("X-Input", "100");
+        var plan = ProviderAccountingPlan.Parse(new()
+        {
+            Models = new(StringComparer.Ordinal)
+            {
+                ["first"] = new() { InputPrice = 10_000_000, OutputPrice = 20_000_000, CacheReadPrice = 5_000_000, RatesAsOf = "2026-11-29T03:33:39Z" },
+                ["second"] = new() { InputPrice = 15_000_000, OutputPrice = 20_000_000, CacheReadPrice = 8_000_000, RatesAsOf = "2026-11-29T03:33:39Z" },
+            },
+            Prompt = new() { Source = "header", Name = "X-Input", Unit = "tokens" },
+            Completion = new() { Source = "json", Name = "metric.output", Unit = "tokens" },
+            CacheRead = new() { Source = "json", Name = "metric.cached", Unit = "tokens" },
+        })!;
+        var account = new ProviderCostObservation(plan, response.Headers);
+        using var missing = JsonDocument.Parse("""{"metric":{"output":40}}""");
+        account.Observe(missing.RootElement, buffered: true);
+        Assert.Equal("unknown", account.Complete("ticket", "fixture", "first").Kind);
+        using var complete = JsonDocument.Parse("""{"metric":{"output":40,"cached":20}}""");
+        account.Observe(complete.RootElement, buffered: true);
+        var cost = account.Complete("ticket", "fixture", "first");
+        Assert.Equal("estimate", cost.Kind);
+        Assert.Equal(1700L, cost.Estimated);
+        Assert.Equal(2160L, account.Complete("ticket", "fixture", "second").Estimated);
+        Assert.Equal("unknown", account.Complete("ticket", "fixture", "unpriced").Kind);
+        Assert.Equal("unknown", account.Complete("ticket", "fixture").Kind);
+    }
+}

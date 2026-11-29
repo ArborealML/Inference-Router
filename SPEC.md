@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.214)
+Status: draft, continuously revised (v0.12.215)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.215 — attribute Pi session cost to the completed upstream attempt. Configure provider-reported USD charges and terminal usage, and distinguish estimates and independent verified settlement (§§7, 10, 13.2).
 - v0.12.214 — restore the ordinary advisory preferred-profile request label and preserve ordinary forwarding where the advisory has no usable route fit (§§6, 10).
 - v0.12.212 — select Pi request fields from capabilities common to the model’s candidate routes (§13.2).
 - v0.12.211 — apply strict commercial provider declaration checks across TOML section casing and reject duplicate sections that differ only in case (§7).
@@ -3915,6 +3916,43 @@ configuration hash and commercial enrollment stamp bind the declaration. A chang
 requires a matching protected enrollment, including its existing durable spend
 and accounting requirements. The projected body and its digest are unchanged.
 
+**Request cost evidence.** For an ordinary forward-only engine, use
+`[engine.<name>.accounting]` (or the equivalent JSON object). For an enrolled
+direct chat provider, put `charge` and usage selectors in its existing `response`
+table. For example, a provider that reports dollars in the final OpenAI usage
+frame can declare:
+
+```toml
+[engine.example.accounting]
+charge = { source = "json", name = "usage.cost", currency = "USD", unit = "usd" }
+```
+
+Use `source = "header"` with the provider's response header name or `source = "json"`
+with a path of up to five dot-separated field names. Currency is `USD` and the
+unit is `usd` or `microusd`. Charge scalars are nonnegative fixed-point numbers.
+Malformed or conflicting values remain unknown. Only the configured forward
+destination supplies this evidence. The built-in transport disables redirects,
+proxies and cookies for ordinary routes with accounting. Changing an existing
+route's declarations requires restart, and protected enrollment binds its mapping
+and optional cache price.
+
+Ordinary hosted estimates use the exact upstream model's row under
+`[engine.<name>.accounting.model."<model-id>"]`. Supply
+`input_price_microusd_per_million`, `output_price_microusd_per_million` and the
+`rates_as_of_utc` timestamp in UTC (for example `"2026-01-01T12:00:00Z"`).
+A response must confirm the selected model for AIR to apply its tariff.
+Direct chat reuses the corresponding existing provider rates. Both accept an
+optional `cache_read_price_microusd_per_million` beside those rates. Estimates use terminal
+prompt and completion tokens and price the cached portion separately. Configure
+`usage_prompt`, `usage_completion` and `usage_cache_read` with the same header or
+JSON sources and `unit = "tokens"` when the provider uses nonstandard fields.
+Standard OpenAI `usage.prompt_tokens`, `usage.completion_tokens` and
+`usage.prompt_tokens_details.cached_tokens` need no mapping. If the cache count
+is unavailable, equal explicit input and cache-read rates establish an estimate
+independent of that split. Evidence from a torn, cancelled or failed response
+does not establish a session amount. Provider-reported amounts and estimates
+leave the spend ledger unchanged.
+
 **Direct chat providers.** Use `[commercial_provider.<name>]` in TOML or the
 `commercial_provider` object in JSON. The only protocol is `openai-chat-completions`.
 Subscription policy is optional in the protected `commercial.json` enrollment. `Subscriptions`
@@ -4782,6 +4820,21 @@ model identity and first raw/semantic output elapsed times. Missing, explicit ze
 invalid scalar evidence are distinct. These fields confer no durable liability receipt.
 Provider error text, credentials, prompt bytes and private metadata stay outside the
 observation.
+
+An accepted streaming inference can advertise `X-Air-Cost-Protocol: usd-micro-v1`.
+The exact completed ticket GET may contain `InferenceCost` with `Attempt`, `Route`,
+`Currency` (`USD`), `Unit` (`microusd`), `Kind` and nullable amount and usage
+fields. An ordinary request uses its ticket ID as the attempt. Direct chat
+uses the selected commercial attempt ID. Known private execution has kind
+`local` and amount zero. A numeric provider report has kind `provider_reported`
+and separate `ProviderReported` and `ReportedSource`. A calculation at configured
+token rates has kind `estimate`, with `Estimated`, `EstimateSource` and the
+configured `RatesAsOf` timestamp when available. A verified settlement for
+the matching attempt may supply kind `settled`. Its amount comes only from
+existing independently verified `CommercialLiability`. A missing or invalid
+amount has kind `unknown` or `invalid`. This additional evidence follows the
+existing exact ticket read and owner group boundary. It is omitted from aggregate
+request listings. Cost attribution preserves upstream bytes and observes the original attempt.
 
 `RouterEvent` ring buffer (per running router, ordered, monotonic `Seq`, replayable; capacity 4096).
 Replay is **exclusive** on its cursor: `since=n` means "after n". A cursor inside the retained window
@@ -5817,6 +5870,23 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
 | P10 | No Pi core patch required. Session and provider integration uses shipped extension hooks | extension loads against the supported Pi release |
 
 ### 13.2 Design (research-pass disposition)
+
+Pi records cost from the completed ticket returned by its own inference
+response. It matches ticket, Pi session thread, canonical model and selected
+route before updating the assistant message's numeric usage cost. Every
+completed response, including a tool continuation, contributes once. Pi
+persists the amount source with the assistant message and `/session` sums those
+amounts on reopen. When cost attribution is unavailable, the amount is absent
+from the persisted evidence and contributes nothing to Pi's numeric subtotal.
+A completed interactive turn reports unavailable attribution. A verified
+settlement that arrives after Pi records the message remains available in AIR
+while Pi preserves the attribution recorded at completion. The ordinary Pi
+connection attributes ordinary tickets only. A protected ticket requires its
+separately authorized policy-group read.
+
+For hosted routes that support a terminal usage frame, declare `stream_options`
+in Pi's route capability file. A model that can fall back to another route
+requests `include_usage` when all candidate routes explicitly support it.
 
 Pi's `/context` command lists each token window once. An ordinary explicit selection sets Pi's
 local ceiling for transcript, compaction and output budgeting and sends its value as

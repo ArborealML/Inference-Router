@@ -109,8 +109,9 @@ public static class RouterConfigLoader
                     doc.RootElement.EnumerateObject().Any(static section => section.NameEquals("engine") &&
                         section.Value.ValueKind == JsonValueKind.Object && section.Value.EnumerateObject().Any(static engine =>
                             engine.Value.ValueKind == JsonValueKind.Object && engine.Value.EnumerateObject().Any(static field =>
-                                field.Name.Equals("inference_headers", StringComparison.OrdinalIgnoreCase)))))
-                    CheckEngineInferenceHeaders(ConfigDeclaration.Read(doc.RootElement).Fields!["engine"]);
+                                field.Name.Equals("inference_headers", StringComparison.OrdinalIgnoreCase) ||
+                                field.Name.Equals("accounting", StringComparison.OrdinalIgnoreCase)))))
+                    CheckEngineRouteDeclarations(ConfigDeclaration.Read(doc.RootElement).Fields!["engine"]);
                 onJson?.Invoke(doc.RootElement);
                 dto = JsonSerializer.Deserialize<ConfigDto>(doc, ConfigJsonContext.Default.ConfigDto)
                       ?? throw new RouterConfigException("config: empty document");
@@ -131,7 +132,7 @@ public static class RouterConfigLoader
                             seenCommercial = true;
                         }
                         else if (section.Key.Equals("engine", StringComparison.OrdinalIgnoreCase))
-                            CheckEngineInferenceHeaders(ConfigDeclaration.Read(section.Value));
+                            CheckEngineRouteDeclarations(ConfigDeclaration.Read(section.Value));
                     }
                     onToml?.Invoke(document);
                 }
@@ -151,7 +152,7 @@ public static class RouterConfigLoader
         }
     }
 
-    private static void CheckEngineInferenceHeaders(ConfigDeclaration engines)
+    private static void CheckEngineRouteDeclarations(ConfigDeclaration engines)
     {
         if (engines.Fields is not { } definitions) return;
         foreach (var (name, definition) in definitions)
@@ -159,10 +160,17 @@ public static class RouterConfigLoader
             if (definition.Fields is not { } fields) continue;
             foreach (var (field, declaration) in fields)
             {
-                if (!field.Equals("inference_headers", StringComparison.OrdinalIgnoreCase)) continue;
                 var scope = $"engine.{WireText.Ident(name)}";
-                if (field != "inference_headers") throw new RouterConfigException($"{scope}: use inference_headers");
-                ForcedInferenceHeaders.CheckDeclaration(declaration, scope);
+                if (field.Equals("inference_headers", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (field != "inference_headers") throw new RouterConfigException($"{scope}: use inference_headers");
+                    ForcedInferenceHeaders.CheckDeclaration(declaration, scope);
+                }
+                else if (field.Equals("accounting", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (field != "accounting") throw new RouterConfigException($"{scope}: use accounting");
+                    ProviderAccountingPlan.CheckDeclaration(declaration, scope);
+                }
             }
         }
     }
@@ -505,6 +513,9 @@ public static class RouterConfigLoader
         var inferenceHeaders = ForcedInferenceHeaders.Parse(e.InferenceHeaders, $"engine.{WireText.Ident(name)}");
         if (inferenceHeaders.Enabled && (!forwardOnly || endpoint.UserInfo.Length != 0))
             throw new RouterConfigException($"engine.{WireText.Ident(name)}.inference_headers requires an ordinary forward-only endpoint.");
+        var accounting = ProviderAccountingPlan.Parse(e.Accounting);
+        if (accounting is not null && (!forwardOnly || endpoint.UserInfo.Length != 0))
+            throw new RouterConfigException($"engine.{WireText.Ident(name)}.accounting requires an ordinary forward-only endpoint.");
         var catalogParallelism = forwardOnly && e.Catalog is { Count: > 0 } models &&
             models.Values.All(static model => model.Serving is { Count: > 0 } tiers &&
                 tiers.All(static tier => tier?.MaxSlots is > 0))
@@ -525,6 +536,7 @@ public static class RouterConfigLoader
             ApiKey = e.ApiKey,
             ApiKeyFile = e.ApiKeyFile,
             InferenceHeaders = inferenceHeaders,
+            Accounting = accounting,
             Health = health,
             ModelsEndpoint = e.ModelsEndpoint ?? "/models",
             ModelsContextWindowPath = e.ModelsContextWindowPath,

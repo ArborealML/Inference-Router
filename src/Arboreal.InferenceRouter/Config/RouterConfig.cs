@@ -183,6 +183,7 @@ public sealed class EngineDefinition
     public required Uri Endpoint { get; init; }       // base incl. /v1
     public string? ApiKey { get; init; }
     public string? ApiKeyFile { get; init; }
+    internal ProviderAccountingPlan? Accounting { get; init; }
     internal ForcedInferenceHeaders InferenceHeaders { get; init; } = ForcedInferenceHeaders.Empty;
     public HealthProbeDefinition? Health { get; init; }
     public string ModelsEndpoint { get; init; } = "/models";

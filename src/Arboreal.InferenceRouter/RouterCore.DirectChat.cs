@@ -42,6 +42,7 @@ public sealed partial class RouterCore
                 var complete = await validation.ReadBufferedAsync(response).ConfigureAwait(false);
                 upstreamRetired = true;
                 ticket.CommercialEvidence = validation.Evidence();
+                ticket.InferenceCost = validation.CostEvidence(attempt.Id, engine.Name);
                 Complete(ticket, complete);
                 return;
             }
@@ -56,6 +57,7 @@ public sealed partial class RouterCore
                 if (streamError is not null) throw DirectChatProtocol.BadResponse();
                 upstreamRetired = true;
                 ticket.CommercialEvidence = validation.Evidence();
+                ticket.InferenceCost = validation.CostEvidence(attempt.Id, engine.Name);
                 if (ticket.HttpDelivery is { } delivery) delivery.Seal(HttpStreamOutcome.Acknowledged);
                 else Complete(ticket);
             }

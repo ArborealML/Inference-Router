@@ -256,8 +256,9 @@ public sealed partial class RouterCore
                     return;
                 }
                 observer = StartStreamObservation(ticket, upstreamModel, expectedChoices);
+                var cost = engine.Accounting is { } plan ? new ProviderCostObservation(plan, response.Headers) : null;
                 var error = await PumpStreamAsync(engine, ticket, response.Content, ticket.StreamChannel!, observer, gate,
-                    ct, lifetime).ConfigureAwait(false);
+                    ct, lifetime, cost: cost).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 if (error is null && observer.SawDone && !observer.SawError) ticket.PrivateAttempt?.ObserveTerminal();
                 gate?.Pass(); // Clean empty EOF settles the first-byte phase before output drain.

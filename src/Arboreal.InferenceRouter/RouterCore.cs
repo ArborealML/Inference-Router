@@ -242,7 +242,7 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 string[] ids;
                 lock (_ticketGate) ids = [.. _tickets.Values.Where(t => !t.IsTerminal && t.OwnedPolicy is null).Select(t => t.Id)];
-                requests = [.. ids.Select(TryGetTicket).OfType<TicketSnapshot>()
+                requests = [.. ids.Select(id => TryGetTicket(id, null, includeCost: false)).OfType<TicketSnapshot>()
                     .Where(t => t.State is "Queued" or "WaitingForModel" or "Executing")];
             }
             var engines = CurrentGeneration.Engines.Values.Select(e =>
@@ -301,7 +301,7 @@ public sealed partial class RouterCore : IInferenceRouter
     /// where the ticket became terminal, so it arrives here already at reporting length (§10).</summary>
     public TicketSnapshot? TryGetTicket(string ticketId) => !OwnedPolicyEnabled ? TryGetTicket(ticketId, null) : null;
 
-    internal TicketSnapshot? TryGetTicket(string ticketId, PolicyGroupKey? group)
+    internal TicketSnapshot? TryGetTicket(string ticketId, PolicyGroupKey? group, bool includeCost = true)
     {
         RouterTicket? t;
         lock (_ticketGate) _tickets.TryGetValue(ticketId, out t);
@@ -318,6 +318,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 ? t.StreamObservation : null;
             var numericFit = Volatile.Read(ref t.ContextFit);
             var effective = t.OwnedPolicy is { } admitted ? _ownedPolicy?.Store.ReadEffectivePolicy(admitted.Key) : null;
+            var liability = _commercialSpend?.ReadLiability(t.CommercialLiability);
             return new TicketSnapshot
             {
                 Id = t.Id,
@@ -359,7 +360,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 CommercialMayHaveSent = t.CommercialMayHaveSent ? true : null,
                 CommercialEvidence = t.CommercialEvidence,
                 CommercialAttemptState = Volatile.Read(ref t.CommercialAttemptState),
-                CommercialLiability = _commercialSpend?.ReadLiability(t.CommercialLiability),
+                CommercialLiability = liability,
+                InferenceCost = includeCost && state == TicketState.Completed ? ReadInferenceCost(t, liability) : null,
                 WriterPhysicalState = t.WriterManagedUseHeld ? "pending" : t.WriterDurable ? ReadWriterPhysicalState(t.Id) : null,
             };
         }
@@ -1394,6 +1396,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 ticket.State = switchRequired ? TicketState.WaitingForModel : TicketState.Executing;
                 ticket.Engine = engine.Name;
                 ticket.SelectedCommercial = commercial;
+                ticket.IsPrivateCostRoute = engine.IsPrivateCostRoute;
                 if (ticket.OwnedPolicy is null && !switchRequired) ticket.DispatchedProfile = engine.ActiveProfile;
             }
             Previews?.UpdateState(ticket);
@@ -2296,6 +2299,7 @@ public sealed partial class RouterCore : IInferenceRouter
             return;
         }
 
+        var cost = engine.Accounting is { } plan ? new ProviderCostObservation(plan, res.Headers) : null;
         if (ticket.IsStreamingRequest)
         {
             var channel = ticket.StreamChannel!;
@@ -2309,7 +2313,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             using var registration = shutdown?.Register() ?? default;
             var observer = StartStreamObservation(ticket, upstreamModel, expectedChoices);
-            var error = await PumpStreamAsync(engine, ticket, res.Content, channel, observer, gate, ct, shutdown: shutdown)
+            var error = await PumpStreamAsync(engine, ticket, res.Content, channel, observer, gate, ct, shutdown: shutdown, cost: cost)
                 .ConfigureAwait(false);
             // The ticket's terminal transition closes the channel after the safe prefix is queued.
             if (shutdown?.Qualified == true) Fail(ticket, "cancelled", "cancelled", defaultStreamReadShutdown: true);
@@ -2320,6 +2324,8 @@ public sealed partial class RouterCore : IInferenceRouter
         else
         {
             var bytes = await res.Content.ReadAsByteArrayAsync(bodyCt).ConfigureAwait(false);
+            if (cost is not null && bytes.Length <= 1024 * 1024)
+                ObserveBufferedCost(ticket, engine.Name, upstreamModel, cost, bytes);
             FinishWriterDirectUse(ticket);
             ticket.PrivateAttempt?.ObserveTerminal();
             gate?.Pass();      // owed bytes delivered: the ceiling is spent before any terminal work
@@ -2369,7 +2375,8 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private async Task<string?> PumpStreamAsync(EngineRuntime engine, RouterTicket ticket, HttpContent content,
         Channel<ReadOnlyMemory<byte>> channel, SemanticStreamObserver observer, ResponseGate? gate, CancellationToken ct,
-        StreamReadLifetime? lifetime = null, DefaultStreamShutdown? shutdown = null, DirectChatResponse? directChat = null)
+        StreamReadLifetime? lifetime = null, DefaultStreamShutdown? shutdown = null, DirectChatResponse? directChat = null,
+        ProviderCostObservation? cost = null)
     {
         var firstToken = false;
         // The response ceiling applies to the first raw byte. The first complete SSE block can
@@ -2382,7 +2389,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var buffer = new byte[16384];
         var writerHeldDone = false;
         var blocks = new SseBlockBuffer(observer: observer, filter: directChat is not null ? directChat.Filter :
-            ticket.WriterDurable ? FilterWriterTerminal : null);
+            ticket.WriterDurable ? FilterWriterTerminal : cost is not null ? cost.ObserveBlock : null);
         // Stream acquisition is inside the ceiling too: with ResponseHeadersRead the content object exists
         // before any byte does, and a handler that builds the stream lazily must not be able to stall the
         // request before the first gated read happens.
@@ -2520,6 +2527,10 @@ public sealed partial class RouterCore : IInferenceRouter
             FinishWriterDirectUse(ticket);
         }
         observer.End(readCancelled ? StreamInputEnd.UpstreamCancelledRead : StreamInputEnd.Eof);
+        if (cost is not null && !readCancelled && observer.Snapshot() is
+            { Outcome: SemanticStreamOutcome.Complete, ModelIdentity: not (StreamModelIdentity.Mismatch or StreamModelIdentity.Conflicting) } observed)
+            ticket.InferenceCost = cost.Complete(ticket.Id, engine.Name,
+                observed.ModelIdentity == StreamModelIdentity.Matched ? observed.ObservedModel : null);
         return null;
 
         async ValueTask PublishAsync(ReadOnlyMemory<byte> bytes)
@@ -2917,6 +2928,8 @@ public sealed record TicketSnapshot
     public bool? CommercialMayHaveSent { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DirectChatEvidence? CommercialEvidence { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TicketCostEvidence? InferenceCost { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? CommercialAttemptState { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
