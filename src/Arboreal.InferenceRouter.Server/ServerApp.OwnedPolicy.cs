@@ -19,6 +19,7 @@ public sealed class OwnedPrivateServerComposition
     internal OwnedPrivatePolicy Policy { get; }
     internal Func<HttpContext, CancellationToken, ValueTask<VerifiedInferenceScope?>> Verify { get; }
     internal Func<OwnedPolicyGroup, string, long, bool, CancellationToken, ValueTask<bool>>? SubmitLoweringIntent { get; set; }
+    internal Func<VerifiedInferenceScope, OwnedPolicyGroup, CancellationToken, ValueTask<bool>>? ConfirmRoot { get; init; }
 }
 
 internal sealed record OwnedLoweringIntent(string Operation, Guid PolicyStore, string Group, long ExpectedRevision, bool Sensitive);
@@ -101,12 +102,30 @@ public static partial class ServerApp
 
     private static async Task HandleOwnedRootAsync(HttpContext ctx, OwnedPrivateServerComposition composition)
     {
-        if (ReadOwnedRequest(ctx)?.Group is not { } group || !composition.Policy.Store.IsCurrent(group))
+        if (ReadOwnedRequest(ctx) is not { Group: { } group, Scope: { } scope } || !composition.Policy.Store.IsCurrent(group))
         {
             await OwnedScopeError(ctx).ConfigureAwait(false);
             return;
         }
         var store = composition.Policy.Store;
+        if (composition.ConfirmRoot is { } confirm)
+        {
+            try
+            {
+                if (!await confirm(scope, group, ctx.RequestAborted).ConfigureAwait(false))
+                {
+                    await WriteErrorAsync(ctx, 409, "policy_transition_pending", "the root association requires current authority confirmation")
+                        .ConfigureAwait(false);
+                    return;
+                }
+            }
+            catch (Exception error) when (!ctx.RequestAborted.IsCancellationRequested && OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
+            {
+                await WriteErrorAsync(ctx, 503, "policy_authority_unavailable", "the root association could not be confirmed")
+                    .ConfigureAwait(false);
+                return;
+            }
+        }
         var status = store.ReadEffectivePolicy(group.Key);
         ctx.Response.Headers[PolicyGroupHeader] = group.Group;
         await AirJson.WriteAsync(ctx.Response, new OwnedRootBinding(store.Identity, group.Group, status?.Revision ?? group.Revision,

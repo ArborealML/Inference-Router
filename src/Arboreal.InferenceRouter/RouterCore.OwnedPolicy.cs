@@ -13,6 +13,7 @@ public sealed partial class RouterCore
 {
     private const int OwnedDefaultStreamBufferLimitBytes = 256 * 1024;
     internal bool OwnedPolicyEnabled => _ownedPolicy is not null;
+    internal bool RequiresOwnedPolicy => _ownedPolicy is not null && _workstationRoute is null;
     internal EventRing EventFeed => _events;
     internal EventRing OwnedEventFeed => _writerJournal?.Events ?? _events;
 
@@ -143,6 +144,9 @@ public sealed partial class RouterCore
 
     internal bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, string engine) =>
         CurrentGeneration.Engines.TryGetValue(engine, out var runtime) && CanSeeOwnedEngine(group, scope, runtime);
+
+    internal bool CanSeeOwnedModel(string engine, string model) =>
+        _workstationRoute is not { } route || route.Engine == engine && route.Model == model;
 
     private bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, EngineRuntime engine) =>
         AllowsOwnedRoute(new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat), engine) ||

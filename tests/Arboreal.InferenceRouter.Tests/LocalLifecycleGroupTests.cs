@@ -3,7 +3,7 @@ using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class LocalLifecycleGroupTests
+public sealed partial class LocalLifecycleGroupTests
 {
     [Fact(Timeout = 30000)]
     public async Task WorkstationPrivateRequestsShareAnOrdinaryResidentLeaseAndRecheckPolicyAtSend()

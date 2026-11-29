@@ -93,13 +93,13 @@ public sealed partial class RouterCore : IInferenceRouter
         else
         {
             if (ownedPolicy is null || scheduler is not null || admission is not null || hostManager is not null ||
-                nativeResetStartupInstance is not null || directChat is not null || reload is not null || openWriterJournal is not null)
+                directChat is not null || openWriterJournal is not null)
                 throw new RouterConfigException("Shared workstation admission requires the ordinary local scheduler.");
             ownedPolicy.ValidateWorkstationRoute(config, workstationRoute);
         }
         _ownedPolicy = ownedPolicy;
         _workstationRoute = workstationRoute;
-        if (ownedPolicy is null) Previews = new();
+        if (!RequiresOwnedPolicy) Previews = new();
         _directChat = directChat;
         _combinedCommercial = combinedCommercial;
         _commercialSpend = directChat?.Spend;
@@ -246,7 +246,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     public RouterStats GetStats(bool includeRequests)
     {
-        if (OwnedPolicyEnabled) throw ScopeRequired();
+        if (RequiresOwnedPolicy) throw ScopeRequired();
         lock (_gate)
         {
             TicketSnapshot[]? requests = null;
@@ -265,7 +265,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     Engine = e.Name,
                     Healthy = cap.Healthy,
                     LoadedModels = cap.LoadedModels,
-                    Inflight = e.Inflight,
+                    Inflight = _workstationRoute is null ? e.Inflight : OrdinaryInflight(e.Name),
                     SwitchingToward = cap.SwitchingToward,
                     ActiveProfile = cap.Serving.Profile,
                     ActiveContextWindow = cap.Serving.ContextWindow,
@@ -274,8 +274,9 @@ public sealed partial class RouterCore : IInferenceRouter
                         t.Engine is null && e.CanServeModel(t.Model, cap) && CanFitStatusRequest(e, cap, t)).ToArray(),
                 };
             }).ToArray();
-            var queues = _queues.Values.ToDictionary(q => q.Model, q => q.Depth, StringComparer.Ordinal);
-            var threads = _threads.Values.Select(ReadThreadStats).ToArray();
+            var queues = _queues.Values.ToDictionary(q => q.Model, q => _workstationRoute is null ? q.Depth :
+                q.CaptureRound().Requests.Count(static request => request.Ticket.OwnedPolicy is null), StringComparer.Ordinal);
+            var threads = _threads.Values.Where(static thread => thread.OwnerGroup is null).Select(ReadThreadStats).ToArray();
             return new RouterStats(Engines: engines, QueueDepths: queues, Threads: threads)
             {
                 FeedSubscriberFaults = _events.SubscriberFaults,
@@ -311,7 +312,7 @@ public sealed partial class RouterCore : IInferenceRouter
     /// follows it up — a query, a retry, a cancel — and a cut id is a value that looks valid and matches nothing.
     /// What this response cannot inherit from a request body is an unbounded <b>sentence</b>: <c>Error</c> is capped
     /// where the ticket became terminal, so it arrives here already at reporting length (§10).</summary>
-    public TicketSnapshot? TryGetTicket(string ticketId) => !OwnedPolicyEnabled ? TryGetTicket(ticketId, null) : null;
+    public TicketSnapshot? TryGetTicket(string ticketId) => !RequiresOwnedPolicy ? TryGetTicket(ticketId, null) : null;
 
     internal TicketSnapshot? TryGetTicket(string ticketId, PolicyGroupKey? group, bool includeCost = true)
     {
@@ -380,7 +381,19 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     public IAsyncEnumerable<RouterEvent> SubscribeEvents(RouterEventFilter? filter = null, CancellationToken ct = default)
-        => !OwnedPolicyEnabled ? new EventEnumerable(_events, filter ?? new RouterEventFilter(), ct, _shutdown.Token) : throw ScopeRequired();
+    {
+        if (RequiresOwnedPolicy) throw ScopeRequired();
+        filter ??= new();
+        if (_workstationRoute is not null) filter = filter with { UnownedOnly = true };
+        return new EventEnumerable(_events, filter, ct, _shutdown.Token);
+    }
+
+    private int OrdinaryInflight(string engine)
+    {
+        lock (_ticketGate)
+            return _tickets.Values.Count(ticket => ticket.OwnedPolicy is null &&
+                ticket.State == TicketState.Executing && ticket.Engine == engine);
+    }
 
     private int OwnedInflight(PolicyGroupKey key, string engine)
     {

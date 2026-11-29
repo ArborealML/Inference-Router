@@ -11,16 +11,48 @@ namespace Arboreal.InferenceRouter.Server;
 public static partial class ServerApp
 {
     private const string WorkstationAuthorityOption = "--workstation-policy-authority";
+    private const string WorkstationWriterOption = "--workstation-policy-writer";
     private const string WorkstationControlOption = "--workstation-policy-control";
+
+    private static async Task AcceptWorkstationPolicyAsync(HttpContext context, RequestDelegate next,
+        WorkstationPolicyServing workstation, OwnedPrivateServerComposition composition, TimeProvider clock)
+    {
+        var request = context.Request;
+        if (context.Connection.LocalPort == workstation.Ordinary.Port)
+        {
+            if (request.Headers.ContainsKey(PolicyGroupHeader) || request.Path.StartsWithSegments("/admin/policy", StringComparison.OrdinalIgnoreCase))
+                await OwnedScopeError(context).ConfigureAwait(false);
+            else await next(context).ConfigureAwait(false);
+            return;
+        }
+        if (context.Connection.LocalPort != workstation.Protected.Port || !request.IsHttps ||
+            request.Headers.ContainsKey(ProtectedIngressProtocol.Forward))
+        {
+            await IngressRefused(context).ConfigureAwait(false);
+            return;
+        }
+        if ((!HttpMethods.IsGet(request.Method) || request.Path != "/healthz") && !ProtectedIngressProtocol.Allows(request))
+        {
+            await WriteErrorAsync(context, 404, "not_found", "this path is unavailable on the protected workstation listener")
+                .ConfigureAwait(false);
+            return;
+        }
+        var deadline = TimeSpan.FromMilliseconds(workstation.DeadlineMs);
+        if (ProtectedIngressProtocol.IsInference(request))
+            context.Items[ProtectedInferenceRequest] = new OwnedHttpAdmission(false) { Deadline = clock.GetUtcNow() + deadline };
+        await RunWithinIngressDeadlineAsync(context, (current, _) => AuthorizeOwnedRequestAsync(current, next, composition),
+            deadline, clock).ConfigureAwait(false);
+    }
 
     public static async Task<int?> TryRunWorkstationPolicyAsync(string[] args)
     {
         if (!Array.Exists(args, IsWorkstationPolicyOption)) return null;
         if (!OperatingSystem.IsLinux() || args is not [_, { Length: > 0 } directory, ..] ||
             !ProtectedIngressStartup.IsCanonicalPath(directory) || args is not
-            ([WorkstationAuthorityOption, _] or [WorkstationAuthorityOption, _, "--initialize"] or [WorkstationControlOption, _, ..]))
+            ([WorkstationAuthorityOption or WorkstationWriterOption, _] or
+             [WorkstationAuthorityOption or WorkstationWriterOption, _, "--initialize"] or [WorkstationControlOption, _, ..]))
         {
-            Console.Error.WriteLine("Usage on Linux x64: serve --workstation-policy-authority DIRECTORY [--initialize] or serve --workstation-policy-control RUNTIME_DIRECTORY ACTION.");
+            Console.Error.WriteLine("Usage on Linux x64: serve --workstation-policy-authority DIRECTORY [--initialize], serve --workstation-policy-writer DIRECTORY [--initialize], or serve --workstation-policy-control RUNTIME_DIRECTORY ACTION.");
             return 2;
         }
         using var stop = new CancellationTokenSource();
@@ -28,9 +60,12 @@ public static partial class ServerApp
         using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
         try
         {
-            return args[0] == WorkstationControlOption
-                ? await RunWorkstationControlAsync(directory, args[2..], stop.Token).ConfigureAwait(false)
-                : await WorkstationPolicyService.RunAsync(directory, args.Length == 3, stop.Token).ConfigureAwait(false);
+            return args[0] switch
+            {
+                WorkstationControlOption => await RunWorkstationControlAsync(directory, args[2..], stop.Token).ConfigureAwait(false),
+                WorkstationWriterOption => await WorkstationPolicyWriter.RunAsync(directory, args.Length == 3, stop.Token).ConfigureAwait(false),
+                _ => await WorkstationPolicyService.RunAsync(directory, args.Length == 3, stop.Token).ConfigureAwait(false),
+            };
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
         catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
@@ -47,8 +82,9 @@ public static partial class ServerApp
     }
 
     private static bool IsWorkstationPolicyOption(string argument) =>
-        argument is WorkstationAuthorityOption or WorkstationControlOption ||
+        argument is WorkstationAuthorityOption or WorkstationWriterOption or WorkstationControlOption ||
         argument.StartsWith(WorkstationAuthorityOption + "=", StringComparison.Ordinal) ||
+        argument.StartsWith(WorkstationWriterOption + "=", StringComparison.Ordinal) ||
         argument.StartsWith(WorkstationControlOption + "=", StringComparison.Ordinal);
 
     [SupportedOSPlatform("linux")]

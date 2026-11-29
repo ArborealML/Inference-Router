@@ -26,13 +26,13 @@ public sealed partial class RouterCore
 
     public RouterThread RegisterThread(string threadId, ThreadPriority priority, RouterThreadOptions? options = null)
     {
-        if (OwnedPolicyEnabled) throw ScopeRequired();
+        if (RequiresOwnedPolicy) throw ScopeRequired();
         return ApplyThreadPriority(threadId, priority, options, expected: null)!;
     }
 
     public void SetThreadPriority(string threadId, ThreadPriority priority)
     {
-        if (OwnedPolicyEnabled) throw ScopeRequired();
+        if (RequiresOwnedPolicy) throw ScopeRequired();
         ApplyThreadPriority(threadId, priority, options: null, expected: null);
     }
 
@@ -192,7 +192,7 @@ public sealed partial class RouterCore
     private ValueTask<RouterTicket> EnqueueAsync(string? threadId, InferenceRequest request, bool httpRequest, CancellationToken ct,
         OwnedTicketPolicy? policy = null, OwnedHttpAdmission? admission = null)
     {
-        if (policy is null ? OwnedPolicyEnabled && _workstationRoute is null : !OwnedPolicyEnabled)
+        if (policy is null ? RequiresOwnedPolicy : !OwnedPolicyEnabled)
             throw ScopeRequired();
         var httpStream = httpRequest && request.Stream;
         var displayId = threadId;
@@ -546,7 +546,7 @@ public sealed partial class RouterCore
         queued.Ticket.ChangeQueueTimer(remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining > maxDue ? maxDue : remaining);
     }
 
-    public bool TryCancel(string ticketId) => !OwnedPolicyEnabled && TryCancel(ticketId, null);
+    public bool TryCancel(string ticketId) => !RequiresOwnedPolicy && TryCancel(ticketId, null);
 
     internal bool CancelTicket(RouterTicket ticket) => TryCancel(ticket.Id, ticket.OwnedPolicy?.Key);
 

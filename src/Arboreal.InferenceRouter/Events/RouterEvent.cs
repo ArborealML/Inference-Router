@@ -33,6 +33,7 @@ public sealed record RouterEvent
 public sealed record RouterEventFilter
 {
     internal PolicyGroupKey? OwnerGroup { get; init; }
+    internal bool UnownedOnly { get; init; }
     public long SinceSeq { get; init; }
     public string[]? Kinds { get; init; }
     public string? ThreadId { get; init; }
@@ -48,6 +49,7 @@ public sealed record RouterEventFilter
     public bool Matches(RouterEvent e) =>
         e.Seq > SinceSeq
         && (OwnerGroup is null || e.OwnerGroup == OwnerGroup)
+        && (!UnownedOnly || e.OwnerGroup is null)
         && (Kinds is null || Kinds.Contains(e.Kind, StringComparer.Ordinal))
         && (ThreadId is null || e.ThreadId == WireText.Ident(ThreadId))
         && (Engine is null || e.Engine == WireText.Ident(Engine))

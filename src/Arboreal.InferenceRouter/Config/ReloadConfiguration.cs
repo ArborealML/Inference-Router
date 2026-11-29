@@ -65,6 +65,13 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
     internal ConfigReloadStatus Compare(ReloadConfiguration candidate, out string[] added, out string[] removed) =>
         Compare(candidate, out added, out removed, out _);
 
+    internal bool RetainsEngine(ReloadConfiguration candidate, string engine)
+    {
+        var approved = Declaration.Fields?.GetValueOrDefault("engine")?.Fields?.GetValueOrDefault(engine);
+        var proposed = candidate.Declaration.Fields?.GetValueOrDefault("engine")?.Fields?.GetValueOrDefault(engine);
+        return approved is not null && proposed is not null && approved.Matches(proposed);
+    }
+
     internal ConfigReloadStatus Compare(ReloadConfiguration candidate, out string[] added, out string[] removed, out bool aliasesChanged)
     {
         aliasesChanged = false;

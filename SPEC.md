@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.230)
+Status: draft, continuously revised (v0.12.231)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.231 — serve ordinary and protected workstation requests on separate listeners in one router and retain the enrolled engine through ordinary reload (§§5.6.2, 6, 11, 14).
 
 - v0.12.230 — require authoritative root snapshot evidence before activating a workstation caller's scoped proofs (§§5.6.2, 14).
 
@@ -3122,8 +3124,24 @@ active resident lease for the enrolled engine and model. The protected transport
 uses the frozen body and the qualified loopback destination with redirects,
 ambient proxies and cookies disabled. Each ticket's scope governs error
 sanitization and cache hints. A private thread cache hint requires explicit
-enrollment. Protected auxiliary operations and CLI or HTTP startup for the mixed
-configuration remain in qualification.
+enrollment. Protected auxiliary operations require separate qualification.
+
+The workstation writer binds the existing literal-loopback HTTP listener and an
+independent literal-loopback HTTPS listener in one process. Only the HTTPS
+listener uses the independently verified session and bootstrap scopes. The
+plain listener refuses the protected group header and policy endpoints. The
+protected listener admits generation, scoped models, catalog, status, tickets
+and events, and the policy controls. Its catalog lists the exact enrolled model.
+The ordinary status view reports ordinary queue and thread state, and the
+ordinary ticket lookup and feed exclude owned records. The ordinary listener
+continues to serve when the authority lease expires. Scoped work requires the
+current lease and confirmed policy.
+
+The protected writer manifest commits the authorized baseline configuration.
+Startup verifies the exact enrolled engine declaration against the current
+ordinary configuration. Runtime reload retains the same engine declaration and
+instance. Changes to the enrolled declaration require new external enrollment.
+Other compatible ordinary reloads use the existing transaction.
 
 ### 5.7 Configured direct chat transport
 
@@ -5189,6 +5207,20 @@ on the authenticated operator's terminal. The OS authenticates the human for thi
 control role independently of Pi. The authority verifies the requested action
 again at application. The ordinary Pi process receives its bound session proofs.
 
+`air serve --workstation-policy-writer DIRECTORY --initialize` creates its
+blank router policy store against the initialized authority and exits without
+binding an inference listener. A subsequent invocation omits `--initialize`
+and serves both listeners. The authority's old lease expiration must elapse
+before reopening. The protected writer directory contains the fixed
+`workstation-writer.json`, approved baseline `router.toml`, writer mTLS client
+certificate and key named `writer-certificate.pem` and `writer-key.pem`, and
+HTTPS listener certificate and key named `ingress-certificate.pem` and
+`ingress-key.pem`. The [writer enrollment](src/Arboreal.InferenceRouter.Server/WorkstationPolicyWriter.cs)
+specifies the current ordinary TOML path, pinned baseline digest, authority peer,
+private destination and model, and separate protected listener. The authority's
+writer manifest pins the exact enrollment bytes. The writer, authority and
+HTTPS ingress use distinct certificate identities.
+
 The terminal monitor uses a selectable table and detail pane. The table keeps the selected identity through row reordering and terminal resizing. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
@@ -6326,7 +6358,11 @@ actual provider's admission contract.
   engine. Pass the existing resident lease to the final protected handoff and
   fence an older policy revision there. Verify the new revision reaches the
   same resident without another launch, preserving the ordinary cache hint and
-  the private route's narrower capabilities.
+  the private route's narrower capabilities. Exercise separate loopback HTTP
+  and HTTPS listeners against the same router. Verify root confirmation over
+  the authority socket, deny the protected group on the plain listener, prove
+  ordinary diagnostics exclude the protected ticket, and reject replacement of
+  the enrolled engine in a reload.
 
 - **Unit**: priority comparability, queue ordering/overflow, scheduler
   scoring (affinity vs busy), serving-profile escalation decisions (fit, smallest
