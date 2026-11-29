@@ -679,9 +679,12 @@ public static partial class ServerApp
                     continue;
                 }
                 var capability = e.Capability;
-                foreach (var model in capability.ModelRoster)
-                    WriteModel(model, e.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                        RouterCore.ObservedModelContextWindow(generation, e, capability, model));
+                var roster = capability.ModelRoster;
+                var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                foreach (var model in roster)
+                    WriteModel(model, e.Name, created, RouterCore.ObservedModelContextWindow(generation, e, capability, model));
+                foreach (var model in generation.Settings.Engines[e.Name].Catalog.Keys.Except(roster, StringComparer.OrdinalIgnoreCase))
+                    WriteModel(model, e.Name, created, window: null);
             }
             w.WriteEndArray();
             w.WriteEndObject();
