@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.226)
+Status: draft, continuously revised (v0.12.227)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.227 — add a stock independent workstation policy authority and OS-controlled scoped caller enrollment (§§5.6.2, 11, 14).
 
 - v0.12.226 — refuse new sensitivity lowering intents for insensitive groups and exhausted operation journals while preserving exact replay (§§6, 14).
 
@@ -3060,6 +3062,48 @@ prior attempt and spending evidence. The journal records the target for historic
 operation retries. A replay reports the recorded result and the current effective
 policy even after a later change. Existing escalation records retain their meaning.
 
+### 5.6.2 Workstation policy authority
+
+The Linux x64 AIR binary can run a separate local authority for owned policy.
+The OS starts this process in a protected root service role. An installation
+protects its state from router restores and grants the writer access only to
+the authority socket. The writer authenticates the authority's pinned TLS leaf.
+The authority requires its enrolled writer's distinct client leaf and exact
+manifest digest. A singleton session binds every writer exchange to the domain,
+epoch, manifest and request nonce. The workstation enrollment carries no
+provider credential or manager authority.
+
+The authority persists the owned root and group compare-and-commit heads.
+Head publication synchronizes exact predecessor and successor evidence before
+replying. Independent groups use separate publication locks. An uncertain group
+publication withholds acknowledgment and delivery for that group until recovery.
+The authority delays replacement writer grants after a lost lease or authority
+restart so the previous timeout can expire.
+
+A trusted launcher enrolls an exact conversation identity with four distinct
+proof digests. The bootstrap proof allows binding that stable root. The read,
+escalation and inference proofs become usable only after the bound policy group
+is independently confirmed. The three session proofs carry only their scoped
+operations, and the inference proof includes cancellation of its own requests.
+A trusted fresh launch starts insensitive. An explicit legacy migration with
+no existing verified association starts sensitive. Repeating a recorded
+association preserves its classification and group. A copied transcript or
+conversation identifier supplies no launcher authority.
+
+The writer records a lowering intent without the approval bit. A separate OS
+control request can approve only the exact recorded store, owner, group, grant,
+operation, revision and false target. The authority retains approved intents
+until applied acknowledgment and redelivers them after a new writer lease.
+Protected launcher and human authentication belong to the installation. The
+ordinary router, Pi and its tools receive only their scoped operations.
+
+This authority role has no inference listener and starts no engines. Using it
+with a live workstation router also requires a protected writer integration
+that shares the existing queue and physical admission for each enrolled device.
+An authority process or enrolled caller alone supplies no confirmed Pi session
+state. The client displays policy after a scoped writer read confirms its binding
+and current journal.
+
 ### 5.7 Configured direct chat transport
 
 `commercial_provider` declarations describe OpenAI Chat Completions destinations and
@@ -5103,6 +5147,27 @@ labels, and owned listeners and forwarders deny the unscoped preview endpoint.
 
 ## 11. CLI
 
+`air serve --workstation-policy-authority DIRECTORY --initialize` provisions
+blank authority state once. Without `--initialize` the same role serves the
+enrolled Unix socket. The root-owned authority directory uses mode `0700`,
+with fixed regular `0600` files `authority.json`, `authority-certificate.pem`
+and `authority-key.pem`. The [enrollment record](src/Arboreal.InferenceRouter.Server/WorkstationPolicyService.cs)
+specifies the domain, owner, exact writer manifest and TLS leaf digest, lowering
+grant, lease duration and canonical runtime directory. A root-owned runtime
+directory with mode `0710` allows a provisioned group to reach the socket.
+The installer owns socket startup and boot ordering. The Unix socket path is
+at most 107 UTF-8 bytes.
+
+`air serve --workstation-policy-control RUNTIME_DIRECTORY ACTION` and the
+authority confirm the OS root identity of their socket peer. The command exposes
+four named actions. `fresh OWNER SESSION` and `migrate OWNER SESSION` take the four
+typed proof digests on stdin from an independently authenticated launcher.
+`pending` reads pending lowering intents. `approve STORE GROUP REVISION OPERATION`
+reads the exact recorded intent, displays its scope and asks for its operation ID
+on the authenticated operator's terminal. The OS authenticates the human for this
+control role independently of Pi. The authority verifies the requested action
+again at application. The ordinary Pi process receives its bound session proofs.
+
 The terminal monitor uses a selectable table and detail pane. The table keeps the selected identity through row reordering and terminal resizing. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
@@ -6229,6 +6294,12 @@ actual provider's admission contract.
   confirmation from intake. These fixtures establish the writer's verification.
   The installed deployment supplies independent evidence of launcher and human
   authorization and credential isolation.
+- **Workstation policy authority** (`WorkstationPolicyStateTests`): use exact
+  durable caller proofs for fresh and explicit legacy roots, exercise a distinct
+  read, escalation and inference scope through recovery, and drive an
+  authenticated writer over the authority's Unix socket. Reject a different
+  writer certificate and verify that a recorded intent produces an application
+  command only after separate approval.
 
 - **Unit**: priority comparability, queue ordering/overflow, scheduler
   scoring (affinity vs busy), serving-profile escalation decisions (fit, smallest

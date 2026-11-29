@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Threading.Channels;
 using Arboreal.InferenceRouter.Lifecycle;
 
@@ -16,6 +17,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     private readonly object _gate = new();
     private readonly CommercialAuthorityPeer _peer;
     private readonly string _manifest;
+    private readonly X509Certificate2? _workstationIdentity;
     private readonly Guid _access;
     private readonly SslStream _lease;
     private readonly CancellationTokenSource _stop = new();
@@ -41,10 +43,12 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     private int _opened;
 
     private CommercialAuthorityClient(CommercialAuthorityPeer peer, string manifest, SslStream lease,
-        IReadOnlyDictionary<string, DirectChatProvider> providers, IReadOnlySet<string> subscriptionAccounts, CommercialAuthorityReply grant, CommercialManagedWriterOpen? managed)
+        IReadOnlyDictionary<string, DirectChatProvider> providers, IReadOnlySet<string> subscriptionAccounts,
+        CommercialAuthorityReply grant, CommercialManagedWriterOpen? managed, X509Certificate2? workstationIdentity)
     {
         _peer = peer;
         _manifest = manifest;
+        _workstationIdentity = workstationIdentity;
         _lease = lease;
         _providers = providers;
         _subscriptionAccounts = subscriptionAccounts;
@@ -85,18 +89,25 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "A valid session transfers the authenticated stream to the client. Failed starts close it here.")]
     internal static async Task<CommercialAuthorityClient> OpenAsync(CommercialAuthorityPeer peer, Guid domain, string manifest,
-        IReadOnlyDictionary<string, DirectChatProvider> providers, IReadOnlySet<string> subscriptionAccounts, CancellationToken ct, CommercialManagedWriterOpen? managed = null)
+        IReadOnlyDictionary<string, DirectChatProvider> providers, IReadOnlySet<string> subscriptionAccounts, CancellationToken ct,
+        CommercialManagedWriterOpen? managed = null, X509Certificate2? workstationIdentity = null)
     {
+        if (workstationIdentity is not null && (managed is not null || providers.Count != 0 || subscriptionAccounts.Count != 0))
+            throw Unavailable();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(peer.TimeoutMs));
-        var connection = await ConnectAsync(peer, deadline.Token).ConfigureAwait(false);
+        var connection = await ConnectAsync(peer, workstationIdentity, deadline.Token).ConfigureAwait(false);
         try
         {
-            var request = NewRequest(CommercialAuthorityOperation.Open, domain, manifest, Guid.Empty, Guid.Empty) with { ManagedWriter = managed };
+            var request = NewRequest(CommercialAuthorityOperation.Open, domain, manifest, Guid.Empty, Guid.Empty) with
+            {
+                ManagedWriter = managed,
+                WorkstationLeaseMs = workstationIdentity is null ? 0 : peer.TimeoutMs,
+            };
             var grant = await ExchangeAsync(connection, request, deadline.Token).ConfigureAwait(false);
             if (!grant.Accepted || grant.Access == Guid.Empty || !OperationHeadProtocol.IsCanonicalDigest(grant.Enrollment?.ToUpperInvariant()))
                 throw Unavailable();
-            return new(peer, manifest, connection, providers, subscriptionAccounts, grant, managed);
+            return new(peer, manifest, connection, providers, subscriptionAccounts, grant, managed, workstationIdentity);
         }
         catch
         {
@@ -204,7 +215,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                 if (update.Subscriptions is { } observations)
                     foreach (var item in observations)
                         if (!_subscriptions.Writer.TryWrite(item)) throw Unavailable();
-                if (update.Sensitivity is { } command && (!update.Current || _managed is null ||
+                if (update.Sensitivity is { } command && (!update.Current || _managed is null && _workstationIdentity is null ||
                     command.Domain != Domain || command.Writer != Epoch || command.Manifest != _manifest ||
                     command.PolicyStore == Guid.Empty || command.Grant == Guid.Empty ||
                     command.ExpectedRevision <= 0 || !OwnedPrivatePolicy.IsIdentifier(command.Operation) ||
@@ -378,6 +389,23 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         (await CallAsync(Request(CommercialAuthorityOperation.RequestSensitivityLowering) with { SensitivityIntent = intent }, ct)
             .ConfigureAwait(false)).Accepted;
 
+    internal async ValueTask<VerifiedInferenceScope?> VerifyWorkstationCallerAsync(string digest, CancellationToken ct)
+    {
+        if (_workstationIdentity is null) throw Unavailable();
+        var reply = Require(await CallAsync(Request(CommercialAuthorityOperation.VerifyWorkstationCaller) with
+            { CallerProofSha256 = digest }, ct).ConfigureAwait(false));
+        return reply.WorkstationCaller is { } caller && caller.IsValid() && caller.Proofs.Digests().Contains(digest, StringComparer.Ordinal)
+            ? caller.Scope(digest) : null;
+    }
+
+    internal async ValueTask<bool> ConfirmWorkstationCallerAsync(Guid conversation, Guid store, string owner, string group, CancellationToken ct)
+    {
+        if (_workstationIdentity is null) throw Unavailable();
+        var reply = await CallAsync(Request(CommercialAuthorityOperation.ConfirmWorkstationCaller) with
+            { Conversation = conversation, PolicyStore = store, Owner = owner, Group = group }, ct).ConfigureAwait(false);
+        return reply.Accepted;
+    }
+
     private CommercialAuthorityRequest Request(CommercialAuthorityOperation operation) => NewRequest(operation, Domain, _manifest, Epoch, _access);
 
     private static CommercialAuthorityRequest NewRequest(CommercialAuthorityOperation operation, Guid domain, string manifest, Guid writer, Guid access) =>
@@ -390,7 +418,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         if (!IsCurrent) throw Unavailable();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(_peer.TimeoutMs));
-        await using var connection = await ConnectAsync(_peer, deadline.Token).ConfigureAwait(false);
+        await using var connection = await ConnectAsync(_peer, _workstationIdentity, deadline.Token).ConfigureAwait(false);
         var reply = await ExchangeAsync(connection, request, deadline.Token).ConfigureAwait(false);
         return IsCurrent ? reply : throw Unavailable();
     }
@@ -408,7 +436,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         Justification = "The returned TLS stream owns the network stream and socket. Failed connections chain their disposal.")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "The returned TLS stream owns the network stream and socket. Failed connections chain their disposal.")]
-    private static async ValueTask<SslStream> ConnectAsync(CommercialAuthorityPeer peer, CancellationToken ct)
+    private static async ValueTask<SslStream> ConnectAsync(CommercialAuthorityPeer peer, X509Certificate2? identity, CancellationToken ct)
     {
         var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         NetworkStream? network = null;
@@ -422,6 +450,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
             await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
             {
                 TargetHost = "commercial-authority",
+                ClientCertificates = identity is null ? null : [identity],
                 AllowTlsResume = false,
             }, ct).ConfigureAwait(false);
             return tls;

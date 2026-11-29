@@ -123,7 +123,7 @@ public sealed partial class OwnedPolicyStore : IDisposable
                     throw new IOException("The stored policy has changed.");
                 if (!Available) return null;
                 var revision = checked(state.Snapshot.Revision + 1);
-                var group = new OwnedPolicyGroup(scope.Owner, Guid.NewGuid().ToString("N"), intent, false, revision,
+                var group = new OwnedPolicyGroup(scope.Owner, Guid.NewGuid().ToString("N"), intent, scope.NewRootSensitive, revision,
                     scope.Allow, scope.Deny);
                 var snapshot = state.Snapshot with { Revision = revision, Groups = [.. state.Snapshot.Groups, group] };
                 var next = await PersistAsync(_path, _authority, state.Head, snapshot, cancellationToken).ConfigureAwait(false);

@@ -21,7 +21,7 @@ public static partial class ServerApp
         path = null;
         foreach (var arg in args)
         {
-            if (ReadRole(arg) is null && arg != "--commercial-authority" &&
+            if (ReadRole(arg) is null && !IsWorkstationPolicyOption(arg) && arg != "--commercial-authority" &&
                 !arg.StartsWith("--commercial-authority=", StringComparison.Ordinal)) continue;
             Console.Error.WriteLine("error: protected serving roles require protected startup");
             return false;

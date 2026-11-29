@@ -10,6 +10,8 @@ internal enum CommercialAuthorityOperation
     ReadPendingSubscriptions, VerifySubscription, AcknowledgeSubscription,
     AcknowledgeSensitivity,
     RequestSensitivityLowering,
+    VerifyWorkstationCaller,
+    ConfirmWorkstationCaller,
 }
 
 internal sealed record CommercialCredentialEpoch(string Provider, string Account, long Epoch);
@@ -33,7 +35,10 @@ internal sealed record CommercialAuthorityRequest(int Version, CommercialAuthori
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress? SubscriptionIngress = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialManagedWriterOpen? ManagedWriter = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityApplied? Sensitivity = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityIntent? SensitivityIntent = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityIntent? SensitivityIntent = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? CallerProofSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid Conversation = default,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int WorkstationLeaseMs = 0)
 {
     internal const int CurrentVersion = 1;
     internal const int FrameLimit = 2 * 1024 * 1024;
@@ -45,7 +50,8 @@ internal sealed record CommercialAuthorityReply(int Version, CommercialAuthority
     CommercialSpendHead? Account = null, ControlledChatCredential? Credential = null, CommercialRateIngress[]? PendingRates = null,
     bool ProvisionSpend = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress[]? PendingSubscriptions = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SignedManagerWriterGrant[]? ManagerGrants = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SignedManagerWriterGrant[]? ManagerGrants = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkstationCaller? WorkstationCaller = null)
 {
     internal bool Matches(CommercialAuthorityRequest request) => Version == CommercialAuthorityRequest.CurrentVersion &&
         Domain == request.Domain && Manifest == request.Manifest && Nonce == request.Nonce && Operation == request.Operation &&

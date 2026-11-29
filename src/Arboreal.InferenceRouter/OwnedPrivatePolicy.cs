@@ -40,11 +40,14 @@ public sealed record PrivateDestinationEnrollment(string Engine, Uri Endpoint, s
 public sealed class VerifiedInferenceScope
 {
     public VerifiedInferenceScope(string owner, OwnedInferencePermission permissions, string? newRootIntent = null,
-        string? existingGroup = null, IReadOnlyList<string>? allow = null, IReadOnlyList<string>? deny = null)
+        string? existingGroup = null, IReadOnlyList<string>? allow = null, IReadOnlyList<string>? deny = null,
+        bool newRootSensitive = false)
     {
         if (!OwnedPrivatePolicy.IsIdentifier(owner)) throw new ArgumentException("Invalid verified owner.", nameof(owner));
         if (newRootIntent is not null && !OwnedPrivatePolicy.IsIdentifier(newRootIntent))
             throw new ArgumentException("Invalid verified root intent.", nameof(newRootIntent));
+        if (newRootSensitive && newRootIntent is null)
+            throw new ArgumentException("A verified initial sensitivity requires a root intent.", nameof(newRootSensitive));
         if (existingGroup is not null && (newRootIntent is not null || !Guid.TryParseExact(existingGroup, "N", out _)))
             throw new ArgumentException("Invalid verified group association.", nameof(existingGroup));
         if ((permissions & ~(OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
@@ -59,6 +62,7 @@ public sealed class VerifiedInferenceScope
         Owner = owner;
         Permissions = permissions;
         NewRootIntent = newRootIntent;
+        NewRootSensitive = newRootSensitive;
         ExistingGroup = existingGroup is null ? null : Guid.ParseExact(existingGroup, "N").ToString("N");
         Allow = allow is null ? null : [.. allow];
         Deny = deny is null ? [] : [.. deny];
@@ -67,6 +71,7 @@ public sealed class VerifiedInferenceScope
     public string Owner { get; }
     public OwnedInferencePermission Permissions { get; }
     internal string? NewRootIntent { get; }
+    internal bool NewRootSensitive { get; }
     internal string? ExistingGroup { get; }
     internal string[]? Allow { get; }
     internal string[] Deny { get; }
