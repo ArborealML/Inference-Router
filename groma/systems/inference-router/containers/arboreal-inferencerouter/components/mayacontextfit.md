@@ -15,9 +15,9 @@ groma:
 description: Qualifies the original text request against the current enrolled resident.
 ---
 
-Checks the exact DeepSeek text renderer and template, positive output allowance and observed window and slots. The qualified count and byte-bound request must still be current at the inference handoff.
+Checks the exact DeepSeek text renderer and template, positive output allowance and observed window and slots. The count qualifies the same projected request bytes that AIR sends to inference. The resident evidence must still be current at handoff.
 
-Numeric-floor admission checks the configured renderer, destination and capacity before selecting candidates. The preview excludes managed-host, journal-fenced and metered routes.
+The preview supports enrolled Maya loopback endpoints, including local router-managed Docker with a configured lifecycle group, a pinned image and verified residency. It excludes routes owned by local commissioned managers or remote host managers, journal-fenced writers and metered providers.
 
 ## Relationships
 
