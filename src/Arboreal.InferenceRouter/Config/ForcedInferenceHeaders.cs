@@ -29,7 +29,7 @@ internal sealed class ForcedInferenceHeaders(FrozenDictionary<string, string> fi
         {
             if (name.Length is < 1 or > 128 || !name.All(IsToken) || Reserved(name) ||
                 value is null || value.Length > 1024 || value.Any(static ch => ch is < ' ' or > '~') ||
-                value.StartsWith(' ') || value.EndsWith(' ') || IsCredentialValue(value) || !valid.TryAdd(name, value) ||
+                (value.Length > 0 && (value[0] == ' ' || value[^1] == ' ')) || IsCredentialValue(value) || !valid.TryAdd(name, value) ||
                 !request.Headers.TryAddWithoutValidation(name, value)) throw Invalid(scope);
         }
 
