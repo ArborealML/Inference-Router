@@ -296,7 +296,14 @@ public sealed partial class RouterCore
         void ReportFailure(Exception error, ResponseGate? gate)
         {
             if (ticket.IsTerminal) return;
-            if (ct.IsCancellationRequested)
+            if (error is RouterRequestException { Code: "deadline_exceeded" } elapsed)
+                Fail(ticket, elapsed.Code, elapsed.Message);
+            else if (error is OperationCanceledException && AutomaticWriterDeadlineElapsed(candidate))
+            {
+                var expired = ProtectedFitDeadline();
+                Fail(ticket, expired.Code, expired.Message);
+            }
+            else if (ct.IsCancellationRequested)
                 Fail(ticket, "cancelled", "cancelled");
             else if (gate?.Tripped == true)
             {

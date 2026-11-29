@@ -396,7 +396,9 @@ public sealed class NumericContextIngressTests
         public string ResidentModel { get; init; } = Model;
         public string? Condition { get; init; }
         public bool HoldCount { get; init; }
+        public int? HoldCountAt { get; init; }
         public bool HoldInference { get; init; }
+        public volatile bool NotReady;
         public TaskCompletionSource CountEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseCount { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CountCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -405,13 +407,17 @@ public sealed class NumericContextIngressTests
         public ConcurrentQueue<byte[]> CountBodies { get; } = new();
         public ConcurrentQueue<byte[]> InferenceBodies { get; } = new();
         public ConcurrentQueue<string> NativePlans { get; } = new();
+        public ConcurrentQueue<string> ReadsAfterFinalCount { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method == HttpMethod.Get && CountBodies.Count >= 2) ReadsAfterFinalCount.Enqueue(request.RequestUri!.AbsolutePath);
             string json;
             switch (request.RequestUri!.AbsolutePath)
             {
                 case "/v1/models":
+                    if (NotReady)
+                        return new(HttpStatusCode.ServiceUnavailable);
                     json = Condition == "roster-change" && !CountBodies.IsEmpty
                         ? $$"""{"data":[{"id":"unverified","status":{"value":"loaded"},"meta":{"n_ctx":{{Window}} } }]}"""
                         : $$"""{"data":[{"id":"fixture-model","status":{"value":"loaded"},"meta":{"n_ctx":{{Window}} } }]}""";
@@ -427,9 +433,9 @@ public sealed class NumericContextIngressTests
                 case "/api/request-fit":
                     var bytes = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
                     CountBodies.Enqueue(bytes);
-                    CountEntered.TrySetResult();
-                    if (HoldCount)
+                    if (HoldCount || HoldCountAt == CountBodies.Count)
                     {
+                        CountEntered.TrySetResult();
                         try { await ReleaseCount.Task.WaitAsync(cancellationToken); }
                         finally { if (cancellationToken.IsCancellationRequested) CountCancelled.TrySetResult(); }
                     }

@@ -109,7 +109,7 @@ public sealed class RouterTicket
 
     public string Id { get; }
     internal MayaFitEvidence? ContextFit;
-    internal bool UsesAutomaticFit { get; init; }
+    internal TaskCompletionSource? AutomaticPreparationEnded { get; init; }
     public string ThreadId { get; }
     internal string? ScopedThreadKey { get; init; }
     internal bool AcceptedByQueue { get; set; }

@@ -2,6 +2,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using static Arboreal.InferenceRouter.Tests.NumericContextIngressTests;
 
@@ -9,6 +11,10 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed class AutomaticContextFitTests
 {
+    private sealed class OriginalDeadlineClock : ReadinessDeadlineTests.ManualClock
+    {
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch + TimeSpan.FromTicks(GetTimestamp());
+    }
     [Theory(Timeout = 20_000)]
     [InlineData("v2:auto", false, 0, 33 + 8192 + 17 + 8)]
     [InlineData("v2:65536", false, 0, 65_536)]
@@ -120,6 +126,70 @@ public sealed class AutomaticContextFitTests
         Assert.Single(backend.CountBodies);
         Assert.Single(backend.InferenceBodies);
         Assert.Empty(backend.NativePlans);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FinalFitCannotCrossTheOriginalOwnedWriterDeadlineEvenWhenItsTimerIsLate(bool stream)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        using var backend = new MayaFixture { HoldCountAt = 2 };
+        using var exchange = new HttpMessageInvoker(backend, disposeHandler: false);
+        var builder = WebApplication.CreateSlimBuilder(["--urls=http://127.0.0.1:0"]);
+        await using var upstream = builder.Build();
+        upstream.Run(async ctx =>
+        {
+            using var call = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), "http://127.0.0.1" + ctx.Request.Path);
+            if (HttpMethods.IsPost(ctx.Request.Method)) call.Content = new StreamContent(ctx.Request.Body);
+            if (ctx.Request.Headers.TryGetValue(MayaContextFit.NativeHeader, out var fit))
+                call.Headers.Add(MayaContextFit.NativeHeader, fit.ToString());
+            using var reply = await exchange.SendAsync(call, ctx.RequestAborted);
+            ctx.Response.StatusCode = (int)reply.StatusCode;
+            ctx.Response.ContentType = reply.Content.Headers.ContentType?.ToString();
+            await reply.Content.CopyToAsync(ctx.Response.Body, ctx.RequestAborted);
+        });
+        await upstream.StartAsync(ct);
+        var endpoint = new Uri(upstream.Urls.Single() + "/v1");
+        var config = MakeConfig(backend, enrolled: true, endpoint, owned: true, streamBuffer: 4096, automatic: true);
+        var directory = Directory.CreateTempSubdirectory("air-writer-fit-deadline-");
+        try
+        {
+            using var store = await OwnedPolicyStore.OpenAsync(Path.Combine(directory.FullName, "policy"),
+                new OwnedPrivatePolicyTests.Authority(), initialize: true, ct);
+            var privatePolicy = new OwnedPrivatePolicy(store, [new("maya", endpoint, "/v1/models", "/props",
+                PrivateDestinationCapability.Chat | PrivateDestinationCapability.Tokenize)]);
+            var clock = new OriginalDeadlineClock();
+            await using var router = new RouterCore(config, scheduler: null, events: new EventRing(), clock, ownedPolicy: privatePolicy);
+            router.Start();
+            Assert.True(await router.CurrentGeneration.Engines["maya"].ProbeHealthOnceAsync(ct));
+            var scope = new VerifiedInferenceScope("scope", OwnedInferencePermission.Inference, newRootIntent: "fit");
+            var group = await router.ResolveOwnedPolicyAsync(scope, null, OwnedInferencePermission.Inference, mayCreate: true, ct);
+            var deadline = clock.GetUtcNow() + TimeSpan.FromSeconds(20);
+            var action = new OwnedHttpAdmission(forwarded: true) { Deadline = deadline };
+            var body = stream
+                ? """{"model":"alias","messages":[{"role":"user","content":"fit"}],"max_tokens":32,"stream":true}"""u8.ToArray()
+                : """{"model":"alias","messages":[{"role":"user","content":"fit"}],"max_tokens":32}"""u8.ToArray();
+            // Pass the exact admission recorded by the protected middleware with
+            // its callback held. The original, shorter cutoff still owns the send.
+            var ticket = await router.EnqueueOwnedHttpAsync("client", new InferenceRequest
+            {
+                Body = body, Model = "alias", Stream = stream, Options = new() { AutomaticContextFit = true },
+            }, new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat), ct, action);
+            await backend.CountEntered.Task.WaitAsync(ct);
+            Assert.Equal(2, backend.CountBodies.Count);
+            Assert.Equal(TicketState.Executing, ticket.State);
+            clock.AdvanceTo(20_000, fireTimers: false);
+            backend.ReleaseCount.TrySetResult();
+            var firstEffect = await Task.WhenAny(ticket.CompletionTask, backend.InferenceEntered.Task).WaitAsync(ct);
+            Assert.Same(ticket.CompletionTask, firstEffect);
+            Assert.Empty(backend.InferenceBodies);
+            var refusal = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+            Assert.Equal("deadline_exceeded", refusal.Code);
+            Assert.Empty(backend.ReadsAfterFinalCount);
+        }
+        finally { directory.Delete(recursive: true); }
     }
 
     [Fact(Timeout = 20_000)]

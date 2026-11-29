@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.199 — add versioned automatic context fit for qualified warm Maya DeepSeek residents. Measure the original queued body before selecting a route, then verify the selected worker's fresh body-bound plan before the inference POST (§§6, 7.6, 10, 14).
+- v0.12.199 — add versioned automatic context fit for qualified warm Maya DeepSeek residents. Measure the original queued body before selecting a route, then verify the selected worker's fresh body-bound plan before the inference POST. Preserve the protected request's deadline and cancel outstanding speculative reads at queue exit (§§6, 7.6, 10, 14).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
 - v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
@@ -4457,6 +4457,10 @@ using qualified cross-recipe evidence require separate work.
 After selecting and reserving a fitting resident, AIR requires a fresh matching plan
 for the same bytes and worker, then attaches it as `X-Maya-Request-Fit` to the single
 inference POST. The backend revalidates the plan at its native generation boundary.
+The original protected ingress deadline still limits the fresh proof and the final
+handoff. AIR rechecks it before each exchange so a late timer cannot grant a send.
+Taking or settling an original ticket cancels any unfinished speculative proof.
+Its read lease and capacity retire when that proof's physical exchange stops.
 Policy, deadline, worker or receipt changes fail without inference replay. Tests cover
 frozen buffered and streaming bytes, inconsistent arithmetic, stale plans, cold
 refusal and the existing private scope boundary.

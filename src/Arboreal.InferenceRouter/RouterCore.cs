@@ -1226,6 +1226,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private static void ClearQueuedScheduling(RouterTicket ticket)
     {
+        ticket.AutomaticPreparationEnded?.TrySetResult();
         Volatile.Write(ref ticket.DispatchWait, null);
         RetireLocalDrain(ticket);
     }
@@ -1854,7 +1855,8 @@ public sealed partial class RouterCore : IInferenceRouter
                                     executionToken, cts.Token).ConfigureAwait(false);
                                 silent = false;
                             }
-                            catch (Exception) when (gate.Tripped && !cts.IsCancellationRequested &&
+                            catch (Exception error) when (error is not RouterRequestException { Code: "deadline_exceeded" } &&
+                                gate.Tripped && !cts.IsCancellationRequested &&
                                 (res is not null || candidate.AutomaticFit is not null || candidate.Request.Options?.NumericContextMinimum is not null))
                             {
                                 // The gate tripped while the body was still owed. The caller did not go
@@ -1926,7 +1928,12 @@ public sealed partial class RouterCore : IInferenceRouter
 
         void ReportExecutionFailure(Exception error)
         {
-            if (error is OperationCanceledException) Fail(ticket, "cancelled", "cancelled");
+            if (error is OperationCanceledException && AutomaticWriterDeadlineElapsed(candidate))
+            {
+                var expired = ProtectedFitDeadline();
+                Fail(ticket, expired.Code, expired.Message);
+            }
+            else if (error is OperationCanceledException) Fail(ticket, "cancelled", "cancelled");
             else if (error is RouterRequestException refusal) Fail(ticket, refusal.Code, refusal.Message);
             else Fail(ticket, "engine_unreachable", engine.DirectChat is not null ? "the configured chat exchange failed" :
                 OwnedPolicyEnabled ? "the private upstream exchange failed" : error.Message);
@@ -1987,8 +1994,14 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         var automatic = candidate.AutomaticFit;
         var floor = automatic is null ? candidate.Request.Options?.NumericContextMinimum : candidate.ExplicitContextMinimum;
+        var writerBudget = automatic is null ? null : candidate.Ticket.WriterDeadline - _clock.GetUtcNow();
+        using var writerCutoff = writerBudget is { } remaining
+            ? new CancellationTokenSource(remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining, _clock)
+            : null;
         using var fitLifetime = floor is not null && gate is not null
-            ? CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token) : null;
+            ? writerCutoff is null ? CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token)
+                : CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token, writerCutoff.Token)
+            : null;
         var forwardToken = fitLifetime?.Token ?? ct;
         RequireOwnedDispatchRoute(candidate, engine);
         if (UsesOwnedJournal(candidate.Ticket, engine))
@@ -1999,10 +2012,14 @@ public sealed partial class RouterCore : IInferenceRouter
             return await ForwardAsync(attempt.Request).ConfigureAwait(false);
         }
         using var direct = MakeUpstreamRequest(engine, body, suffix, candidate.Ticket, freezeBody: automatic is not null);
-        return await ForwardAsync(direct).ConfigureAwait(false);
+        try { return await ForwardAsync(direct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (WriterFitExpired()) { throw ProtectedFitDeadline(); }
+
+        bool WriterFitExpired() => writerCutoff?.IsCancellationRequested == true || AutomaticWriterDeadlineElapsed(candidate);
 
         void RequireFitTime()
         {
+            if (WriterFitExpired()) throw ProtectedFitDeadline();
             ct.ThrowIfCancellationRequested();
             if (gate?.HasElapsed == true)
                 throw new RouterRequestException("engine_timeout",
@@ -2072,6 +2089,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 {
                     RequireFitAuthority();
                     if (!engine.HasCurrentMayaFit(ticket.Model, bound, candidate.LocalLease)) throw MayaContextFit.Unavailable();
+                    RequireFitTime();
                 }
                 else if (floor is not null) RequireFitTime();
                 return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);

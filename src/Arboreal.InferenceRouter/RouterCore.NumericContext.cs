@@ -11,7 +11,6 @@ internal sealed class AutomaticMayaFit(byte[] body, ulong choices, int output)
     internal ulong Choices { get; } = choices;
     internal int Output { get; } = output;
     internal string Digest { get; } = Convert.ToHexStringLower(SHA256.HashData(body));
-    internal CancellationToken Execution { get; set; }
     internal ConcurrentDictionary<EngineRuntime, Attempt> Attempts { get; } = new();
 
     internal sealed class Attempt(RouterCore.ConfigurationGeneration generation, EngineCapability capability)
@@ -132,6 +131,7 @@ public sealed partial class RouterCore
     private async Task ReadAutomaticFitAsync(QueuedRequest request, EngineRuntime engine, AutomaticMayaFit frozen,
         AutomaticMayaFit.Attempt attempt, LocalLifecycleGroup.Lease? lease)
     {
+        var preparationEnded = request.Ticket.AutomaticPreparationEnded!.Task;
         var started = _clock.GetTimestamp();
         var engineBudget = engine.ResponseTimeout!.Value;
         var remaining = request.QueueTime - ReadQueueElapsed(request);
@@ -142,11 +142,17 @@ public sealed partial class RouterCore
         }
         if (engineBudget < remaining) remaining = engineBudget;
         using var limit = new CancellationTokenSource(remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining, _clock);
-        using var stop = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken, request.CallerToken, frozen.Execution, limit.Token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken, request.CallerToken, limit.Token);
         try
         {
-            var fit = await engine.ProveMayaFitAsync(request.Ticket.Model, request.ExplicitContextMinimum,
-                frozen.Body, request.Ticket.OwnedPolicy, lease, Recheck, stop.Token, frozen, attempt.Capability).ConfigureAwait(false);
+            Recheck();
+            var read = engine.ProveMayaFitAsync(request.Ticket.Model, request.ExplicitContextMinimum,
+                frozen.Body, request.Ticket.OwnedPolicy, lease, Recheck, stop.Token, frozen, attempt.Capability);
+            // Taking or settling the original ends speculative reads. Hold the
+            // route's resources until its I/O has observed cancellation and settled.
+            if (await Task.WhenAny(read, preparationEnded).ConfigureAwait(false) != read)
+                await stop.CancelAsync().ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            var fit = await read.ConfigureAwait(false);
             Recheck();
             attempt.Outcome = new(fit, null);
         }
@@ -164,7 +170,7 @@ public sealed partial class RouterCore
 
         void Recheck()
         {
-            if (request.Ticket.State != TicketState.Queued || ReadQueueEnd(request) is not null ||
+            if (preparationEnded.IsCompleted || request.Ticket.State != TicketState.Queued || ReadQueueEnd(request) is not null ||
                 _clock.GetElapsedTime(started) >= engineBudget || !ReferenceEquals(attempt.Generation, CurrentGeneration) ||
                 !SupportsNumericCandidate(engine, request.Ticket.Model, request.Ticket.OwnedPolicy, automatic: true) ||
                 !AllowsOwnedRoute(request.Ticket, engine) || !ReadTuningAdvice(request, engine).Allowed)
@@ -172,6 +178,12 @@ public sealed partial class RouterCore
             stop.Token.ThrowIfCancellationRequested();
         }
     }
+
+    private bool AutomaticWriterDeadlineElapsed(QueuedRequest request) =>
+        request.AutomaticFit is not null && request.Ticket.WriterDeadline <= _clock.GetUtcNow();
+
+    private static RouterRequestException ProtectedFitDeadline() =>
+        new("deadline_exceeded", "the protected request deadline expired");
 
     private void RequireNumericCandidates(ConfigurationGeneration generation, string model, long floor, OwnedTicketPolicy? policy)
     {

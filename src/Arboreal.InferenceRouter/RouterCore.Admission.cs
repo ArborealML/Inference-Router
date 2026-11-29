@@ -282,7 +282,7 @@ public sealed partial class RouterCore
                     OwnedPolicy = policy,
                     WriterDeadline = admission?.Deadline,
                     TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,
-                    UsesAutomaticFit = automatic,
+                    AutomaticPreparationEnded = automatic ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null,
                     ScopedThreadKey = policy is null ? null : threadId,
                     IsStreamingRequest = request.Stream,
                     IsHttpRequest = httpRequest,
@@ -335,7 +335,6 @@ public sealed partial class RouterCore
                             ticket.AcceptedByQueue = true;
                             if (_writerJournal is not null) ticket.WriterAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             ticket.ExecCts = new CancellationTokenSource();
-                            if (frozen is not null) frozen.Execution = ticket.ExecCts.Token;
                             lock (_ticketGate) _tickets.Add(ticket.Id, ticket);
                         }
                         else
@@ -634,8 +633,7 @@ public sealed partial class RouterCore
         Fail(ticket, code, reason, queueEndClaimed: true);
         RetireOwnedPreparation(ticket, queued: true);
         RetireCommercialPreparation(ticket);
-        if (ticket.UsesAutomaticFit) _ = CancelQueuedActivationAsync(ticket);
-        else ReleaseExecutionCancellation(ticket);
+        ReleaseExecutionCancellation(ticket);
     }
 
     private static async Task CancelQueuedActivationAsync(RouterTicket ticket)
