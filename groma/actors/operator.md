@@ -4,9 +4,10 @@ title: Operator
 status: stable
 groma:
   id: operator
+description: Configures and monitors AIR and its engines.
 ---
 
-Writes the TOML, starts `air serve`, watches /admin/status and /admin/events, and owns the scripts that load models into engines.
+Runs AIR, prepares engine catalogs and lifecycle policy, watches queues and tickets, and performs authorized model switches. Protected deployments also use independently installed enrollment and startup evidence.
 
 ## Relationships
 

@@ -5,13 +5,13 @@ groma:
   id: switch-a-model-on-a-running-engine
 ---
 
-An operator asks for a different model on the same engine: admitted work drains, the operator's loader runs, and readiness is proved before admission reopens.
+This scenario uses the delegated selector. The operator asks AIR to drain one engine and switch to the selected target. The engine runtime waits for readiness before reopening admission. Native Docker and commissioned managers have their own lifecycle authority.
 
 ## Steps
 
 | From | To | Action |
 | --- | --- | --- |
-| [Operator](../actors/operator.md) | [Router HTTP server](../systems/inference-router/containers/air-server/container.md) | POST /admin/switch |
-| [ServerApp](../systems/inference-router/containers/air-server/components/serverapp.md) | [RouterCore](../systems/inference-router/containers/arboreal-inferencerouter/components/routercore.md) | Serialises the switch |
-| [RouterCore](../systems/inference-router/containers/arboreal-inferencerouter/components/routercore.md) | [EngineRuntime](../systems/inference-router/containers/arboreal-inferencerouter/components/engineruntime.md) | Drains the engine, then asks for the target |
-| [EngineRuntime](../systems/inference-router/containers/arboreal-inferencerouter/components/engineruntime.md) | [Model loader](../externals/model-loader.md) | Runs the lifecycle command and proves readiness |
+| [Operator](../actors/operator.md) | [AIR server](../systems/inference-router/containers/air-server/container.md) | Submit an admin switch request |
+| [Router HTTP API](../systems/inference-router/containers/air-server/components/serverapp.md) | [Ticket and dispatch owner](../systems/inference-router/containers/arboreal-inferencerouter/components/routercore.md) | Start the switch operation |
+| [Ticket and dispatch owner](../systems/inference-router/containers/arboreal-inferencerouter/components/routercore.md) | [Engine runtime](../systems/inference-router/containers/arboreal-inferencerouter/components/engineruntime.md) | Drain the selected engine |
+| [Engine runtime](../systems/inference-router/containers/arboreal-inferencerouter/components/engineruntime.md) | [Delegated model selector](../externals/model-loader.md) | Run the configured selector and verify readiness |
