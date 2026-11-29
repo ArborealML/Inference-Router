@@ -8,6 +8,7 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
+- v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
 - v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
@@ -5671,18 +5672,23 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
 
 ### 13.2 Design (research-pass disposition)
 
-With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, Pi's `/context` command chooses a
-conversation ceiling in tokens and deduplicates equal windows across serving tiers.
-The ceiling controls local compaction and output budgeting. `/context floor <tokens>`
-persists an independent hard floor for that branch and model. `/context floor off`
-returns to ordinary AIR routing. Discovery preserves existing profile selection and its
-legacy wire behavior. Switching to numeric controls requires a manual context choice.
-A recognized legacy profile can supply the initial local ceiling for that choice.
-Reopening an explicit floor with the preview disabled refuses requests for that model
-until the caller clears the floor or enables the preview. A saved preview ceiling
-without an explicit floor leaves legacy routing in effect while the preview is disabled.
+Pi's `/context` command lists each token window once. An ordinary explicit selection sets Pi's
+local ceiling for transcript, compaction and output budgeting and sends its value as
+`X-Inference-Required-Context`. `/context default` uses the catalog or observed window for
+the local ceiling and sends no context header. Saved named choices restore their configured
+token count and retain that count if the old tier is later removed or renamed.
+Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
+can serve the request regardless of which configured profile supplied the selected window.
 
-Pi captures the model, ceiling, explicit floor, output cap and priority at a turn's
+With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can
+set a local-only ceiling. `/context floor <tokens>` persists an independent hard floor for that
+branch and model, and `/context floor off` restores ordinary routing. Discovery preserves an
+existing ordinary minimum until the user makes a preview choice. A saved explicit floor
+refuses inference with the preview disabled until the caller clears the floor or enables the
+preview again. With the preview disabled, a saved preview ceiling alone leaves the ordinary
+selection in effect.
+
+Pi captures the model, ceiling, applicable minimum or floor, output cap and priority at a turn's
 start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
 is retained, and a different session does not inherit the active session’s choice.
 Routine completions, direct registry calls and summaries use the same final
@@ -5716,18 +5722,15 @@ earlier request.
   `X-Inference-Request`, and `X-Inference-Ticket` once ready.
 - **AIR selection within a Pi turn**: Pi dispatches the initial prompt and each delivered
   queued user message through `message_start` with role `user`. The extension captures the
-  selected AIR model, resolved profile, context budget and default output limit at that
-  event. Every assistant request for that turn, including tool continuations and Pi retries,
-  uses that capture. An explicit smaller request output cap applies to both the fit check
-  and the provider request.
-  Selecting another AIR model or context profile and queueing a message update local Pi state.
-  Busy profile changes defer the transcript fit check to the next turn's actual request.
-  The queued message takes the selection in effect when Pi delivers it. The extension clears
-  the capture on settlement or session or branch change. A catalog change that invalidates
-  the capture fails the request. When the catalog supplies no single default profile,
-  Pi reports the ambiguity and sends the captured context minimum using AIR's automatic
-  tier selection. The ticket snapshot identifies the assigned engine. It carries no
-  request-specific profile.
+  selected AIR model, context budget, optional context requirement and default output limit at
+  that event. Every assistant request for that turn, including tool continuations and Pi retries,
+  uses that capture. An explicit smaller request output cap applies to both the fit check and the
+  provider request. Selecting a different AIR model or context window and queueing a message
+  update local Pi state. While Pi is busy, context changes defer the transcript fit check to the
+  next turn's actual request. The queued message takes the selection in effect when Pi delivers
+  it. Pi clears the capture on settlement or session or branch change. Pi validates an ordinary minimum against configured windows and each
+  healthy catalog-visible resident for that model. If none fits, Pi refuses before sending.
+  The ticket snapshot identifies the assigned engine.
 - The Pi extension associates the known canonical model IDs with distinct named efforts. Qwen and Swift offer off/low/medium/xhigh, DeepSeek and GLM off/low/high/max, MiniMax off/low/medium/high/xhigh/max, and Hy4 off/high. Other IDs use Pi defaults.
 - The AIR footer shows request state and the foreground inference stream’s backend-reported prompt and generation speeds in tokens per second. The AIR footer places speed statistics before phase and model. Pi labels observed prompt reading, reasoning output, answer output, tool-call preparation and local tool execution. For a model with mixed backend families Pi omits family-specific instrumentation flags. Late prefill counters cannot return the display to Reading Context after output begins. Local request abort suppresses a fallback failure notification. Only the Reading Context phase displays completion, to one decimal place. Prompt completion uses processed tokens including cache divided by total prompt tokens. Prefill speed excludes cached tokens and uses the engine prompt clock. Decode uses engine timings or streamed token-count deltas. When a stream supplies text alone, Pi estimates decode speed from output arriving after the first delta (four characters per token), marked with a tilde. A missing measurement displays a dash. Measurements reset on the next foreground request or branch change. The ticket ID remains available through `/air-status`.
 - The Qwen 27B model (`qwen-3.8-27b`) offers `off`, `low`, `medium` and `xhigh` in Pi. Pi maps an unavailable `minimal` to `low` and `high` to `xhigh`. Switching back to a model whose highest level is `high` maps `xhigh` to `high` under Pi’s normal model-selection rules.
