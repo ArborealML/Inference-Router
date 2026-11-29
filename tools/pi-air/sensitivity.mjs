@@ -249,12 +249,16 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         clear();
         const file = context.sessionManager.getSessionFile();
         const id = context.sessionManager.getSessionId();
-        const records = context.sessionManager.getEntries().filter(entry =>
-            entry.type === "custom" && entry.customType === sensitivityGuardEntry);
+        const isGuard = entry => entry.type === "custom" && entry.customType === sensitivityGuardEntry;
+        const allGuards = context.sessionManager.getEntries().filter(isGuard);
+        // Protected store observations and bindings belong to the whole enrolled session.
+        // Ordinary command records belong to the branch that supplied the transcript.
+        const protectedHistory = allGuards.some(entry =>
+            entry.data?.transport || entry.data?.observation || entry.data?.confirmed || entry.data?.pending);
+        const records = protectedHistory ? allGuards : context.sessionManager.getBranch().filter(isGuard);
         const saved = records.at(-1)?.data;
         const local = saved?.sessionSetting;
         const validLocal = typeof local?.sensitive === "boolean" && Number.isSafeInteger(local.revision) && local.revision >= 1;
-        const protectedHistory = records.some(entry => entry.data?.transport || entry.data?.observation || entry.data?.confirmed || entry.data?.pending);
         const guarded = validLocal && !protectedHistory ? saved.required !== false || local.sensitive :
             records.some(entry => entry.data?.required);
         active = {id, file, lifetime: new AbortController(), waiting: [], reading: false, ui: context.ui,
@@ -420,6 +424,11 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 // Recheck the anchored observation on reload. A saved request alone cannot release the guard.
                 session.guarded = false;
             }
+            if (!session.lowering && intent?.direct && intent.awaitingReceipt && !confirmed.Sensitive && intent.scope === scope &&
+                intent.store === store && confirmed.Revision > intent.expectedRevision) {
+                session.loweringIntent = {...intent, awaitingReceipt: false};
+                remember(session);
+            }
             return Object.freeze({sensitivity: confirmed.Sensitive ? "sensitive" : "insensitive", revision: confirmed.Revision});
         } catch {
             return unknownSensitivity;
@@ -443,14 +452,22 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         if (session.approvalRefresh) announceApprovalAfterReads(session);
     }
 
-    function read(query) {
+    function read(query, peer = false) {
         if (typeof query?.reply !== "function") return;
         const session = active;
         const reply = result => {
-            try { query.reply(session === active ? result : unknownSensitivity); }
+            try {
+                const unsafeOff = peer && session?.guarded && result.scope !== "session" && result.sensitivity === "insensitive";
+                query.reply(session === active && !unsafeOff ? result : unknownSensitivity);
+            }
             catch { /* A second extension owns its callback. */ }
         };
         if (!session || query.sessionId !== session.id || session.waiting.length >= sensitivityQueueLimit) {
+            reply(unknownSensitivity);
+            return;
+        }
+        if (peer && session.guarded && (session.pending || session.changing) &&
+            (session.transport || session.protectedHistory || rootRequired)) {
             reply(unknownSensitivity);
             return;
         }
@@ -460,7 +477,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             void readWaiting(session);
         }
     }
-    pi.events.on(sensitivityReadEvent, read);
+    pi.events.on(sensitivityReadEvent, query => read(query, true));
     const currentRead = session => new Promise(reply => read({sessionId: session.id, reply}));
     const sameSession = (session, context) => session && session === active &&
         session.id === context.sessionManager.getSessionId() && session.file === context.sessionManager.getSessionFile();
@@ -487,6 +504,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 read({sessionId: session.id, reply() {}});
             }
         });
+        pi.events.emit(sensitivityRefreshEvent, undefined);
         return session.changing;
 
         async function change() {
@@ -596,8 +614,15 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             signal.throwIfAborted();
             const scope = policyScope(binding);
             let intent = session.loweringIntent;
-            if (intent?.scope !== scope || intent.store !== store || intent.expectedRevision !== status.revision) {
-                intent = {scope, store, operation: sensitivityOperation(), expectedRevision: status.revision};
+            if (direct && intent?.direct && intent.awaitingReceipt &&
+                (intent.scope !== scope || intent.store !== store || intent.expectedRevision !== status.revision)) {
+                session.loweringIntent = undefined;
+                remember(session);
+                throw new SensitivityDiagnostic("The group or revision changed after an unconfirmed command. Check /sensitive before requesting off at the new revision.");
+            }
+            if (intent?.scope !== scope || intent.store !== store || intent.expectedRevision !== status.revision || Boolean(intent.direct) !== direct) {
+                intent = {scope, store, operation: sensitivityOperation(), expectedRevision: status.revision,
+                    ...(direct && {direct: true, awaitingReceipt: true})};
                 session.loweringIntent = intent;
                 remember(session);
             }
@@ -620,7 +645,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             if (!sameSession(session, context) || session.loweringIntent !== intent)
                 throw new SensitivityDiagnostic("The active Pi session or policy request changed.");
             if (!(intent.watchUntil > Date.now())) {
-                session.loweringIntent = {...intent, watchUntil: Date.now() + approvalWatchDuration};
+                session.loweringIntent = {...intent, ...(direct && {awaitingReceipt: false}), watchUntil: Date.now() + approvalWatchDuration};
                 remember(session);
             }
             watchLowering(session);

@@ -6525,7 +6525,7 @@ and fresh sensitive state in that store, or an already-confirmed sensitive group
 An ordinary Pi session with no policy binding starts with sensitivity off. Both command
 spellings accept on and off and persist the latest guard value. On cancels the ordinary
 request lifetime and blocks inference, including auxiliary calls, until a protected route
-is available. Off permits subsequent ordinary requests. A peer query for an ordinary
+is available. Off permits subsequent ordinary requests. Ordinary guard recovery follows the active Pi branch. A sibling’s off record cannot release its guard. A peer query for an ordinary
 session returns its sensitivity and `scope: "session"` with a session revision starting at 1 and advancing on each transition.
 A missing previously established protected binding or unavailable required root continues
 to yield unknown and blocks ordinary fallback.
@@ -6552,7 +6552,7 @@ strictly newer revision in the same store and group as the request. For an accep
 polls scoped status while the session is active for up to one minute from intake. A confirmed off
 result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
 sessions stops that wait. A restored session can resume the remaining wait. An unresolved
-escalation keeps dependent inference blocked.
+escalation keeps dependent inference blocked. Peer readers receive unknown while an outstanding guard conflicts with an older insensitive group observation. An ambiguous direct off command retries the same operation at the same revision. A confirmed newer off resolves it, and a newer sensitive revision requires a fresh user decision.
 
 After exact intake and a fresh same-store, same-revision sensitive read, Pi can show the
 token-free workstation approval command for that operation. The optional popup requires

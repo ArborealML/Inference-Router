@@ -261,7 +261,11 @@ class StatusHandler(BaseHTTPRequestHandler):
             revision, sensitive, _ = server.status
             if not sensitive or body.get("expectedRevision") != revision or body.get("sensitive") is not False:
                 return reply(409, {"error": {"code": "policy_revision_conflict"}})
+            if server.intent_result == "lost-before":
+                return reply(503, {"error": {"code": "authority_unavailable"}})
             server.status = (revision + 1, False, "confirmed")
+            if server.intent_result == "lost-after":
+                return reply(503, {"error": {"code": "authority_unavailable"}})
             return reply(202, {"Operation": body["operation"], "PolicyStore": server.store, "Group": GROUP,
                                "ExpectedRevision": revision, "Sensitive": False})
         if self.path == "/admin/policy/sensitivity/intent":
@@ -360,6 +364,15 @@ class SessionSensitivityTest(unittest.TestCase):
                 pi.settled()
                 pi.prompt("/sensitivity on")
                 read(pi, "on", SESSION_ON)
+            # Last custom entry in file order is an off on a sibling, while the selected leaf descends from on.
+            entries = [json.loads(line) for line in saved.read_text().splitlines()]
+            guard = next(row for row in reversed(entries) if row.get("data", {}).get("sessionSetting", {}).get("sensitive"))
+            unrelated_off = {**guard, "id": "abcdd001", "parentId": guard["parentId"],
+                             "data": {"required": False, "sessionSetting": {"sensitive": False, "revision": 3}}}
+            leaf = {**guard, "id": "abcdd002", "parentId": guard["id"], "customType": "fixture-active-leaf", "data": {}}
+            with saved.open("a") as output:
+                for row in (unrelated_off, leaf):
+                    output.write(json.dumps(row) + "\n")
             before = len(router.snapshot())
             with pi_process(directory, env, extensions, saved) as pi:
                 read(pi, "resumed-on", SESSION_ON)
@@ -398,13 +411,29 @@ class SessionSensitivityTest(unittest.TestCase):
                 protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
                 status.status = (12, True, "confirmed")
                 with pi_process(directory, env, [entry], saved) as pi:
-                    pi.prompt("/sensitivity off")
-                    def confirmed(event):
-                        return event.get("method") == "notify" and "AIR confirmed off at policy revision 13" in event.get("message", "")
-                    if not any(confirmed(event) for event in pi.seen):
-                        pi.wait(confirmed)
+                    def notice(command, text):
+                        offset = len(pi.seen)
+                        pi.prompt(command)
+                        match = lambda event: event.get("method") == "notify" and text in event.get("message", "")
+                        if not any(match(event) for event in pi.seen[offset:]):
+                            pi.wait(match)
+                    status.intent_result = "lost-before"
+                    notice("/sensitive off", "did not confirm receipt")
+                    status.intent_result = None
+                    notice("/sensitivity off", "AIR confirmed off at policy revision 13")
+                    self.assertEqual(status.user_lowerings[0], status.user_lowerings[1])
+                    status.status = (14, True, "confirmed")
+                    status.intent_result = "lost-after"
+                    notice("/sensitive off", "did not confirm receipt")
+                    notice("/sensitive off", "Already off.")
+                    self.assertEqual(3, len(status.user_lowerings))
+                    status.status = (16, True, "confirmed")
+                    status.intent_result = "lost-before"
+                    notice("/sensitive off", "did not confirm receipt")
+                    status.status = (18, True, "confirmed")
+                    notice("/sensitive off", "group or revision changed")
+                    self.assertEqual(4, len(status.user_lowerings))
                     self.assertFalse(any("approval" in event.get("message", "") for event in pi.seen if event.get("method") == "notify"))
-                self.assertEqual(1, len(status.user_lowerings))
                 authorized, group, operation = status.user_lowerings[0]
                 self.assertTrue(authorized)
                 self.assertEqual(GROUP, group)
@@ -592,7 +621,7 @@ class SessionSensitivityTest(unittest.TestCase):
                         self.assertFalse(pi.send("switch_session", sessionPath=str(other))["cancelled"])
                     finally:
                         status.hold.set()
-                    notice("/sensitive", "AIR sensitivity: unknown.")
+                    notice("/sensitive", "AIR sensitivity: off for this Pi session.")
                     require_no_approval(offset)
                     self.assertEqual(ordinary_posts, len(ordinary.snapshot()))
                     self.assertEqual([], status.chats)
@@ -753,6 +782,9 @@ class SessionSensitivityTest(unittest.TestCase):
                 with start(saved) as pi:
                     status.fail = "stale"
                     notice(pi, "/sensitivity sensitive", "revision changed")
+                    pi.prompt("/fixture-read-sensitivity guarded-after-refusal")
+                    self.assertEqual(wait_for_result(Path(env["PI_AIR_SENSITIVITY_FIXTURE_RESULTS"]),
+                        {"guarded-after-refusal"}, session), UNKNOWN)
                     notice(pi, "/fixture-sensitivity-auxiliary", "error")
                     response = pi.request("compact")
                     pi.wait(lambda event: event.get("id") == response and event["type"] == "response")
