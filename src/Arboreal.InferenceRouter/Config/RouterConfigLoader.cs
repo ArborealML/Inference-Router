@@ -237,7 +237,7 @@ public static class RouterConfigLoader
         {
             var dict = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal);
             foreach (var (name, e) in engines)
-                dict[name] = ParseEngine(name, e);
+                dict[name] = ParseEngine(name, e, ordinary: !cfg.OwnedPrivatePolicy);
             cfg.Engines = dict;
         }
 
@@ -249,7 +249,7 @@ public static class RouterConfigLoader
         return cfg;
     }
 
-    private static EngineDefinition ParseEngine(string name, EngineDto e)
+    private static EngineDefinition ParseEngine(string name, EngineDto e, bool ordinary)
     {
         var kindStr = e.Kind ?? throw new RouterConfigException($"engine.{name}.kind is required");
         var kind = kindStr switch
@@ -469,6 +469,20 @@ public static class RouterConfigLoader
             _ => throw new RouterConfigException($"engine.{name}.lifecycle_owner must be external, router, or delegated"),
         };
 
+        var forwardOnly = ordinary && owner == EngineLifecycleOwner.External && (e.Remote == true || e.LifecycleOwner == "external");
+        var catalogParallelism = forwardOnly && e.Catalog is { Count: > 0 } models &&
+            models.Values.All(static model => model.Serving is { Count: > 0 } tiers &&
+                tiers.All(static tier => tier?.MaxSlots is > 0))
+            ? models.Values.Min(static model => model.Serving!.Min(static tier => tier!.MaxSlots!.Value))
+            : (int?)null;
+        if (forwardOnly && e.ModelsContextWindowPath is not null &&
+            (capabilities.DeclaredMaxSlots ?? catalogParallelism) is not > 0)
+        {
+            var first = catalog.Keys.FirstOrDefault();
+            var scope = first is null ? "" : $" for model {WireText.Ident(first)}";
+            throw new RouterConfigException($"engine.{WireText.Ident(name)}{scope}: model context window discovery (models_context_window_path) requires positive maximum parallelism (capabilities.max_slots or explicit serving.max_slots for every catalog model)");
+        }
+
         var definition = new EngineDefinition
         {
             Name = name,
@@ -482,6 +496,7 @@ public static class RouterConfigLoader
             LoadedRequiresStatusLoaded = e.LoadedRequiresStatusLoaded ?? false,
             MayaContextFit = ParseMayaContextFit(e.MayaContextFit, name, kind, endpoint, owner, e.LifecycleGroup, docker, catalog, responseTimeoutMs),
             Capabilities = capabilities,
+            CatalogHostedParallelism = catalogParallelism,
             Catalog = catalog,
             Remote = e.Remote ?? false,
             LifecycleOwner = owner,

@@ -150,6 +150,7 @@ public sealed partial class RouterCore
         (string Engine, ServingProfile Tier)? largest = null;
         foreach (var engine in generation.Engines.Values)
         {
+            if (engine.UsesHostedModelWindows && engine.CanServeModel(model)) return null;
             if (!engine.DeclaresModel(model)) continue;
 
             // Dispatch uses the ordinal ladder for the resolved ticket model. With no ladder,
@@ -252,6 +253,9 @@ public sealed partial class RouterCore
                     !ReferenceEquals(thread, observedThread) ||
                     !string.Equals(affinity, thread?.ModelAffinity, StringComparison.Ordinal)) continue;
 
+                var hostedFailure = policy is null && !numeric && opts?.Profile is null ?
+                    ReadHostedRouteFailure(generation, model, required, explicitContext > 0, commercialService) : null;
+
                 if (!profileFits)
                     throw new RouterRequestException("invalid_profile", FormattableString.Invariant(
                         $"Model '{WireText.Ident(model)}' has no serving profile '{WireText.Ident(opts!.Profile!)}' that fits {required} tokens."));
@@ -306,6 +310,10 @@ public sealed partial class RouterCore
                 {
                     IndexRejected(queued, "model_unavailable",
                         $"no engine in this configuration declares or currently reports model '{WireText.Ident(model)}'");
+                }
+                else if (hostedFailure is { } hosted)
+                {
+                    IndexRejected(queued, hosted.Code, hosted.Message);
                 }
                 else if (noFit is { } limit)
                 {
