@@ -3684,8 +3684,8 @@ Hosted context fit uses the actual target model row and the configured endpoint 
 bound (§7.6). A request exceeding its advertised window returns `context_does_not_fit`. An unusable
 hosted capacity configuration returns `hosted_capacity_unconfigured` with the affected model
 and relevant configuration fields. Buffered responses use HTTP 400 and 409 respectively.
-A stream with an unusable configuration also receives HTTP 409 while its headers can still
-be set. A stream that has committed SSE receives the error code in its final frame. A fitting row withdrawn before send returns `hosted_context_unavailable` without a
+A streaming request refused before queue insertion receives the same HTTP 409 as a
+buffered request. An admitted SSE stream receives the error code in its final frame. A fitting row withdrawn before send returns `hosted_context_unavailable` without a
 provider POST. Provider failures and exhausted ordinary queue deadlines retain their own codes.
 
 `X-Inference-Context: <tokens>` independently opts into exact numeric context fit. Supply one

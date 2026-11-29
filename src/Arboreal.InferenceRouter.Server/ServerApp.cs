@@ -304,9 +304,10 @@ public static partial class ServerApp
             core.CancelTicket(admitted);
         }, (router, ticket));
 
-        // A protected refusal before queue insertion has an ordinary HTTP error even
-        // when SSE was requested. Its ticket index entry cannot acknowledge admission.
-        if (stream && (!protectedRequest || ticket.AcceptedByQueue))
+        // A prequeue hosted configuration refusal and a prequeue protected refusal use JSON.
+        // Entering the streaming relay would immediately commit its first SSE heartbeat.
+        var hostedConfigRefusal = !ticket.AcceptedByQueue && ticket.ErrorCode == "hosted_capacity_unconfigured";
+        if (stream && !hostedConfigRefusal && (!protectedRequest || ticket.AcceptedByQueue))
         {
             await StreamTicketAsync(ctx, ticket, streamClock, router, checkCutoff).ConfigureAwait(false);
         }
@@ -445,11 +446,6 @@ public static partial class ServerApp
             if (ticket.WriterTerminalUnavailable)
             {
                 ctx.Abort();
-                return;
-            }
-            if (!ctx.Response.HasStarted && ticket.State == TicketState.Failed && ticket.ErrorCode == "hosted_capacity_unconfigured")
-            {
-                await WriteErrorAsync(ctx, 409, ticket.ErrorCode, ticket.Error ?? "Hosted capacity configuration is unusable.").ConfigureAwait(false);
                 return;
             }
             if ((ticket.State is TicketState.Failed && !ticket.SuppressTerminalFrame) || defaultShutdown)
