@@ -158,6 +158,7 @@ public static partial class ServerApp
         if (ownedComposition is not null)
         {
             app.MapPost(SensitivityPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r));
+            app.MapPost(UserLoweringPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r, ownedComposition));
             app.MapPost(LoweringIntentPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r, ownedComposition));
             app.MapPost(RootBindingPath, (HttpContext ctx) => HandleOwnedRootAsync(ctx, ownedComposition));
         }

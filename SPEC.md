@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.242)
+Status: draft, continuously revised (v0.12.244)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.244 — persist sensitivity for ordinary Pi sessions and expose user changes to peer extensions and accept a distinct workstation user grant for direct group lowering (§§6, 13.2).
 
 - v0.12.242 — anchor and preserve the ordered workstation sensitivity operation history (§§5.6.2, 11, 14).
 
@@ -3650,6 +3652,14 @@ an already-insensitive group, stale revision or changed binding, `429` for a ful
 journal, `403` for unavailable approval capability and `503` for an unreachable authority.
 Store identities are serialized as dashed UUID strings.
 
+On the enrolled workstation listener, `POST /admin/policy/sensitivity/lower` accepts that same
+lowering request and intake response. It requires the separate group-bound `LowerSensitivity`
+permission. The independent authority verifies the presented user proof against the enrolled
+`Lowering` digest and the exact owner, group, store and revision before durably approving the
+operation. The writer applies it through the existing policy journal. Pi confirms the new level
+by reading the same store and group at a later revision. Read, inference and agent escalation
+proofs cannot submit a direct lowering.
+
 `POST /admin/policy/root` accepts a verified `CreateRoot` scope enrolled for one
 owner and new-root intent. The request has an empty body and omits the group header.
 A successful `200` supplies `X-Inference-Policy-Group` and a body with `PolicyStore`,
@@ -6512,6 +6522,14 @@ operation only in its original store and scope. A legacy unresolved operation wi
 identifier requires external reconciliation. Dependent AIR sends require the matching acknowledgment
 and fresh sensitive state in that store, or an already-confirmed sensitive group.
 
+An ordinary Pi session with no policy binding starts with sensitivity off. Both command
+spellings accept on and off and persist the latest guard value. On cancels the ordinary
+request lifetime and blocks inference, including auxiliary calls, until a protected route
+is available. Off permits subsequent ordinary requests. Ordinary guard recovery follows the active Pi branch. A sibling’s off record cannot release its guard. A peer query for an ordinary
+session returns its sensitivity and `scope: "session"` with a session revision starting at 1 and advancing on each transition.
+A missing previously established protected binding or unavailable required root continues
+to yield unknown and blocks ordinary fallback.
+
 The reader resolves an explicit binding file or the conventional private per-user binding file
 before each observation. A trusted launcher may instead provision a fresh root with a pinned
 Pi session ID and directory, a separate root proof, and scoped read and inference proofs.
@@ -6525,14 +6543,19 @@ separately enrolled exact binding. A missing saved path or mismatched root ident
 With either command, `off` or `insensitive` reads policy first. An already-insensitive group needs
 no mutation or approval. A confirmed sensitive group with an enrolled policy change proof can submit
 an intent to the bound AIR listener. Pi retains the operation ID at the observed store, group and
-revision for retries. A matching intake receipt means the request awaits separate human approval.
+revision for retries. With a `lowerProofFile` binding, the slash command sends the user grant and waits for confirmed
+group policy without a separate prompt. A binding with only the escalation proof retains the
+separate human approval flow. A matching intent intake receipt in that flow awaits approval.
 Pi reports a lowered policy after a fresh, confirmed scoped read. When Pi previously required
 sensitivity for the session, it releases that guard only on a confirmed insensitive read at a
 strictly newer revision in the same store and group as the request. For an accepted request, Pi
 polls scoped status while the session is active for up to one minute from intake. A confirmed off
 result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
 sessions stops that wait. A restored session can resume the remaining wait. An unresolved
-escalation keeps dependent inference blocked.
+escalation keeps dependent inference blocked. Peer readers receive unknown while an outstanding guard conflicts with an older insensitive group observation. An ambiguous direct off command retries the same operation at the same revision. A confirmed newer off resolves it, and a newer sensitive revision requires a fresh user decision.
+If an earlier off could still commit, a later on keeps inference blocked across reload and requires a fresh on after the earlier revision changes.
+An explicit off accepts a fresh insensitive observation from the same bound group and store when no escalation is pending. It retains the protected inference route.
+Peer reads check the current guard again when delivering the observation.
 
 After exact intake and a fresh same-store, same-revision sensitive read, Pi can show the
 token-free workstation approval command for that operation. The optional popup requires

@@ -19,6 +19,7 @@ public enum OwnedInferencePermission
     CommercialOverflow = 128,
     Tune = 256,
     CreateRoot = 512,
+    LowerSensitivity = 1024,
 }
 
 [Flags]
@@ -57,7 +58,9 @@ public sealed class VerifiedInferenceScope
             OwnedInferencePermission.ControlThread | OwnedInferencePermission.Cancel | OwnedInferencePermission.Administer |
             OwnedInferencePermission.EscalateSensitivity | OwnedInferencePermission.CommercialInference |
             OwnedInferencePermission.CommercialOverflow | OwnedInferencePermission.Tune |
-            OwnedInferencePermission.CreateRoot)) != OwnedInferencePermission.None ||
+            OwnedInferencePermission.CreateRoot | OwnedInferencePermission.LowerSensitivity)) != OwnedInferencePermission.None ||
+            permissions.HasFlag(OwnedInferencePermission.LowerSensitivity) &&
+            (permissions != OwnedInferencePermission.LowerSensitivity || existingGroup is null) ||
             permissions.HasFlag(OwnedInferencePermission.CreateRoot) && newRootIntent is null ||
             permissions.HasFlag(OwnedInferencePermission.CommercialOverflow) &&
             !permissions.HasFlag(OwnedInferencePermission.CommercialInference | OwnedInferencePermission.Inference))

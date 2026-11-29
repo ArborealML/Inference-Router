@@ -63,8 +63,10 @@ internal sealed class ProtectedCallerVerifier
     }
 
     internal static string? ReadProof(HttpRequest request) => request.Headers.Authorization is [var value] &&
-        value is { Length: 50 } && value.StartsWith(Bearer, StringComparison.Ordinal) && IsOpaque(value.AsSpan(Bearer.Length))
-        ? value : null;
+        IsAuthorization(value) ? value : null;
+
+    internal static bool IsAuthorization(string? value) => value is { Length: 50 } &&
+        value.StartsWith(Bearer, StringComparison.Ordinal) && IsOpaque(value.AsSpan(Bearer.Length));
 
     private static bool IsOpaque(ReadOnlySpan<char> proof)
     {

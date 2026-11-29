@@ -45,7 +45,7 @@ installer and use `/reload` in Pi.
 - **Require a minimum window** with `/context floor 64k`. The floor is independent of the ceiling and persists per session branch and model. Use `/context floor off` to resume ordinary AIR routing. The current floor contract applies to the enrolled DeepSeek text shape described in the [router specification](../../SPEC.md#numeric-context-fit-for-enrolled-maya). A listener without numeric support cannot receive an explicit floor.
 - **Change the next turn** with `/model` or `/context`. A turn captures its model, ceiling, context minimum or floor, and priority. Tool continuations and retries inherit the capture. A direct registry call uses its own invocation selection, and summaries keep their own thread identity. A queued follow-up uses the selection when Pi starts it. Selecting and queueing are local operations.
 - **Fit the transcript** before downsizing. If the transcript and output reserve exceed the ceiling, use `/compact` before lowering it. Pi can reduce the output limit and add a compaction notice when the local budget has room for that notice. The backend still qualifies the original numeric request under its own render and fit contract.
-- **Check sensitivity** with `/sensitive` or `/sensitivity`. Both show the level and revision AIR confirmed for this session’s group. Use `on` to escalate or `off` to request separate human approval when the group is sensitive. An unbound session or an unavailable confirmation displays `unknown`.
+- **Check sensitivity** with `/sensitive` or `/sensitivity`. Both show the current session or confirmed group sensitivity. Use `on` to escalate and `off` to lower. A missing protected binding or unavailable confirmation displays `unknown`.
 - **Set the request priority** with `/priority normal`, `/priority high` or `/priority low`. Use `/priority default` to defer to the router’s configured priority. The session saves the choice for its branch.
 - **Follow a request** in the Pi footer or with `/air-status`. The extension reads the ticket returned by the original inference response. While the displayed ticket is queued, the composer shows **Waiting**. Dispatch restores Pi’s usual working indicator. The footer clears when the stream ends. Pi shows the result in the transcript, and the command can read the latest ticket on this branch after completion. `/air-cancel` aborts this session’s active inference connection. If several calls overlap on one branch, run `/air-cancel` to list their IDs and use `/air-cancel ID` for the intended call. Pi’s ordinary abort also propagates to AIR.
 - **See session cost** with `/session`. AIR attributes each response to its completed ticket and selected route, including later responses in the same tool turn. Pi saves the reported, estimated, local or settled source alongside the assistant message. If AIR cannot attribute an amount, the session total omits it. Configure hosted response evidence and rates in AIR. [Cost configuration](../../SPEC.md#7-configuration-toml) A completed ticket for an explicitly unmetered host records zero incremental cost. If Pi cannot verify the receipt, it leaves the amount unknown.
@@ -134,6 +134,12 @@ binding or their own previously saved root association. Forks and new session ID
 their own enrollment. A process started with a root manifest requires an exact root or
 separately authorized session binding before inference.
 
+An ordinary Pi session starts with sensitivity off. Both `/sensitive on|off` and
+`/sensitivity on|off` update that session, including after resume or extension reload.
+While on, Pi blocks inference without a protected AIR route. Peer reads for ordinary
+sessions return `{sensitivity: "sensitive" | "insensitive", scope: "session", revision: N}`.
+The session revision starts at 1 and advances on each transition.
+
 The peer extension can query through Pi's event bus. It receives a callback with
 `{sensitivity: "sensitive", revision: N}`, `{sensitivity: "insensitive", revision: N}`,
 or `{sensitivity: "unknown"}`.
@@ -187,7 +193,11 @@ The footer reports the latest group observation and whether inference is blocked
 
 Both command spellings accept `off` or `insensitive`. If AIR already confirms the group is
 insensitive, the command reports its revision. If AIR confirms it is sensitive, the command
-uses the escalation proof to submit a request for separate human approval. It reports receipt
+uses the optional `lowerProofFile` when the workstation authority has enrolled its SHA-256 digest
+as `Lowering` alongside the caller’s existing proof digests. This distinct proof grants only
+lowering for its activated group. The user command submits the exact operation and revision,
+checks confirmed policy and refreshes peers without opening an approval prompt. Without
+this grant, the command uses the escalation proof to request separate human approval. It reports receipt
 only after AIR accepts the request. If receipt is uncertain, retry `/sensitive off` to reuse
 the original operation at that revision. Pi checks for confirmed lowering for up to one
 minute while the session is active and refreshes peers when it sees the approval take

@@ -40,7 +40,8 @@ internal sealed record CommercialAuthorityRequest(int Version, CommercialAuthori
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] Guid Conversation = default,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int WorkstationLeaseMs = 0,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? RootEvidence = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? GroupEvidence = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] byte[]? GroupEvidence = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? UserLoweringAuthorization = null)
 {
     internal const int CurrentVersion = 1;
     internal const int FrameLimit = 2 * 1024 * 1024;

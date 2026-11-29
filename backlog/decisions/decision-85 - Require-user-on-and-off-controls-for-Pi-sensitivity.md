@@ -11,8 +11,8 @@ Separate commercial accounting tests can run on an authorized conversation with 
 
 ## Decision
 
-Pi users can run `/sensitive on` and `/sensitive off`. An agent can escalate to sensitive. Only independent human authority can approve lowering for the exact conversation group and current revision. Pi displays the effective state after durable confirmation. The existing `/sensitivity` spelling stays compatible.
+Pi users can run `/sensitive on` and `/sensitive off`. An agent can escalate to sensitive. A user issuing the Pi slash command authorizes lowering for the current conversation. An enrolled conversation uses its group and current revision. Ordinary sessions default to off. Pi displays the effective state after durable confirmation. The existing `/sensitivity` spelling stays compatible.
 
 ## Consequences
 
-Qualify human on/off through the installed command, agent denial through the real protected listener, and inherited group state after reopening. Independent commercial qualification on a fixed root can proceed under decision-83. Completing the privacy milestone requires the working human controls. TASK-208 and TASK-209 own that proof.
+Qualify both settings through the installed command, denial through the agent tool, and persistence after reopening. Independent commercial qualification on a fixed root can proceed under decision-83. Completing the privacy milestone requires the working human controls. TASK-208 and TASK-209 own that proof.
