@@ -109,12 +109,28 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal((lowered.Revision, false), await ReadPolicyAsync());
         Assert.Equal(0, claims);
 
-        var initial = PrivatePiChatSamples.Initial(model);
-        var continuation = PrivatePiChatSamples.Continuation(model);
-        var summary = PrivatePiChatSamples.Summary(model);
-        using (var unqualified = await IngressSendAsync(forwarded, HttpMethod.Post, path, plainCaller, ct,
-            Encoding.UTF8.GetBytes(initial))) await RefusedAsync(unqualified, "policy_route_denied", HttpStatusCode.Forbidden);
-        foreach (var unsupported in PrivatePiChatSamples.Rejected(model))
+        var initial = PrivatePiChatSamples.HyperMain(PrivatePiChatSamples.Initial(model), "medium")
+            .Replace("\"required\":[\"path\"]", "\"required\":[]", StringComparison.Ordinal);
+        var continuation = PrivatePiChatSamples.HyperMain(PrivatePiChatSamples.Continuation(model), "xhigh")
+            .Replace("\"max_tokens\":2048", "\"max_tokens\":1", StringComparison.Ordinal);
+        continuation = PrivatePiChatSamples.WithContextWarning(continuation, PrivatePiChatSamples.ContextWarning);
+        var summary = PrivatePiChatSamples.Summary(model)
+            .Replace("\"reasoning_effort\":\"high\"", "\"reasoning_effort\":\"xhigh\"", StringComparison.Ordinal)
+            .Replace("\"stream\":true", "\"stream\":true,\"tools\":[]", StringComparison.Ordinal);
+        foreach (var payload in new[] { initial, PrivatePiChatSamples.ContinuousUsageOnly(model) })
+        {
+            using var unqualified = await IngressSendAsync(forwarded, HttpMethod.Post, path, plainCaller, ct,
+                Encoding.UTF8.GetBytes(payload));
+            await RefusedAsync(unqualified, "policy_route_denied", HttpStatusCode.Forbidden);
+        }
+        foreach (var unsupported in PrivatePiChatSamples.Rejected(model).Concat(new[]
+        {
+            initial.Replace("\"continuous_usage_stats\":true", "\"continuous_usage_stats\":\"true\"", StringComparison.Ordinal),
+            initial.Replace("\"include_usage\":true", "\"include_usage\":false", StringComparison.Ordinal),
+            initial.Replace("\"reasoning_effort\":\"medium\"", "\"reasoning_effort\":\"ultra\"", StringComparison.Ordinal),
+            PrivatePiChatSamples.WithContextWarning(summary, new string('x', 257)),
+            continuation.Replace("\"" + PrivatePiChatSamples.ContextWarning + "\"", "true", StringComparison.Ordinal),
+        }))
         {
             using var rejected = await IngressSendAsync(forwarded, HttpMethod.Post, path, inference, ct,
                 Encoding.UTF8.GetBytes(unsupported));
@@ -217,6 +233,7 @@ public sealed partial class HostClosedRouteStagingTests
 // Stock Pi 1.3 controls and transcript structure with synthetic message text.
 internal static class PrivatePiChatSamples
 {
+    internal const string ContextWarning = "AIR reduced the output limit for this response because the context window is nearly full. Use the context-management tools available in this session to compact if appropriate. If already compacting, finish that work.";
     private const string Start = """
         {"role":"system","content":"Fixture coding assistant."},
         {"role":"user","content":[{"type":"text","text":"Read the synthetic note. https://example.com is plain text."}]}
@@ -244,6 +261,17 @@ internal static class PrivatePiChatSamples
         {"role":"system","content":"You are a context summarization assistant."},
         {"role":"user","content":[{"type":"text","text":"Summarize the synthetic conversation."}]}
         """, "");
+
+    internal static string HyperMain(string payload, string effort) => payload
+        .Replace(Telemetry, "", StringComparison.Ordinal)
+        .Replace("\"include_usage\":true", "\"include_usage\":true,\"continuous_usage_stats\":true", StringComparison.Ordinal)
+        .Replace("\"reasoning_effort\":\"high\"", "\"reasoning_effort\":\"" + effort + "\"", StringComparison.Ordinal);
+
+    internal static string WithContextWarning(string payload, string warning) => payload.Replace("\"preserve_thinking\":true",
+        "\"preserve_thinking\":true,\"air_context_warning\":\"" + JsonEncodedText.Encode(warning) + "\"", StringComparison.Ordinal);
+
+    internal static string ContinuousUsageOnly(string model) =>
+        $$$"""{"model":"{{{model}}}","messages":[{"role":"user","content":"Fixture text."}],"stream":true,"max_tokens":10,"stream_options":{"include_usage":true,"continuous_usage_stats":true}}""";
 
     private static string Shape(string model, string transcript, string fields) =>
         $$$"""{"model":"{{{model}}}","messages":[{{{transcript}}}],"stream":true,"stream_options":{"include_usage":true},"max_tokens":2048,"chat_template_kwargs":{"enable_thinking":true,"preserve_thinking":true,"reasoning_effort":"high"}{{{fields}}}}""";

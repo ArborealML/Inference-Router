@@ -15,10 +15,13 @@ internal static class PrivatePiTextChat
     private const int MaxReasoningBytes = 1024 * 1024;
     private const int MaxArgumentBytes = 256 * 1024;
     private const int MaxDescriptionBytes = 8192;
+    private const int MaxContextWarningBytes = 256;
     private static readonly JsonDocumentOptions s_arguments = new() { MaxDepth = 32, AllowDuplicateProperties = false };
 
-    internal static bool IsDialectField(string name) =>
-        name is "tools" or "chat_template_kwargs" or "return_progress" or "timings_per_token";
+    internal static bool IsDialectField(JsonProperty field) =>
+        field.Name is "tools" or "chat_template_kwargs" or "return_progress" or "timings_per_token" ||
+        field.NameEquals("stream_options"u8) && field.Value.ValueKind == JsonValueKind.Object &&
+        field.Value.TryGetProperty("continuous_usage_stats", out _);
 
     internal static bool IsSupported(JsonElement root, JsonElement messages) =>
         root.TryGetProperty("model", out var model) && IsText(model, 128) && !model.ValueEquals(""u8) &&
@@ -30,25 +33,34 @@ internal static class PrivatePiTextChat
     private static bool IsControl(JsonProperty field) => field.Name switch
     {
         "model" or "messages" or "stream" or "max_tokens" => true,
-        "stream_options" => field.Value.ValueKind == JsonValueKind.Object &&
-            field.Value.TryGetProperty("include_usage", out var usage) && IsBoolean(usage) &&
-            field.Value.EnumerateObject().All(static option => option.NameEquals("include_usage"u8)),
+        "stream_options" => IsUsageOptions(field.Value),
         "chat_template_kwargs" => IsTemplate(field.Value),
         "tools" => IsTools(field.Value),
         "return_progress" or "timings_per_token" => IsBoolean(field.Value),
         _ => false,
     };
 
+    private static bool IsUsageOptions(JsonElement value) => value.ValueKind == JsonValueKind.Object &&
+        value.TryGetProperty("include_usage", out var usage) && IsBoolean(usage) &&
+        value.EnumerateObject().All(option => option.NameEquals("include_usage"u8) ||
+            option.NameEquals("continuous_usage_stats"u8) && option.Value.ValueKind == JsonValueKind.True &&
+            usage.ValueKind == JsonValueKind.True);
+
     private static bool IsTemplate(JsonElement value) => value.ValueKind == JsonValueKind.Object &&
         value.TryGetProperty("enable_thinking", out var thinking) && IsBoolean(thinking) &&
         value.TryGetProperty("preserve_thinking", out var preserve) && IsBoolean(preserve) &&
-        value.EnumerateObject().All(field => field.Name is "enable_thinking" or "preserve_thinking" ||
-            field.Name == "reasoning_effort" && thinking.ValueKind == JsonValueKind.True &&
-            field.Value.ValueKind == JsonValueKind.String && field.Value.GetString() is "low" or "high" or "max");
+        value.EnumerateObject().All(field => field.Name switch
+        {
+            "enable_thinking" or "preserve_thinking" => true,
+            "reasoning_effort" => thinking.ValueKind == JsonValueKind.True && field.Value.ValueKind == JsonValueKind.String &&
+                field.Value.GetString() is "low" or "medium" or "high" or "xhigh" or "max",
+            "air_context_warning" => IsText(field.Value, MaxContextWarningBytes) && !field.Value.ValueEquals(""u8),
+            _ => false,
+        });
 
     private static bool IsTools(JsonElement tools)
     {
-        if (!IsArray(tools, MaxTools)) return false;
+        if (!IsBoundedArray(tools, MaxTools)) return false;
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var tool in tools.EnumerateArray())
         {
@@ -105,7 +117,7 @@ internal static class PrivatePiTextChat
 
     private static bool IsRequired(JsonElement required, JsonElement properties)
     {
-        if (!IsArray(required, MaxSchemaFields)) return false;
+        if (!IsBoundedArray(required, MaxSchemaFields)) return false;
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var item in required.EnumerateArray())
             if (!IsIdentifier(item, out var name) || !names.Add(name) || !properties.TryGetProperty(name, out _))
@@ -227,7 +239,10 @@ internal static class PrivatePiTextChat
         value.ValueKind == JsonValueKind.String && JsonMarshal.GetRawUtf8Value(value).Length <= maximum + 2;
 
     private static bool IsArray(JsonElement value, int maximum) =>
-        value.ValueKind == JsonValueKind.Array && value.GetArrayLength() is > 0 && value.GetArrayLength() <= maximum;
+        IsBoundedArray(value, maximum) && value.GetArrayLength() > 0;
+
+    private static bool IsBoundedArray(JsonElement value, int maximum) =>
+        value.ValueKind == JsonValueKind.Array && value.GetArrayLength() <= maximum;
 
     private static bool IsBoolean(JsonElement value) => value.ValueKind is JsonValueKind.True or JsonValueKind.False;
 }

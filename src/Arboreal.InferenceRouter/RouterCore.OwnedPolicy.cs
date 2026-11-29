@@ -161,7 +161,7 @@ public sealed partial class RouterCore
             };
             if (allowed) continue;
             if (chat && property.Name == "messages" || !chat && property.Name == "prompt") continue;
-            if (chat && PrivatePiTextChat.IsDialectField(property.Name))
+            if (chat && PrivatePiTextChat.IsDialectField(property))
             {
                 piFields = true;
                 continue;

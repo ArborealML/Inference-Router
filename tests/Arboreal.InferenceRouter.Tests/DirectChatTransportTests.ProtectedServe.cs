@@ -148,7 +148,8 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal(HttpStatusCode.Forbidden, forgery.StatusCode);
             using var privateProbe = await SendMeteredAsync(privateClient, "public", ct);
             Assert.Equal(HttpStatusCode.Forbidden, privateProbe.StatusCode);
-            foreach (var payload in new[] { PrivatePiChatSamples.Initial("public"), PrivatePiChatSamples.Summary("public") })
+            foreach (var payload in new[] { PrivatePiChatSamples.Initial("public"), PrivatePiChatSamples.Summary("public"),
+                PrivatePiChatSamples.ContinuousUsageOnly("public") })
             {
                 using var deniedPi = await SendMeteredAsync(paidClient, "public", payload, ct);
                 Assert.Equal(HttpStatusCode.Forbidden, deniedPi.StatusCode);

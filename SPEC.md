@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.229)
+Status: draft, continuously revised (v0.12.234)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.234 — accept the advertised private Pi reasoning levels, continuous usage and bounded context warnings on enrolled text routes (§§5.6, 13.2).
 
 - v0.12.229 — admit the bounded Pi text and function-history dialect through independently enrolled private destinations (§§5.6, 12.1.1, 13.2).
 
@@ -2972,8 +2974,9 @@ Its messages carry text and matched function call and result history. The writer
 bounded schemas and JSON-object function arguments. The extended envelope requires a
 model, `stream: true` and a positive integer `max_tokens` up to 1,048,576. It permits
 4,096 messages, 256 text parts per user message, 64 tool definitions per request and
-64 calls per assistant message. Each function schema has at most 12 levels and 128 members per property or
-value list. Encoded argument strings are capped at 256 KiB and parse as JSON objects
+64 calls per assistant message. Each function schema has at most 12 levels and 128 members
+per property or value list. Empty tool definitions and required-property lists are valid.
+Encoded argument strings are capped at 256 KiB and parse as JSON objects
 with depth at most 32. Tool identifiers are unique within the history. External schemas,
 media, extra request fields and unsupported controls
 receive `policy_capability_unavailable`. The writer forwards tool content for rendering.
@@ -6101,6 +6104,10 @@ The private Pi writer enrollment accepts the observed Pi streaming envelope with
 text parts, bounded text reasoning history, matched function call and tool result
 records, local thinking options and progress/timing flags. The inference credential
 binds ordinary prompts, tool continuations and compaction to the enrolled private route.
+Local thinking efforts are `low`, `medium`, `high`, `xhigh` and `max`. The hyper
+request can include `continuous_usage_stats: true` with `include_usage: true`. Continuous
+usage requires private Pi enrollment even in an otherwise plain request. The local
+template can carry a nonempty context warning up to 256 encoded UTF-8 bytes.
 An explicit ordinary context choice carries its token minimum. The separate exact
 numeric context floor requires a qualified fit path and is unavailable for this dialect.
 
