@@ -52,6 +52,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal Action<string, EngineRuntime.SwitchOutcome>? AfterModelReadinessForTests;
     internal Action<RouterTicket>? BeforeAdmissionCommitForTests;
     internal Action<RouterTicket>? BeforeQueueTakeForTests;
+    internal Action<RouterTicket>? BeforeAutomaticFitSendForTests;
     internal Action<RouterTicket>? BeforeSelectedExecutionForTests;
     internal Action<RouterTicket>? BeforeAdmissionPreparationForTests;
     internal Action<bool>? BeforeDispatchParkForTests;
@@ -1672,6 +1673,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var ended = false;
         var optInOwnsInvocation = false;
         var lateForwardOwnsLocalLease = false;
+        bool? writerWinsAnswerPhase = null;
         var journalOwned = UsesOwnedJournal(ticket, engine);
         void DecrementOnce()
         {
@@ -1839,7 +1841,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     // delay, Task.WhenAny would report the delay as the winner, and a caller who hung up
                     // would be answered `engine_timeout` instead of `cancelled`. It runs on its own source,
                     // which is disarmed when the request ends or when the engine delivers what it owed.
-                    using var gate = new ResponseGate(responseTimeout.Value, ResponseTimeoutClockForTests);
+                    using var gate = new ResponseGate(responseTimeout.Value, ResponseTimeoutClockForTests, AutomaticWriterBudget(candidate));
                     var delay = Task.Delay(Timeout.Infinite, gate.Token);
                     var send = SendAsync(engine, body, suffix, candidate, servingProof, cts.Token, gate);
                     HttpResponseMessage? res = null;
@@ -1873,6 +1875,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     }
                     finally
                     {
+                        writerWinsAnswerPhase = AutomaticWriterDeadlineWins(candidate, gate);
                         gate.Dispose();      // always disarm: no pending timer outlives the request
                         _ = delay.ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
                         res?.Dispose();
@@ -1887,12 +1890,20 @@ public sealed partial class RouterCore : IInferenceRouter
                     if (silent)
                     {
                         cts.Cancel();          // release the connection to the engine that never answered
-                        if (execCts.IsCancellationRequested || _shutdownToken.IsCancellationRequested)
+                        if (execCts.IsCancellationRequested || _shutdownToken.IsCancellationRequested ||
+                            candidate.AutomaticFit is not null && candidate.CallerToken.IsCancellationRequested &&
+                            !AutomaticWriterDeadlineElapsed(candidate))
                         {
                             // Somebody upstream gave up before the ceiling did, and their reason is the
                             // honest one: a request the caller abandoned stays `cancelled` even when the
                             // engine's handler ignored the cancellation we sent and the ceiling fired first.
                             Fail(ticket, "cancelled", "cancelled");
+                            return;
+                        }
+                        if (writerWinsAnswerPhase == true)
+                        {
+                            var expired = ProtectedFitDeadline();
+                            Fail(ticket, expired.Code, expired.Message);
                             return;
                         }
 
@@ -1928,7 +1939,10 @@ public sealed partial class RouterCore : IInferenceRouter
 
         void ReportExecutionFailure(Exception error)
         {
-            if (error is OperationCanceledException && AutomaticWriterDeadlineElapsed(candidate))
+            if (candidate.AutomaticFit is not null && (execCts.IsCancellationRequested || _shutdownToken.IsCancellationRequested) &&
+                error is OperationCanceledException or RouterRequestException { Code: "deadline_exceeded" })
+                Fail(ticket, "cancelled", "cancelled");
+            else if (error is OperationCanceledException && (writerWinsAnswerPhase ?? AutomaticWriterDeadlineElapsed(candidate)))
             {
                 var expired = ProtectedFitDeadline();
                 Fail(ticket, expired.Code, expired.Message);
@@ -1994,7 +2008,7 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         var automatic = candidate.AutomaticFit;
         var floor = automatic is null ? candidate.Request.Options?.NumericContextMinimum : candidate.ExplicitContextMinimum;
-        var writerBudget = automatic is null ? null : candidate.Ticket.WriterDeadline - _clock.GetUtcNow();
+        var writerBudget = AutomaticWriterBudget(candidate);
         using var writerCutoff = writerBudget is { } remaining
             ? new CancellationTokenSource(remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining, _clock)
             : null;
@@ -2015,12 +2029,14 @@ public sealed partial class RouterCore : IInferenceRouter
         try { return await ForwardAsync(direct).ConfigureAwait(false); }
         catch (OperationCanceledException) when (WriterFitExpired()) { throw ProtectedFitDeadline(); }
 
-        bool WriterFitExpired() => writerCutoff?.IsCancellationRequested == true || AutomaticWriterDeadlineElapsed(candidate);
+        bool WriterFitExpired() =>
+            (writerCutoff?.IsCancellationRequested == true || AutomaticWriterDeadlineElapsed(candidate)) &&
+            (gate?.HasElapsed != true || gate.WriterDeadlineFirst);
 
         void RequireFitTime()
         {
             if (WriterFitExpired()) throw ProtectedFitDeadline();
-            ct.ThrowIfCancellationRequested();
+            if (!AutomaticWriterDeadlineElapsed(candidate)) ct.ThrowIfCancellationRequested();
             if (gate?.HasElapsed == true)
                 throw new RouterRequestException("engine_timeout",
                     ResponseTimeoutMessage(engine, candidate.Ticket, engine.ResponseTimeout!.Value));
@@ -2087,6 +2103,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
                 if (bound is not null)
                 {
+                    BeforeAutomaticFitSendForTests?.Invoke(ticket);
                     RequireFitAuthority();
                     if (!engine.HasCurrentMayaFit(ticket.Model, bound, candidate.LocalLease)) throw MayaContextFit.Unavailable();
                     RequireFitTime();
@@ -2243,14 +2260,16 @@ public sealed partial class RouterCore : IInferenceRouter
         private readonly TimeSpan _duration;
         private int _passed;
 
-        public ResponseGate(TimeSpan dueIn, TimeProvider clock)
+        public ResponseGate(TimeSpan dueIn, TimeProvider clock, TimeSpan? writerBudget = null)
         {
             _clock = clock;
             _started = clock.GetTimestamp();
             _duration = dueIn;
             _cts = new CancellationTokenSource(dueIn, clock);
+            WriterDeadlineFirst = writerBudget <= dueIn;
         }
-        public bool HasElapsed => _clock.GetElapsedTime(_started) >= _duration;
+        public bool HasElapsed => Volatile.Read(ref _passed) == 0 && _clock.GetElapsedTime(_started) >= _duration;
+        public bool WriterDeadlineFirst { get; }
         public CancellationToken Token => _cts.Token;
         public void Pass() { Interlocked.Exchange(ref _passed, 1); _cts.Cancel(); }
         public bool Tripped => Volatile.Read(ref _passed) == 0 && _cts.IsCancellationRequested;

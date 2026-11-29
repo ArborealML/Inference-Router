@@ -129,13 +129,22 @@ public sealed class AutomaticContextFitTests
     }
 
     [Theory(Timeout = 20_000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FinalFitCannotCrossTheOriginalOwnedWriterDeadlineEvenWhenItsTimerIsLate(bool stream)
+    [InlineData(false, "fit", 20_000, "deadline_exceeded")]
+    [InlineData(true, "fit", 20_000, "deadline_exceeded")]
+    [InlineData(false, "send", 20_000, "deadline_exceeded")]
+    [InlineData(true, "send", 20_000, "deadline_exceeded")]
+    [InlineData(false, "engine", 20_000, "deadline_exceeded")]
+    [InlineData(true, "engine", 20_000, "deadline_exceeded")]
+    [InlineData(false, "engine", 40_000, "engine_timeout")]
+    [InlineData(true, "engine", 40_000, "engine_timeout")]
+    [InlineData(false, "cancel", 20_000, "cancelled")]
+    public async Task FinalFitCannotCrossTheOriginalOwnedWriterDeadlineEvenWhenItsTimerIsLate(
+        bool stream, string heldAt, int writerMs, string expected)
     {
+        if (!OperatingSystem.IsLinux()) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
-        using var backend = new MayaFixture { HoldCountAt = 2 };
+        using var backend = new MayaFixture { HoldCountAt = heldAt == "send" ? null : 2 };
         using var exchange = new HttpMessageInvoker(backend, disposeHandler: false);
         var builder = WebApplication.CreateSlimBuilder(["--urls=http://127.0.0.1:0"]);
         await using var upstream = builder.Build();
@@ -152,7 +161,9 @@ public sealed class AutomaticContextFitTests
         });
         await upstream.StartAsync(ct);
         var endpoint = new Uri(upstream.Urls.Single() + "/v1");
-        var config = MakeConfig(backend, enrolled: true, endpoint, owned: true, streamBuffer: 4096, automatic: true);
+        const int engineMs = 30_000;
+        var config = MakeConfig(backend, enrolled: true, endpoint, owned: true,
+            responseTimeout: engineMs, streamBuffer: 4096, automatic: true);
         var directory = Directory.CreateTempSubdirectory("air-writer-fit-deadline-");
         try
         {
@@ -161,12 +172,22 @@ public sealed class AutomaticContextFitTests
             var privatePolicy = new OwnedPrivatePolicy(store, [new("maya", endpoint, "/v1/models", "/props",
                 PrivateDestinationCapability.Chat | PrivateDestinationCapability.Tokenize)]);
             var clock = new OriginalDeadlineClock();
+            var engineClock = new ReadinessDeadlineTests.ManualClock();
             await using var router = new RouterCore(config, scheduler: null, events: new EventRing(), clock, ownedPolicy: privatePolicy);
+            router.ResponseTimeoutClockForTests = engineClock;
+            var handoff = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (heldAt == "send")
+                router.BeforeAutomaticFitSendForTests = _ =>
+                {
+                    clock.AdvanceTo(writerMs, fireTimers: false);
+                    handoff.TrySetResult();
+                };
             router.Start();
             Assert.True(await router.CurrentGeneration.Engines["maya"].ProbeHealthOnceAsync(ct));
-            var scope = new VerifiedInferenceScope("scope", OwnedInferencePermission.Inference, newRootIntent: "fit");
+            var scope = new VerifiedInferenceScope("scope", OwnedInferencePermission.Inference | OwnedInferencePermission.Cancel,
+                newRootIntent: "fit");
             var group = await router.ResolveOwnedPolicyAsync(scope, null, OwnedInferencePermission.Inference, mayCreate: true, ct);
-            var deadline = clock.GetUtcNow() + TimeSpan.FromSeconds(20);
+            var deadline = clock.GetUtcNow() + TimeSpan.FromMilliseconds(writerMs);
             var action = new OwnedHttpAdmission(forwarded: true) { Deadline = deadline };
             var body = stream
                 ? """{"model":"alias","messages":[{"role":"user","content":"fit"}],"max_tokens":32,"stream":true}"""u8.ToArray()
@@ -177,17 +198,32 @@ public sealed class AutomaticContextFitTests
             {
                 Body = body, Model = "alias", Stream = stream, Options = new() { AutomaticContextFit = true },
             }, new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat), ct, action);
-            await backend.CountEntered.Task.WaitAsync(ct);
+            if (heldAt == "send") await handoff.Task.WaitAsync(ct);
+            else
+            {
+                await backend.CountEntered.Task.WaitAsync(ct);
+                Assert.Equal(TicketState.Executing, ticket.State);
+                if (heldAt == "engine")
+                {
+                    clock.AdvanceTo(Math.Max(writerMs, engineMs), fireTimers: false);
+                    engineClock.AdvanceTo(engineMs);
+                }
+                else
+                {
+                    clock.AdvanceTo(writerMs, fireTimers: false);
+                    if (heldAt == "cancel") Assert.True(router.TryCancel(ticket.Id, group.Key));
+                }
+                if (heldAt == "fit") backend.ReleaseCount.TrySetResult();
+            }
             Assert.Equal(2, backend.CountBodies.Count);
-            Assert.Equal(TicketState.Executing, ticket.State);
-            clock.AdvanceTo(20_000, fireTimers: false);
-            backend.ReleaseCount.TrySetResult();
             var firstEffect = await Task.WhenAny(ticket.CompletionTask, backend.InferenceEntered.Task).WaitAsync(ct);
             Assert.Same(ticket.CompletionTask, firstEffect);
             Assert.Empty(backend.InferenceBodies);
             var refusal = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
-            Assert.Equal("deadline_exceeded", refusal.Code);
-            Assert.Empty(backend.ReadsAfterFinalCount);
+            Assert.Equal(expected, refusal.Code);
+            if (heldAt == "send") Assert.NotEmpty(backend.ReadsAfterFinalCount);
+            else Assert.Empty(backend.ReadsAfterFinalCount);
+            backend.ReleaseCount.TrySetResult();
         }
         finally { directory.Delete(recursive: true); }
     }

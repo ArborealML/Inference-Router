@@ -182,6 +182,12 @@ public sealed partial class RouterCore
     private bool AutomaticWriterDeadlineElapsed(QueuedRequest request) =>
         request.AutomaticFit is not null && request.Ticket.WriterDeadline <= _clock.GetUtcNow();
 
+    private TimeSpan? AutomaticWriterBudget(QueuedRequest request) =>
+        request.AutomaticFit is null ? null : request.Ticket.WriterDeadline - _clock.GetUtcNow();
+
+    private bool AutomaticWriterDeadlineWins(QueuedRequest request, ResponseGate? gate) =>
+        AutomaticWriterDeadlineElapsed(request) && (gate?.HasElapsed != true || gate.WriterDeadlineFirst);
+
     private static RouterRequestException ProtectedFitDeadline() =>
         new("deadline_exceeded", "the protected request deadline expired");
 

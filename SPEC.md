@@ -4459,6 +4459,8 @@ for the same bytes and worker, then attaches it as `X-Maya-Request-Fit` to the s
 inference POST. The backend revalidates the plan at its native generation boundary.
 The original protected ingress deadline still limits the fresh proof and the final
 handoff. AIR rechecks it before each exchange so a late timer cannot grant a send.
+If both cutoffs have elapsed, the earlier protected or engine deadline determines
+the result independently of which timer callback ran first.
 Taking or settling an original ticket cancels any unfinished speculative proof.
 Its read lease and capacity retire when that proof's physical exchange stops.
 Policy, deadline, worker or receipt changes fail without inference replay. Tests cover

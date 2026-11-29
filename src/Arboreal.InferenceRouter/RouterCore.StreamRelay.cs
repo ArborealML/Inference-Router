@@ -196,7 +196,7 @@ public sealed partial class RouterCore
                     await afterAdmission().ConfigureAwait(false);
                 await engine.VerifyRequestedProfileAsync(candidate, ct).ConfigureAwait(false);
                 using var gate = engine.ResponseTimeout is { } ceiling
-                    ? new ResponseGate(ceiling, ResponseTimeoutClockForTests) : null;
+                    ? new ResponseGate(ceiling, ResponseTimeoutClockForTests, AutomaticWriterBudget(candidate)) : null;
                 using var headerWait = gate is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token);
                 ct.ThrowIfCancellationRequested();
                 attempted = true;
@@ -296,16 +296,18 @@ public sealed partial class RouterCore
         void ReportFailure(Exception error, ResponseGate? gate)
         {
             if (ticket.IsTerminal) return;
-            if (error is RouterRequestException { Code: "deadline_exceeded" } elapsed)
+            if (candidate.AutomaticFit is not null && (execution.IsCancellationRequested || _shutdownToken.IsCancellationRequested))
+                Fail(ticket, "cancelled", "cancelled");
+            else if (error is RouterRequestException { Code: "deadline_exceeded" } elapsed)
                 Fail(ticket, elapsed.Code, elapsed.Message);
-            else if (error is OperationCanceledException && AutomaticWriterDeadlineElapsed(candidate))
+            else if ((error is OperationCanceledException || gate?.Tripped == true) && AutomaticWriterDeadlineWins(candidate, gate))
             {
                 var expired = ProtectedFitDeadline();
                 Fail(ticket, expired.Code, expired.Message);
             }
-            else if (ct.IsCancellationRequested)
+            else if (ct.IsCancellationRequested && !(gate?.HasElapsed == true && AutomaticWriterDeadlineElapsed(candidate)))
                 Fail(ticket, "cancelled", "cancelled");
-            else if (gate?.Tripped == true)
+            else if (gate?.Tripped == true || gate?.HasElapsed == true && AutomaticWriterDeadlineElapsed(candidate))
             {
                 ticket.ObserveStreamRefusal();
                 Fail(ticket, "engine_timeout",
