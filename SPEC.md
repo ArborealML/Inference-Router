@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.195)
+Status: draft, continuously revised (v0.12.197)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
 - v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
@@ -5636,6 +5637,22 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
   `registerProvider`, `refreshModels`, `before_provider_headers`, `pi.setModel`, and UI
   status hooks; it lacks `provider_stream_event`, so do not plan to parse control chunks
   through that hook.
+
+**Pi sensitivity reads.** A peer extension can send `air:sensitivity:read:v1` with the current
+Pi session ID and a reply callback. AIR loads the saved session's externally authorized
+HTTPS origin, group and enrolled read-proof reference from its private operator binding.
+The scoped `GET /admin/status` request uses that proof and the canonical group header.
+Its result contains only `sensitivity` and, for a known value, the positive policy `revision`.
+Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
+bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
+produce `unknown`. One read can be in flight per active binding. Later queries can share a
+fresh read started after their arrival. Replies follow read order. The bounded waiting list
+returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
+Switches, forks, tree changes and reload discard outstanding observations and resolve scope
+from the current session. A matching saved-session binding is required on restore.
+`air:sensitivity:refresh:v1` announces a context change without any payload. Peer extensions
+query on load, on refresh and after policy changes. The read adds no authorization for
+policy mutations or inference.
 
 ### 13.3 AIR surface still needed (delta from what ships today)
 
