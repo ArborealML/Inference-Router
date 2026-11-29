@@ -108,6 +108,10 @@ public sealed class RemoteHostAdmissionTests
                 Assert.Equal("{}"u8.ToArray(), await separate.CompletionTask.WaitAsync(ct));
                 await DispatchAsync(manager, original);
                 Assert.Equal("{}"u8.ToArray(), await original.CompletionTask.WaitAsync(ct));
+                // A delivered response can precede physical retirement and logical slot release.
+                // Both change the route evidence checked when queue advice is published or read.
+                await ConfigReloadWireTests.WaitUntilAsync(() => host.Admission.Releases == 2 &&
+                    router.CurrentGeneration.Engines[held.Engine].Inflight == 0, ct);
                 var body = Request(held);
                 var stale = await router.EnqueueOwnedHttpAsync("new-thread", new()
                 {
