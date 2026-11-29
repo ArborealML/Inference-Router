@@ -58,6 +58,19 @@ internal sealed class TopTable(string[] headers, TopRow[] items) : ITableSource
     public object this[int row, int col] => items[row].Cells is { } cells ? cells[col] : col == 0 ? items[row].Summary : "";
     internal TopRow? At(int index) => index >= 0 && index < Rows ? items[index] : null;
 
+    internal TopTable ReuseIfUnchanged(TopTable previous)
+    {
+        if (Rows != previous.Rows || !ColumnNames.AsSpan().SequenceEqual(previous.ColumnNames)) return this;
+        for (int i = 0; i < Rows; i++)
+        {
+            var prior = previous.At(i)!;
+            var current = items[i];
+            if (prior with { Cells = current.Cells } != current ||
+                !prior.Cells.AsSpan().SequenceEqual(current.Cells)) return this;
+        }
+        return previous;
+    }
+
     internal int Locate(string? id, int previous)
     {
         if (At(previous)?.Id == id && previous >= 0 && previous < Rows) return previous;
@@ -71,7 +84,8 @@ internal static class TopScreen
     private const int ThreadsPage = 3;
     private const int HostsPage = 4;
 
-    internal static void Run(Func<TopFrame> read, Action<TopRow> open, Action back, bool follow, Action<bool, string?> watch)
+    internal static void Run(Func<TopFrame> read, Action<TopRow> open, Action back, bool follow, Action<bool, string?> watch,
+        bool scoped = false, Func<bool>? stopped = null)
     {
         using var app = Application.Create();
         app.Init();
@@ -82,7 +96,7 @@ internal static class TopScreen
         using var help = new Label { Y = Pos.AnchorEnd(1), Width = Dim.Fill(),
             Text = "←/→ tabs  ↑/↓ rows  Enter inspect  Tab details  Esc back  q quit" };
         window.Add(table, detail, help);
-        string[] titles = ["Engines", "Queues", "Events", "Threads", "Hosts"];
+        string[] titles = scoped ? ["Engines", "Queues", "Activity", "Threads", "Funding"] : ["Engines", "Queues", "Events", "Threads", "Hosts"];
         var labels = new Label[titles.Length];
         var positions = new (string? Id, int Row, int Top, int Column)[titles.Length];
         int page = follow ? 2 : 0;
@@ -104,12 +118,12 @@ internal static class TopScreen
             var selected = Selected();
             string? ticket = i == ThreadsPage ? selected?.PreviewTicket : null;
             string? host = i == HostsPage ? selected?.Id : null;
-            watch(i == ThreadsPage, ticket);
+            if (!scoped) watch(i == ThreadsPage, ticket);
             string text = selected?.Detail ?? (i switch
             {
                 1 => "No queued requests.",
                 2 => "No observed events.",
-                ThreadsPage => "No streamed chat requests yet.",
+                ThreadsPage => scoped ? "No group threads reported. Thread previews are unavailable in this scope." : "No streamed chat requests yet.",
                 HostsPage => frame.HostsMessage,
                 _ => "Waiting for engine status.",
             });
@@ -206,6 +220,7 @@ internal static class TopScreen
         bool Draw()
         {
             frame = read();
+            if (stopped?.Invoke() == true) app.RequestStop();
             if (ReferenceEquals(frame, drawn)) return true;
             drawn = frame;
             window.Title = frame.Caption;

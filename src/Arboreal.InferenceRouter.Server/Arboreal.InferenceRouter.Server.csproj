@@ -20,6 +20,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Arboreal.InferenceRouter.Tests" />
+    <InternalsVisibleTo Include="air" />
     <Compile Include="../Arboreal.InferenceRouter.OperationHead/OperationHeadLinux.cs" Link="OperationHeadLinux.cs" />
     <ProjectReference Include="..\Arboreal.InferenceRouter\Arboreal.InferenceRouter.csproj" />
   </ItemGroup>

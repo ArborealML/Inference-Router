@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.242)
+Status: draft, continuously revised (v0.12.243)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.243 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor (§§7, 11).
 
 - v0.12.242 — anchor and preserve the ordered workstation sensitivity operation history (§§5.6.2, 11, 14).
 
@@ -5488,6 +5490,30 @@ usable inventory replaces the previous inventory, and authorization rejection
 clears it. Thread previews are requested only while the Threads tab is visible.
 
 `air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. The selected thread shows the latest user prompt, provider reasoning, emitted tool names and argument text, and assistant output as they arrive. Tool-call previews show the provider's requested calls. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
+
+Operators on Linux x64 can pass `--read-enrollment FILE` to `air status`, `air tickets ID`
+or `air top [--ticket ID]`. Supply an absolute path to a version 1 JSON file in a private
+directory (0700). The enrollment and its sibling proof file must be owned by the invoking user,
+regular, singly linked and mode 0600. Ancestor directories must protect the enrolled names.
+The enrollment has fields `Version` (1), `Origin` (HTTPS origin), `Group` (32 lowercase hex digits),
+`PolicyStore` (expected UUID), `LeafSha256` (uppercase SHA-256 hex digest of the TLS leaf)
+and `ReadProofFile` (sibling filename). The proof file contains the 43-character enrolled bearer.
+Use a fixed existing group with Read permission. For the paying group's aggregate, enroll Read
+and CommercialInference. The CLI sends only GET requests and accepts the enrollment as its sole origin.
+Every refresh checks the enrolled TLS leaf, host name and validity, reads bare status with the proof
+and group, and verifies the effective policy store. With a ticket it also requires its exact identifier.
+The monitor refreshes the selected view in place and exits on an unavailable read or changed binding;
+restart it to use rotated enrollment. Engines, Queues and Threads use the group-scoped status.
+Funding shows the group ledger. Activity retains the latest 128 events observed through the scoped feed;
+Enter follows a ticket in that group. Sequence numbers can skip across groups. Activity is a bounded
+observation window. Host inventory and thread previews are unavailable in this mode.
+
+Group provisional, unresolved and settled amounts are distinct journal totals in microdollars. A ticket
+shows the available configured-rate estimate, its rate date, the provider's response charge and its
+source, and the verified journal settlement, reservation maximum and disposition for the named attempt.
+Each amount has its own source. A missing amount displays as unknown (JSON null), including a group
+ledger withheld from an ordinary same-group reader. A recovery record can retain the ticket identity
+after its response observations are unavailable.
 
 The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnect adds a continuity warning because the feed has no instance identifier. A sequence gap or detected reset adds a timeline marker and schedules a fresh status and exact-ticket read. The exclusive cursor makes a non-advancing first event after reconnect evidence of a possible restart even when its payload repeats. The monitor starts a new segment and deduplicates sequences within it. Engine, residency and queue snapshots are immutable. Entering a queue exits ticket follow and compares the same reporting identifier used on the feed. Long model names can share a reporting identifier. Each successful snapshot sorts gauge rows once, and the terminal reads visible cells by index as events arrive. A failed gauge poll retains the last successful snapshot and its age. Ticket lookup failures mark the last known state stale; an explicit 404 replaces it with unknown or expired. Retry delay ranges from 250 ms to five seconds. An idle connected feed has no heartbeat requirement.
 
