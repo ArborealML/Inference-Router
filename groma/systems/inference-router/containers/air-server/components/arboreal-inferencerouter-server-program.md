@@ -8,8 +8,10 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/Program.cs
-description: Starts the listener from a config path.
+description: Selects the serving role before building its host.
 ---
+
+Dispatches protected commercial or commissioned roles when configured. Ordinary startup reads a config path and starts the API.
 
 ## Relationships
 

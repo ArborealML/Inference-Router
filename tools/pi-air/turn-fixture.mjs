@@ -73,10 +73,10 @@ async function runChild(ctx, mode) {
                     return stream(model, transcript, options);
                 };
                 await session.setModel(modelRuntime.getModel("air", "child.fixture"));
-                await session.prompt("/context wide");
+                await session.prompt("/context 128k");
                 await session.setModel(modelRuntime.getModel("air", "hy4.fixture"));
             }
-            await session.prompt(capped || reuseLoopOptions ? "/context compact" : "/context narrow");
+            await session.prompt(capped || reuseLoopOptions ? "/context 8k" : "/context 32k");
             const prompt = capped ? "Start capped turn" : reuseLoopOptions ? "interrupt Hy4" : "independent child";
             const work = session.prompt(prompt);
             try {
@@ -126,7 +126,7 @@ async function runRegistryCall(args, ctx) {
 }
 
 export default function(pi) {
-    // The installed CLM stack replaces the initial system message during preparation.
+    // The fixture replaces the initial system message during preparation.
     pi.on("context_with_system", ({messages}) => {
         if (messages[0]?.role === "system")
             return {messages: [{...messages[0]}, ...messages.slice(1)]};
@@ -137,6 +137,13 @@ export default function(pi) {
     pi.registerTool(hold.tool);
     pi.registerCommand("fixture-release", {handler: () => hold.release()});
     pi.registerCommand("fixture-reload", {handler: async (_, context) => context.reload()});
+    pi.registerCommand("fixture-record-legacy-context", {handler: (profile, ctx) =>
+        pi.appendEntry("air-context", {model: ctx.model.id, profile})});
+    pi.registerCommand("fixture-record-stale-window", {handler: (_, ctx) => {
+        const source = ctx.sessionManager.getBranch().find(entry =>
+            entry.type === "custom" && entry.customType === "air-context" && entry.data.profile);
+        pi.appendEntry("air-context", {kind: "window-migration-v1", model: ctx.model.id, source: source.id, window: 131072});
+    }});
     pi.registerCommand("fixture-child", {handler: (args, ctx) => runChild(ctx, args.trim())});
     pi.registerCommand("fixture-registry", {handler: runRegistryCall});
     pi.registerCommand("fixture-compaction-boundary", {handler: (_, ctx) => {

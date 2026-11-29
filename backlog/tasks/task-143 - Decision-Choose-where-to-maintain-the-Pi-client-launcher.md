@@ -15,7 +15,7 @@ ordinal: 141000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Claire selected a local Git repository for the temporary Pi launcher. The coordinator created the repository with no remote and verified the baseline against the three installed source files. Scheduling owns the scoped change after plan approval. Leave deployment separate; eventual Pi integration must allow retirement of CLM.
+Claire selected a local Git repository for the temporary Pi launcher. The coordinator created the repository with no remote and verified the baseline against the three installed source files. Scheduling owns the scoped change after plan approval. Leave deployment separate; eventual Pi integration must allow retirement of the temporary launcher.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

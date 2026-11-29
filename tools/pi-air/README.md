@@ -1,26 +1,55 @@
-# Use AIR from Pi CLM
+# Use AIR from Pi
 
-With Pi 1.3 and an existing Pi CLM installation, install the extension beside the launcher. The installer recognizes the launcher that ships an `air_provider.py` helper. It checks the launcher layout before replacing files. For upgrades, run the same installer and use `/reload` in the open session. The installer embeds the catalog and sensitivity helpers in the extension entry so the running Pi process picks them up together.
+The extension targets Pi 1.3. Start AIR with a configured loopback listener.
+From the AIR checkout, use Pi's `-e` option to load the extension and choose a
+canonical model ID that your listener lists at `/v1/models`. This command uses
+the port in the [DeepSeek and Qwen example](../../samples/router.models.example.toml).
 
 ```sh
-python3 tools/pi-air/install.py /path/to/pi-clm.py
-AIR_CONFIG=/path/to/router.toml pi-clm
+PI_AIR_BASE_URL=http://127.0.0.1:8399/v1 \
+  pi -e "$PWD/tools/pi-air/index.mjs" --provider air --model deepseek-v3
 ```
 
-The launcher reads the local AIR listener from the configuration. Set `AIR_API_KEY` when that listener requires authentication. The existing legacy backend discovery still runs when the launcher has no AIR configuration. Existing Pi flags, session directory, tools and CLM extensions are available in both modes.
+Replace the port and model ID if your configuration uses different values.
+`PI_AIR_BASE_URL` must use `http://127.0.0.1` and end in `/v1` with no
+trailing slash. Set `AIR_API_KEY` if your local listener requires a bearer key.
+Pi needs a configured serving profile or an observed context window for the
+selected model. The sample reads that window from
+`default_generation_settings.n_ctx` in the backend's `/props` response.
+Adjust the probe if your backend reports it elsewhere. Use `/model` to
+change the active model after startup.
+
+### Optional launcher integration
+
+The installer can update an existing compatible Python launcher. It takes
+the launcher file as its argument and checks for `router_provider(path)`,
+`main()`, and the expected settings, environment and execution paths before
+replacing the file. Keep a copy of your launcher before installing. The
+installer embeds the catalog and sensitivity helpers in the extension entry.
+
+```sh
+python3 tools/pi-air/install.py /path/to/launcher.py
+AIR_CONFIG=/path/to/router.toml python3 /path/to/launcher.py
+```
+
+The launcher uses the configured AIR listener and keeps its existing discovery
+path when AIR is unconfigured. To upgrade an embedded installation, rerun the
+installer and use `/reload` in Pi.
+
+## Model and request controls
 
 - **Select a model** with Pi’s built-in `/model`. Both loaded and cold configured models appear. A fresh session prefers a healthy resident. If none is resident it starts on the configured default when available. Pi restores its saved model on resume. Catalog and engine notifications update the picker while the session is open. Reconnection and `/reload` fetch the current snapshot.
 - **Read throughput** in the AIR footer. Pi shows Reading Context, Reasoning, Responding, Preparing Tool, or Executing Tool as those events arrive. Only Reading Context shows a percentage, for example `Reading Context (47.5%)`. Prompt completion includes cached tokens; throughput measures newly processed tokens. During prefill, Maya and Strata can report newly processed tokens and elapsed prompt time. During decode, Pi uses per-token timings or streaming usage counts where available. A tilde marks a text-based estimate (four characters per token). A dash means no usable sample has arrived; a backend without prompt-progress events cannot show live prefill. For a model shared by different backend families, AIR selects the engine after admission. Pi omits family-specific request flags and uses the progress or timings the stream supplies. Final backend timings replace estimates. Use `/air-status` for the ticket ID.
-- **Set the conversation ceiling** with `/context 64k`, `/context 1m` or `/context default`. With the opt-in numeric preview and a supporting listener, `/context` lists each available window once and shows the observed resident window separately. The ceiling controls Pi's transcript, compaction and output budget.
+- **Set the conversation ceiling** with `/context 64k`, `/context 1m` or `/context default`. `/context` lists each token window once and shows the observed resident window separately. The ceiling controls Pi's transcript, compaction and output budget. An explicit ordinary selection also asks AIR for that many tokens. AIR selects the serving profile and slot count. A saved named selection restores its token count.
 - **Require a minimum window** with `/context floor 64k`. The floor is independent of the ceiling and persists per session branch and model. Use `/context floor off` to resume ordinary AIR routing. The current floor contract applies to the enrolled DeepSeek text shape described in the [router specification](../../SPEC.md#numeric-context-fit-for-enrolled-maya). A listener without numeric support cannot receive an explicit floor.
-- **Change the next turn** with `/model` or `/context`. A turn captures its model, ceiling, floor and priority. Tool continuations and retries inherit the capture. A direct registry call uses its own invocation selection, and summaries keep their own thread identity. A queued follow-up uses the selection when Pi starts it. Selecting and queueing are local operations.
+- **Change the next turn** with `/model` or `/context`. A turn captures its model, ceiling, context minimum or floor, and priority. Tool continuations and retries inherit the capture. A direct registry call uses its own invocation selection, and summaries keep their own thread identity. A queued follow-up uses the selection when Pi starts it. Selecting and queueing are local operations.
 - **Fit the transcript** before downsizing. If the transcript and output reserve exceed the ceiling, use `/compact` before lowering it. Pi can reduce the output limit and add a compaction notice when the local budget has room for that notice. The backend still qualifies the original numeric request under its own render and fit contract.
 - **Set the request priority** with `/priority normal`, `/priority high` or `/priority low`. Use `/priority default` to defer to the router’s configured priority. The session saves the choice for its branch.
 - **Follow a request** in the Pi footer or with `/air-status`. The extension reads the ticket returned by the original inference response. While the displayed ticket is queued, the composer shows **Waiting**. Dispatch restores Pi’s usual working indicator. The footer clears when the stream ends. Pi shows the result in the transcript, and the command can read the latest ticket on this branch after completion. `/air-cancel` aborts this session’s active inference connection. If several calls overlap on one branch, run `/air-cancel` to list their IDs and use `/air-cancel ID` for the intended call. Pi’s ordinary abort also propagates to AIR.
 
 Live Pi qualification verified 32k and 256k inference. With two requests in flight, cancelling the selected ticket left the other request running through completion.
 
-The extension uses read-only admin discovery and ticket snapshots. Pi streams the original response through its OpenAI adapter. AIR launcher settings disable automatic transport and agent-error retries. The client sends its session ID as `X-Inference-Thread`. It verifies the actual listener's catalog header before sending an explicit `X-Inference-Context` floor. Numeric mode with the floor off sends ordinary inference without a context header. Existing profile choices keep their legacy wire behavior when the listener gains support. Enable the floor-only preview for a disposable Pi session with `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1`. A manual numeric choice starts the preview for that model. A saved floor refuses inference when the preview is disabled. Clear it with `/context floor off` or enable the preview again. Automatic exact fit is unavailable.
+The extension uses read-only admin discovery and ticket snapshots. Pi streams the original response through its OpenAI adapter. AIR launcher settings disable automatic transport and agent-error retries. The client sends its session ID as `X-Inference-Thread`. It verifies the actual listener's catalog header before sending an explicit `X-Inference-Context` floor. Ordinary `/context default` and preview mode with the floor off send ordinary inference without a context header. An ordinary explicit selection keeps using `X-Inference-Required-Context` when the listener gains numeric preview support. Enable the floor-only preview for a disposable Pi session with `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1`. A manual numeric choice starts the preview for that model. A saved floor refuses inference when the preview is disabled. Clear it with `/context floor off` or enable the preview again. Automatic exact fit is unavailable.
 
 Run the catalog checks with `node --test tools/pi-air/catalog.test.mjs`. With Pi 1.3 on the path, `python3 tools/pi-air/test_prompt_budget.py` verifies a same-session extension upgrade and that a new prompt exceeding the selected window reaches the user as an error before an inference or automatic compaction request reaches the loopback fixture.
 

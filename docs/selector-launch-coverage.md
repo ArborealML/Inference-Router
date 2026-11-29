@@ -2,9 +2,9 @@
 
 ## Current local catalog port
 
-The November 21 local configuration contains all ten models and fifteen aliases from the
-installed selector. It preserves the two live-qualified entries and adds the other eight
-using their default launch profiles. All entries use native Docker lifecycle in the same
+The archived migration example covers ten models and fifteen aliases from a
+delegated selector. It preserves two live-qualified entries and projects
+the default launch profiles for the other eight. All entries use native Docker lifecycle in the same
 local resource group, with installed image identities and distinct engine endpoints.
 No selector host command runs during a router switch. Maya's in-container launch modules
 are retained as backend entrypoints.
@@ -113,8 +113,7 @@ common to the eight payloads. The daemon selects its default log driver. An opte
 port includes its matching TCP exposure. The dual-format fixture uses distinct synthetic image
 identity fields and compares both formats to one redacted full payload. Before activation,
 verify that the daemon's effective log driver supports both rotation options and refuse if its
-identity or option support is unknown or incompatible. Defiant's current image association, restart authority
-and peer ownership require host verification. Swift and Classic share a wire model ID, so
+identity or option support is unknown or incompatible. Image identity, restart authority and peer ownership require host verification. Swift and Classic share a wire model ID, so
 activation also requires exact checkpoint and serving-instance binding.
 
 The paired policy brought landed offline coverage to 57 of 75 targets.
@@ -239,15 +238,15 @@ the expected raw JSON refusal for zero shared memory.
 
 ### Reference provenance
 
-A clone can check the redacted bytes and reproduce the AIR results. The named original
-artifacts below are held by the coordinator with the private selector receipt. Verifying
-their authenticity and the redaction against them requires access to those artifacts.
+A clone can check the redacted bytes and reproduce the AIR results. The manifest gives the original artifacts neutral labels. The original files
+and receipt are held outside the repository. Verifying the original files
+and the redaction requires access to that evidence.
 
 | Original record pinned in the manifest | What it supplies |
 | --- | --- |
-| `defiant-selector-matrix.json` | Model names, aliases, raw tier spellings and defaults, contexts, slots, source fingerprints, and archived option inventory |
-| `defiant-native-coverage-3af5f10.json` | 75 normalized rows, exact Strata target environment and bind choices, memory and total memory-plus-swap, HyperQwen device choices and parking ranges |
-| `defiant-launch-targets.json` | Strata launcher and adapter provenance, common resource and bind intent, and protected credential target |
+| `example-host-selector-matrix.json` | Model names, aliases, raw tier spellings and defaults, contexts, slots, source fingerprints, and archived option inventory |
+| `example-host-native-coverage-3af5f10.json` | 75 normalized rows, exact Strata target environment and bind choices, memory and total memory-plus-swap, HyperQwen device choices and parking ranges |
+| `example-host-launch-targets.json` | Strata launcher and adapter provenance, common resource and bind intent, and protected credential target |
 | `selector-validator-receipt.json` | Original inventory census, including 337 rejected spelling pairs and 1,248 parking tuples before device expansion |
 
 The serving rules used by the reference are summarized here with the source filenames

@@ -17,8 +17,8 @@ public sealed partial class HostClosedRouteStagingTests
         var resolver = new VerifiedDispatchTargetResolver(engine);
         var (first, firstPlan, firstCreate) = resolver.ResolveProjection(QwenPairModel, concurrent.Name, null, "fixture-config", "fixture-route");
         var (second, secondPlan, secondCreate) = resolver.ResolveProjection("flash-next", cache.Name, null, "fixture-config", "fixture-route");
-        Assert.Contains("PRESET=defiant-qwen-concurrent", firstCreate.Env!);
-        Assert.Contains("PRESET=defiant-qwen-64k-4", secondCreate.Env!);
+        Assert.Contains("PRESET=example-host-qwen-concurrent", firstCreate.Env!);
+        Assert.Contains("PRESET=example-host-qwen-64k-4", secondCreate.Env!);
         Assert.Contains(firstCreate.Env!, value => value.Contains("conversation-cache-slots=4", StringComparison.Ordinal));
         Assert.Contains(secondCreate.Env!, value => value.Contains("conversation-cache-slots=8", StringComparison.Ordinal));
         Assert.NotEqual(firstPlan.LaunchSettingsDigest, secondPlan.LaunchSettingsDigest);

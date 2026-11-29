@@ -45,7 +45,7 @@ class PromptBudgetTest(unittest.TestCase):
 
             def do_POST(self):
                 old_entry_markers.append(self.headers.get("X-Fixture-Old-Entry"))
-                posts.append((self.headers["X-Inference-Profile"], self.headers["X-Inference-Thread"]))
+                posts.append((self.headers["X-Inference-Required-Context"], self.headers["X-Inference-Thread"]))
                 self.rfile.read(int(self.headers["Content-Length"]))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -69,7 +69,7 @@ class PromptBudgetTest(unittest.TestCase):
             entry.write_text(old_entry.replace("const headers = new Headers(init.headers);",
                                                'const headers = new Headers(init.headers); headers.set("X-Fixture-Old-Entry", "yes");'))
             helper.write_text((source / helper.name).read_text().replace("requestFits", "previousFits"))
-            launcher = directory / "pi-clm.py"
+            launcher = directory / "launcher.py"
             launcher.write_text("from pi_air_launcher import router_provider\n")
             reload_command = directory / "reload.mjs"
             reload_command.write_text('export default pi => pi.registerCommand("fixture-reload", '
@@ -101,21 +101,21 @@ class PromptBudgetTest(unittest.TestCase):
 
                 threading.Thread(target=read, daemon=True).start()
                 try:
-                    prompt("/context short")
+                    prompt("/context 32k")
                     prompt("first")
                     wait(lambda e: e["type"] == "agent_settled")
                     subprocess.run([sys.executable, str(source / "install.py"), str(launcher)], check=True)
                     prompt("/fixture-reload")
-                    prompt("/context long")
+                    prompt("/context 256k")
                     prompt("fits")
                     wait(lambda e: e["type"] == "agent_settled")
-                    prompt("/context short")
+                    prompt("/context 32k")
                     prompt("z" * 150000)
                     failure = wait(lambda e: e["type"] == "message_end" and e["message"]["role"] == "assistant")
                     self.assertEqual("error", failure["message"]["stopReason"])
                     self.assertIn("reserve", failure["message"]["errorMessage"])
                     wait(lambda e: e["type"] == "agent_settled")
-                    self.assertEqual(["short", "long"], [profile for profile, _ in posts])
+                    self.assertEqual(["32768", "262144"], [window for window, _ in posts])
                     self.assertEqual(["yes", None], old_entry_markers)
                     self.assertTrue(posts[0][1])
                     self.assertEqual(posts[0][1], posts[1][1])

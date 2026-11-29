@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T00:39:00Z'
+updated_date: '2026-11-29T01:26:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -35,5 +35,5 @@ Use the existing socket identity, task registration and terminal receipt from th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Source readback of the running HIP llama-server shows that the response reader posts cancellation to the task queue. The server handles cancellation by releasing the matching slot. Slot release marks it idle and resets it before its release callback. A normal response also sends the final output before releasing the slot. None of those events alone establishes device completion. Bind the original task before reset, distinguish never-started queued cancellations, and verify device completion in the server execution path before the host manager frees the use. Check the llama context synchronization fast path against the measured backend.
+The [adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed full CPU buffered, streamed, cancellation and terminal-order checks. The HIP image linked on the peer, passed non-root loader checks and is present in the private daemon. The installed observer prepared the reservation and projected one exact 8192-token, single-slot launch after the profile declared its Docker settings. The image, argv, two device mappings and read-only mounts match the candidate. Next establish independently protected host authority and verify a real request and retirement through the installed manager.
 <!-- SECTION:NOTES:END -->
