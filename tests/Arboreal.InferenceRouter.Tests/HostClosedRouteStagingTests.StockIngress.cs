@@ -154,6 +154,15 @@ public sealed partial class HostClosedRouteStagingTests
                 await ValidateStockStreamAsync(after, "fixed-b", delivered, ct);
                 Assert.True(delivered.Task.IsCompletedSuccessfully);
                 var sentinel = Assert.Single(after.Headers.GetValues(ProtectedIngressProtocol.Ticket));
+                Assert.Equal(caller.Group, Assert.Single(after.Headers.GetValues(ProtectedIngressProtocol.Group)));
+                Assert.Equal(ProtectedIngressProtocol.CostVersion, Assert.Single(after.Headers.GetValues(ProtectedIngressProtocol.CostProtocol)));
+                using var receipt = await IngressSendAsync(forwarded, HttpMethod.Get, "/admin/tickets/" + sentinel, caller, ct);
+                Assert.Equal(HttpStatusCode.OK, receipt.StatusCode);
+                using var receiptBody = JsonDocument.Parse(await receipt.Content.ReadAsByteArrayAsync(ct));
+                var scopeCost = receiptBody.RootElement.GetProperty("InferenceCost");
+                Assert.Equal(sentinel, scopeCost.GetProperty("Attempt").GetString());
+                Assert.Equal("local", scopeCost.GetProperty("Kind").GetString());
+                Assert.Equal(0m, scopeCost.GetProperty("Amount").GetDecimal());
                 var observed = await ReadIngressEventsAsync(direct, caller, sentinel, ct);
                 Assert.Equal(observed, await ReadIngressEventsAsync(forwarded, caller, sentinel, ct));
                 RequireIngressTicket(observed, original, "request.completed", 1);

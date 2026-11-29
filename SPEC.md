@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.215)
+Status: draft, continuously revised (v0.12.216)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.216 — attribute protected Pi session cost through the original ticket’s bound HTTPS origin, group and dedicated read proof (§13.2).
 - v0.12.215 — attribute Pi session cost to the completed upstream attempt. Configure provider-reported USD charges and terminal usage, and distinguish estimates and independent verified settlement (§§7, 10, 13.2).
 - v0.12.214 — restore the ordinary advisory preferred-profile request label and preserve ordinary forwarding where the advisory has no usable route fit (§§6, 10).
 - v0.12.213 — request authenticated group sensitivity escalation in Pi, block dependent AIR dispatch until confirmation, bind protected inference to its session credential, and reconcile idle thinking levels on catalog reload (§13.2).
@@ -5828,9 +5829,13 @@ amounts on reopen. When cost attribution is unavailable, the amount is absent
 from the persisted evidence and contributes nothing to Pi's numeric subtotal.
 A completed interactive turn reports unavailable attribution. A verified
 settlement that arrives after Pi records the message remains available in AIR
-while Pi preserves the attribution recorded at completion. The ordinary Pi
-connection attributes ordinary tickets only. A protected ticket requires its
-separately authorized policy-group read.
+while Pi preserves the attribution recorded at completion. For a protected Pi
+request, the inference response must advertise the cost protocol and confirm the
+session's bound policy group with the exact ticket. Pi reads that ticket through
+the same enrolled HTTPS origin and CA using the group's dedicated read proof.
+It checks that the binding and owning Pi session remain current before accepting
+the receipt. A failed or unverifiable protected lookup leaves the amount unknown.
+The ordinary listener receives only ordinary ticket lookups.
 
 For hosted routes that support a terminal usage frame, declare `stream_options`
 in Pi's route capability file. A model that can fall back to another route

@@ -212,7 +212,7 @@ export default async function air(pi) {
         return ["AIR", ticket, state.State, state.Model, state.Engine, state.ErrorCode, state.Error].filter(Boolean).map(clean).join(" · ");
     }
 
-    async function readTicket(ticket, thread, signal) {
+    async function readTicket(ticket, signal) {
         const response = await admin("tickets/" + encodeURIComponent(ticket), {signal});
         if (!response.ok) {
             const message = "Ticket HTTP " + response.status;
@@ -220,14 +220,17 @@ export default async function air(pi) {
             if (response.status >= 500 || response.status === 429 || response.status === 408) throw new Error(message);
             throw new PermanentTicketError(message);
         }
-        const state = await response.json();
+        return response.json();
+    }
+
+    function verifyTicket(state, ticket, thread) {
         if (state?.Id !== ticket || state.ThreadId !== thread) throw new PermanentTicketError("Ticket identity mismatch");
         if (!ticketStates.has(state.State)) throw new PermanentTicketError("Unrecognized ticket state");
         return state;
     }
 
     async function inspect(req, signal) {
-        const state = await readTicket(req.ticket, req.thread, boundedSignal(signal));
+        const state = verifyTicket(await readTicket(req.ticket, boundedSignal(signal)), req.ticket, req.thread);
         if (state.State === "Completed") req.completedSnapshot = state;
         if (req.branch === branch) {
             // A manual status read and the poll may return out of order. A dispatched ticket never requeues.
@@ -282,13 +285,13 @@ export default async function air(pi) {
         }
     }
 
-    async function completedCost(ticket, thread, model, signal, observed) {
+    async function completedCost(ticket, thread, model, signal, read, observed) {
         const deadline = AbortSignal.timeout(1250);
         const wait = signal ? AbortSignal.any([signal, deadline]) : deadline;
         let state = observed;
         // Pi can receive the SSE terminator before the server publishes the ticket's final state.
         do {
-            state ??= await readTicket(ticket, thread, wait);
+            state ??= verifyTicket(await read(wait), ticket, thread);
             if (state.State === "Failed" || state.State === "Cancelled") return;
             if (state.State === "Completed") return ticketCost(state, ticket, model);
             state = undefined;
@@ -391,6 +394,7 @@ export default async function air(pi) {
         let sent = false;
         let costTicket;
         let protectedTicket = false;
+        let scopedCost;
         const original = adapter.streamSimple({...requestModel, ...wireModel, contextWindow: capacity, maxTokens}, transcript, {
             ...options, signal: req?.signal ?? options.signal, maxTokens: reserve, maxRetries: 0,
             onPayload: async (payload, providerModel) => {
@@ -460,11 +464,13 @@ export default async function air(pi) {
                 init.signal?.throwIfAborted();
                 if (JSON.stringify(wire) !== JSON.stringify(catalog.models.get(requestModel.id)?.wire))
                     throw new Error("AIR model routing capabilities changed. Retry with the current model.");
-                const response = await sendScoped(input, {...init, headers, redirect: "error"}, underlying);
+                const {response, protected: scoped, receipt} = await sendScoped(input, {...init, headers, redirect: "error"}, underlying);
                 const ticket = response.headers.get("X-Inference-Ticket");
-                if (response.ok && response.headers.get(costProtocol) === costVersion && airTicket.test(ticket)) costTicket = ticket;
-                protectedTicket = headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
+                scopedCost = receipt;
+                protectedTicket = scoped || headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
                     response.headers.has("X-Air-Accepted-Ticket");
+                if (receipt) costTicket = receipt.ticket;
+                else if (response.ok && response.headers.get(costProtocol) === costVersion && airTicket.test(ticket)) costTicket = ticket;
                 // The ordinary loopback client holds no read proof for a protected ticket.
                 if (!req || protectedTicket) return response;
                 req.ticket = ticket;
@@ -479,12 +485,13 @@ export default async function air(pi) {
         const attributed = createAssistantMessageEventStream();
         void (async () => {
             for await (const event of original) {
-                if (costTicket && (event.type === "done" || event.type === "error")) {
+                if ((costTicket || protectedTicket) && (event.type === "done" || event.type === "error")) {
                     const message = event.type === "done" ? event.message : event.error;
                     const signal = req?.signal ?? options.signal;
                     const lookup = requestBranch && signal ? AbortSignal.any([signal, requestBranch.signal]) : signal;
-                    const cost = event.type === "done" && !protectedTicket && !lookup?.aborted
-                        ? await completedCost(costTicket, thread, requestModel.id, lookup, req?.completedSnapshot).catch(() => undefined)
+                    const readCost = protectedTicket ? scopedCost?.read : signal => readTicket(costTicket, signal);
+                    const cost = event.type === "done" && readCost && !lookup?.aborted
+                        ? await completedCost(costTicket, thread, requestModel.id, lookup, readCost, req?.completedSnapshot).catch(() => undefined)
                         : undefined;
                     const details = cost ?? {kind: "unknown", ticket: costTicket};
                     (message.diagnostics ??= []).push({type: "air-cost", timestamp: Date.now(), details});

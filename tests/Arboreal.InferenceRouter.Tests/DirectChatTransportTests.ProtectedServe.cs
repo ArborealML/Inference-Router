@@ -39,6 +39,8 @@ public sealed partial class DirectChatTransportTests
     private static async Task RunProtectedServeAsync(string directory, CancellationToken ct, bool subscription = false)
     {
         const string paidProof = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const string paidReadProof = "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr";
+        const string paidInferenceProof = "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
         const string privateProof = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
         const string overflowProof = "ddddddddddddddddddddddddddddddddddddddddddd";
         const string payingOwner = "paid-owner";
@@ -106,6 +108,8 @@ public sealed partial class DirectChatTransportTests
                 payingOwner, paidGroup, "fixture-period", bindingKey,
                 [
                     new(HashProof(paidProof), payingOwner, paidGroup, paidPermissions, null, null),
+                    new(HashProof(paidReadProof), payingOwner, paidGroup, OwnedInferencePermission.Read, null, null),
+                    new(HashProof(paidInferenceProof), payingOwner, paidGroup, OwnedInferencePermission.Inference, null, null),
                     new(HashProof(privateProof), privateOwner, privateGroup, OwnedInferencePermission.Inference | OwnedInferencePermission.Read, null, null),
                     .. subscription ? new ProtectedCallerEnrollment[]
                     {
@@ -188,8 +192,20 @@ public sealed partial class DirectChatTransportTests
             Assert.False(cost.TryGetProperty("Amount", out _));
             Assert.Equal(ticket.GetProperty("CommercialLiability").GetProperty("Attempt").GetGuid().ToString("N"),
                 cost.GetProperty("Attempt").GetString());
-            using var crossScope = await privateClient.GetAsync("/admin/tickets/" + ticket.GetProperty("Id").GetString(), ct);
+            using var reader = ScopedClient(ingress, paidReadProof, paidGroup);
+            var exact = await TicketAsync(reader, completed, ct);
+            Assert.Equal(ticket.GetProperty("Id").GetString(), exact.GetProperty("Id").GetString());
+            Assert.Equal("fixture-private-thread", exact.GetProperty("ThreadId").GetString());
+            Assert.Equal(cost.GetRawText(), exact.GetProperty("InferenceCost").GetRawText());
+            var path = "/admin/tickets/" + ticket.GetProperty("Id").GetString();
+            using var crossScope = await privateClient.GetAsync(path, ct);
             Assert.Equal(HttpStatusCode.NotFound, crossScope.StatusCode);
+            using var wrongGroup = ScopedClient(ingress, paidReadProof, privateGroup);
+            using var rejectedGroup = await wrongGroup.GetAsync(path, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, rejectedGroup.StatusCode);
+            using var inferenceOnly = ScopedClient(ingress, paidInferenceProof, paidGroup);
+            using var rejectedReader = await inferenceOnly.GetAsync(path, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, rejectedReader.StatusCode);
             using var secondAlias = await SendMeteredAsync(paidClient, "copy", ct);
             Assert.Equal(HttpStatusCode.OK, secondAlias.StatusCode);
             Assert.Equal(2, handshakes.Count);
