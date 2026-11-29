@@ -5,7 +5,7 @@ status: Blocked
 assignee:
   - '@claire'
 created_date: '2026-11-29T04:06:00Z'
-updated_date: '2026-11-29T05:36:00Z'
+updated_date: '2026-11-29T14:51:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -22,3 +22,9 @@ Source implementers reached their usage limit. The Hosts tab retains its place a
 <!-- AC:BEGIN -->
 - [ ] #1 The owner assigns the bounded source changes or retains the current source ownership until it is available.
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Implementation capacity returned. The coordinator retained the source assignments and resumed the monitor and protected Pi work. The temporary choice to reassign source work to the coordinator expired.
+<!-- SECTION:NOTES:END -->
