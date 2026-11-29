@@ -56,6 +56,8 @@ internal sealed class WorkstationApprovalReplay(TimeProvider clock, TimeSpan int
     }
 }
 
+internal enum WorkstationSensitivityDelivery { Accepted, Deferred, Invalid }
+
 // Admission is lease-local. One slot represents a group from enqueue through the
 // completion of its attempt, including the application acknowledgment exchange.
 internal sealed class WorkstationSensitivityMailbox(Guid writer)
@@ -75,18 +77,20 @@ internal sealed class WorkstationSensitivityMailbox(Guid writer)
         }
     }
 
-    internal bool TryDeliver(CommercialSensitivityCommand command)
+    internal WorkstationSensitivityDelivery Deliver(CommercialSensitivityCommand command)
     {
-        if (command.Writer != writer || command.Sensitive) return false;
+        if (command.Writer != writer || command.Sensitive) return WorkstationSensitivityDelivery.Invalid;
         var group = new PolicyGroupKey(command.Owner, command.Group);
         lock (_gate)
         {
-            if (_scope is not { } scope || command.PolicyStore != scope.Store || command.Owner != scope.Owner ||
-                command.Grant != scope.Grant || _groups.Count == WorkstationPolicyState.MaxGroups ||
-                !_groups.TryAdd(group, command)) return false;
-            if (_ready.Writer.TryWrite(command)) return true;
+            if (_scope is not { } scope) return WorkstationSensitivityDelivery.Deferred;
+            if (command.PolicyStore != scope.Store || command.Owner != scope.Owner || command.Grant != scope.Grant)
+                return WorkstationSensitivityDelivery.Invalid;
+            if (_groups.Count == WorkstationPolicyState.MaxGroups || !_groups.TryAdd(group, command))
+                return WorkstationSensitivityDelivery.Deferred;
+            if (_ready.Writer.TryWrite(command)) return WorkstationSensitivityDelivery.Accepted;
             _groups.Remove(group);
-            return false;
+            return WorkstationSensitivityDelivery.Deferred;
         }
     }
 
