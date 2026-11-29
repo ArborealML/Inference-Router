@@ -29,6 +29,7 @@ public sealed class ConfigDto
 
 public sealed class ManagedHostDto
 {
+    [JsonPropertyName("metering")][TomlPropertyName("metering")] public Dictionary<string, string>? Metering { get; set; }
     [JsonPropertyName("managed_operation_timeout_ms")][TomlPropertyName("managed_operation_timeout_ms")]
     public int? OperationTimeoutMs { get; set; }
 }
@@ -60,6 +61,7 @@ public sealed class ThreadDto
 
 public sealed class EngineDto
 {
+    [JsonPropertyName("metering_host")][TomlPropertyName("metering_host")] public string? MeteringHost { get; set; }
     [JsonPropertyName("kind")][TomlPropertyName("kind")] public string? Kind { get; set; }
     [JsonPropertyName("endpoint")][TomlPropertyName("endpoint")] public string? Endpoint { get; set; }
     [JsonPropertyName("api_key")][TomlPropertyName("api_key")] public string? ApiKey { get; set; }
