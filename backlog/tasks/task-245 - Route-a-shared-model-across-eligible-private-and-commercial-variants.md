@@ -3,9 +3,9 @@ id: TASK-245
 title: Route a shared model across eligible private and commercial variants
 status: In Progress
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-sol-scheduling'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T16:05:00Z'
+updated_date: '2026-11-29T16:32:00Z'
 labels: []
 dependencies:
   - TASK-240
@@ -17,7 +17,7 @@ ordinal: 244000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement shared selectors across configured private and commercial variants. Preserve exact variant requests, then apply sensitivity, capacity, model equivalence and budget before choosing a shared placement.
+The shared selector retains all configured candidates through placement. The implementer is correcting picker invalidation, resident fit and queued placement reporting identified during review.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -36,11 +36,7 @@ Carry one admitted generation and its concrete route/model candidates through th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-A local-first fixture with an 8,192-token quant rejected a 16,384-token request although the hosted route advertised 1,048,576. Reversing engine declaration order returned success. A protected request with enrolled equivalence returned policy_route_denied before placement. An exact-quant control reached only the intended private engine.
+A declared logical selector formerly returned 400 with local-first order and 503 with reversed and renamed routes after both exact controls passed. The [shared-model candidate](https://github.com/ArborealML/Inference-Router/pull/192) passed 26 focused Release cases, including protected refusal, funded routing, recovery identity, reload and numeric context checks. Native AOT published without warnings. The Node catalog suite and two isolated Pi cases passed. The real configured private and hosted model spellings passed an offline declaration check. Live provider traffic was outside this qualification.
 
-On the shipped protected writer a paying caller saw three direct commercial IDs and a private ID in /v1/models. Its /admin/catalog returned only the private ID. Pi registers its picker models from that catalog. Verify both discovery surfaces with eligible and restricted callers.
-
-Independent review confirmed the placement-order defect and the danger of a shared spelling shadowing an exact model. The plan now requires explicit shared declarations, provider plus concrete model identity throughout metering, and recovery from the recorded attempt.
-
-Both ordinary 16,384-token requests now complete through the larger placement after the exact-variant controls. Reversing and renaming the declarations previously produced 400 and 503. Protected cases remain under qualification.
+Four conflict-focused checks passed on the combined candidate. Independent review accepted the reload merge and identified corrections for a revoked picker scope, warm concrete-model fit, legacy scheduler selection and queued status. The implementer is correcting these before integration.
 <!-- SECTION:NOTES:END -->
