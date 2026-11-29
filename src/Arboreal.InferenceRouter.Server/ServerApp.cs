@@ -143,6 +143,7 @@ public static partial class ServerApp
         if (ownedComposition is not null)
             app.MapPost("/admin/policy/sensitivity", (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r));
         app.MapGet("/admin/status", (HttpContext ctx, RouterCore r) => HandleStatus(ctx, r));
+        app.MapGet("/admin/thread-previews", (HttpContext ctx, RouterCore r) => HandleThreadPreviews(ctx, r));
         app.MapGet("/admin/events", (HttpContext ctx, RouterCore r) => HandleEvents(ctx, r));
         app.MapPost("/admin/threads", (HttpContext ctx, RouterCore r) => HandleThreads(ctx, r));
         app.MapPost("/admin/switch", (HttpContext ctx, RouterCore r, AdminSwitchOperations operations) =>
@@ -267,6 +268,8 @@ public static partial class ServerApp
                     Priority = declaredPriority,
                     CacheAffinityHash = owned is null ? affinity : null,
                     Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx),
+                    ThreadTitle = owned is null ? ReadThreadLabel(ctx, "X-Inference-Thread-Title") : null,
+                    TmuxSession = owned is null ? ReadThreadLabel(ctx, "X-Inference-Tmux-Session") : null,
                     RequiredContext = tuning?.RequiredContext ?? RequiredContextFromHeader(ctx),
                     NumericContextMinimum = numericContext,
                 },
@@ -382,6 +385,18 @@ public static partial class ServerApp
         if (ThreadPriority.TryParse(declared, out var priority)) return priority;
         throw new RouterRequestException("invalid_priority", FormattableString.Invariant(
             $"X-Inference-Priority '{WireText.Ident(declared)}' is not one of background, low, normal, high, interactive with an optional :sub of 0-{ThreadPriority.MaxSubPriority}."));
+    }
+
+    private static string? ReadThreadLabel(HttpContext ctx, string name)
+    {
+        if (!ctx.Request.Headers.TryGetValue(name, out var values) || values.Count != 1 ||
+            values[0] is not { Length: > 0 and <= 1536 } raw) return null;
+        var label = Uri.UnescapeDataString(raw).Trim();
+        if (label.Length is 0 or > 128) return null;
+        foreach (var rune in label.EnumerateRunes())
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) return null;
+        return label;
     }
 
     private static string? ProfileFromHeader(HttpContext ctx)
@@ -745,8 +760,17 @@ public static partial class ServerApp
             await AirJson.WriteAsync(ctx.Response, router.GetOwnedStats(group, owned.Scope),
                 AirServerJson.AirServerContext.Default.ScopedRouterStats, ctx.RequestAborted).ConfigureAwait(false);
         else
-            await AirJson.WriteAsync(ctx.Response, router.GetStats(),
+            await AirJson.WriteAsync(ctx.Response, router.GetStats(includeRequests: ctx.Request.Query["requests"] == "1"),
                 AirServerJson.AirServerContext.Default.RouterStats, ctx.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static Task HandleThreadPreviews(HttpContext ctx, RouterCore router)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        if (router.Previews is not { } previews) return OwnedScopeError(ctx);
+        var selected = ctx.Request.Query["ticket"].FirstOrDefault();
+        return AirJson.WriteAsync(ctx.Response, previews.Snapshot(selected),
+            AirServerJson.AirServerContext.Default.ThreadPreviewSnapshot, ctx.RequestAborted);
     }
 
     private static Task HandleEvents(HttpContext ctx, RouterCore router, string? ticketOverride = null)

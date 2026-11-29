@@ -91,6 +91,8 @@ public sealed record RouterRequestOptions
     internal long? NumericContextMinimum { get; init; }
     /// <summary>The exact configured serving profile requested by this caller.</summary>
     public string? Profile { get; init; }
+    internal string? ThreadTitle { get; init; }
+    internal string? TmuxSession { get; init; }
 }
 
 public enum TicketState : byte { Queued, WaitingForModel, Executing, Completed, Cancelled, Failed }
@@ -121,6 +123,11 @@ public sealed class RouterTicket
     internal TaskCompletionSource<bool>? WriterStreamFlush { get; set; }
     internal volatile bool WriterStreamDone;
     internal byte[]? WriterStreamTail;
+    internal string? ThreadTitle { get; init; }
+    internal string? TmuxSession { get; init; }
+    internal string? RequestedProfile { get; init; }
+    internal long? ReportedRequestContext { get; init; }
+    internal volatile string? DispatchedProfile;
     internal OwnedTicketPolicy? OwnedPolicy { get; init; }
     internal OwnedPrivateAttempt? PrivateAttempt;
     internal OwnedPrivatePreparation? PrivatePreparation;

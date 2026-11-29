@@ -11,6 +11,53 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class OwnedPrivatePolicyTests
 {
+    [Fact(Timeout = 20_000)]
+    public async Task OwnedThreadPreviewCaptureAndUnscopedInspectionAreUnavailable()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = time.Token;
+        var capture = new Capture
+        {
+            StreamResponse = context => context.Response.WriteAsync(
+                """data: {"model":"fixture-model","choices":[{"index":0,"delta":{"content":"scoped secret"},"finish_reason":"stop"}]}""" +
+                "\n\ndata: [DONE]\n\n", context.RequestAborted),
+        };
+        await using var upstream = capture.Build();
+        await upstream.StartAsync(ct);
+        using var store = await OwnedPolicyStore.OpenAsync(StatePath, new Authority(), initialize: true, ct);
+        var verifier = new Verifier();
+        var permissions = FullScope | OwnedInferencePermission.Administer;
+        verifier.Scopes["alpha"] = new("alpha", permissions, newRootIntent: "root");
+        verifier.Scopes["beta"] = new("beta", permissions, newRootIntent: "root");
+        await using var app = BuildRouter(store, verifier, EngineUri(upstream));
+        await app.StartAsync(ct);
+        using var direct = DirectHandler();
+        using var http = ClientAt(app, direct);
+        const string inference = "/v1/chat/completions";
+        using var first = await Send(http, HttpMethod.Post, inference, "alpha", null, "alpha-thread", Stream, ct,
+            setup: request => request.Headers.Add("X-Inference-Thread-Title", "nonpublic-title"));
+        using var peer = await Send(http, HttpMethod.Post, inference, "beta", null, "beta-thread", Stream, ct);
+        first.EnsureSuccessStatusCode();
+        peer.EnsureSuccessStatusCode();
+        Assert.Contains("scoped secret", await first.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        var ticket = Assert.Single(first.Headers.GetValues("X-Inference-Ticket"));
+        Assert.Null(app.Services.GetRequiredService<RouterCore>().Previews);
+        foreach (var credential in new[] { "alpha", "beta" })
+        {
+            using var denied = await Send(http, HttpMethod.Get, "/admin/thread-previews?ticket=" + ticket,
+                credential, null, null, null, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+            Assert.DoesNotContain("scoped secret", await denied.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        }
+        using var status = await Send(http, HttpMethod.Get, "/admin/status?requests=1", "alpha", null, null, null, ct);
+        status.EnsureSuccessStatusCode();
+        var body = await status.Content.ReadAsStringAsync(ct);
+        Assert.DoesNotContain("beta-thread", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("nonpublic-title", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"Requests\"", body, StringComparison.Ordinal);
+    }
+
     [Theory(Timeout = 25_000)]
     [InlineData("fault")]
     [InlineData("slow")]

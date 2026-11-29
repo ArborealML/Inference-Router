@@ -25,20 +25,26 @@ public sealed record MonitorEngine
     public string? ActiveProfile { get; init; }
     public long ActiveContextWindow { get; init; }
     public int ActiveSlots { get; init; }
+    public TicketSnapshot[]? Requests { get; init; }
 }
 
 public sealed record MonitorEntry(long Number, RouterEvent? Event, string? Boundary);
 public sealed record MonitorSnapshot(long Revision, MonitorGauges? Gauges, DateTimeOffset? SnapshotTime,
     string? StatusError, string Feed, MonitorEntry[] History, long Evicted,
-    string? TicketId, TicketSnapshot? Ticket, string? TicketError);
+    string? TicketId, TicketSnapshot? Ticket, string? TicketError)
+{
+    public ThreadPreviewSnapshot? Previews { get; init; }
+    public string? PreviewError { get; init; }
+}
 
+[JsonSerializable(typeof(ThreadPreviewSnapshot))]
 [JsonSerializable(typeof(MonitorGauges))]
 [JsonSerializable(typeof(RouterEvent))]
 [JsonSerializable(typeof(TicketSnapshot))]
 internal sealed partial class MonitorJson : JsonSerializerContext;
 
 /// <summary>One read-only client: serial gauge polls, one global feed, and the exact ticket the caller selected.</summary>
-public sealed class RouterMonitor(HttpClient http) : IDisposable
+public sealed class RouterMonitor(HttpClient http, bool includeRequests = false) : IDisposable
 {
     internal const int HistoryCapacity = 256;
     private readonly Lock _gate = new();
@@ -49,6 +55,11 @@ public sealed class RouterMonitor(HttpClient http) : IDisposable
     private DateTimeOffset? _snapshotTime;
     private string? _statusError, _ticketId, _ticketError;
     private TicketSnapshot? _ticket;
+    private bool _previewVisible;
+    private string? _previewTicket, _previewError;
+    private ThreadPreviewSnapshot? _previews;
+    private readonly SemaphoreSlim _previewWake = new(0, 1);
+    private long _previewGeneration;
     private string _feed = "connecting";
 
     /// <summary>The feed comparison key for a full model name from status. Reporting keys can collide.</summary>
@@ -57,7 +68,7 @@ public sealed class RouterMonitor(HttpClient http) : IDisposable
     public MonitorSnapshot Snapshot()
     {
         lock (_gate) return new(_revision, _gauges, _snapshotTime, _statusError, _feed, _history.ToArray(),
-            _evicted, _ticketId, _ticket, _ticketError);
+            _evicted, _ticketId, _ticket, _ticketError) { Previews = _previews, PreviewError = _previewError };
     }
 
     public void Follow(string? id)
@@ -73,7 +84,62 @@ public sealed class RouterMonitor(HttpClient http) : IDisposable
         }
     }
 
-    public Task RunAsync(CancellationToken ct) => Task.WhenAll(PollAsync(ct), ReadFeedAsync(ct));
+    public void WatchPreviews(bool visible, string? ticket)
+    {
+        lock (_gate)
+        {
+            if (_previewVisible == visible && _previewTicket == ticket) return;
+            _previewVisible = visible;
+            _previewTicket = ticket;
+            _previewGeneration++;
+            if (!visible)
+            {
+                _previews = null;
+                _previewError = null;
+                _revision++;
+            }
+            if (_previewWake.CurrentCount == 0) _previewWake.Release();
+        }
+    }
+
+    public Task RunAsync(CancellationToken ct) => Task.WhenAll(PollAsync(ct), ReadFeedAsync(ct), PollPreviewsAsync(ct));
+
+    private async Task PollPreviewsAsync(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            bool visible;
+            string? ticket;
+            long generation;
+            lock (_gate) { visible = _previewVisible; ticket = _previewTicket; generation = _previewGeneration; }
+            if (!visible)
+            {
+                await _previewWake.WaitAsync(ct).ConfigureAwait(false);
+                continue;
+            }
+            string path = ticket is null ? "admin/thread-previews" : "admin/thread-previews?ticket=" + Uri.EscapeDataString(ticket);
+            ThreadPreviewSnapshot? preview = null;
+            string? error = null;
+            try
+            {
+                preview = await GetAsync(path, MonitorJson.Default.ThreadPreviewSnapshot, 524288, ct).ConfigureAwait(false);
+                if (preview.Threads is null || preview.Threads.Any(r => r is null || r.TicketId is null || r.ThreadId is null))
+                    throw new JsonException("Invalid thread list.");
+            }
+            catch (Exception e) when (Recoverable(e, ct)) { error = ReadError(e); }
+            lock (_gate)
+            {
+                if (_previewVisible && generation == _previewGeneration)
+                {
+                    if (error is null) _previews = preview;
+                    else if (error is "HTTP 403" or "HTTP 404") _previews = null;
+                    _previewError = error;
+                    _revision++;
+                }
+            }
+            await _previewWake.WaitAsync(TimeSpan.FromMilliseconds(250), ct).ConfigureAwait(false);
+        }
+    }
 
     private void WakePoll()
     {
@@ -94,7 +160,8 @@ public sealed class RouterMonitor(HttpClient http) : IDisposable
     {
         try
         {
-            var gauges = await GetAsync("admin/status", MonitorJson.Default.MonitorGauges, 1_048_576, ct).ConfigureAwait(false);
+            var gauges = await GetAsync(includeRequests ? "admin/status?requests=1" : "admin/status",
+                MonitorJson.Default.MonitorGauges, 1_048_576, ct).ConfigureAwait(false);
             if (gauges.Engines.IsDefault || gauges.QueueDepths is null ||
                 gauges.Engines.Any(e => e is null || e.Engine is null || e.LoadedModels.IsDefault))
                 throw new JsonException("Invalid engine gauges.");
@@ -246,5 +313,9 @@ public sealed class RouterMonitor(HttpClient http) : IDisposable
         _history.Enqueue(new(++_number, item, boundary));
     }
 
-    public void Dispose() => _refresh.Dispose();
+    public void Dispose()
+    {
+        _refresh.Dispose();
+        _previewWake.Dispose();
+    }
 }
