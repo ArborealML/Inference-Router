@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:49:00Z'
-updated_date: '2026-11-29T00:46:00Z'
+updated_date: '2026-11-29T00:48:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -38,7 +38,7 @@ Add strict numeric context-floor and independent fit/admission reporting without
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Add a separately advertised automatic context mode. Freeze the final request bytes and original ticket once. Check eligibility before counting, outside the queue lock and before occupying or stopping a backend. Bound work by the applicable host budget and original deadline. Prove input, output, continuation growth and slack. Apply the greater of that demand and any intentional minimum. Reuse a fitting resident; if busy, try independently eligible capacity or wait. Choose the smallest qualified tier when context is insufficient. Cross-tier counting requires separately qualified equivalence for the implementation, tokenizer, template and effective settings, followed by a fresh positive receipt on the selected worker. A cold route requires an authorized independent counter. Forward the identical bytes once. Keep named and explicit-only clients compatible. Qualify cancellation, retries, cold and busy cases, alternative candidates and denial before disclosure.
+Add an independently advertised automatic protocol and an explicit version on requests with a positive minimum. Keep v1 discovery and old clients functional. Pi treats its ceiling as a local conversation and compaction setting. Freeze the authorized canonical request once. Measure directly on the original queued ticket before marking a drain, reserving a slot or stopping a backend. Run I/O outside queue locks under the earlier original deadline and host budget. Enforce policy before disclosure. Publish only to the same ticket, projection, settings and generation. Exclude unmeasured tickets from competition for capacity. Keep per-route demand and require the greater of the intentional floor and measured input, output, guard growth and slack. Reuse a fitting resident; compare independently qualified warm alternatives or wait when busy. Select the smallest fitting qualified tier with stable ties. Cross-tier measurement requires a verified compatibility identity covering implementation, tokenizer, template and every fit-affecting setting. A fully cold model requires an authorized independent counter. Recheck receipt arithmetic, digest and current worker, forward identical bytes once, and preserve typed refusal, cancellation and bounded streaming. Qualify busy alternatives, unrelated route proofs, cold start, timeout and policy changes.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
