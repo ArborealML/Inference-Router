@@ -5,6 +5,7 @@ status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-28T23:31:00Z'
+updated_date: '2026-11-29T00:24:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -30,3 +31,9 @@ The primary router can already stream from the peer’s running Bonsai through a
 <!-- SECTION:PLAN:BEGIN -->
 Start with the exact running HIP llama-server and its source. Compare accepted-connection, queue, cancellation, slot release and HIP completion points against existing AIR broker support. Use the smallest supported integration that binds these events to an original request. Qualify the change off-host before a bounded cutover, then exercise the two ingresses in the cluster qualification.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Source readback of the running HIP llama-server shows that the response reader posts cancellation to the task queue. The server handles cancellation by releasing the matching slot. Slot release marks it idle and resets it before its release callback. A normal response also sends the final output before releasing the slot. None of those events alone establishes device completion. Bind the original task before reset, distinguish never-started queued cancellations, and verify device completion in the server execution path before the host manager frees the use. Check the llama context synchronization fast path against the measured backend.
+<!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-209
 title: Integrate owned sensitivity and restrictions into Pi
-status: Ready for Review
+status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-29T00:14:00Z'
+updated_date: '2026-11-29T00:29:00Z'
 labels: []
 milestone: m-19
 dependencies:
@@ -22,7 +22,7 @@ ordinal: 209000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Pi remains an AIR client. Associate ordinary and auxiliary calls with the externally established session/policy group, expose effective sensitivity and restrictions, and request escalation/de-escalation through AIR's minimal policy API. No agent sandbox, identity issuer or client route scorer.
+Wake when the owned policy and verified installed inference prerequisites are ready. Pi associates ordinary and auxiliary requests with the externally established session and policy group, exposes effective sensitivity and restrictions, and uses the minimal AIR policy API. Agent sandboxing, identity issuance and subscription work are separate.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -34,7 +34,7 @@ Pi remains an AIR client. Associate ordinary and auxiliary calls with the extern
 - [ ] #5 Pinned Pi API and outbound hook fixtures cover both paths, retries and restore; Installed safety and parity gate production Pi release.
 - [ ] #6 Production policy-client enablement requires qualified integrated egress or positively trusted private-only configuration; negative captures cover ordinary, auxiliary, reload and rollback paths. No unguarded legacy send.
 - [ ] #7 Both outbound paths consume advertised capability semantics without engine-name-specific provider payload exceptions; preserve supported local behavior and explicitly refuse required unsupported semantics.
-- [ ] #8 A second Pi extension can query the effective AIR-confirmed sensitivity for its current session on load and after a policy change or session switch. An unavailable or unverified value is explicitly unknown.
+- [x] #8 A second Pi extension can query the effective AIR-confirmed sensitivity for its current session on load and after a policy change or session switch. An unavailable or unverified value is explicitly unknown.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,5 +52,5 @@ Exercise real Pi RPC against private and commercial capture servers, including r
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [read-only Pi extension query](https://github.com/ArborealML/Inference-Router/pull/137) passed isolated Pi RPC in both load orders at ae5a1a7. Independent review identified overlapping queries that could publish an older policy after a newer read. The correction orders those replies and starts a fresh authenticated read for waiting callers. The regression holds a policy change across two queries and retires a session with both pending. Three router policy tests also passed. Hosted checks and installation remain separate. Full policy rollout still requires scoped inference, installed parity and near-window isolation.
+The [read-only Pi extension query](https://github.com/ArborealML/Inference-Router/pull/137) merged at 71bec40 after [all hosted checks](https://github.com/ArborealML/Inference-Router/actions/runs/46205389355) passed. Independent review prompted a fix that orders overlapping queries across a policy change. Isolated Pi RPC verified both extension load orders, session changes and invalidation. A separate additive build of the installed extension passed the same RPC fixture and retained every preexisting byte outside the reader addition. The production client still needs qualified bindings and installation. Full policy rollout requires scoped inference, installed parity and near-window isolation.
 <!-- SECTION:NOTES:END -->

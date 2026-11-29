@@ -1,11 +1,11 @@
 ---
 id: TASK-184
 title: Send only the required context from Pi; never a serving profile
-status: Testing
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-29T00:14:00Z'
+updated_date: '2026-11-29T00:22:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -17,7 +17,7 @@ ordinal: 176000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The first Pi delivery is exercising numeric context against the candidate AIR ingress. Router support must land before the client can ship. Pi separates its conversation and compaction ceiling, an intentional per-request minimum and actual request fit. AIR owns physical parallelism. Preserve legacy wire semantics for existing clients.
+Review corrections are underway for restoring preview state. Pi separates its conversation and compaction ceiling, an intentional per-request minimum and actual request fit. AIR owns physical parallelism. Numeric ingress and verified installed parity precede general rollout.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -39,5 +39,5 @@ Reuse catalog/session controls and existing tracked extension; use current/priva
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Loopback Pi exercises a 1M conversation ceiling without sending a 1M floor, and a separately selected 64K minimum. An unavailable numeric capability prevents attempting that floor. The installed extension still sends the selected window as a minimum. Validate both outbound paths, final request bytes and installed safety before rollout. Full adaptive parallelism can follow the initial context separation.
+The [explicit-floor preview](https://github.com/ArborealML/Inference-Router/pull/138) at 247568e passed 28 Pi fixture tests, five catalog cases and five numeric cases on the installer-generated extension. It separates a 1M ceiling from a 64K minimum. Initial review found that a saved explicit floor can dispatch after the opt-in is removed. Refuse that dispatch until the user clears or reenables the selection. Preserve legacy routing otherwise. Full no-floor automatic fit and release remain open.
 <!-- SECTION:NOTES:END -->

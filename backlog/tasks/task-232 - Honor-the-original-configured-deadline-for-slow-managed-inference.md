@@ -1,11 +1,11 @@
 ---
 id: TASK-232
 title: Configure managed operation timeouts per host
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-lifecycle'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-28T22:21:00Z'
-updated_date: '2026-11-29T00:09:00Z'
+updated_date: '2026-11-29T00:30:00Z'
 labels: []
 milestone: m-18
 dependencies: []
@@ -38,5 +38,5 @@ Preserve the original ingress cutoff in Tune and bind the selected host policy i
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [first hosted failure](https://github.com/ArborealML/Inference-Router/actions/runs/46201638922/job/141154950694) at 15d1239 and [board run](https://github.com/ArborealML/Inference-Router/actions/runs/46203419122/job/141160600246) at 340b342 both observed two readiness polls instead of one. The original deadline and authority recheck at 9d5f2c7 passed 49 focused checks and the [full hosted job](https://github.com/ArborealML/Inference-Router/actions/runs/46202752461/job/141158448011). Independent final review identified two remaining HTTP cuts: stalled payload after valid Tune start metadata can exceed the shorter lease; delayed timer notification at absolute expiry can open SSE with 200 before headers. Test held TLS upload and manual-clock expiry before first SSE flush; preserve earlier client cancellation and ordinary queue timeout. Verify in CI before merge.
+The [previous hosted failure](https://github.com/ArborealML/Inference-Router/actions/runs/46201638922/job/141154950694) and [board run](https://github.com/ArborealML/Inference-Router/actions/runs/46203419122/job/141160600246) observed a second readiness poll at expiry. The correction passed 49 focused cases and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46202752461/job/141158448011). The [per-host timeout fix](https://github.com/ArborealML/Inference-Router/pull/135) now bounds upload and delivery by the original lease, cleans up abandoned durable admission and releases every dequeued byte exactly once. Independent review cleared a5061fc, which passed 118 focused Release tests. With publication held, the client received the complete 408 without a ticket header; releasing publication settled the flush false and returned all credits. Integrate the newer main documentation and qualify hosted CI.
 <!-- SECTION:NOTES:END -->
