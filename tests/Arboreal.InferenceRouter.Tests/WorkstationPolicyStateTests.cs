@@ -9,6 +9,64 @@ public sealed class WorkstationPolicyStateTests
     private const string PrivateEngine = "fixture-private";
 
     [Fact(Timeout = 20000)]
+    public async Task CallerActivationAndRootAdvancementShareTheSameAuthorityAndRecoverOnlyProvenRows()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        var directory = Directory.CreateTempSubdirectory("air-workstation-root-cas-");
+        try
+        {
+            var domain = Guid.NewGuid();
+            var caller = new WorkstationCaller(Guid.NewGuid(), "owner", new(new('1', 64), new('2', 64), new('3', 64), new('4', 64)),
+                WorkstationConversationKind.Fresh);
+            OwnedPolicyGroup group;
+            using (var authority = await WorkstationPolicyState.OpenAsync(directory.FullName, domain, initialize: true, ct))
+            {
+                Assert.True(await authority.BindCallerAsync(caller, ct));
+                using var store = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(directory.FullName, "policy"),
+                    authority, authority, initialize: true, ct);
+                var scope = Assert.IsType<VerifiedInferenceScope>(caller.Scope(caller.Proofs.Bootstrap, PrivateEngine));
+                group = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(scope, null, true, ct));
+                var evidence = await store.ReadConfirmedRootEvidenceAsync(ct);
+                Assert.False(await authority.ConfirmCallerAsync(caller.Session, store.Identity, caller.Owner, group.Group,
+                    "other-engine", evidence, ct));
+                var root = Assert.IsType<OwnedPolicyHead>(await authority.ReadAsync(ct));
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                authority.BeforeCallerBindingCommitForTests = () =>
+                {
+                    entered.SetResult();
+                    return release.Task.WaitAsync(ct);
+                };
+                var confirm = authority.ConfirmCallerAsync(caller.Session, store.Identity, caller.Owner, group.Group,
+                    PrivateEngine, evidence, ct).AsTask();
+                try
+                {
+                    await entered.Task.WaitAsync(ct);
+                    var advance = authority.CompareAndCommitAsync(root,
+                        root with { Revision = root.Revision + 1, Sha256 = new('f', 64) }, ct).AsTask();
+                    Assert.False(advance.IsCompleted);
+                    Assert.Null(authority.FindCaller(caller.Proofs.Read)?.Scope(caller.Proofs.Read, PrivateEngine));
+                    release.TrySetResult();
+                    Assert.True(await confirm);
+                    Assert.True(await advance);
+                    Assert.Equal(root.Revision, authority.FindCaller(caller.Proofs.Read)?.RootProofRevision);
+                    Assert.False(await authority.ConfirmCallerAsync(caller.Session, store.Identity, caller.Owner, group.Group,
+                        PrivateEngine, evidence, ct));
+                }
+                finally { release.TrySetResult(); }
+            }
+
+            var priorUnproved = new WorkstationCallerState(domain, [caller with { Group = group.Group }]);
+            await File.WriteAllBytesAsync(Path.Combine(directory.FullName, "policy-callers.json"),
+                System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(priorUnproved, WorkstationPolicyStateJson.Default.WorkstationCallerState), ct);
+            await Assert.ThrowsAnyAsync<IOException>(() => WorkstationPolicyState.OpenAsync(directory.FullName, domain, false, ct));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact(Timeout = 20000)]
     public async Task PinnedWorkstationWriterUsesAuthoritySocketForScopesAndApprovedOperations()
     {
         if (!OperatingSystem.IsLinux() || !OperationHeadLinux.Supported || OperationHeadLinux.EffectiveUid() == 0) return;
@@ -133,12 +191,21 @@ public sealed class WorkstationPolicyStateTests
                 Assert.Equal(PrivateEngine, Assert.Single(legacyGroup.Allow ?? []));
                 Assert.NotEqual(freshGroup.Group, legacyGroup.Group);
                 var evidence = await policy.ReadConfirmedRootEvidenceAsync(ct);
-                Assert.False(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, freshGroup.Group, evidence, ct));
-                Assert.False(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, [], ct));
-                Assert.True(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, evidence, ct));
-                Assert.True(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, legacyGroup.Group, evidence, ct));
+                Assert.False(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, freshGroup.Group, PrivateEngine, evidence, ct));
+                Assert.False(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, PrivateEngine, [], ct));
+                Assert.True(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, PrivateEngine, evidence, ct));
+                Assert.True(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, legacyGroup.Group, PrivateEngine, evidence, ct));
                 VerifyRoles(authority, fresh, freshGroup);
                 VerifyRoles(authority, legacy, legacyGroup);
+
+                await policy.InitializeConfirmedGroupAsync(legacyGroup, ct);
+                var legacyIntent = new CommercialSensitivityIntent(policy.Identity, Guid.NewGuid(), legacy.Owner, legacyGroup.Group,
+                    "legacy-intent", legacyGroup.Revision, Sensitive: false);
+                Assert.True(await authority.RecordLoweringAsync(legacyIntent, ct));
+                var changed = await policy.LowerAsync(legacyGroup, new(policy.Identity, legacy.Owner, legacyGroup.Group,
+                    "separate-approval", legacyGroup.Revision, Sensitive: false), ct);
+                Assert.False(changed.CurrentSensitive);
+                Assert.False(await authority.ApproveLoweringAsync(legacyIntent, ct));
 
                 var raised = await policy.EscalateAsync(freshGroup, "raise", freshGroup.Revision, ct);
                 intent = new(policy.Identity, Guid.NewGuid(), fresh.Owner, freshGroup.Group, "lower", raised.Revision, Sensitive: false);
@@ -148,6 +215,8 @@ public sealed class WorkstationPolicyStateTests
                 Assert.False(await authority.ApproveLoweringAsync(intent with { ExpectedRevision = intent.ExpectedRevision + 1 }, ct));
                 Assert.False(await authority.AcknowledgeLoweringAsync(intent, ct));
                 Assert.Equal(new WorkstationLowering(intent, Approved: false), Assert.Single(authority.ReadLowerings()));
+                var stateUnchanged = await policy.EscalateAsync(freshGroup, "still-sensitive", raised.Revision, ct);
+                Assert.Equal(raised.Revision, stateUnchanged.Revision);
                 Assert.True(await authority.ApproveLoweringAsync(intent, ct));
             }
             using var recovered = await WorkstationPolicyState.OpenAsync(directory.FullName, domain, initialize: false, ct);

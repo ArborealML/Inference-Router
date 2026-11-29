@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.231)
+Status: draft, continuously revised (v0.12.232)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.232 — order caller activation against root publication and verify exact current policy during human approval (§§5.6.2, 14).
 
 - v0.12.231 — serve ordinary and protected workstation requests on separate listeners in one router and retain the enrolled engine through ordinary reload (§§5.6.2, 6, 11, 14).
 
@@ -3093,7 +3095,10 @@ proof digests. The bootstrap proof allows binding that stable root. The read,
 escalation and inference proofs become usable only after the bound policy group
 is independently confirmed. The authority authenticates the exact owner,
 session root intent and group against its current anchored root snapshot before
-publishing the association. The three session proofs carry only their scoped
+publishing the association. The root proof also commits the enrolled private
+engine restriction. Root advancement and caller activation share a writer
+lock. Restore requires the recorded proof revision for every enabled binding.
+The three session proofs carry only their scoped
 operations. All session scopes and the durable root carry the exact independently
 enrolled private engine allow-list. Stream disconnect cancels its own request.
 Explicit ticket deletion requires a separate authorization.
@@ -3106,6 +3111,12 @@ The writer records a lowering intent without the approval bit. A separate OS
 control request can approve only the exact recorded store, owner, group, grant,
 operation, revision and false target. The authority retains approved intents
 until applied acknowledgment and redelivers them after a new writer lease.
+The workstation writer submits exact group snapshot evidence with each head
+advance. The authority records the confirmed policy revision and level under
+the same group lock that decides approval. Changes to the attempt journal can
+advance its sequence while leaving the policy revision eligible for approval.
+The group starts with an anchored policy record so a newly migrated sensitive
+root can request lowering immediately.
 Protected launcher and human authentication belong to the installation. The
 ordinary router, Pi and its tools receive only their scoped operations.
 

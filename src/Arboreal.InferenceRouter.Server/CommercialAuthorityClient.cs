@@ -11,7 +11,7 @@ internal sealed record CommercialAuthorityPeer(string SocketPath, string LeafSha
 
 // One registered session fences both policy and commercial writers. The peer must
 // retain the prior writer fence through a missing release or unresolved egress.
-internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOwnedPolicyGroupHeadAuthority, ICommercialSpendAuthority,
+internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOwnedPolicyGroupEvidenceAuthority, ICommercialSpendAuthority,
     ICommercialSpendWriter, ICommercialSubscriptionWriter, IEnrolledCommercialCredentialAuthority
 {
     private readonly object _gate = new();
@@ -338,6 +338,13 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     public async ValueTask<bool> VerifyReceiptAsync(CommercialSpendReceipt receipt, CancellationToken cancellationToken) =>
         (await CallAsync(Request(CommercialAuthorityOperation.VerifyReceipt) with { Receipt = receipt },
             cancellationToken).ConfigureAwait(false)).Accepted;
+
+    public async ValueTask<bool> CompareAndCommitEvidenceAsync(Guid store, string owner, string group, OwnedPolicyHead? previous,
+        OwnedPolicyHead proposed, byte[] evidence, CancellationToken ct) => _workstationIdentity is null
+        ? await CompareAndCommitAsync(store, owner, group, previous, proposed, ct).ConfigureAwait(false)
+        : (await CallAsync(Request(CommercialAuthorityOperation.AdvanceGroup) with
+            { PolicyStore = store, Owner = owner, Group = group, PreviousPolicy = previous, ProposedPolicy = proposed, GroupEvidence = evidence },
+            ct).ConfigureAwait(false)).Accepted;
 
     public async ValueTask<IReadOnlyList<CommercialRateIngress>> ReadPendingRatesAsync(CancellationToken cancellationToken) =>
         Require(await CallAsync(Request(CommercialAuthorityOperation.ReadPendingRates), cancellationToken)

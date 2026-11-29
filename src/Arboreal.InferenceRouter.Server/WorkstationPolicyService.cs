@@ -242,14 +242,17 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                     reply with { Accepted = await state.CompareAndCommitAsync(request.PreviousPolicy, next, ct).ConfigureAwait(false) },
                 CommercialAuthorityOperation.ReadGroup when request.Owner is { } owner && request.Group is { } group =>
                     reply with { Accepted = true, Policy = await state.ReadAsync(request.PolicyStore, owner, group, ct).ConfigureAwait(false) },
-                CommercialAuthorityOperation.AdvanceGroup when request.Owner is { } owner && request.Group is { } group && request.ProposedPolicy is { } next =>
-                    reply with { Accepted = await state.CompareAndCommitAsync(request.PolicyStore, owner, group, request.PreviousPolicy, next, ct).ConfigureAwait(false) },
+                CommercialAuthorityOperation.AdvanceGroup when request.Owner is { } owner && request.Group is { } group &&
+                    request.ProposedPolicy is { } next && request.GroupEvidence is { } groupEvidence =>
+                    reply with { Accepted = await state.CompareAndCommitEvidenceAsync(request.PolicyStore, owner, group,
+                        request.PreviousPolicy, next, groupEvidence, ct).ConfigureAwait(false) },
                 CommercialAuthorityOperation.VerifyWorkstationCaller when OperationHeadProtocol.IsCanonicalDigest(request.CallerProofSha256) =>
                     reply with { Accepted = true, WorkstationCaller = state.FindCaller(request.CallerProofSha256!),
                         WorkstationPrivateEngine = enrollment.PrivateEngine },
                 CommercialAuthorityOperation.ConfirmWorkstationCaller when request.Owner is { } owner && request.Group is { } group &&
                     request.RootEvidence is { } evidence =>
-                    reply with { Accepted = await state.ConfirmCallerAsync(request.Conversation, request.PolicyStore, owner, group, evidence, ct)
+                    reply with { Accepted = await state.ConfirmCallerAsync(request.Conversation, request.PolicyStore, owner, group,
+                        enrollment.PrivateEngine, evidence, ct)
                         .ConfigureAwait(false) },
                 CommercialAuthorityOperation.RequestSensitivityLowering when request.SensitivityIntent is { } intent && IsEnrolled(intent) =>
                     reply with { Accepted = await state.RecordLoweringAsync(intent, ct).ConfigureAwait(false) },

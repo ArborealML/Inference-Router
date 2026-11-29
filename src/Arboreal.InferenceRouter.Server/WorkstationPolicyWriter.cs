@@ -85,9 +85,14 @@ internal static class WorkstationPolicyWriter
     internal static OwnedPrivateServerComposition BuildComposition(WorkstationWriterEnrollment enrollment, OwnedPolicyStore store,
         CommercialAuthorityClient authority) => new(store, [enrollment.Destination], Verifier(enrollment, authority))
     {
-        ConfirmRoot = async (scope, group, ct) => Guid.TryParseExact(scope.NewRootIntent, "N", out var session) &&
-            await authority.ConfirmWorkstationCallerAsync(session, store.Identity, group.Owner, group.Group,
-                await store.ReadConfirmedRootEvidenceAsync(ct).ConfigureAwait(false), ct).ConfigureAwait(false),
+        ConfirmRoot = async (scope, group, ct) =>
+        {
+            if (!Guid.TryParseExact(scope.NewRootIntent, "N", out var session)) return false;
+            await store.InitializeConfirmedGroupAsync(group, ct).ConfigureAwait(false);
+            var evidence = await store.ReadConfirmedRootEvidenceAsync(ct).ConfigureAwait(false);
+            return await authority.ConfirmWorkstationCallerAsync(session, store.Identity, group.Owner, group.Group, evidence, ct)
+                .ConfigureAwait(false);
+        },
         SubmitLoweringIntent = async (group, operation, revision, isNew, ct) => group.Owner == enrollment.Owner &&
             authority.IsCurrent && (!isNew || await authority.RequestSensitivityLoweringAsync(
                 new(store.Identity, enrollment.HumanLoweringGrant, group.Owner, group.Group, operation, revision, Sensitive: false), ct)

@@ -160,7 +160,7 @@ public sealed partial class OwnedPolicyStore : IDisposable
         finally { _updates.Release(); }
     }
 
-    internal static bool ProvesRoot(byte[] evidence, OwnedPolicyHead head, string owner, string rootIntent, string group)
+    internal static bool ProvesRoot(byte[] evidence, OwnedPolicyHead head, string owner, string rootIntent, string group, string privateEngine)
     {
         if (evidence.Length is <= 0 or > MaxBytes || Digest(evidence) != head.Sha256) return false;
         try
@@ -168,7 +168,8 @@ public sealed partial class OwnedPolicyStore : IDisposable
             var snapshot = JsonSerializer.Deserialize(evidence, OwnedPolicyJsonContext.Default.Snapshot);
             return IsValid(snapshot) && snapshot!.GroupAuthorityRequired &&
                 snapshot.Store == head.Store && snapshot.Revision == head.Revision &&
-                snapshot.Groups.Any(row => row.Owner == owner && row.RootIntent == rootIntent && row.Group == group);
+                snapshot.Groups.Any(row => row.Owner == owner && row.RootIntent == rootIntent && row.Group == group &&
+                    row.Allow is [var allowed] && allowed == privateEngine && row.Deny.Length == 0);
         }
         catch (JsonException) { return false; }
     }

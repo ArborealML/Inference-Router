@@ -24,11 +24,12 @@ internal sealed record WorkstationProofs(string Bootstrap, string Read, string E
 }
 
 internal sealed record WorkstationCaller(Guid Session, string Owner, WorkstationProofs Proofs, WorkstationConversationKind Kind,
-    string? Group = null)
+    string? Group = null, long? RootProofRevision = null)
 {
     internal bool IsValid() => Session != Guid.Empty && OwnedPrivatePolicy.IsIdentifier(Owner) &&
         Proofs is not null && Proofs.IsValid() && Kind is WorkstationConversationKind.Fresh or WorkstationConversationKind.Legacy &&
-        (Group is null || Guid.TryParseExact(Group, "N", out var parsed) && parsed.ToString("N") == Group);
+        (Group is null ? RootProofRevision is null :
+            RootProofRevision is > 0 && Guid.TryParseExact(Group, "N", out var parsed) && parsed.ToString("N") == Group);
 
     internal VerifiedInferenceScope? Scope(string digest, string privateEngine)
     {
@@ -46,7 +47,7 @@ internal sealed record WorkstationCaller(Guid Session, string Owner, Workstation
 internal sealed record WorkstationRootState(Guid Domain, OwnedPolicyHead? Head);
 internal sealed record WorkstationCallerState(Guid Domain, WorkstationCaller[] Callers);
 internal sealed record WorkstationGroupState(Guid Domain, Guid Store, string Owner, string Group, OwnedPolicyHead? Head,
-    WorkstationLowering[] Lowerings);
+    WorkstationLowering[] Lowerings, OwnedConfirmedGroupPolicy? Effective = null);
 internal sealed record WorkstationLowering(CommercialSensitivityIntent Intent, bool Approved);
 
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
@@ -58,7 +59,7 @@ internal sealed partial class WorkstationPolicyStateJson : JsonSerializerContext
 
 // All state in this directory belongs to the independent authority, outside the router's restore domain.
 // Keep the singleton lock for the process lifetime. Per-group persistence never takes the caller/root locks.
-internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwnedPolicyGroupHeadAuthority, IDisposable
+internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwnedPolicyGroupEvidenceAuthority, IDisposable
 {
     private const int MaxCallers = 4096;
     private const int MaxGroups = 4096;
@@ -74,6 +75,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
     private readonly ConcurrentDictionary<PolicyGroupKey, Cell<WorkstationGroupState>> _groups;
     private readonly object _groupEnrollment = new();
     private FrozenDictionary<string, WorkstationCaller> _proofs;
+    internal Func<Task>? BeforeCallerBindingCommitForTests;
 
     private WorkstationPolicyState(string directory, FileStream ownership, WorkstationRootState root,
         WorkstationCallerState callers, Dictionary<PolicyGroupKey, Cell<WorkstationGroupState>> groups)
@@ -116,6 +118,9 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
             if (root.Domain != domain || root.Head is { } rootHead && !ValidHead(rootHead) ||
                 callers.Domain != domain || callers.Callers is not { Length: <= MaxCallers } ||
                 callers.Callers.Any(caller => caller is null || !caller.IsValid()) ||
+                callers.Callers.Any(caller => caller.RootProofRevision is { } revision && (root.Head is null || revision > root.Head.Revision)) ||
+                callers.Callers.Where(static caller => caller.Group is not null).GroupBy(static caller => caller.Group)
+                    .Any(static records => records.Count() != 1) ||
                 callers.Callers.Select(caller => caller.Session).Distinct().Count() != callers.Callers.Length ||
                 callers.Callers.SelectMany(caller => caller.Proofs.Digests()).Distinct(StringComparer.Ordinal).Count() != callers.Callers.Length * 4)
                 throw Unavailable();
@@ -126,7 +131,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                 var key = new PolicyGroupKey(group.Owner, group.Group);
                 if (group.Domain != domain || root.Head is not { } head || head.Store != group.Store || !ValidGroup(key) ||
                     GroupPath(directory, key) != path || group.Head is not { } groupHead || !ValidHead(groupHead) ||
-                    groupHead.Store != group.Store || group.Lowerings is not { Length: <= MaxLowerings } ||
+                    groupHead.Store != group.Store || group.Effective is not { Revision: > 0 } || group.Lowerings is not { Length: <= MaxLowerings } ||
                     group.Lowerings.Any(item => item is null || item.Intent is not { } intent || !ValidIntent(intent, group)) ||
                     !groups.TryAdd(key, new(path, group)))
                     throw Unavailable();
@@ -154,7 +159,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         {
             var current = _callers.Read();
             if (Array.Find(current.Callers, row => row.Session == caller.Session) is { } prior)
-                return prior with { Group = null } == caller;
+                return prior with { Group = null, RootProofRevision = null } == caller;
             if (current.Callers.Length == MaxCallers || caller.Proofs.Digests().Any(proof => FindCaller(proof) is not null)) return false;
             var next = current with { Callers = [.. current.Callers, caller] };
             var proofs = Proofs(next);
@@ -165,26 +170,35 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         finally { _callers.Writer.Release(); }
     }
 
-    internal async ValueTask<bool> ConfirmCallerAsync(Guid session, Guid store, string owner, string group,
+    internal async ValueTask<bool> ConfirmCallerAsync(Guid session, Guid store, string owner, string group, string privateEngine,
         byte[] rootEvidence, CancellationToken ct)
     {
         ValidateGroupScope(store, new(owner, group));
-        await _callers.Writer.WaitAsync(ct).ConfigureAwait(false);
+        await _root.Writer.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            var current = _callers.Read();
-            var caller = Array.Find(current.Callers, row => row.Session == session && row.Owner == owner);
-            if (caller is null || current.Callers.Any(row => row.Group == group && row.Session != session)) return false;
             if (_root.Read().Head is not { } root || root.Store != store ||
-                !OwnedPolicyStore.ProvesRoot(rootEvidence, root, owner, session.ToString("N"), group)) return false;
-            if (caller.Group is not null) return caller.Group == group;
-            var next = current with { Callers = [.. current.Callers.Select(row => row == caller ? row with { Group = group } : row)] };
-            var proofs = Proofs(next);
-            await _callers.CommitAsync(next, Json.WorkstationCallerState, ct).ConfigureAwait(false);
-            Volatile.Write(ref _proofs, proofs);
-            return true;
+                !OwnedPolicyStore.ProvesRoot(rootEvidence, root, owner, session.ToString("N"), group, privateEngine)) return false;
+            await _callers.Writer.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                var current = _callers.Read();
+                var caller = Array.Find(current.Callers, row => row.Session == session && row.Owner == owner);
+                if (caller is null || current.Callers.Any(row => row.Group == group && row.Session != session)) return false;
+                if (caller.Group is not null) return caller.Group == group;
+                var next = current with
+                {
+                    Callers = [.. current.Callers.Select(row => row == caller ? row with { Group = group, RootProofRevision = root.Revision } : row)],
+                };
+                var proofs = Proofs(next);
+                if (BeforeCallerBindingCommitForTests is { } before) await before().ConfigureAwait(false);
+                await _callers.CommitAsync(next, Json.WorkstationCallerState, ct).ConfigureAwait(false);
+                Volatile.Write(ref _proofs, proofs);
+                return true;
+            }
+            finally { _callers.Writer.Release(); }
         }
-        finally { _callers.Writer.Release(); }
+        finally { _root.Writer.Release(); }
     }
 
     public ValueTask<OwnedPolicyHead?> ReadAsync(CancellationToken ct)
@@ -214,19 +228,26 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         return ValueTask.FromResult(_groups.GetValueOrDefault(key)?.Read().Head);
     }
 
-    public async ValueTask<bool> CompareAndCommitAsync(Guid store, string owner, string group, OwnedPolicyHead? previous,
-        OwnedPolicyHead proposed, CancellationToken ct)
+    ValueTask<bool> IOwnedPolicyGroupHeadAuthority.CompareAndCommitAsync(Guid store, string owner, string group, OwnedPolicyHead? previous,
+        OwnedPolicyHead proposed, CancellationToken ct) => ValueTask.FromResult(false);
+
+    public async ValueTask<bool> CompareAndCommitEvidenceAsync(Guid store, string owner, string group, OwnedPolicyHead? previous,
+        OwnedPolicyHead proposed, byte[] evidence, CancellationToken ct)
     {
         var key = new PolicyGroupKey(owner, group);
         ValidateGroupScope(store, key);
-        if (proposed.Store != store || !Advances(previous, proposed)) return false;
+        if (proposed.Store != store || !Advances(previous, proposed) ||
+            OwnedPolicyStore.ReadConfirmedGroupEvidence(evidence, proposed, owner, group) is not { } effective) return false;
         var cell = GetGroup(store, key);
         await cell.Writer.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var current = cell.Read();
             if (current.Head != previous) return false;
-            await cell.CommitAsync(current with { Head = proposed }, Json.WorkstationGroupState, ct).ConfigureAwait(false);
+            if (current.Effective is { } prior && effective != prior &&
+                (effective.Sensitive == prior.Sensitive || prior.Revision == long.MaxValue ||
+                 effective.Revision != prior.Revision + 1)) return false;
+            await cell.CommitAsync(current with { Head = proposed, Effective = effective }, Json.WorkstationGroupState, ct).ConfigureAwait(false);
             return true;
         }
         finally { cell.Writer.Release(); }
@@ -242,7 +263,10 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         await ChangeLoweringAsync(intent, WorkstationLoweringAction.Acknowledge, ct).ConfigureAwait(false);
 
     internal IEnumerable<WorkstationLowering> ReadLowerings() =>
-        _groups.Values.SelectMany(cell => cell.Confirmed()?.Lowerings ?? []);
+        _groups.Values.SelectMany(cell => cell.Confirmed() is { } group
+            ? group.Lowerings.Where(row => row.Approved || group.Effective is { Sensitive: true } current &&
+                current.Revision == row.Intent.ExpectedRevision)
+            : []);
 
     private enum WorkstationLoweringAction { Request, Approve, Acknowledge }
 
@@ -256,6 +280,8 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         {
             var current = cell.Read();
             if (current.Head is null || !ValidIntent(intent, current)) return false;
+            if (action != WorkstationLoweringAction.Acknowledge &&
+                (current.Effective is not { Sensitive: true } effective || effective.Revision != intent.ExpectedRevision)) return false;
             var prior = Array.Find(current.Lowerings, row => row.Intent.Operation == intent.Operation);
             if (prior is not null && prior.Intent != intent) return false;
             WorkstationLowering[] next;
