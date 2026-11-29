@@ -22,7 +22,7 @@ ordinal: 209000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement the user-visible sensitivity read on the existing confirmed-state bridge. Pi associates ordinary and auxiliary requests with the externally established session and policy group, exposes effective sensitivity and restrictions, and uses the minimal AIR policy API. Agent sandboxing, identity issuance and subscription work are separate.
+Implement session sensitivity changes on the installed authenticated inference path. The read-only command is delivered; an ordinary session cannot assert a confirmed policy. Pi associates ordinary and auxiliary requests with the externally established session and policy group, exposes effective sensitivity and restrictions, and uses the minimal AIR policy API. Agent sandboxing, identity issuance and subscription work are separate.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -40,13 +40,7 @@ Implement the user-visible sensitivity read on the existing confirmed-state brid
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Register /sensitivity for bound and unbound sessions. Read the effective level through the existing session query, explain unknown, and verify command discovery and output in fresh Pi RPC. Bind the external credential and existing group before launcher discovery or provider registration. Use scoped catalog and status. Return coherent effective restrictions, policy revision, eligible capabilities and numeric limits. Key caches by caller scope and eligibility. A missing group, altered origin/API or restored unapproved provider blocks dispatch. Separate conversation ceiling, caller floor and actual demand.
-
-Verify both Pi provider entry points against pinned SDK behavior. Refuse conflicting provider overlays. Enforce the final boundary at the transport because an extension hook error can be swallowed. Preserve ordinary tool and reasoning semantics through an explicitly qualified private payload dialect. Advertise supported capabilities and refuse unsupported required behavior. Limit optional telemetry to the advertised surface.
-
-Associate each branch with verified authority. Reauthorize continuations, retries, children, summaries, forks and restores before sending. Keep the captured model and each summary’s distinct thread ID. Serialize escalation across the group. A lost acknowledgment retries the same operation and original expected revision. Require its matched outcome and current effective state. Preserve possible exposures across the first-write race. Lowering requires separate external authority.
-
-Exercise real Pi RPC against private and commercial capture servers, including redirection, direct registry calls and configuration overlays. After a policy change, recheck eligibility and fit before private compaction. A missing safe automatic hook requires refusal or manual compaction. Qualify generated package bytes and an isolated loaded process before deployment.
+Support a user command and agent tool that raise sensitivity through the authenticated group and wait for its confirmed revision. A genuinely new authorized root defaults insensitive. Refuse an unbound request explicitly. Block dependent commercial, ordinary and auxiliary sends on failed escalation. Enforce inherited policy for continuations, compaction and forks, including after reload. Keep lowering disabled without separately verified human authority. Exercise the installed package in a fresh Pi session against private and commercial capture endpoints. Verify visible state and the peer-extension read against actual request routing.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
