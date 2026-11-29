@@ -6,6 +6,7 @@ import { homedir as sensitivityHomeDirectory } from "node:os";
 import { Readable as SensitivityReadable } from "node:stream";
 import { dirname as sensitivityDirectory, isAbsolute as isAbsoluteSensitivityPath, join as joinSensitivityPath } from "node:path";
 import { setTimeout as delaySensitivity } from "node:timers/promises";
+import { captureWorkstationTerminal, findWorkstationApprovalClient, openWorkstationApprovalPopup, readWorkstationApprovalPin, workstationApprovalArgv } from "./workstation-approval.mjs";
 
 const sensitivityReadEvent = "air:sensitivity:read:v1";
 const sensitivityRefreshEvent = "air:sensitivity:refresh:v1";
@@ -21,6 +22,7 @@ const unknownStatus = "AIR sensitivity: unknown. No verified policy group bindin
 const sensitivityStatusLimit = 1024 * 1024;
 const isPolicyStoreId = value => typeof value === "string" && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(value);
 const isSensitivityGroup = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
+const terminalOff = /^\/(?:sensitive|sensitivity) +(off|insensitive)$/;
 
 async function readSensitivityFile(path, maximum, secret) {
     if (typeof path !== "string" || !isAbsoluteSensitivityPath(path) || typeof process.getuid !== "function")
@@ -219,6 +221,21 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             confirmed: saved?.confirmed, transport: saved?.transport, loweringIntent: saved?.loweringIntent,
             observation: saved?.observation ?? (saved?.confirmed && {...saved.confirmed, sensitive: true}),
             ordinary: new AbortController()};
+        const session = active;
+        if (context.mode === "tui" && typeof context.ui.onTerminalInput === "function") {
+            session.removeTerminalListener = context.ui.onTerminalInput(data => {
+                session.terminalOff = undefined;
+                if (data !== "\r" && data !== "\n" && data !== "\x1b[13u") return;
+                const option = terminalOff.exec(context.ui.getEditorText().trim())?.[1];
+                const terminal = option && captureWorkstationTerminal();
+                if (!terminal) return;
+                const entry = {option, terminal};
+                session.terminalOff = entry;
+                // Pi dispatches an editor submission in this event-loop turn. A later
+                // programmatic command cannot reuse its terminal observation.
+                setImmediate(() => { if (session.terminalOff === entry) session.terminalOff = undefined; });
+            });
+        }
         if (rootRequired && file) {
             const header = context.sessionManager.getHeader();
             const pristine = event.type === "session_start" && event.reason === "startup" && header && !header.parentSession &&
@@ -232,6 +249,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         watchLowering(active);
     }
     function clear() {
+        active?.removeTerminalListener?.();
         active?.lifetime.abort();
         active?.ordinary.abort();
         active?.ui.setStatus("air-sensitivity", undefined);
@@ -541,7 +559,54 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 remember(session);
             }
             watchLowering(session);
-            return "AIR accepted the request for separate human approval. Use /sensitive to check the confirmed policy.";
+            return {binding, key, intent: session.loweringIntent};
+        }
+    }
+
+    async function offerWorkstationApproval(session, context, accepted, terminal) {
+        const {binding, key, intent} = accepted;
+        if (!sameSession(session, context) || session.approvalCheck === intent.operation) return;
+        session.approvalCheck = intent.operation;
+        const current = () => sameSession(session, context) && session.loweringIntent === intent &&
+            !session.changing && !session.pending && session.confirmation?.key === key &&
+            session.confirmation.store === intent.store && session.confirmation.revision === intent.expectedRevision &&
+            session.confirmation.sensitive === true;
+        try {
+            const argv = workstationApprovalArgv(intent.store, binding.group, intent.expectedRevision, intent.operation);
+            const manual = () => context.ui.notify("Run this command in a terminal to approve the exact AIR request.\n" + argv.join(" "), "info");
+            const checked = await currentRead(session);
+            if (!current() || checked.sensitivity !== "sensitive" || checked.revision !== intent.expectedRevision) return;
+            const pin = await readWorkstationApprovalPin(binding, intent.store);
+            if (!current()) return;
+            if (!terminal || !pin || intent.popupOffered) return manual();
+            const signal = session.lifetime.signal;
+            let target;
+            try { target = await findWorkstationApprovalClient(terminal, signal); }
+            catch { /* A detached, unavailable or ambiguous terminal uses the manual command. */ }
+            if (!current()) return;
+            if (!target) return manual();
+
+            const latest = await currentRead(session);
+            if (!current() || latest.sensitivity !== "sensitive" || latest.revision !== intent.expectedRevision) return;
+            if (key !== JSON.stringify(await resolveBinding(session)) || !current()) return;
+            if (pin !== await readWorkstationApprovalPin(binding, intent.store) || !current()) return;
+            if (JSON.stringify(terminal) !== JSON.stringify(captureWorkstationTerminal())) return manual();
+            let sameClient;
+            try { sameClient = JSON.stringify(target) === JSON.stringify(await findWorkstationApprovalClient(terminal, signal)); }
+            catch { /* The terminal could have detached since the first lookup. */ }
+            if (!current()) return;
+            if (!sameClient || intent.popupOffered) return manual();
+            intent.popupOffered = true;
+            remember(session);
+            context.ui.notify("Opening OS approval for AIR store " + intent.store + ", group " + binding.group +
+                ", revision " + intent.expectedRevision + ", operation " + intent.operation + ".", "info");
+            try { await openWorkstationApprovalPopup(terminal, target, argv, signal); }
+            catch { if (current()) manual(); }
+            // AIR's authenticated status watch owns the result even if the OS command succeeded.
+        } catch {
+            if (current()) context.ui.notify("The workstation approval configuration could not be verified for this AIR request.", "warning");
+        } finally {
+            if (session.approvalCheck === intent.operation) session.approvalCheck = undefined;
         }
     }
 
@@ -597,6 +662,9 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         handler: async (args, context) => {
             const session = active;
             const option = args.trim().toLowerCase();
+            const terminalEntry = session?.terminalOff;
+            if (session) session.terminalOff = undefined;
+            const terminal = context.mode === "tui" && terminalEntry?.option === option ? terminalEntry.terminal : null;
             if (option === "on" || option === "sensitive") {
                 try {
                     const message = await requestChange(context);
@@ -625,8 +693,11 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 return context.ui.notify(status + " An escalation is unresolved. Retry /sensitive on. " + blockedInference, "warning");
             if (result.sensitivity === "sensitive") {
                 try {
-                    const message = await requestLowering(session, context, result);
-                    if (sameSession(session, context)) context.ui.notify(status + " " + message, "info");
+                    const accepted = await requestLowering(session, context, result);
+                    if (sameSession(session, context)) {
+                        context.ui.notify(status + " AIR accepted the request for separate human approval. Use /sensitive to check the confirmed policy.", "info");
+                        void offerWorkstationApproval(session, context, accepted, terminal);
+                    }
                 } catch (error) {
                     const message = error instanceof SensitivityDiagnostic ? error.message : "AIR could not submit the request for human approval.";
                     if (sameSession(session, context)) context.ui.notify(status + " " + message, "warning");

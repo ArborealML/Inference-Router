@@ -9,7 +9,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 - v0.12.234 — accept the advertised private Pi reasoning levels, continuous usage and bounded context warnings on enrolled text routes (§§5.6, 13.2).
 
-- v0.12.233 — supervise the workstation approval stream and check exact protected route enrollment before initialization (§§5.6.2, 14).
+- v0.12.233 — supervise the workstation approval stream and check exact protected route enrollment before initialization (§§5.6.2, 14). offer the exact workstation approval command after confirmed intent intake and open an optional OS prompt on the originating interactive Pi terminal (§13.2).
 
 - v0.12.232 — order caller activation against root publication and verify exact current policy during human approval (§§5.6.2, 14).
 
@@ -17,9 +17,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 - v0.12.230 — require authoritative root snapshot evidence before activating a workstation caller's scoped proofs (§§5.6.2, 14).
 
-- v0.12.229 — exercise workstation private generation through the ordinary native resident lease and current owned policy in one router (§§5.6.2, 14).
-
-- v0.12.229 — admit the bounded Pi text and function-history dialect through independently enrolled private destinations (§§5.6, 12.1.1, 13.2).
+- v0.12.229 — exercise workstation private generation through the ordinary native resident lease and current owned policy in one router (§§5.6.2, 14). admit the bounded Pi text and function-history dialect through independently enrolled private destinations (§§5.6, 12.1.1, 13.2).
 
 - v0.12.228 — bind workstation caller scopes to the enrolled private engine and restrict the inference credential to generation (§5.6.2).
 
@@ -6274,6 +6272,16 @@ polls scoped status while the session is active for up to one minute from intake
 result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
 sessions stops that wait. A restored session can resume the remaining wait. An unresolved
 escalation keeps dependent inference blocked.
+
+After exact intake and a fresh same-store, same-revision sensitive read, Pi can show the
+token-free workstation approval command for that operation. The optional popup requires
+a direct terminal submission, a root-owned workstation pin for the origin, CA and store, and
+one visible attached tmux client on the originating pane. Pi revalidates the session and
+request before starting the pinned approval program with `sudo -k`. Other terminals can
+run the printed command. The workstation must require interactive OS authentication and
+the authority's exact-operation confirmation. Pi observes approval only through a later
+authenticated read. A stale receipt, changed binding or already-insensitive state produces
+no popup.
 
 Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference
 proof. Failed escalation, unavailable inference authority or a changed protected binding blocks

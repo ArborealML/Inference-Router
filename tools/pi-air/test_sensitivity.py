@@ -143,7 +143,7 @@ class StatusHandler(BaseHTTPRequestHandler):
             return reply(200, b"data: " + chunk + b"\n\ndata: [DONE]\n\n", "text/event-stream")
         if self.path == "/admin/policy/sensitivity/intent":
             server.intents.append((proof == "Bearer " + ESCALATE, group, body))
-            if group != GROUP or proof != "Bearer " + ESCALATE or server.intent_result == "refused":
+            if group != GROUP or proof != "Bearer " + ESCALATE or server.intent_result in {"refused", "withdrawn"}:
                 return reply(403, {"error": {"code": "verified_scope_required"}})
             revision, sensitive, _ = server.status
             if not sensitive or body != {"operation": body["operation"], "expectedRevision": revision, "sensitive": False}:
@@ -151,6 +151,10 @@ class StatusHandler(BaseHTTPRequestHandler):
             if server.intent_result == "lost":
                 return reply(503, {"error": {"code": "policy_group_unavailable"}})
             store = OTHER_STORE if server.intent_result == "unmatched" else server.store
+            if server.intent_result == "advanced":
+                server.status = (revision + 1, False, "confirmed")
+            if server.intent_result == "hold-check":
+                server.hold.clear()
             return reply(202, {"Operation": body["operation"], "PolicyStore": store, "Group": group,
                 "ExpectedRevision": revision, "Sensitive": False})
         if self.path != "/admin/policy/sensitivity":
@@ -209,6 +213,93 @@ def wait_for_result(path, labels, session, result=None, after=0):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_workstation_approval_fallback_requires_the_current_exact_intent(self):
+        with tempfile.TemporaryDirectory(prefix="air-pi-approval-") as scratch:
+            directory = Path(scratch)
+            agent = directory / "agent"
+            agent.mkdir()
+            (agent / "settings.json").write_text(json.dumps({"retry": {"enabled": False}}))
+            entry = directory / "installed.mjs"
+            entry.write_text(extension_source().decode().replace(
+                '"/etc/arboreal-air/workstation-pi.json"', json.dumps(str(directory / "not-installed.json"))))
+            bindings = directory / "bindings.json"
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            for name, proof in [("read", PROOF), ("change", ESCALATE)]:
+                protected_write(directory / name, proof)
+            saved = directory / "saved.jsonl"
+            other = directory / "other.jsonl"
+            with ScopedStatus(directory).running() as status, FakeRouter().running() as ordinary:
+                env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1", "AIR_API_KEY": "ordinary-key",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings),
+                       "TMUX": str(directory / "unrelated.sock") + ",1,0", "TMUX_PANE": "%1"}
+                with pi_process(directory, env, [entry], other) as pi:
+                    pi.prompt("Seed unrelated fixture session.")
+                    pi.settled()
+                ordinary_posts = len(ordinary.snapshot())
+                with pi_process(directory, env, [entry], saved) as pi:
+                    session = pi.send("get_state")["sessionId"]
+                    protected_write(bindings, json.dumps({"version": 1, "bindings": [{
+                        "sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
+                        "group": GROUP, "readProofFile": str(directory / "read"), "escalateProofFile": str(directory / "change"),
+                        "caFile": str(status.certificate)}]}))
+
+                    def notice(command, text):
+                        offset = len(pi.seen)
+                        self.assertEqual("handled", pi.prompt(command)["disposition"])
+                        matches = lambda event: event.get("method") == "notify" and text in event.get("message", "")
+                        return next((event for event in pi.seen[offset:] if matches(event)), None) or pi.wait(matches)
+
+                    def require_no_approval(offset):
+                        self.assertFalse(any("/usr/bin/sudo" in event.get("message", "") or
+                            "Opening OS approval" in event.get("message", "") for event in pi.seen[offset:]))
+
+                    offset = len(pi.seen)
+                    notice("/sensitive off", "Already off.")
+                    require_no_approval(offset)
+                    self.assertEqual([], status.intents)
+
+                    status.status = (12, True, "confirmed")
+                    for outcome, warning in (("unmatched", "unmatched approval receipt"),
+                                             ("withdrawn", "refused the request for human approval")):
+                        offset = len(pi.seen)
+                        status.intent_result = outcome
+                        notice("/sensitive off", warning)
+                        notice("/sensitivity", "sensitive (policy revision 12)")
+                        require_no_approval(offset)
+
+                    offset = len(pi.seen)
+                    status.intent_result = "advanced"
+                    notice("/sensitivity off", "accepted the request for separate human approval")
+                    notice("/sensitive", "insensitive (policy revision 13)")
+                    require_no_approval(offset)
+
+                    status.status = (14, True, "confirmed")
+                    status.intent_result = None
+                    offset = len(pi.seen)
+                    notice("/sensitive off", "accepted the request for separate human approval")
+                    exact = "/usr/bin/sudo -k -- /usr/local/libexec/arboreal-air/air-policy serve "
+                    exact += f"--workstation-policy-control /run/arboreal-air-policy approve {STORE} {GROUP} 14 "
+                    exact += status.intents[-1][2]["operation"]
+                    matches = lambda event: event.get("method") == "notify" and exact in event.get("message", "")
+                    if not any(matches(event) for event in pi.seen[offset:]):
+                        pi.wait(matches)
+                    self.assertNotIn("Opening OS approval", "\n".join(event.get("message", "") for event in pi.seen[offset:]))
+                    self.assertEqual((14, True, "confirmed"), status.status)
+
+                    status.intent_result = "hold-check"
+                    offset = len(pi.seen)
+                    notice("/sensitive off", "accepted the request for separate human approval")
+                    try:
+                        self.assertFalse(pi.send("switch_session", sessionPath=str(other))["cancelled"])
+                    finally:
+                        status.hold.set()
+                    notice("/sensitive", "AIR sensitivity: unknown.")
+                    require_no_approval(offset)
+                    self.assertEqual(ordinary_posts, len(ordinary.snapshot()))
+                    self.assertEqual([], status.chats)
+                    self.assertEqual([], status.mutations)
+
     def test_root_bootstrap_and_late_binding_read_before_inference(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-root-") as scratch:
             directory = Path(scratch)

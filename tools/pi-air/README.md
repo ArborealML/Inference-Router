@@ -194,6 +194,18 @@ sensitivity requirement only after it confirms
 insensitive policy at a later revision in the same store and group. It continues to use the
 bound protected inference route. The agent tool remains escalation-only.
 
+After AIR accepts a still-current request, Pi can print the exact approval command for
+the store, group, revision and operation. Run it in a terminal on the workstation that
+hosts the approval authority. A workstation can opt in to opening an approval popup
+from the originating attached tmux pane. The root-owned
+`/etc/arboreal-air/workstation-pi.json` must match the bound HTTPS origin, CA and store.
+It contains `version` (1), `origin`, `caFile`, `policyStore` and the public `owner` name.
+The configuration and public CA must have root-owned, non-writable ancestors and regular,
+root-owned files. The popup invokes `sudo -k` with the pinned workstation policy program.
+Configure the workstation to require fresh interactive authentication for that command,
+followed by its exact-operation confirmation. Dismissing the popup leaves approval to
+the independent authority. Pi displays the next policy state after an authenticated read.
+
 A binding with `inferenceProofFile` sends ordinary AIR chat, tool continuations, retries and
 auxiliary calls, including compaction, to the bound HTTPS origin. It sends the inference
 credential and group header there. An unavailable proof, lost binding or unconfirmed escalation
