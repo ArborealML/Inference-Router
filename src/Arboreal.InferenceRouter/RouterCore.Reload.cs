@@ -7,27 +7,37 @@ public sealed partial class RouterCore
     internal sealed class ConfigurationGeneration(long number, RouterConfig settings, ReloadConfiguration? file,
         Dictionary<string, EngineRuntime> engines)
     {
-        internal Dictionary<string, string> Aliases { get; } = BuildAliases(settings);
-        private static Dictionary<string, string> BuildAliases(RouterConfig config)
+        internal Dictionary<string, string> ExactNames { get; } = BuildExactNames(settings);
+        internal Dictionary<string, string?> Aliases { get; } = BuildAliases(settings);
+
+        private static Dictionary<string, string> BuildExactNames(RouterConfig config)
         {
-            var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var engine in config.Engines.Values)
+                foreach (var name in engine.Catalog.Keys) names.TryAdd(name, name);
+            foreach (var provider in config.CommercialProviders.Values)
+                foreach (var model in provider.Models.Keys) names.TryAdd(model, model);
+            return names;
+        }
+
+        private static Dictionary<string, string?> BuildAliases(RouterConfig config)
+        {
+            var aliases = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
             foreach (var engine in config.Engines.Values)
                 foreach (var (name, model) in engine.Catalog)
-                {
-                    aliases.TryAdd(name, name);
-                    foreach (var alias in model.Aliases) aliases.TryAdd(alias, name);
-                }
-            foreach (var provider in config.CommercialProviders.Values.Where(static provider => provider.Enabled))
-                foreach (var model in provider.Models.Keys) aliases.TryAdd(model, model);
+                    foreach (var alias in model.Aliases)
+                        if (!aliases.TryAdd(alias, name) && !string.Equals(aliases[alias], name, StringComparison.OrdinalIgnoreCase))
+                            aliases[alias] = null;
             return aliases;
         }
+
         internal long Number { get; } = number;
         internal RouterConfig Settings { get; } = settings;
         internal ReloadConfiguration? File { get; } = file;
         internal IReadOnlyDictionary<string, EngineRuntime> Engines { get; } =
             new ReadOnlyDictionary<string, EngineRuntime>(engines);
         internal ICapabilitySource[] Capabilities { get; } = [.. engines.Values];
-        internal bool HasHostedForwarder { get; } = engines.Values.Any(static engine => engine.IsHostedForwarder);
+        internal bool HasHostedForwarder { get; } = engines.Values.Any(static engine => engine.ChecksHostedContext);
     }
 
     internal enum NativeTargetResetStatus { Reset, Stale, Closing, Unavailable }
@@ -148,9 +158,14 @@ public sealed partial class RouterCore
                 }
             }
             var next = new ConfigurationGeneration(checked(expected + 1), settings, candidate, routes);
-            var target = ResolveCanonical(settings.DefaultModel, next);
+            var sharedDefault = settings.LogicalModels.TryGetValue(settings.DefaultModel, out var logicalDefault) &&
+                logicalDefault.Placements.Any(placement => routes.ContainsKey(placement.Engine));
+            if (!sharedDefault && !next.ExactNames.ContainsKey(settings.DefaultModel) &&
+                next.Aliases.TryGetValue(settings.DefaultModel, out var alias) && alias is null)
+                return (ConfigReloadStatus.Invalid, previous.Number);
+            var target = sharedDefault ? settings.DefaultModel : ResolveCanonical(settings.DefaultModel, next);
             EngineRuntime? witness = null;
-            if (!routes.Values.Any(engine => engine.DeclaresModel(target)))
+            if (!sharedDefault && !routes.Values.Any(engine => engine.DeclaresModel(target)))
             {
                 witness = retained.FirstOrDefault(engine => engine.ReportsReloadDefault(target));
                 if (witness is null) return (ConfigReloadStatus.Invalid, previous.Number);

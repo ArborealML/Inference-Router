@@ -212,7 +212,11 @@ internal sealed class CommercialSpendEnrollment
             foreach (var (code, category) in response.Codes.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
                 result.Append(CultureInfo.InvariantCulture, $"{code}|{category}\n");
             foreach (var (model, configuration) in provider.Models.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
+            {
                 result.Append(CultureInfo.InvariantCulture, $"{model}|{configuration.RequestId}|{configuration.ServedId}|{configuration.Equivalence}|{string.Join(',', configuration.ReasoningEfforts)}\n");
+                if (configuration.MaxContext is { } window)
+                    result.Append(CultureInfo.InvariantCulture, $"context_window:{window}\n");
+            }
             if (provider.InferenceHeaders.Stamp is { } headers)
                 result.Append(CultureInfo.InvariantCulture, $"inference_headers:{headers}\n");
         }

@@ -193,9 +193,9 @@ internal sealed partial class CommercialSpendStore : IAsyncDisposable
     internal Guid Writer => _writer.Epoch;
     internal Guid Domain => _writer.Domain;
 
-    internal WriterCommercialUse DescribeWriterUse(Reservation hold, DirectChatBinding binding) => new(Domain, binding.Writer,
+    internal WriterCommercialUse DescribeWriterUse(Reservation hold, DirectChatBinding binding, string? modelVariant = null) => new(Domain, binding.Writer,
         binding.Invocation, binding.Ticket, binding.Provider.Account, binding.Provider.Name, binding.BodySha256, binding.CredentialEpoch,
-        hold.Maximum, _enrollment.Bind(binding, hold.Maximum, hold.Budgets));
+        hold.Maximum, _enrollment.Bind(binding, hold.Maximum, hold.Budgets), ModelVariant: modelVariant);
 
     internal WriterCommercialDisposition ResolveWriterUse(WriterCommercialUse use)
     {
@@ -321,12 +321,13 @@ internal sealed partial class CommercialSpendStore : IAsyncDisposable
         }
     }
 
-    internal async Task ArmAsync(Reservation hold, DirectChatBinding binding, byte[] projection, CancellationToken cancellationToken)
+    internal async Task ArmAsync(Reservation hold, DirectChatBinding binding, byte[] projection, CancellationToken cancellationToken,
+        string? concreteModel = null)
     {
         if (_enrollment.Tariff(binding.Provider)?.QuoteProjected(projection) != hold.Maximum)
             throw new RouterRequestException("commercial_charge_unbounded", "the projected chat exceeded its enrolled charge bound");
         if (hold.Subscription is { Quote: var quote } && (quote.BodySha256 != binding.BodySha256 ||
-            !Equals(quote, _enrollment.QuoteSubscription(binding.Provider, hold.Ticket.Model, projection))))
+            !Equals(quote, _enrollment.QuoteSubscription(binding.Provider, concreteModel ?? hold.Ticket.Model, projection))))
             throw new RouterRequestException("commercial_charge_unbounded", "the projected chat changed its subscription bound");
         var account = hold.Account;
         await account.Serial.WaitAsync(cancellationToken).ConfigureAwait(false);

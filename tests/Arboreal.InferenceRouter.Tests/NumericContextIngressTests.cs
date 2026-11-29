@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -24,16 +25,24 @@ public sealed class NumericContextIngressTests
         """;
 
     [Theory(Timeout = 20_000)]
-    [InlineData(false, 33, true)]
-    [InlineData(true, 302, true)]
-    [InlineData(true, 90_104, true)]
-    [InlineData(true, 90_105, false)]
-    public async Task OrdinaryHttpFitsTheProjectedBodyAndPhysicalWindow(bool supportsTools, int count, bool accepted)
+    [InlineData(false, 33, true, false)]
+    [InlineData(true, 302, true, false)]
+    [InlineData(true, 90_104, true, false)]
+    [InlineData(true, 90_105, false, false)]
+    [InlineData(true, 90_104, true, true)]
+    public async Task OrdinaryHttpFitsTheProjectedBodyAndPhysicalWindow(bool supportsTools, int count, bool accepted, bool shared)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
         using var backend = new MayaFixture { Count = count };
         var config = MakeConfig(backend, enrolled: true);
+        if (shared)
+        {
+            var ordinary = RouterConfigLoader.Load(ConfigReloadWireTests.External("alternate", "other-variant"));
+            config.Engines = config.Engines.Concat(ordinary.Engines).ToDictionary(StringComparer.Ordinal);
+            config.LogicalModels = new[] { new LogicalModel("alias", [new("alternate", "other-variant"), new("maya", Model)]) }
+                .ToFrozenDictionary(static definition => definition.Name, StringComparer.Ordinal);
+        }
         await using var app = ServerApp.Build([], configPath: null, configOverride: config);
         await app.StartAsync(ct);
         using var transport = new SocketsHttpHandler { UseProxy = false };
@@ -62,6 +71,7 @@ public sealed class NumericContextIngressTests
         Assert.Equal(rendered, Assert.Single(backend.InferenceBodies));
         var ticket = Assert.IsType<TicketSnapshot>(router.TryGetTicket(response.Headers.GetValues("X-Inference-Ticket").Single()));
         Assert.Equal(Math.Max(65_536L, count + 8192L + 8), ticket.RequiredContext);
+        if (shared) Assert.Equal(Model, ticket.ModelVariant);
         Assert.Equal(98_304, ticket.AllocatedContext);
         Assert.Equal(1, ticket.PhysicalSlots);
         Assert.Equal(1, ticket.AdmissionTarget);

@@ -16,7 +16,7 @@ import unittest
 import uuid
 
 from install import extension_source
-from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler
+from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS
 
 
 ROOT = Path(__file__).parent.resolve()
@@ -54,6 +54,12 @@ class ScopedStatus(ThreadingHTTPServer):
         self.status = (11, False, "confirmed")
         self.store = STORE
         self.requests = Queue()
+        self.catalog_reads = []
+        self.catalog = {"Instance": "scoped", "Generation": 1, "DefaultModel": MODELS[0],
+                        "Engines": [{"Name": "maya", "Models": [
+                            {"Id": model, "DefaultProfile": "standard", "Aliases": [],
+                             "Profiles": [{"Name": name, "MaxContext": window, "MaxSlots": 1}
+                                          for name, window in WINDOWS.items()]} for model in MODELS]}]}
         self.mutations = []
         self.intents = []
         self.intent_result = None
@@ -93,6 +99,18 @@ class StatusHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         proof = self.headers.get("Authorization")
         group = self.headers.get("X-Inference-Policy-Group")
+        if self.path == "/admin/catalog":
+            self.server.catalog_reads.append((proof == f"Bearer {PROOF}", group))
+            if proof != f"Bearer {PROOF}" or group != GROUP:
+                self.send_error(403)
+                return
+            payload = json.dumps(self.server.catalog).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if self.path.startswith("/admin/tickets/"):
             self.server.cost_reads.append((self.path, proof == f"Bearer {PROOF}", group))
             ticket = self.path.rsplit("/", 1)[-1]
@@ -303,6 +321,45 @@ def wait_for_result(path, labels, session, result=None, after=0):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_bound_catalog_selects_the_scoped_logical_model(self):
+        with tempfile.TemporaryDirectory(prefix="air-pi-scoped-catalog-") as scratch:
+            directory = Path(scratch)
+            entry = directory / "installed.mjs"
+            entry.write_bytes(extension_source())
+            agent = directory / "agent"
+            agent.mkdir()
+            bindings = directory / "bindings.json"
+            read_proof = directory / "read"
+            inference_proof = directory / "infer"
+            protected_write(read_proof, PROOF)
+            protected_write(inference_proof, INFER)
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            saved = directory / "session.jsonl"
+            with ScopedStatus(directory).running() as status, FakeRouter().running() as ordinary:
+                env = {"PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
+                with pi_process(directory, env, [entry], saved) as pi:
+                    pi.prompt("Open fixture session")
+                    pi.settled()
+                    session = pi.send("get_state")["sessionId"]
+                row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
+                       "group": GROUP, "readProofFile": str(read_proof), "inferenceProofFile": str(inference_proof),
+                       "caFile": str(status.certificate)}
+                protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+                visible = status.catalog["Engines"][0]["Models"][0]
+                visible.update({"Aliases": ["private-shared"], "LogicalSelectors": ["private-shared"],
+                                "ObservedContextWindow": 131072})
+                with pi_process(directory, env, [entry], saved) as pi:
+                    pi.model("private-shared")
+                    pi.prompt("/context")
+                    self.assertTrue(any("private-shared · Pi ceiling" in item.get("message", "") for item in pi.seen))
+                    pi.prompt("Use the scoped shared model")
+                    pi.settled()
+                    self.assertEqual(["private-shared"], [request[3]["model"] for request in status.chats])
+                    self.assertTrue(all(verified and group == GROUP for verified, group in status.catalog_reads))
+                    self.assertEqual(1, len(ordinary.snapshot()))
+
     def test_workstation_approval_fallback_requires_the_current_exact_intent(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-approval-") as scratch:
             directory = Path(scratch)

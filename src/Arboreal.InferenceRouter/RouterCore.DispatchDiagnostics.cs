@@ -241,14 +241,14 @@ public sealed partial class RouterCore
     {
         using var digest = new DispatchDigest();
         var ordinal = 0;
-        foreach (var engine in generation.Engines.Values)
+        foreach (var (engine, model) in ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent))
         {
             ordinal++;
-            if (!AllowsOwnedRoute(request.Ticket, engine)) continue;
+            if (!AllowsOwnedRoute(request.Ticket, engine, model)) continue;
             var group = LocalGroup(engine.Name);
             var revision = group?.Revision ?? 0;
             var observed = engine.ReadDispatchObservation();
-            var fit = ReadRouteFit(request, engine, observed);
+            var fit = ReadRouteFit(request, engine, observed, model);
             if (ReadWaitEvidence(request, engine, generation.Settings, fit, ordinal, revision, ReadTuningAdvice(request, engine),
                 fullThread) is { } evidence)
                 evidence.AppendTo(digest);
@@ -265,11 +265,11 @@ public sealed partial class RouterCore
     private RouteWaitEvidence? ReadWaitEvidence(QueuedRequest request, EngineRuntime engine, RouterConfig config,
         PrefixAwareScheduler.RouteFit fit, int ordinal, long groupRevision, ExactTicketAdmission.TuningAdvice tuning, bool fullThread)
     {
-        var model = request.Ticket.Model;
+        var model = fit.ConcreteModel ?? request.Ticket.Model;
         if (fullThread && request.AutomaticFit is not null)
             return SupportsNumericCandidate(engine, model, request.Ticket.OwnedPolicy, automatic: true)
                 ? new(ordinal, 0, Tuning: tuning) : null;
-        if (!fit.CanServeModel || engine.DirectChat is { } paid && request.CommercialService?.ContainsKey(paid) != true)
+        if (!fit.CanServeModel || engine.DirectChat is not null && request.CommercialService?.ContainsKey(new(engine, model)) != true)
             return null;
         if (request.Request.Options?.Profile is not null &&
             !PrefixAwareScheduler.FitsRequiredProfile(request, fit.NamedProfile?.Profile)) return null;
@@ -293,20 +293,20 @@ public sealed partial class RouterCore
 
         (int Named, int Switching) users;
         lock (_gate) users = _profileUsers.GetValueOrDefault(engine);
-        var scopes = ReadWaitScopes(request, engine);
+        var scopes = ReadWaitScopes(request, engine, model);
         return new(ordinal, groupRevision, fit.Observation.Capability.Version, fit.Observation.Inflight,
             fit.Observation.AdmissionClaims, engine.InferenceUses, engine.HasNamedUse, fit.CanLoad, fit.CanSwitchProfile,
             fit.ManagedResident?.Route.RouteIncarnation ?? 0, users.Named, users.Switching, scopes, tuning);
     }
 
-    private DispatchStamp ReadWaitScopes(QueuedRequest request, EngineRuntime engine)
+    private DispatchStamp ReadWaitScopes(QueuedRequest request, EngineRuntime engine, string model)
     {
         if (!UsesExactAdmission(engine) && engine.DirectChat is null) return default;
         using var digest = new DispatchDigest();
         if (UsesExactAdmission(engine)) _admission!.AppendDispatchEvidence(digest, engine.Name, request.Ticket);
         if (engine.DirectChat is { } provider)
         {
-            var scope = CommercialScopeIdentity.For(provider, provider.Models[request.Ticket.Model]);
+            var scope = CommercialScopeIdentity.For(provider, provider.Models[model]);
             _commercialCapacity?.AppendDispatchEvidence(digest, scope);
             _commercialSpend?.AppendDispatchEvidence(digest, scope);
             if (_directChat?.Routing is { Fallback: CommercialFallback.WaitForPrivate } routing)

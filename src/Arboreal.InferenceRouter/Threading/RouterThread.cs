@@ -111,6 +111,11 @@ public sealed class RouterTicket
         QueuedAt = queuedAt;
     }
 
+    // The queue and public ticket keep Model. Physical work uses the single selected variant.
+    internal LogicalModelIntent? LogicalIntent { get; init; }
+    internal string? SelectedModel { get; set; }
+    internal string DispatchModel => SelectedModel ?? Model;
+
     public string Id { get; }
     // Only the original cold local switch owner records completed steps.
     internal volatile int CompletedSwitchSteps = -1;

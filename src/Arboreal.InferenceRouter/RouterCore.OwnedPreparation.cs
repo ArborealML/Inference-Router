@@ -2,12 +2,13 @@ namespace Arboreal.InferenceRouter;
 
 // A preparation belongs to one queued ticket, policy revision and engine instance.
 // It never reserves a thread, engine request count or physical sender.
-internal sealed class OwnedPrivatePreparation(EngineRuntime engine, HashSet<EngineRuntime> tried,
+internal sealed class OwnedPrivatePreparation(EngineRuntime engine, string model, HashSet<ModelRoute> tried,
     IDisposable storeWriter, CancellationToken shutdown, CancellationToken caller, CancellationToken execution) : IDisposable
 {
     internal EngineRuntime Engine { get; } = engine;
+    internal string Model { get; } = model;
     internal CancellationTokenSource Stop { get; } = CancellationTokenSource.CreateLinkedTokenSource(shutdown, caller, execution);
-    internal HashSet<EngineRuntime> Tried { get; } = tried;
+    internal HashSet<ModelRoute> Tried { get; } = tried;
     internal TaskCompletionSource Finished { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     internal OwnedPrivateAttempt? Attempt { get; private set; }
 
@@ -36,14 +37,14 @@ public sealed partial class RouterCore
     private bool UsesOwnedJournal(RouterTicket ticket, EngineRuntime engine) => engine.DirectChat is null && _hostManager?.OwnsRemote(engine.Name) != true &&
         ticket.OwnedPolicy is not null && _ownedPolicy?.Store.UsesGroupJournals == true;
 
-    private bool OwnedPreparedFor(RouterTicket ticket, EngineRuntime engine) => !UsesOwnedJournal(ticket, engine) ||
-        Volatile.Read(ref ticket.PrivatePreparation) is { Ready: true } preparation && ReferenceEquals(preparation.Engine, engine);
+    private bool OwnedPreparedFor(RouterTicket ticket, EngineRuntime engine, string model) => !UsesOwnedJournal(ticket, engine) ||
+        Volatile.Read(ref ticket.PrivatePreparation) is { Ready: true } preparation && ReferenceEquals(preparation.Engine, engine) && preparation.Model == model;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "The queued ticket owns the preparation immediately. Queue retirement or the physical sender disposes it.")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("IDisposableAnalyzers.Correctness", "IDISP001:Dispose created",
         Justification = "The queued ticket owns the preparation immediately. Queue retirement or the physical sender disposes it.")]
-    private AdmissionTake PrepareOwnedDispatch(ModelQueue queue, QueuedRequest candidate, EngineRuntime engine,
+    private AdmissionTake PrepareOwnedDispatch(ModelQueue queue, QueuedRequest candidate, EngineRuntime engine, string model,
         ConfigurationGeneration generation)
     {
         var ticket = candidate.Ticket;
@@ -53,16 +54,16 @@ public sealed partial class RouterCore
         lock (queue.Gate)
         {
             if (!IsCurrentQueue(queue, candidate, generation) || !queue.Contains(candidate) ||
-                !IsPendingAndThreadAdmissible(candidate) || !AllowsOwnedRoute(ticket, engine) || ticket.ExecCts is not { } execution)
+                !IsPendingAndThreadAdmissible(candidate) || !AllowsOwnedRoute(ticket, engine, model) || ticket.ExecCts is not { } execution)
                 return new(TakeResult.Ineligible);
             previous = ticket.PrivatePreparation;
             if (previous is { Ready: false }) return new(TakeResult.Preparing);
             var tried = previous?.Tried ?? [];
-            if (!tried.Add(engine)) return new(TakeResult.PreparationExhausted);
+            if (!tried.Add(new(engine, model))) return new(TakeResult.PreparationExhausted);
             var writer = _ownedPolicy!.Store.RetainWriterForRetirement();
             if (writer is null) return new(TakeResult.Ineligible);
             RetireCommercialPreparation(ticket);
-            preparation = new(engine, tried, writer, _shutdownToken, candidate.CallerToken, execution.Token);
+            preparation = new(engine, model, tried, writer, _shutdownToken, candidate.CallerToken, execution.Token);
             Volatile.Write(ref ticket.PrivatePreparation, preparation);
         }
         if (previous is not null) ScheduleOwnedRetirement(ticket, previous, queued: true);
@@ -79,7 +80,7 @@ public sealed partial class RouterCore
         {
             var ct = preparation.Stop.Token;
             ct.ThrowIfCancellationRequested();
-            var model = engine.CanonicalModel(ticket.Model) ?? ticket.Model;
+            var model = engine.CanonicalModel(preparation.Model) ?? preparation.Model;
             var body = ModelRewriter.Rewrite(candidate.Request.Body, model, candidate.Request.Stream, out var expectedChoices);
             // Rewrite returns a fresh byte array. The content gets exclusive ownership of it.
             var attempt = preparation.SetAttempt(_ownedPolicy!, ticket,

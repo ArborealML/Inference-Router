@@ -242,10 +242,12 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}.inference_headers requires the built-in ordinary forward-only transport.");
         if (def.Accounting is not null && (!_hostedForwarder || handler is not null || def.Endpoint.UserInfo.Length != 0))
             throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}.accounting requires the built-in ordinary forward-only transport.");
-        if (_hostedForwarder && def.ConfiguredHostedParallelism is > 0 and var parallelism)
+        var enrolledModelWindows = ownedPrivateTransport && hostEnrollment is null && _lifecycleBinding is null &&
+            def.ModelsContextWindowPath is not null;
+        if ((_hostedForwarder || enrolledModelWindows) && def.ConfiguredHostedParallelism is > 0 and var parallelism)
         {
             _hostedParallelism = parallelism;
-            _hostedEndpointCap = def.Capabilities.DeclaredMaxSlots is > 0;
+            _hostedEndpointCap = _hostedForwarder && def.Capabilities.DeclaredMaxSlots is > 0;
         }
         _trie = new PrefixTrie(config.Scheduler.PrefixTrieMaxNodes);
         _apiKey = directChat is null ? ResolveApiKey(def) : null;
@@ -2333,11 +2335,10 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     public string? CanonicalModel(string requested)
     {
-        foreach (var (name, md) in _catalog)
-        {
+        foreach (var name in _catalog.Keys)
             if (name.Equals(requested, StringComparison.OrdinalIgnoreCase)) return name;
-            if (md.Aliases.Contains(requested, StringComparer.OrdinalIgnoreCase)) return name;
-        }
+        foreach (var (name, model) in _catalog)
+            if (model.Aliases.Contains(requested, StringComparer.OrdinalIgnoreCase)) return name;
         return null;
     }
 
@@ -2423,11 +2424,11 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         var cap = Capability;
         if (UsesVllmArgv && cap.NativeWatch is not { Health: NativeLaunchHealth.Eligible, ServingProcess: not null })
             return false;
-        var exact = named is null ? candidate.PreferredColdTarget : GetProfile(candidate.Ticket.Model, named);
+        var exact = named is null ? candidate.PreferredColdTarget : GetProfile(candidate.Ticket.DispatchModel, named);
         var window = !candidate.HasProfileSelection && !UsesVllmArgv
             ? candidate.ExplicitContextMinimum : candidate.RequiredContextTokens;
-        return (named is null && exact is null || exact is not null && MatchesNamedResident(candidate.Ticket.Model, exact, cap)) &&
-            ReadyIn(cap, candidate.Ticket.Model, window, exact);
+        return (named is null && exact is null || exact is not null && MatchesNamedResident(candidate.Ticket.DispatchModel, exact, cap)) &&
+            ReadyIn(cap, candidate.Ticket.DispatchModel, window, exact);
     }
 
     internal static RouterRequestException ProfileNoLongerReady() =>
@@ -2530,7 +2531,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     internal bool AllowsLegacyPreferredProfile => _hostEnrollment is null && DirectChat is null && !UsesHostedModelWindows;
     internal ProviderAccountingPlan? Accounting => _def.Accounting;
     internal bool IsPrivateCostRoute { get; }
-    internal bool IsHostedForwarder => _hostedForwarder;
+    internal bool ChecksHostedContext => _hostedForwarder || UsesHostedModelWindows;
     internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;
     internal bool HasDeclaredCatalog => _catalog.Count != 0;
     internal bool MayHaveHostedWindow(string model, EngineCapability cap) => UsesHostedModelWindows &&
@@ -2541,7 +2542,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal RouterRequestException? ReadHostedCapacityFailure(EngineCapability cap, string model, long required, bool explicitMinimum)
     {
-        if (!_hostedForwarder) return null;
+        if (!ChecksHostedContext) return null;
         if (!UsesHostedModelWindows)
         {
             var legacyWindow = cap.Serving.WindowFor(model);

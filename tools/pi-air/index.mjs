@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, openAIWireBody, parseCatalog, parseWireCapabilities, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
-import { attachSessionSensitivity } from "./sensitivity.mjs";
+import { attachSessionSensitivity, sensitivityRefreshEvent } from "./sensitivity.mjs";
 
 class PermanentTicketError extends Error {}
 
@@ -129,7 +129,7 @@ function observeSpeed(req, chunk, now) {
 }
 
 export default async function air(pi) {
-    const captureSensitivityGuard = attachSessionSensitivity(pi);
+    const {captureInference: captureSensitivityGuard, readCatalog: readScopedCatalog} = attachSessionSensitivity(pi);
     const base = process.env.PI_AIR_BASE_URL;
     if (!base) return;
     const url = new URL(base);
@@ -151,7 +151,7 @@ export default async function air(pi) {
         execFile("tmux", ["display-message", "-p", "-t", pane, "#{session_name}"],
             {timeout: 500, maxBuffer: 4096}, (error, stdout) => resolve(error ? undefined : stdout.trim()));
     }) : undefined;
-    let catalog, etag, ctx, lifetime, branch, latest, turnSelection;
+    let catalog, etag, scopedCatalog, ctx, lifetime, branch, latest, turnSelection;
     let engines = [];
     let numericAvailable = false;
     let choices = new Map();
@@ -198,17 +198,32 @@ export default async function air(pi) {
     function resolveSelection(model, choice) {
         const row = catalog.models.get(model.id);
         const optedIn = numericPreview && choice?.numeric;
-        const minimum = optedIn ? null : choice?.window;
-        const ceiling = optedIn ? choice.ceiling : minimum;
+        const ceiling = optedIn ? choice.ceiling : choice?.window;
         const unavailable = !row || (choice?.unavailable && !ceiling);
         const capacity = unavailable ? undefined : ceiling ?? (tier(row).window || observedWindow(row, engines));
+        const minimum = optedIn ? null : choice?.window ?? (row?.logical ? capacity : undefined);
         const floor = choice?.floor;
         const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : "ordinary";
         return {model, capacity, maxTokens: capacity && outputBudget(capacity, model.id), minimum, floor, contextMode, priority};
     }
 
     async function refresh(signal) {
+        const owner = branch;
         const options = {signal: boundedSignal(signal)};
+        const scoped = await readScopedCatalog?.(options.signal);
+        if (owner !== branch) return;
+        if (scoped) {
+            const snapshot = JSON.stringify(scoped);
+            if (scopedCatalog === snapshot) return;
+            const next = parseCatalog(scoped, wireCapabilities);
+            scopedCatalog = snapshot;
+            catalog = next;
+            engines = [];
+            etag = undefined;
+            numericAvailable = false;
+            await publish();
+            return;
+        }
         const result = await admin("catalog", {...options, headers: etag ? {"If-None-Match": etag} : {}});
         let next = catalog;
         if (result.status !== 304) {
@@ -221,8 +236,11 @@ export default async function air(pi) {
             if (status.ok) live = (await status.json()).Engines;
         } catch { /* Catalog entries remain usable without observed residency. */ }
         signal?.throwIfAborted();
+        if (owner !== branch) return;
         const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
-        const changed = supportsNumeric !== numericAvailable || next !== catalog || JSON.stringify(live) !== JSON.stringify(engines);
+        const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable || next !== catalog ||
+            JSON.stringify(live) !== JSON.stringify(engines);
+        scopedCatalog = undefined;
         numericAvailable = supportsNumeric;
         catalog = next;
         if (result.status !== 304) etag = result.headers.get("etag");
@@ -593,6 +611,11 @@ export default async function air(pi) {
         const kinds = ["catalog.changed", "engine.switch_started", "engine.switch_completed",
             "engine.switch_failed", "engine.health", "engine.profile", "engine.registered"];
         while (!signal.aborted) {
+            if (scopedCatalog !== undefined) {
+                try { await refresh(signal); } catch { /* Recheck the bound catalog on the next pass. */ }
+                await delay(3000, undefined, {signal}).catch(() => {});
+                continue;
+            }
             const connection = new AbortController();
             const observing = AbortSignal.any([connection.signal, signal]);
             let dirty = false, running, timer;
@@ -652,6 +675,18 @@ export default async function air(pi) {
         turnSelection = undefined;
         choices = new Map();
         priority = undefined;
+        const origin = branch;
+        if (scopedCatalog !== undefined) {
+            scopedCatalog = undefined;
+            catalog = {models: new Map(), defaultId: ""};
+        }
+        try { await refresh(origin.signal); }
+        catch {
+            if (origin !== branch) return;
+            // The prior branch's protected offers cannot be reused after a failed read.
+            catalog = {...catalog, models: new Map([...catalog.models].filter(([, model]) => !model.logical))};
+        }
+        if (origin !== branch) return;
         const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
         const entries = ctx.sessionManager.getBranch();
         const sources = new Map();
@@ -703,6 +738,9 @@ export default async function air(pi) {
         void follow(lifetime.signal);
     });
     pi.on("session_tree", async (_event, context) => bind(context));
+    pi.events.on(sensitivityRefreshEvent, () => {
+        if (branch && scopedCatalog !== undefined) void refresh(branch.signal).catch(() => {});
+    });
     pi.on("session_shutdown", () => {
         lifetime?.abort();
         for (const req of active) { req.abort.abort(); req.watch.abort(); }

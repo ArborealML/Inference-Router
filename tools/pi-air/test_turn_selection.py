@@ -411,6 +411,25 @@ class NumericContextTest(unittest.TestCase):
 
 
 class TurnSelectionTest(unittest.TestCase):
+    def test_explicit_shared_selector_uses_variant_context(self):
+        with FakeRouter().running() as router:
+            shared = "fixture-shared"
+            local = {"Id": MODELS[0], "Aliases": [shared], "LogicalSelectors": [shared], "Profiles": []}
+            hosted = {**local, "Id": "fixture-hosted", "ConfiguredContextWindow": 1048576}
+            router.engines_override = [{"Name": name, "Models": [model]} for name, model in
+                                       (("local", local), ("hosted", hosted))]
+            router.status_engines = [{"Engine": "local", "Healthy": True, "LoadedModels": [MODELS[0], "unlisted"],
+                                      "ObservedModelWindows": {MODELS[0]: 8192, "unlisted": 2097152}}]
+            with pi_session(router) as pi:
+                pi.model(shared)
+                pi.prompt("/context")
+                self.assertTrue(any("configured windows 8192, 1048576" in e.get("message", "") for e in pi.seen))
+                pi.prompt("/context 1m")
+                pi.prompt("Use the configured long window")
+                pi.settled()
+                post, = router.snapshot()
+                self.assertEqual((shared, "1048576"), (post["model"], post["context"]))
+
     def test_saved_parallel_profile_survives_removal_after_window_restore(self):
         with tempfile.TemporaryDirectory() as directory, FakeRouter(parallel_tiers=True).running() as router:
             session = Path(directory) / "session.jsonl"

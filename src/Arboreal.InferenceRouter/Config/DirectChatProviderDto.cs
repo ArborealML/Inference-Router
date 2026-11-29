@@ -39,6 +39,7 @@ public sealed class DirectChatModelDto
     [JsonPropertyName("request_id")][TomlPropertyName("request_id")] public string? RequestId { get; set; }
     [JsonPropertyName("served_id")][TomlPropertyName("served_id")] public string? ServedId { get; set; }
     [JsonPropertyName("equivalence")][TomlPropertyName("equivalence")] public string? Equivalence { get; set; }
+    [JsonPropertyName("max_context")][TomlPropertyName("max_context")] public long? MaxContext { get; set; }
     [JsonPropertyName("reasoning_efforts")][TomlPropertyName("reasoning_efforts")] public string[]? ReasoningEfforts { get; set; }
 }
 

@@ -9,7 +9,7 @@ import { setTimeout as delaySensitivity } from "node:timers/promises";
 import { captureWorkstationTerminal, findWorkstationApprovalClient, openWorkstationApprovalPopup, readWorkstationApprovalPin, workstationApprovalArgv } from "./workstation-approval.mjs";
 
 const sensitivityReadEvent = "air:sensitivity:read:v1";
-const sensitivityRefreshEvent = "air:sensitivity:refresh:v1";
+export const sensitivityRefreshEvent = "air:sensitivity:refresh:v1";
 const unknownSensitivity = Object.freeze({ sensitivity: "unknown" });
 const sensitivityTimeout = 3000;
 const sensitivityQueueLimit = 32;
@@ -98,7 +98,7 @@ async function saveSensitivityRootState(path, state) {
     }
 }
 
-function requestScopedPolicy(binding, proof, ca, signal, {mutation, ticket} = {}) {
+function requestScopedPolicy(binding, proof, ca, signal, {mutation, ticket, catalog} = {}) {
     return new Promise((resolve, reject) => {
         // A fresh direct TLS connection to the enrolled origin. HTTPS retains normal hostname and CA checks.
         const body = mutation && JSON.stringify(mutation);
@@ -106,7 +106,7 @@ function requestScopedPolicy(binding, proof, ca, signal, {mutation, ticket} = {}
         const approvalIntent = mutation?.sensitive === false;
         const path = createRoot ? "/admin/policy/root" :
             mutation ? "/admin/policy/sensitivity" + (approvalIntent ? "/intent" : "") :
-            ticket ? "/admin/tickets/" + ticket : "/admin/status";
+            ticket ? "/admin/tickets/" + ticket : catalog ? "/admin/catalog" : "/admin/status";
         const expectedStatus = approvalIntent ? 202 : 200;
         const request = requestSensitivityStatus(new URL(path, binding.origin), {
             method: mutation || createRoot ? "POST" : "GET",
@@ -757,8 +757,36 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             return {};
         }
     });
+    async function readCatalog(requestSignal) {
+        const session = active;
+        if (!session) return undefined;
+        const binding = await resolveBinding(session);
+        const signal = AbortSignal.any([requestSignal, session.lifetime.signal]);
+        signal.throwIfAborted();
+        if (!binding) {
+            if (session.transport || session.guarded) throw new Error("AIR catalog scope is unavailable");
+            return undefined;
+        }
+        const scope = policyScope(binding);
+        const key = JSON.stringify(binding);
+        const ca = binding.caPath && await readSensitivityFile(binding.caPath, 64 * 1024, false);
+        const [proof, inference, escalation] = await Promise.all([
+            readScopedProof(binding.proofPath), binding.inferencePath && readScopedProof(binding.inferencePath),
+            binding.escalationPath && readScopedProof(binding.escalationPath),
+        ]);
+        if (proof === inference || proof === escalation || proof === process.env.AIR_API_KEY ||
+            session.transport && session.transport !== scope || key !== JSON.stringify(await resolveBinding(session)))
+            throw new Error("AIR catalog scope is unavailable");
+        signal.throwIfAborted();
+        const reply = await requestScopedPolicy(binding, proof, ca, signal, {catalog: true});
+        if (key !== JSON.stringify(await resolveBinding(session)) || proof !== await readScopedProof(binding.proofPath) ||
+            ca !== (binding.caPath && await readSensitivityFile(binding.caPath, 64 * 1024, false)))
+            throw new Error("AIR catalog scope changed");
+        signal.throwIfAborted();
+        return reply;
+    }
     // Capture the originating lifetime before the adapter yields. Recheck it at the only POST boundary.
-    return authorizedInvocation => {
+    function captureInference(authorizedInvocation) {
         const session = active;
         return async (input, init, ordinaryFetch, markProtectedDispatch) => {
             const current = () => {
@@ -846,5 +874,6 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 throw new SensitivityDiagnostic("The verified AIR inference origin is unavailable.");
             }
         };
-    };
+    }
+    return {captureInference, readCatalog};
 }

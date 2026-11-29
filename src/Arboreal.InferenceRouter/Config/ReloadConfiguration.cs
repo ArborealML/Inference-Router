@@ -112,7 +112,10 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
         if (added.Length != 0 || aliasesChanged) ValidateAliases(before, after, aliasesChanged ? [.. after.Keys] : added);
 
         return !aliasesChanged && added.Length == 0 && removed.Length == 0 &&
-            string.Equals(Config.DefaultModel, candidate.Config.DefaultModel, StringComparison.Ordinal)
+            string.Equals(Config.DefaultModel, candidate.Config.DefaultModel, StringComparison.Ordinal) &&
+            Config.LogicalModels.Count == candidate.Config.LogicalModels.Count &&
+            Config.LogicalModels.Values.All(model => candidate.Config.LogicalModels.TryGetValue(model.Name, out var updated) &&
+                model.Name == updated.Name && model.Placements.SequenceEqual(updated.Placements))
             ? ConfigReloadStatus.Unchanged : ConfigReloadStatus.Applied;
     }
 
@@ -141,7 +144,7 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
         new(Fields: fields.Where(pair => pair.Key != name).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
 
     private static Dictionary<string, ConfigDeclaration> WithoutLiveSettings(Dictionary<string, ConfigDeclaration> fields) =>
-        fields.Where(pair => pair.Key is not ("engine" or "default_model"))
+        fields.Where(pair => pair.Key is not ("engine" or "default_model" or "logical_model"))
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
 
     private static void ValidateAddedEngine(ConfigDeclaration declaration)
