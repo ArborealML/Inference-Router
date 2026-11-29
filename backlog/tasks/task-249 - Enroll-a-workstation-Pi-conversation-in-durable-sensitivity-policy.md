@@ -1,11 +1,11 @@
 ---
 id: TASK-249
 title: Enroll a workstation Pi conversation in durable sensitivity policy
-status: Blocked
+status: In Progress
 assignee:
-  - '@gpt-6.2-sol-release'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-29T10:40:00Z'
-updated_date: '2026-11-29T11:23:00Z'
+updated_date: '2026-11-29T14:08:00Z'
 labels: []
 milestone: m-19
 dependencies:
@@ -17,7 +17,7 @@ ordinal: 248000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The owner must decide the session tool privileges in TASK-250 before the live workstation changeover. The existing user-started launcher and operating-system approval were already authorized. Prepare the production binding and private local route through the existing scheduler. Keep ordinary inference operational during the cutover. The separate authority for human approval must remain outside the agent’s control.
+Integrate the confirmed policy, protected listener, Pi tool traffic and host installer. The owner authorized isolation of the conversation tools and the changeover. Resume the existing transcript, preserve ordinary inference and keep approval under independent control.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
