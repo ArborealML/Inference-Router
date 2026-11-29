@@ -21,7 +21,8 @@ internal sealed record RemoteRouterBootstrap(int Version, HostReservationScope W
 
 internal sealed record RemoteManagerEndpoint(ManagerAuthorityBinding Authority, Uri Endpoint, string ManagerLeafSha256,
     ImmutableArray<VerifiedDispatchTarget> Recipes,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? AdoptionSignerSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ImmutableDictionary<string, ExecutionHostEnrollment>? ExecutionHosts = null)
 {
     internal bool IsValid() => Authority is { } authority && authority.IsValid() &&
         Endpoint is { Scheme: "https", AbsolutePath: "/", Query.Length: 0 } && VerifiedDispatchEnvelope.IsHttpEndpoint(Endpoint) &&
@@ -30,7 +31,9 @@ internal sealed record RemoteManagerEndpoint(ManagerAuthorityBinding Authority, 
         Recipes is { IsDefault: false, Length: > 0 and <= 128 } &&
         Recipes.All(recipe => recipe is not null && HeadReadScope.IsName(recipe.Engine) && HeadReadScope.IsName(recipe.Model) &&
             HeadReadScope.IsName(recipe.Tier) && OperationHeadProtocol.IsCanonicalDigest(recipe.PlanDigest) &&
-            VerifiedDispatchEnvelope.IsHttpEndpoint(recipe.Endpoint));
+            VerifiedDispatchEnvelope.IsHttpEndpoint(recipe.Endpoint)) &&
+        (ExecutionHosts is null || ExecutionHosts.Count <= Recipes.Length && ExecutionHosts.All(entry =>
+            entry.Value is not null && entry.Value.IsValid() && Recipes.Any(recipe => recipe.Engine == entry.Key)));
 }
 
 [JsonSourceGenerationOptions(UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
@@ -77,7 +80,7 @@ internal static class RemoteRouterProgram
                 var client = new AuthenticatedRemoteHostClient(manager.Endpoint, manager.ManagerLeafSha256, manager.Authority,
                     certificate, manager.AdoptionSignerSha256, authority, authority is null ? null : owned?.Policy);
                 clients.Add(client);
-                enrollments.Add(new(manager.Authority, manager.Recipes, client));
+                enrollments.Add(new(manager.Authority, manager.Recipes, client, manager.ExecutionHosts));
                 if (tuning is not null && manager.Recipes.FirstOrDefault(tuning.Target.Matches) is { } target)
                     tuneBinding = (manager, target, client);
             }

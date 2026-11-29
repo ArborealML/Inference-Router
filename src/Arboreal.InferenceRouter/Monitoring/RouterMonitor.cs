@@ -13,15 +13,19 @@ public sealed record MonitorGauges
     public required ImmutableDictionary<string, int> QueueDepths { get; init; }
     public CommercialCapacityStatus? CommercialCapacity { get; init; }
     public CommercialLiabilityStatus? CommercialLiability { get; init; }
+    [JsonPropertyName("Hosts")]
+    public JsonElement HostInventoryJson { get; init; }
+    [JsonIgnore]
+    public HostInventoryRow[]? Hosts { get; init; }
 }
 
 public sealed record MonitorEngine
 {
     public required string Engine { get; init; }
-    public required bool Healthy { get; init; }
-    public required ImmutableArray<string> LoadedModels { get; init; }
+    public bool? Healthy { get; init; }
+    public ImmutableArray<string> LoadedModels { get; init; }
     public required int Inflight { get; init; }
-    public required string? SwitchingToward { get; init; }
+    public string? SwitchingToward { get; init; }
     public string? ActiveProfile { get; init; }
     public long ActiveContextWindow { get; init; }
     public int ActiveSlots { get; init; }
@@ -39,6 +43,7 @@ public sealed record MonitorSnapshot(long Revision, MonitorGauges? Gauges, DateT
 
 [JsonSerializable(typeof(ThreadPreviewSnapshot))]
 [JsonSerializable(typeof(MonitorGauges))]
+[JsonSerializable(typeof(HostInventoryRow))]
 [JsonSerializable(typeof(RouterEvent))]
 [JsonSerializable(typeof(TicketSnapshot))]
 internal sealed partial class MonitorJson : JsonSerializerContext;
@@ -163,13 +168,27 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
             var gauges = await GetAsync(includeRequests ? "admin/status?requests=1" : "admin/status",
                 MonitorJson.Default.MonitorGauges, 1_048_576, ct).ConfigureAwait(false);
             if (gauges.Engines.IsDefault || gauges.QueueDepths is null ||
-                gauges.Engines.Any(e => e is null || e.Engine is null || e.LoadedModels.IsDefault))
+                gauges.Engines.Any(e => e is null || e.Engine is null))
                 throw new JsonException("Invalid engine gauges.");
+            // Scoped status deliberately has no engine health or model roster. An
+            // omitted or unreadable inventory must also replace any previous one.
+            var hosts = gauges.Engines.All(static engine => engine.Healthy is not null && !engine.LoadedModels.IsDefault)
+                ? ReadHosts(gauges.HostInventoryJson) : null;
+            gauges = gauges with { Hosts = hosts, HostInventoryJson = default };
             lock (_gate) { _gauges = gauges; _snapshotTime = DateTimeOffset.UtcNow; _statusError = null; _revision++; }
         }
         catch (Exception e) when (Recoverable(e, ct))
         {
-            lock (_gate) { _statusError = ReadError(e); _revision++; }
+            lock (_gate)
+            {
+                if (e is HttpRequestException { StatusCode: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden or HttpStatusCode.NotFound })
+                {
+                    _gauges = null;
+                    _snapshotTime = null;
+                }
+                _statusError = ReadError(e);
+                _revision++;
+            }
         }
 
         string? id;
@@ -199,6 +218,29 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
             _revision++;
         }
     }
+
+    private static HostInventoryRow[]? ReadHosts(JsonElement inventory)
+    {
+        if (inventory.ValueKind != JsonValueKind.Array) return null;
+        var rows = new List<HostInventoryRow>();
+        var seen = new HashSet<(string Kind, string Provenance, string Id)>();
+        foreach (var element in inventory.EnumerateArray())
+        {
+            try
+            {
+                var row = element.Deserialize(MonitorJson.Default.HostInventoryRow);
+                if (row is { Id.Length: > 0, Name.Length: > 0, Engines.Length: > 0 } &&
+                    KnownIdentity(row.Kind, row.Provenance) && seen.Add((row.Kind, row.Provenance, row.Id)))
+                    rows.Add(row);
+            }
+            catch (JsonException) { /* Optional inventory must not invalidate the other panels. */ }
+        }
+        return rows.Count == 0 && inventory.GetArrayLength() != 0 ? null : rows.ToArray();
+    }
+
+    private static bool KnownIdentity(string kind, string provenance) => (kind, provenance) is
+        ("machine", "enrollment" or "configured-hint" or "local-execution") or
+        ("provider", "provider-declaration" or "configured-hint") or ("unassigned", "unassigned");
 
     private async Task<T> GetAsync<T>(string path, JsonTypeInfo<T> type, int limit, CancellationToken ct)
     {

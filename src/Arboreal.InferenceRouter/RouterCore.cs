@@ -227,7 +227,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _events.Append(new RouterEvent { Kind = "engine.registered", Engine = e.Name });
         }
         _events.Subscribe(_wakeOnEngineState);
-        _hostManager?.StartRemoteObservations(SignalDispatch, shutdownToken);
+        _hostManager?.StartRemoteObservations(SignalDispatch, _clock, shutdownToken);
         _ = Task.Run(DispatchLoop, shutdownToken);
     }
 
@@ -257,7 +257,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 requests = [.. ids.Select(id => TryGetTicket(id, null, includeCost: false)).OfType<TicketSnapshot>()
                     .Where(t => t.State is "Queued" or "WaitingForModel" or "Executing")];
             }
-            var engines = CurrentGeneration.Engines.Values.Select(e =>
+            var generation = CurrentGeneration;
+            var engines = generation.Engines.Values.Select(e =>
             {
                 var cap = e.Capability;
                 return new EngineStats
@@ -285,6 +286,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 FeedSubscriberFaults = _events.SubscriberFaults,
                 CommercialCapacity = _commercialCapacity?.Status(),
                 CommercialLiability = _commercialSpend?.Status(),
+                Hosts = ReadHostInventory(generation),
             };
         }
     }
@@ -2919,6 +2921,8 @@ public sealed record RouterStats(
     public CommercialCapacityStatus? CommercialCapacity { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public CommercialLiabilityStatus? CommercialLiability { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HostInventoryRow[]? Hosts { get; init; }
 }
 
 /// <summary>Immutable projection of one ticket for the admin API (AOT-safe DTO).</summary>

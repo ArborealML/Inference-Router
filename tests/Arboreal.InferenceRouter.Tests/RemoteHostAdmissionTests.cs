@@ -205,6 +205,71 @@ public sealed class RemoteHostAdmissionTests
     }
 
     [Fact]
+    public async Task HostInventorySeparatesExecutionIdentityFromManagerLinksAndFallbackHints()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var writer = Guid.NewGuid();
+        var left = Recipe("left", "left.model", 29121, 'A');
+        var spanning = Recipe("spanning", "spanning.model", 29122, 'B');
+        var redundant = Recipe("redundant", "redundant.model", 29123, 'C');
+        var unknown = Recipe("unmapped", "unmapped.model", 29124, 'D');
+        var legacy = Recipe("legacy", "legacy.model", 29125, 'E');
+        var first = new ControlledManager("first-domain", left, writer, initiallyReady: true);
+        var second = new ControlledManager("second-domain", redundant, writer, initiallyReady: true);
+        var third = new ControlledManager("third-domain", unknown, writer, initiallyReady: false);
+        var one = new ExecutionHostEnrollment("machine-a", "Shared label", "remote");
+        var two = new ExecutionHostEnrollment("machine-b", "Shared label", "remote");
+        var host = new InProcessHostManager([], remotes:
+        [
+            first.Enrollment with
+            {
+                Recipes = [left, spanning],
+                ExecutionHosts = new Dictionary<string, ExecutionHostEnrollment>(StringComparer.Ordinal)
+                    { [left.Engine] = one, [spanning.Engine] = two },
+            },
+            second.Enrollment with
+            {
+                ExecutionHosts = new Dictionary<string, ExecutionHostEnrollment>(StringComparer.Ordinal) { [redundant.Engine] = one },
+            },
+            third.Enrollment,
+        ]);
+        var config = new RouterConfig
+        {
+            Engines = new[] { left, spanning, redundant, unknown, legacy }.ToDictionary(recipe => recipe.Engine,
+                recipe => InventoryEngine(recipe, recipe == left || recipe == legacy
+                    ? new("machine", one.Id, "Fallback label", "local") : null), StringComparer.Ordinal),
+            HttpHandlerFactory = _ => new ProhibitedDirectTransport(),
+        };
+        await using var router = new RouterCore(config, null, null, TimeProvider.System, hostManager: host);
+        router.Start();
+        await ConfigReloadWireTests.WaitUntilAsync(() => host.ReadHostLink(left.Engine) is not null &&
+            host.ReadHostLink(redundant.Engine) is not null && host.ReadHostLink(unknown.Engine) is not null, ct);
+        var all = Assert.IsType<HostInventoryRow[]>(router.GetStats().Hosts);
+        var firstHost = Assert.Single(all, row => row.Provenance == "enrollment" && row.Id == one.Id);
+        Assert.Equal(new[] { left.Engine, redundant.Engine }, firstHost.Engines);
+        Assert.Equal(2, Assert.IsType<HostLinkObservation[]>(firstHost.ManagerLinks).Length);
+        var secondHost = Assert.Single(all, row => row.Provenance == "enrollment" && row.Id == two.Id);
+        Assert.Equal(spanning.Engine, Assert.Single(secondHost.Engines));
+        Assert.Equal("reachable", Assert.Single(secondHost.ManagerLinks ?? []).State);
+        Assert.False(Assert.Single(router.GetStats().Engines, engine => engine.Engine == spanning.Engine).Healthy);
+        Assert.Equal(legacy.Engine, Assert.Single(Assert.Single(all, row => row.Provenance == "configured-hint").Engines));
+        Assert.Equal(unknown.Engine, Assert.Single(all, row => row.Kind == "unassigned").Id);
+
+        first.SetReachable(false);
+        await ConfigReloadWireTests.WaitUntilAsync(() => host.ReadHostLink(left.Engine)?.Observation.State == "unavailable", ct);
+        all = Assert.IsType<HostInventoryRow[]>(router.GetStats().Hosts);
+        firstHost = Assert.Single(all, row => row.Provenance == "enrollment" && row.Id == one.Id);
+        Assert.Equal(["reachable", "unavailable"], (firstHost.ManagerLinks ?? []).Select(link => link.State).Order(StringComparer.Ordinal));
+        Assert.Equal("unavailable", Assert.Single(Assert.Single(all, row => row.Id == two.Id).ManagerLinks ?? []).State);
+
+        first.SetReachable(true);
+        await ConfigReloadWireTests.WaitUntilAsync(() => host.ReadHostLink(left.Engine)?.Observation.State == "reachable", ct);
+        Assert.Equal(firstHost.Engines, Assert.Single(Assert.IsType<HostInventoryRow[]>(router.GetStats().Hosts),
+            row => row.Provenance == "enrollment" && row.Id == one.Id).Engines);
+    }
+
+    [Fact]
     public void RemoteHostAdmissionRejectsDuplicateDomainAndInconsistentWriterBeforeNetwork()
     {
         var writer = Guid.NewGuid();
@@ -229,9 +294,12 @@ public sealed class RemoteHostAdmissionTests
     private static VerifiedDispatchTarget Recipe(string engine, string model, int port, char digest) =>
         new(engine, model, "exact", new string(digest, 64), new UriBuilder("http", "127.0.0.1", port, "/v1").Uri);
 
-    private static EngineDefinition Engine(VerifiedDispatchTarget recipe) => new()
+    private static EngineDefinition Engine(VerifiedDispatchTarget recipe) => InventoryEngine(recipe, null);
+
+    private static EngineDefinition InventoryEngine(VerifiedDispatchTarget recipe, HostInventoryHint? hint) => new()
     {
         Name = recipe.Engine, Endpoint = recipe.Endpoint, LifecycleOwner = EngineLifecycleOwner.External,
+        Inventory = hint,
         Catalog = new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal)
         {
             [recipe.Model] = new() { Name = recipe.Model, Profile = recipe.Tier,
@@ -251,6 +319,7 @@ public sealed class RemoteHostAdmissionTests
         private ManagerRouteInventory _inventory;
         private int _sends;
         private int _inventoryReads;
+        private int _disconnected;
         internal int Sends => Volatile.Read(ref _sends);
         internal int InventoryReads => Volatile.Read(ref _inventoryReads);
         internal Task? ResponseHold { get; init; }
@@ -269,8 +338,10 @@ public sealed class RemoteHostAdmissionTests
         public ValueTask<ManagerRouteInventory?> ReadInventoryAsync(CancellationToken ct)
         {
             Interlocked.Increment(ref _inventoryReads);
-            return ValueTask.FromResult<ManagerRouteInventory?>(Volatile.Read(ref _inventory));
+            return ValueTask.FromResult(Volatile.Read(ref _disconnected) == 0 ? Volatile.Read(ref _inventory) : null);
         }
+
+        internal void SetReachable(bool reachable) => Volatile.Write(ref _disconnected, reachable ? 0 : 1);
 
         public async ValueTask<ManagerRouteInventory?> ActivateAsync(VerifiedDispatchTarget recipe, RouterTicket? ticket,
             InferenceRequest? request, CancellationToken ct)

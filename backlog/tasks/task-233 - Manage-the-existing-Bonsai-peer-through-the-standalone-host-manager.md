@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T15:01:00Z'
+updated_date: '2026-11-29T16:05:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -35,7 +35,11 @@ Use the existing socket identity, task registration and terminal receipt from th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed full CPU buffered, streamed, cancellation and terminal-order checks. The HIP image linked on the peer, passed non-root loader checks and is present in the private daemon. The installed observer prepared the reservation and projected one exact 8192-token, single-slot launch after the profile declared its Docker settings. The image, argv, two device mappings and read-only mounts match the candidate. Next establish independently protected host authority and verify a real request and retirement through the installed manager.
+The [Bonsai adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed CPU buffered, streaming, cancellation and terminal-order checks. Its HIP image passed non-root loader checks on the peer. The stock projector reproduced both reviewed launch plans, including image, arguments, devices and mounts. The ordinary router and incumbent backend reported 65,536 tokens in one slot.
 
-The peer now serves the configured 65,536-token single-slot model. The router and the backend independently report this capacity. The installed stock projector reproduces the staged 64k launch exactly. Both 8k and staged 64k catalogs claim the initial revision; only the 8k record and floor match the active authority files. Authenticated startup against the installed readers accepted 8k and refused the staged 64k launch. A separate offline 64k successor preserved the old bytes and exact worker plan. The production catalog reader accepted the complete successor and refused each mixed records/floor pair. Use independent commissioning and physical ownership checks before any installed cut. Retain the existing resident.
+Only the 8,192-token catalog matches the installed initial floor. A separate 64k successor preserved predecessor bytes. The stock reader accepted it on isolated authenticated sockets and refused mixed records/floors or swapped certificates. The live held-reader accepted the original pristine digest before and after refusing the exact successor digest. The manager reported no operation.
+
+The stock kernel guard refused the real slice because the keeper has additional effective filters. A disposable CPU-only Docker test reproduced different filter sets for the governing slice, keeper and container. Even after three seconds of stable parent IDs, they changed across launch. Systemd cleanup also replaced the original slice’s IDs. All disposable resources were removed. A host-layout and recovery review is underway before changing enforcement.
+
+The live incumbent retained the same PID and launch stamp. Verified its executable and three mapped libraries by inode and digest, its retained container and image, and the candidate’s exact entrypoint, non-root identity and shared weights inode. A physical stop/restore and manager-owned request remain open.
 <!-- SECTION:NOTES:END -->

@@ -6,7 +6,7 @@ namespace Arboreal.InferenceRouter;
 internal sealed partial class InProcessHostManager
 {
     private readonly Dictionary<string, RemoteHostEnrollment> _remoteEngines = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<ExactTicketAdmission.DomainIdentity, bool> _remoteOnline = new();
+    private readonly ConcurrentDictionary<ExactTicketAdmission.DomainIdentity, HostManagerLink> _remoteLinks = new();
 
     internal bool IsRemoteOnly => _members.Count == 0 && _remoteEngines.Count != 0;
 
@@ -15,7 +15,13 @@ internal sealed partial class InProcessHostManager
     internal ManagerAuthorityBinding? RemoteAuthority(string engine) => _remoteEngines.GetValueOrDefault(engine)?.Authority;
 
     internal bool CanReachRemote(string engine) => _remoteEngines.GetValueOrDefault(engine) is { } remote &&
-        _remoteOnline.TryGetValue(remote.Domain, out var online) && online;
+        _remoteLinks.GetValueOrDefault(remote.Domain)?.AcceptingOperations == true;
+
+    internal ExecutionHostEnrollment? ReadExecutionHost(string engine) =>
+        _remoteEngines.GetValueOrDefault(engine)?.ExecutionHosts?.GetValueOrDefault(engine);
+
+    internal HostManagerLink? ReadHostLink(string engine) => _remoteEngines.GetValueOrDefault(engine) is { } remote
+        ? _remoteLinks.GetValueOrDefault(remote.Domain) : null;
 
     private void ValidateRemote(RouterConfig config, Dictionary<string, ExactTicketAdmission.DomainIdentity> domains)
     {
@@ -42,12 +48,12 @@ internal sealed partial class InProcessHostManager
         }
     }
 
-    internal void StartRemoteObservations(Action wake, CancellationToken ct)
+    internal void StartRemoteObservations(Action wake, TimeProvider time, CancellationToken ct)
     {
-        foreach (var remote in _remoteEngines.Values.Distinct()) _ = ObserveRemoteAsync(remote, wake, ct);
+        foreach (var remote in _remoteEngines.Values.Distinct()) _ = ObserveRemoteAsync(remote, wake, time, ct);
     }
 
-    private async Task ObserveRemoteAsync(RemoteHostEnrollment remote, Action wake, CancellationToken ct)
+    private async Task ObserveRemoteAsync(RemoteHostEnrollment remote, Action wake, TimeProvider time, CancellationToken ct)
     {
         using var clock = new PeriodicTimer(TimeSpan.FromMilliseconds(250));
         try
@@ -57,12 +63,12 @@ internal sealed partial class InProcessHostManager
                 if (Admission.Snapshot(remote.Domain) is { Transitioning: false } observed)
                 {
                     var inventory = await remote.Client.ReadInventoryAsync(ct).ConfigureAwait(false);
-                    var online = inventory?.Authority == remote.Authority && inventory.AcceptingOperations;
-                    if (_remoteOnline.GetValueOrDefault(remote.Domain) != online)
-                    {
-                        _remoteOnline[remote.Domain] = online;
-                        wake();
-                    }
+                    bool authenticated = inventory?.Authority == remote.Authority;
+                    bool accepting = authenticated && inventory!.AcceptingOperations;
+                    bool wasAccepting = _remoteLinks.GetValueOrDefault(remote.Domain)?.AcceptingOperations == true;
+                    string state = !authenticated ? "unavailable" : accepting ? "reachable" : "not-accepting";
+                    _remoteLinks[remote.Domain] = new(remote.Authority.Manager, new(state, time.GetUtcNow()), accepting);
+                    if (accepting != wasAccepting) wake();
                     if (!PublishRemote(remote, inventory, duringTransition: false, observed.TransitionRevision, ct))
                         WithdrawRemote(remote, observed.TransitionRevision);
                 }

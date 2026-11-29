@@ -218,6 +218,12 @@ public static class RouterConfigLoader
                     if (field != "inference_headers") throw new RouterConfigException($"{scope}: use inference_headers");
                     ForcedInferenceHeaders.CheckDeclaration(declaration, scope);
                 }
+                else if (field.Equals("inventory", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (field != "inventory" || declaration.Fields is not { } inventory ||
+                        inventory.Keys.Any(static key => key is not ("kind" or "id" or "name" or "locality")))
+                        throw new RouterConfigException($"{scope}: use the inventory table with kind, id, name and locality fields");
+                }
                 else if (field.Equals("metering_host", StringComparison.OrdinalIgnoreCase))
                 {
                     if (field != "metering_host" || declaration.Scalar is not string host || !DirectChatProvider.IsField(host))
@@ -349,6 +355,7 @@ public static class RouterConfigLoader
             var dict = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal);
             foreach (var (name, e) in engines)
                 dict[name] = ParseEngine(name, e, ordinary: !cfg.OwnedPrivatePolicy);
+            HostInventoryHint.ValidateGroups(dict.Values);
             cfg.Engines = dict;
         }
 
@@ -650,6 +657,7 @@ public static class RouterConfigLoader
             CatalogHostedParallelism = catalogParallelism,
             Catalog = catalog,
             Remote = e.Remote ?? false,
+            Inventory = HostInventoryHint.Parse(e.Inventory),
             LifecycleOwner = owner,
             LifecycleGroup = e.LifecycleGroup,
             LegacyLifecycleConfiguration = e.LifecycleOwner is null,

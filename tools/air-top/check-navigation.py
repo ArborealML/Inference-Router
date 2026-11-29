@@ -6,6 +6,7 @@ import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import shlex
 import socket
 import subprocess
@@ -19,6 +20,13 @@ class Router(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        self.server.paths.append(self.path)
+        if self.path.startswith("/admin/status"):
+            self.server.status_reads += 1
+            if self.server.host_phase == "stale":
+                self.send_response(503)
+                self.end_headers()
+                return
         self.send_response(200)
         if self.path.startswith("/admin/events"):
             self.send_header("Content-Type", "text/event-stream")
@@ -41,12 +49,38 @@ class Router(BaseHTTPRequestHandler):
             self.end_headers()
             engines = [dict(Engine=name, Healthy=True, SwitchingToward=None, Inflight=0,
                             LoadedModels=[name + "-model"]) for name in ("alpha", "zulu")]
-            self.wfile.write(json.dumps(dict(Engines=engines, QueueDepths={})).encode())
+            payload = dict(Engines=engines, QueueDepths={})
+            if self.server.host_phase:
+                engines.append(dict(Engine="cloud", Healthy=True, SwitchingToward=None, Inflight=1,
+                                    LoadedModels=["provider-model"]))
+                parts = [f"part-{index:02}" for index in range(12)]
+                engines.extend(dict(Engine=part, Healthy=True, SwitchingToward=None, Inflight=0,
+                                    LoadedModels=[part + "-model"], ActiveContextWindow=8192,
+                                    ActiveSlots=self.server.status_reads) for part in parts)
+                payload["Hosts"] = [
+                    dict(Kind="machine", Provenance="configured-hint", Id="one", Name="First host",
+                         Locality="local", Engines=["alpha"]),
+                    dict(Kind="machine", Provenance="enrollment", Id="two", Name="Second host",
+                         Locality="remote", Engines=["zulu", *parts], ManagerLinks=[
+                             dict(State="unavailable" if self.server.host_phase == "reordered" else "reachable",
+                                  ObservedAt="2026-01-01T00:00:00Z")]),
+                    dict(Kind="provider", Provenance="provider-declaration", Id="cloud", Name="Example provider",
+                         Engines=["cloud"]),
+                ]
+                if self.server.host_phase == "reordered":
+                    rows = payload["Hosts"]
+                    payload["Hosts"] = rows[2:] + rows[:2]
+                elif self.server.host_phase == "removed":
+                    del payload["Hosts"][1]
+            self.wfile.write(json.dumps(payload).encode())
 
 
 def check(binary):
     with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Router) as server:
         server.preview_reads = 0
+        server.status_reads = 0
+        server.host_phase = None
+        server.paths = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         def tmux(*args):
             return subprocess.check_output(["tmux", "-S", directory + "/socket", *args], text=True)
@@ -57,13 +91,45 @@ def check(binary):
         def key(name):
             tmux("send-keys", "-t", "monitor", name)
 
-        def expect(*parts):
+        def expect(*parts, absent=()):
             for _ in range(100):
                 text = screen()
-                if all(part in text for part in parts):
+                if all(part in text for part in parts) and all(part not in text for part in absent):
                     return text
                 time.sleep(.05)
             raise AssertionError((parts, text))
+
+        def styled_lines():
+            lines = tmux("capture-pane", "-ept", "monitor").splitlines()
+            style = re.compile(r"\x1b\[[0-9;:]*m")
+            return [(style.sub("", line).strip(" │"), tuple(style.findall(line))) for line in lines]
+
+        def host_detail_window():
+            labels = ("Engine part-", "Engine readiness", "Reported models", "Router in flight", "Slots ")
+            return [(re.sub(r"Slots \d+", "Slots current", line), style)
+                    for line, style in styled_lines() if any(label in line for label in labels)]
+
+        def expect_host_start(heading, selection_style):
+            for _ in range(100):
+                lines = styled_lines()
+                if (heading, selection_style) in lines:
+                    return
+                time.sleep(.05)
+            raise AssertionError(("Expected focused first line of host detail", heading, lines))
+
+        def scroll_host_details():
+            key("Tab")
+            tmux("send-keys", "-t", "monitor", *(["Down"] * 30))
+            expect("Engine part-", absent=("Engine zulu",))
+
+        def expect_host_poll(after, *labels):
+            for _ in range(100):
+                current = server.status_reads
+                text = screen()
+                if current > after and f"Slots {current} " in text and all(label in text for label in labels):
+                    return current, text
+                time.sleep(.05)
+            raise AssertionError("Expected a refreshed host poll at the scrolled detail position.")
 
         url = f"http://127.0.0.1:{server.server_port}"
         try:
@@ -106,13 +172,63 @@ def check(binary):
             assert server.preview_reads == 0
             key("Left")
             key("Left")
+            expect("[Hosts]", "Host inventory unavailable")
+            tmux("resize-window", "-t", "monitor", "-x", "100", "-y", "40")
+            server.host_phase = "ready"
+            expect("[Hosts]", "First host", "Second host", "Example provider", "Engine alpha")
+            key("Down")
+            expect("Enrolled execution host", "Engine zulu", "Manager reachable")
+            scroll_host_details()
+            detail_before_poll = host_detail_window()
+            selection_styles = [style for _, style in detail_before_poll if style]
+            assert len(selection_styles) == 1, detail_before_poll
+            [selection_style] = selection_styles
+            read = server.status_reads
+            for _ in range(2):
+                read, text = expect_host_poll(read)
+                window = host_detail_window()
+                assert window == detail_before_poll, (detail_before_poll, window, text)
+            server.host_phase = "reordered"
+            _, text = expect_host_poll(read, "Engine part-", "Manager link unavailable", "Example provider")
+            window = host_detail_window()
+            assert window == detail_before_poll, (detail_before_poll, window, text)
+            anchor = [line.strip(" │") for line in text.splitlines() if "Engine part-" in line][-1]
+            tmux("resize-window", "-t", "monitor", "-x", "96", "-y", "38")
+            expect(anchor)
+            key("Escape")
+            key("Up")
+            expect("Engine alpha", absent=("Engine part-",))
+            key("Tab")
+            expect_host_start("First host  Local machine", selection_style)
+            key("Escape")
+            key("Down")
+            expect("Engine zulu", "Manager link unavailable")
+            server.host_phase = "stale"
+            expect("Engine zulu", "Stale status received")
+            server.host_phase = "ready"
+            expect("Engine zulu", "Manager reachable")
+            scroll_host_details()
+            server.host_phase = "removed"
+            expect("Configured commercial provider", "Configured models provider-model", absent=("Second host",))
+            expect_host_start("Example provider  Provider", selection_style)
+            key("Escape")
+            server.host_phase = "ready"
+            expect("Second host", "Configured commercial provider")
+            key("Up")
+            expect("Engine zulu", "Manager reachable")
+            assert server.preview_reads == 0
+            key("Left")
             expect("[Threads]", "first prompt", "live reply")
             key("Down")
             expect("second prompt", "live reply")
             reads = server.preview_reads
             expect("second prompt", f"live reply {reads + 1}")
             key("Right")
+            expect("[Hosts]", "Engine zulu")
+            key("Right")
             expect("[Engines]", "zulu  healthy")
+            assert all(path.startswith(("/admin/events?", "/admin/status?", "/admin/thread-previews"))
+                       for path in server.paths), server.paths
             key("q")
         finally:
             subprocess.run(["tmux", "-S", directory + "/socket", "kill-server"], check=False)
@@ -237,7 +353,7 @@ def check_relay(binary, credit):
                 tmux("new-session", "-d", "-s", "monitor", "-x", "100", "-y", "48",
                      shlex.join([str(binary), "top", "-s", route]))
                 wait_for(lambda: "[Engines]" in tmux("capture-pane", "-pt", "monitor"), "the monitor")
-                tmux("send-keys", "-t", "monitor", "Left")
+                tmux("send-keys", "-t", "monitor", "Left", "Left")
                 in_flight = pool.submit(post)
                 for gate, words in zip(provider.gates[:-1], stages, strict=True):
                     gate.set()

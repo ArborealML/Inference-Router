@@ -213,6 +213,7 @@ public sealed class EngineDefinition
     public int StreamIdleTimeoutMs { get; init; }
     /// <summary>Legacy forward-only flag. A false value does not grant lifecycle authority.</summary>
     public bool Remote { get; init; }
+    internal HostInventoryHint? Inventory { get; init; }
     /// <summary>Configured lifecycle owner. Null uses the legacy provider declarations.</summary>
     public EngineLifecycleOwner? LifecycleOwner { get; init; }
     /// <summary>Local shared-resource admission group, coordinated by this router on its existing daemon.</summary>

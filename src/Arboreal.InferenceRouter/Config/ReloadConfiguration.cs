@@ -95,10 +95,15 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
                 before.Keys.Contains(key, StringComparer.OrdinalIgnoreCase)))
             return ConfigReloadStatus.RestartRequired;
 
+        bool inventoryChanged = false;
         foreach (var name in before.Keys.Where(after.ContainsKey))
         {
             if (oldEngines[name].Matches(newEngines[name])) continue;
-            if (before[name].LifecycleGroup is null || !OnlyAddsAliases(oldEngines[name], newEngines[name]))
+            inventoryChanged |= before[name].Inventory != after[name].Inventory;
+            var oldRoute = ExceptField(oldEngines[name].Fields!, "inventory");
+            var newRoute = ExceptField(newEngines[name].Fields!, "inventory");
+            if (oldRoute.Matches(newRoute)) continue;
+            if (before[name].LifecycleGroup is null || !OnlyAddsAliases(oldRoute, newRoute))
                 return ConfigReloadStatus.RestartRequired;
             aliasesChanged = true;
         }
@@ -111,7 +116,7 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
         }
         if (added.Length != 0 || aliasesChanged) ValidateAliases(before, after, aliasesChanged ? [.. after.Keys] : added);
 
-        return !aliasesChanged && added.Length == 0 && removed.Length == 0 &&
+        return !inventoryChanged && !aliasesChanged && added.Length == 0 && removed.Length == 0 &&
             string.Equals(Config.DefaultModel, candidate.Config.DefaultModel, StringComparison.Ordinal) &&
             Config.LogicalModels.Count == candidate.Config.LogicalModels.Count &&
             Config.LogicalModels.Values.All(model => candidate.Config.LogicalModels.TryGetValue(model.Name, out var updated) &&

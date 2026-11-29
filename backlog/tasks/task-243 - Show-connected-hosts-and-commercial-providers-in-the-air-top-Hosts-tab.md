@@ -1,15 +1,39 @@
 ---
 id: TASK-243
 title: Show connected hosts and commercial providers in the air top Hosts tab
-status: Waiting
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-29T03:34:00Z'
-updated_date: '2026-11-29T14:51:00Z'
+updated_date: '2026-11-29T16:07:00Z'
 labels: []
 milestone: m-15
 dependencies:
   - TASK-247
+modified_files:
+  - README.md
+  - SPEC.md
+  - src/Arboreal.InferenceRouter.Cli/AirTop.cs
+  - src/Arboreal.InferenceRouter.Cli/TopScreen.cs
+  - src/Arboreal.InferenceRouter.Server/CommissionedNativeProgram.cs
+  - src/Arboreal.InferenceRouter.Server/RemoteRouterProgram.cs
+  - src/Arboreal.InferenceRouter/Config/ConfigDto.cs
+  - src/Arboreal.InferenceRouter/Config/ReloadConfiguration.cs
+  - src/Arboreal.InferenceRouter/Config/RouterConfig.cs
+  - src/Arboreal.InferenceRouter/Config/RouterConfigLoader.cs
+  - src/Arboreal.InferenceRouter/Monitoring/RouterMonitor.cs
+  - src/Arboreal.InferenceRouter/RouterCore.cs
+  - src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.Remote.cs
+  - src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.cs
+  - src/Arboreal.InferenceRouter/Scheduling/RemoteHostEnrollment.cs
+  - tests/Arboreal.InferenceRouter.Tests/DirectChatTransportTests.cs
+  - tests/Arboreal.InferenceRouter.Tests/OwnedPrivatePolicyTests.Streams.cs
+  - tests/Arboreal.InferenceRouter.Tests/RemoteHostAdmissionTests.cs
+  - tools/air-top/check-navigation.py
+  - samples/router.hosts-inventory.toml
+  - src/Arboreal.InferenceRouter.Cli/AirTop.Hosts.cs
+  - src/Arboreal.InferenceRouter/RouterCore.HostInventory.cs
+  - tests/Arboreal.InferenceRouter.Tests/HostInventoryTests.cs
 priority: high
 ordinal: 242000
 ---
@@ -17,7 +41,7 @@ ordinal: 242000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The live Threads inspector handoff in TASK-247 wakes the next monitor assignment. The Hosts tab should show connected machines and commercial providers, their engines and observed work.
+Implement the Hosts tab for an administrator checking which machines and commercial providers are available, which engines they serve, and their current work.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -30,13 +54,13 @@ The live Threads inspector handoff in TASK-247 wakes the next monitor assignment
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Add Hosts as a fifth selectable table using the existing status poll. Return a stable machine or provider ID and kind from the router. Use enrolled identity where available. Support explicit inventory labels for ordinary remote engines behind tunnels. Keep unclassified engines visible with unknown identity. Separate observed reachability from model readiness. Preserve scoped visibility and per-engine capacity. Exercise two machines, one commercial provider, a disconnect and selection stability. Run the released client in a disposable terminal.
+Add optional machine and provider inventory to the existing unscoped status poll. Derive stable identity from verified execution-domain enrollment or direct provider declaration. Add an explicit display-only configuration hint for otherwise unassigned engines. Keep provenance distinct and avoid endpoint inference. Retain configured rows through observation loss, report engine availability separately from manager reachability, and render the selected host and its engines in a fifth tab. Preserve the protected status shape and clear stale details on scope loss. Verify two machines, a commercial provider, ambiguous identities, selection across refresh and a disposable native terminal.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Pulled forward as the next monitor feature. Ordinary status exposes engine health and capacity but no physical host ID. The deployment includes remote engines reached over loopback and an ordinary commercial endpoint. The client cannot group them correctly from addresses. Deployment of the separate host manager and protected commercial routing can proceed independently.
+The [Hosts tab candidate](https://github.com/ArborealML/Inference-Router/pull/190) passed 47 focused Release checks and initial native terminal navigation, including both relay credit settings. Production review identified a detail-scroll reset on status refresh. An enhanced terminal check reproduced it on the initial native binary. The first correction passed the managed terminal and ordinary native polls, but the native test still detected a viewport change after a manager disconnect and row reorder. The implementer is diagnosing this precise case.
 
-The review submission requires owner reauthentication. Keep the prepared mixed-fleet plan for resubmission.
+Display-only hints for the installed fourteen-engine configuration passed native offline validation. The staged mapping covers two machines and one commercial provider. Installed configuration changes remain separate from the workstation changeover.
 <!-- SECTION:NOTES:END -->
