@@ -21,6 +21,8 @@ from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS
 
 ROOT = Path(__file__).parent.resolve()
 UNKNOWN = {"sensitivity": "unknown"}
+SESSION_OFF = {"sensitivity": "insensitive", "scope": "session", "revision": 1}
+SESSION_ON = {"sensitivity": "sensitive", "scope": "session", "revision": 2}
 GROUP = "a" * 32
 STORE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 OTHER_STORE = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -324,6 +326,40 @@ def wait_for_result(path, labels, session, result=None, after=0):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_ordinary_user_commands_persist_the_latest_session_guard(self):
+        with tempfile.TemporaryDirectory(prefix="air-ordinary-sensitivity-") as scratch, FakeRouter(numeric=True).running() as router:
+            directory = Path(scratch)
+            entry = directory / "air.mjs"
+            entry.write_bytes(extension_source())
+            results, saved = directory / "results.jsonl", directory / "session.jsonl"
+            env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": scratch,
+                   "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1", "AIR_API_KEY": "fixture",
+                   "PI_AIR_SENSITIVITY_FIXTURE_RESULTS": str(results)}
+            extensions = [entry, ROOT / "sensitivity-reader-fixture.mjs"]
+            def read(pi, label, expected):
+                pi.prompt("/fixture-read-sensitivity " + label)
+                session = pi.send("get_state")["sessionId"]
+                self.assertEqual(wait_for_result(results, {label}, session, expected), expected)
+            with pi_process(directory, env, extensions, saved) as pi:
+                read(pi, "new", SESSION_OFF)
+                pi.prompt("ordinary seed")
+                pi.settled()
+                pi.prompt("/sensitivity on")
+                read(pi, "on", SESSION_ON)
+            before = len(router.snapshot())
+            with pi_process(directory, env, extensions, saved) as pi:
+                read(pi, "resumed-on", SESSION_ON)
+                pi.prompt("blocked while sensitive")
+                pi.settled()
+                self.assertEqual(before, len(router.snapshot()))
+                pi.prompt("/sensitive off")
+                read(pi, "off", {**SESSION_OFF, "revision": 3})
+            with pi_process(directory, env, extensions, saved) as pi:
+                read(pi, "resumed-off", {**SESSION_OFF, "revision": 3})
+                pi.prompt("ordinary again")
+                pi.settled()
+                self.assertEqual(before + 1, len(router.snapshot()))
+
     def test_scoped_picker_withdraws_all_rows_on_failed_bind_and_refresh(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-scoped-catalog-") as scratch:
             directory = Path(scratch)
@@ -649,7 +685,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
                        "group": GROUP, "readProofFile": str(directory / "read"), "caFile": str(status.certificate)}
                 with start(saved) as pi:
-                    notice(pi, "/sensitive on", "unknown")
+                    notice(pi, "/sensitive on", "Inference is blocked until a protected AIR route is enrolled.")
                     self.assertEqual([], status.mutations)
                     publish(row)
                     notice(pi, "/sensitivity on", "No separate escalation proof")
@@ -1175,13 +1211,16 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertEqual(wait_for_result(results, {"held"}, session), UNKNOWN)
                 self.assertEqual(wait_for_result(results, {"read-in-flight"}, session), UNKNOWN)
                 status.hold.set()
-                read("unbound", UNKNOWN, unbound)
-                unknown = "AIR sensitivity: unknown. No verified policy group binding or confirmed status is available for this Pi session."
-                for command in ("/sensitive", "/sensitivity"):
-                    display(unknown, command)
-                    display(unknown, command + " off")
-                    display(unknown + " Dependent AIR inference is blocked until this session has confirmed sensitivity and an enrolled inference transport.",
-                            command + " on")
+                read("unbound", SESSION_OFF, unbound)
+                for index, command in enumerate(("/sensitive", "/sensitivity")):
+                    display("AIR sensitivity: off for this Pi session.", command)
+                    display("AIR sensitivity: on for this Pi session. Inference is blocked until a protected AIR route is enrolled.", command + " on")
+                    read("unbound-on-" + command, {**SESSION_ON, "revision": 2 + index * 2}, unbound)
+                    pi.prompt("sensitive query must stay inside this process")
+                    pi.settled()
+                    self.assertEqual(baseline_posts, len(inference.snapshot()))
+                    display("AIR sensitivity: off for this Pi session.", command + " off")
+                    read("unbound-off-" + command, {**SESSION_OFF, "revision": 3 + index * 2}, unbound)
                 self.assertTrue(status.requests.empty())
                 self.assertEqual([], status.mutations)
                 self.assertEqual([], status.intents)
@@ -1198,7 +1237,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertFalse(pi.send("fork", entryId=fork_at)["cancelled"])
                 forked = pi.send("get_state")["sessionId"]
                 self.assertNotEqual(forked, session)
-                read("fork", UNKNOWN, forked)
+                read("fork", SESSION_OFF, forked)
                 self.assertTrue(status.requests.empty())
 
             publish({**binding, "readProofFile": str(rotated)})

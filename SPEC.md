@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.242)
+Status: draft, continuously revised (v0.12.244)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.244 — persist sensitivity for ordinary Pi sessions and expose user changes to peer extensions (§13.2).
 
 - v0.12.242 — anchor and preserve the ordered workstation sensitivity operation history (§§5.6.2, 11, 14).
 
@@ -6511,6 +6513,14 @@ revision and retains its operation ID across an ambiguous response. Pi retries a
 operation only in its original store and scope. A legacy unresolved operation without a store
 identifier requires external reconciliation. Dependent AIR sends require the matching acknowledgment
 and fresh sensitive state in that store, or an already-confirmed sensitive group.
+
+An ordinary Pi session with no policy binding starts with sensitivity off. Both command
+spellings accept on and off and persist the latest guard value. On cancels the ordinary
+request lifetime and blocks inference, including auxiliary calls, until a protected route
+is available. Off permits subsequent ordinary requests. A peer query for an ordinary
+session returns its sensitivity and `scope: "session"` with a session revision starting at 1 and advancing on each transition.
+A missing previously established protected binding or unavailable required root continues
+to yield unknown and blocks ordinary fallback.
 
 The reader resolves an explicit binding file or the conventional private per-user binding file
 before each observation. A trusted launcher may instead provision a fresh root with a pinned

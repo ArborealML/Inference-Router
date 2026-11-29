@@ -12,6 +12,8 @@ export default function reader(pi) {
         const read = ++newestRead;
         pi.events.emit("air:sensitivity:read:v1", {sessionId, reply(result) {
             const presented = read === newestRead;
+            if (result.sensitivity !== "unknown" && !(Number.isSafeInteger(result.revision) && result.revision >= 1))
+                throw new Error("The peer requires a positive sensitivity revision");
             appendFileSync(process.env.PI_AIR_SENSITIVITY_FIXTURE_RESULTS,
                 JSON.stringify({label, sessionId, result, presented}) + "\n");
         }});

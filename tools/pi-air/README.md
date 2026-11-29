@@ -134,6 +134,12 @@ binding or their own previously saved root association. Forks and new session ID
 their own enrollment. A process started with a root manifest requires an exact root or
 separately authorized session binding before inference.
 
+An ordinary Pi session starts with sensitivity off. Both `/sensitive on|off` and
+`/sensitivity on|off` update that session, including after resume or extension reload.
+While on, Pi blocks inference without a protected AIR route. Peer reads for ordinary
+sessions return `{sensitivity: "sensitive" | "insensitive", scope: "session", revision: N}`.
+The session revision starts at 1 and advances on each transition.
+
 The peer extension can query through Pi's event bus. It receives a callback with
 `{sensitivity: "sensitive", revision: N}`, `{sensitivity: "insensitive", revision: N}`,
 or `{sensitivity: "unknown"}`.
