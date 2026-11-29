@@ -19,11 +19,15 @@ groma:
       file: src/Arboreal.InferenceRouter/RouterCore.DispatchDiagnostics.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/RouterCore.Reload.cs
-  group: request-routing
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Scheduling/CapabilityScan.cs
+  group: Queue and placement
 description: Owns admission, per-model queues, dispatch, and ticket outcomes.
 ---
 
 Resolves model and thread identity, applies queue limits and routes eligible requests using current evidence. Selection can reuse a fitting resident, start a local switch, or offer activation and then dispatch to an enrolled manager. The writer owns the original ticket, including for forwarded callers. Dispatch also tracks which resource is held until cleanup finishes.
+
+Admission rejects an impossible model only on stable, conclusive capability evidence. The scan takes one immutable snapshot per engine, retries once if observations change, and lets uncertainty or an in-flight switch wait. A conclusive refusal still requires ownership of the ticket.
 
 ## Relationships
 
@@ -39,3 +43,4 @@ Resolves model and thread identity, applies queue limits and routes eligible req
 | [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.Remote.cs](../../../../../../src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.Remote.cs) | Consults enrolled placement | In-process call |
 | [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [src/Arboreal.InferenceRouter/Engines/MayaContextFit.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/MayaContextFit.cs) | Proves rendered fit | In-process call |
 | [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [model-loader](../../../../../externals/model-loader.md) | Selects delegated targets | Via the engine runtime |
+| [src/Arboreal.InferenceRouter/RouterCore.Admission.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.Admission.cs) | [src/Arboreal.InferenceRouter/Threading/HttpStreamDelivery.cs](../../../../../../src/Arboreal.InferenceRouter/Threading/HttpStreamDelivery.cs) | Creates bounded stream delivery | In-process delivery |

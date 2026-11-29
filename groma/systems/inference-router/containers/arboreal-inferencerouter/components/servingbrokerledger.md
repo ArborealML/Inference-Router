@@ -18,7 +18,7 @@ groma:
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/ServingBrokerRecords.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/ServingBrokerReadiness.cs
-  group: Serving authority
+  group: Host execution and recovery
 description: Anchors ready generations, accepted operations and outstanding physical uses.
 ---
 

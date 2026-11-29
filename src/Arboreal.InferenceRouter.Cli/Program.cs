@@ -36,6 +36,7 @@ public static class Program
         {
             "completion" => await ShellCompletion.RunAsync(args[1..]).ConfigureAwait(false),
             "serve" => await RunServeAsync(args[1..]).ConfigureAwait(false),
+            "stop" => await AirBackgroundService.StopAsync(args[1..]).ConfigureAwait(false),
             "chat" or "complete" => await RunChatAsync(args[1..], json).ConfigureAwait(false),
             "models" => await RunModelsAsync(args[1..], json).ConfigureAwait(false),
             "top" => await AirTop.RunAsync(args[1..], json).ConfigureAwait(false),
@@ -65,7 +66,9 @@ public static class Program
 
             commands:
               completion bash|powershell|zsh|fish       print the shell’s tab-completion registration
-              serve [--config path] [--listen url]      run the router host in this process
+              serve [--config path] [--listen url] [--foreground]
+                                                      start AIR (Linux user service by default)
+              stop [--force]                            stop the Linux AIR user service
               serve --commissioned PATH [--listen url]  use installed protected host authority
               serve --manager-router PATH [--listen url]   use authenticated standalone managers
               serve --ingress-writer PATH                  serve the protected shared queue
@@ -73,7 +76,7 @@ public static class Program
               serve --commercial-authority PATH        use enrolled commercial serving authority
               chat  [-m model] [-t thread] [-p prio]    send a chat completion (prompt args or stdin)
                     [--system text] [--no-stream] [--json] [-s server-url]
-              models [-s server-url]                    list observed models and context windows
+              models [-s server-url]                    list configured and observed models
               top [-s server-url] [--ticket ID]         monitor engines, queues and ticket activity
               status [-s server-url]                    router stats (engines, queues, threads)
               events [-s server-url] [--since seq]      tail the live event stream (SSE)
@@ -121,11 +124,7 @@ public static class Program
     {
         if (await ServerApp.TryRunCommercialAsync(args).ConfigureAwait(false) is { } commercial) return commercial;
         if (await ServerApp.TryRunCommissionedAsync(args).ConfigureAwait(false) is { } commissioned) return commissioned;
-        if (!ServerApp.TryReadConfigOption(args, out var config))
-            return 2;
-        string? listen = GetOpt(args, ["--listen", "-l"]);
-        var runArgs = listen is { Length: > 0 } ? new[] { $"--urls={listen}" } : [];
-        return await ServerApp.RunAsync(runArgs, config).ConfigureAwait(false);
+        return await AirBackgroundService.ServeAsync(args).ConfigureAwait(false);
     }
 
     // ── config (dry run) ────────────────────────────────────────────────────

@@ -11,7 +11,7 @@ groma:
       symbol: CommissionedManagerLeaf
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/CommissionedManagerLeaf.cs
-  group: Commissioned host manager
+  group: Host manager execution
 description: Owns physical admission and dispatch for the commissioned host.
 ---
 
@@ -23,3 +23,4 @@ Checks exact offers against the approved recipe and anchored broker. It controls
 | --- | --- | --- | --- |
 | [src/Arboreal.InferenceRouter.Server/CommissionedManagerLeaf.cs](../../../../../../src/Arboreal.InferenceRouter.Server/CommissionedManagerLeaf.cs) | [src/Arboreal.InferenceRouter/Engines/Lifecycle/ServingBrokerLedger.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/ServingBrokerLedger.cs) | Anchors operation dispositions | Broker ledger API |
 | [src/Arboreal.InferenceRouter.Server/CommissionedManagerLeaf.cs](../../../../../../src/Arboreal.InferenceRouter.Server/CommissionedManagerLeaf.cs) | [src/Arboreal.InferenceRouter/Engines/Lifecycle/VerifiedInstanceTransport.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/VerifiedInstanceTransport.cs) | Uses certified upstream | Instance-bound checkout |
+| [src/Arboreal.InferenceRouter.Server/CommissionedManagerLeaf.cs](../../../../../../src/Arboreal.InferenceRouter.Server/CommissionedManagerLeaf.cs) | [src/Arboreal.InferenceRouter/Scheduling/VerifiedDispatchEnvelope.cs](../../../../../../src/Arboreal.InferenceRouter/Scheduling/VerifiedDispatchEnvelope.cs) | Freezes exact dispatch bytes | Instance-bound dispatch envelope |

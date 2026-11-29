@@ -459,5 +459,6 @@ public sealed partial class DirectChatTransportTests
         }
     }
 
-    private sealed record Captured(string Path, string Authorization, string ContentType, string PrivateHeader, string Body);
+    private sealed record Captured(string Path, string Authorization, string ContentType, string PrivateHeader, string Body,
+        string?[]? InferenceHeader = null);
 }

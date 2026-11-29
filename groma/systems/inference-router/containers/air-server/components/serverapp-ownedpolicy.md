@@ -10,7 +10,7 @@ groma:
       file: src/Arboreal.InferenceRouter.Server/ServerApp.OwnedPolicy.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/ProtectedCallerVerifier.cs
-  group: Protected ingress
+  group: Router API and writer
 description: Verifies caller enrollment and applies group scope to admin and inference handlers.
 ---
 

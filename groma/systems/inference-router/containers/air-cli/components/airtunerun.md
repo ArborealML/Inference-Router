@@ -12,7 +12,7 @@ groma:
       file: src/Arboreal.InferenceRouter.Cli/AirTuneRunEvidence.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/AirTunePromptFit.cs
-  group: CLI tuning
+  group: Tune workloads and evidence
 description: Validates run inputs and publishes the result of the chosen measurement mode.
 ---
 

@@ -127,6 +127,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         var succeeded = false;
         try
         {
+            owner.Request.Ticket.CompletedSwitchSteps = 0;
             var engine = owner.Engine;
             var target = engine.LocalTarget(owner.Request.Ticket.Model, owner.Profile);
             var provider = engine.LocalLifecycle;
@@ -171,6 +172,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
                     incumbent.Peer.Model == target.Model && incumbent.Peer.EffectiveProfile == target.EffectiveProfile)
                     owner.Adopt = incumbent.Peer;
             }
+            owner.Request.Ticket.CompletedSwitchSteps = 1;
             foreach (var (peer, peers) in inventories)
             {
                 if (ReferenceEquals(peer, engine)) continue; // the existing target transaction handles its own peers
@@ -181,14 +183,15 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
                     ? await native.StopLocalPeersAsync(peers, owner, lifetime.Token).ConfigureAwait(false)
                     : await peer.LocalLifecycle.StopAsync(target, peers, lifetime.Token).ConfigureAwait(false);
                 if (!stopped.Succeeded) throw new InvalidOperationException(stopped.ToString());
-                peer.WithdrawLocalResident();
+                peer.WithdrawLocalResident(stoppedPeer: true);
             }
             lifetime.Token.ThrowIfCancellationRequested();
+            owner.Request.Ticket.CompletedSwitchSteps = 2;
             engine.WithdrawLocalResident();
             var observed = await engine.EnsureLoadedAsync(owner.Request.Ticket.Model, owner.Profile,
                 Timeout.InfiniteTimeSpan, queue: null, lifetime.Token,
                 explicitContextMinimum: owner.Request.ExplicitContextMinimum, localOwner: owner,
-                exactProfile: owner.Request.Request.Options?.Profile is not null).ConfigureAwait(false);
+                exactProfile: owner.Request.RequiresExactProfile(owner.Profile)).ConfigureAwait(false);
             lifetime.Token.ThrowIfCancellationRequested();
             succeeded = observed.Result.IsReady;
             return observed;

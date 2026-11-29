@@ -9,7 +9,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DelegatedExecProvider.cs
       symbol: DelegatedExecProvider
-  group: Local lifecycle
+  group: Backend interfaces and lifecycle
 description: The lifecycle provider behind `select = { exec = … }`.
 ---
 

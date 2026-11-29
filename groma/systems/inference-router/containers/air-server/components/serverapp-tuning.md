@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/ServerApp.Tuning.cs
-  group: Protected ingress
+  group: Router API and writer
 description: Admits direct, scoped singleton tuning for one approved manager recipe.
 ---
 
@@ -19,3 +19,4 @@ Requires an enrolled group and recipe, Tune and inference permission, an anchore
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
 | [src/Arboreal.InferenceRouter.Server/ServerApp.Tuning.cs](../../../../../../src/Arboreal.InferenceRouter.Server/ServerApp.Tuning.cs) | [src/Arboreal.InferenceRouter.Server/AuthenticatedRemoteHostClient.cs](../../../../../../src/Arboreal.InferenceRouter.Server/AuthenticatedRemoteHostClient.cs) | Requests exact manager lease | In-process call |
+| [src/Arboreal.InferenceRouter.Server/ServerApp.Tuning.cs](../../../../../../src/Arboreal.InferenceRouter.Server/ServerApp.Tuning.cs) | [src/Arboreal.InferenceRouter/RouterCore.Tuning.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.Tuning.cs) | Fences the tuning domain | In-process fence API |

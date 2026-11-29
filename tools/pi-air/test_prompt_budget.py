@@ -12,6 +12,35 @@ import unittest
 
 
 class PromptBudgetTest(unittest.TestCase):
+    def test_launcher_output_matches_registered_model_budget(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        source = Path(__file__).resolve().parent
+        cases = [("DeepSeek-example", 262144, 65536), ("other", 262144, 32768),
+                 ("deepseek-small", 8192, 2048), ("other", 40960, 10240), ("other", 1, 1)]
+        script = ('import { outputBudget } from "./catalog.mjs"; '
+                  'console.log(JSON.stringify(JSON.parse(process.argv[1]).map(([id, n]) => outputBudget(n, id))))')
+        extension = subprocess.check_output(["node", "--input-type=module", "-e", script, json.dumps(cases)],
+                                            cwd=source, text=True)
+        self.assertEqual([limit for _, _, limit in cases], json.loads(extension))
+
+        provider = SimpleNamespace(RefuseRedirect=Mock(), read_json=lambda response, _limit: response)
+        with patch.dict(sys.modules, air_provider=provider), tempfile.TemporaryDirectory() as directory:
+            import pi_air_launcher
+            path = Path(directory) / "router.toml"
+            path.write_text('listen = "http://127.0.0.1:8321"')
+            for model, window, limit in cases:
+                with self.subTest(model=model, window=window):
+                    row = {"Id": model, "DefaultProfile": "default", "Aliases": [],
+                           "Profiles": [{"Name": "default", "MaxContext": window}]}
+                    catalog = {"DefaultModel": model, "Engines": [{"Models": [row]}]}
+                    opener = Mock()
+                    opener.open.side_effect = [nullcontext(catalog), nullcontext({"Engines": []})]
+                    with patch("urllib.request.build_opener", return_value=opener):
+                        self.assertEqual((model, window, limit), pi_air_launcher.router_provider(path)[3:6])
+
     def test_running_upgrade_then_oversized_prompt_after_downgrade(self):
         posts = []
         old_entry_markers = []

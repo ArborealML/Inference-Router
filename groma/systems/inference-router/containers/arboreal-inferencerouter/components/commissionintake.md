@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: Commission intake
+title: Commissioning catalog and pair intake
 status: stable
 groma:
   id: commissionintake
@@ -18,6 +18,15 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/CommissionObserverEndpoint.cs
       symbol: CommissionObserverEndpoint
-  group: Commissioning
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/CatalogAuthorityStore.cs
+      symbol: CatalogAuthorityStore
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/CatalogAuthorityV2.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/CatalogAuthorityExchange.cs
+  group: Commissioning and evidence
 description: Verifies scoped commissioning evidence within a bounded read.
 ---
+
+The catalog exchange reads authenticated approved bytes and corroborates the installed head.

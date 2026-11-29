@@ -8,6 +8,6 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/CommercialCapacity.cs
-  group: Commercial routing
+  group: Metered provider admission
 description: Tracks provider, account, model and credential limits including uncertain sends.
 ---

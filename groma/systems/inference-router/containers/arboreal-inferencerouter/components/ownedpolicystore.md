@@ -10,7 +10,7 @@ groma:
       file: src/Arboreal.InferenceRouter/OwnedPolicyStore.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/OwnedPolicyStore.Groups.cs
-  group: Owned private policy
+  group: Request admission and policy
 description: Persists group state, sensitivity revisions and scoped intent.
 ---
 

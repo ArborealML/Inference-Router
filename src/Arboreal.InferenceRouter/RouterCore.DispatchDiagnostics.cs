@@ -270,10 +270,12 @@ public sealed partial class RouterCore
             return null;
         if (request.Request.Options?.Profile is not null &&
             !PrefixAwareScheduler.FitsRequiredProfile(request, fit.NamedProfile?.Profile)) return null;
-        if (request.Request.Options?.Profile is null && request.RequiredContextTokens > 0 &&
+        if (fit.HostedModelWindows && fit.ActiveContextWindow > 0 && fit.ActiveContextWindow < request.RequiredContextTokens) return null;
+        if (!fit.HostedModelWindows && request.Request.Options?.Profile is null && request.RequiredContextTokens > 0 &&
+            (fit.PreferredProfile is null || fit.ActiveContextWindow < request.RequiredContextTokens) &&
             fit.ServingProfiles.Count > 0 && PrefixAwareScheduler.SmallestFittingProfile(fit.ServingProfiles, request.RequiredContextTokens) is null)
             return null;
-        if (fit.ActiveContextWindow > 0 && fit.ActiveContextWindow < request.ExplicitContextMinimum)
+        if (!fit.HostedModelWindows && fit.ActiveContextWindow > 0 && fit.ActiveContextWindow < request.ExplicitContextMinimum)
         {
             if (!config.AutoSwitch) return null;
             var switchProfiles = fit.ManagedColdProfiles ?? (engine.CanSwitchTo(model) ? fit.ServingProfiles : []);

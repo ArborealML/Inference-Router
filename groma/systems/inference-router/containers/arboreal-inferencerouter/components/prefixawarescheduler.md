@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/PrefixAwareScheduler.cs
-  group: request-routing
+  group: Queue and placement
 description: Ranks eligible engines using priority, capacity and prompt-prefix affinity.
 ---
 

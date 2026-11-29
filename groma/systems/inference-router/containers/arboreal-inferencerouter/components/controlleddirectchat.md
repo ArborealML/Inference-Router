@@ -16,6 +16,6 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/DirectChatRetryAfter.cs
       symbol: DirectChatRetryAfter
-  group: Commercial routing
+  group: Metered provider admission
 description: Project supported provider requests and map responses into the shared inference surface.
 ---

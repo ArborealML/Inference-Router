@@ -15,6 +15,6 @@ groma:
       file: src/Arboreal.InferenceRouter/Commercial/CommercialSpendEnrollment.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Commercial/CommercialSubscription.cs
-  group: Commercial routing
+  group: Metered provider admission
 description: Records durable maximum liability and subscription capacity commitments.
 ---

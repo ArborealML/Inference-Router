@@ -63,7 +63,7 @@ internal abstract class DirectChatDispatch
                 "configured-chat", model.ServedId, 0, 0);
             var invocation = new VerifiedInstanceInvocation(route, binding.Invocation, provider.ChatUri);
             var issuer = new Issuer(this, invocation, binding, permit, ticket, attempt, prepared?.Reservation, body, writerJournal, cancellationToken);
-            return await new VerifiedInstanceTransport(invocation, issuer)
+            return await new VerifiedInstanceTransport(invocation, issuer, binding.Provider.InferenceHeaders)
                 .SendAsync(invocation, body, "Bearer " + secret.Token, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }

@@ -12,7 +12,7 @@ groma:
       file: src/Arboreal.InferenceRouter.Cli/AirTuneProgressive.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/AirTuneProgressiveEvidence.cs
-  group: CLI tuning
+  group: Tune workloads and evidence
 description: Searches configured context tiers using matched bodies and observed occupancy.
 ---
 

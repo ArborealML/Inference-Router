@@ -10,6 +10,6 @@ groma:
       file: src/Arboreal.InferenceRouter/Config/EnrolledCatalog.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Config/EnrolledPairTopology.cs
-  group: configuration
+  group: Commissioning and evidence
 description: Checks approved engine, model and profile commitments before commissioned placement.
 ---

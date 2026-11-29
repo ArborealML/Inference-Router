@@ -6,6 +6,7 @@ enabled = false
 protocol = "openai-chat-completions"
 origin = "https://isoquant.example.invalid"
 chat_path = "/v1/chat/completions"
+inference_headers = { "Isoquant-ZDR" = "required" }
 account = "isoquant-example-account"
 credential_ref = "external-isoquant-reference"
 allows_streaming = true

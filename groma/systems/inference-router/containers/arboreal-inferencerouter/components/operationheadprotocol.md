@@ -10,7 +10,7 @@ groma:
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/OperationHeadProtocol.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/OperationHeadTransport.cs
-  group: Commissioning
+  group: Anchored state and head
 description: Defines scoped head operations and the authenticated local client.
 ---
 

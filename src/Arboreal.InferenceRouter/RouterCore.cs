@@ -64,6 +64,8 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly Func<EngineDefinition, IEngineLifecycleProvider>? _lifecycleFactory;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, LocalLifecycleGroup> _localGroups = new(StringComparer.Ordinal);
 
+    internal ThreadPreviews? Previews { get; }
+
     public RouterCore(RouterConfig config, IRequestScheduler? scheduler = null, EventRing? events = null)
         : this(config, scheduler, events, TimeProvider.System)
     {
@@ -85,6 +87,7 @@ public sealed partial class RouterCore : IInferenceRouter
             admission is not null || hostManager is not null && !fixedRemote || nativeResetStartupInstance is not null,
             fixedRemote ? hostManager : null, combinedCommercial);
         _ownedPolicy = ownedPolicy;
+        if (ownedPolicy is null) Previews = new();
         _directChat = directChat;
         _combinedCommercial = combinedCommercial;
         _commercialSpend = directChat?.Spend;
@@ -226,11 +229,21 @@ public sealed partial class RouterCore : IInferenceRouter
             SignalDispatch();
     }
 
-    public RouterStats GetStats()
+    public RouterStats GetStats() => GetStats(includeRequests: false);
+
+    public RouterStats GetStats(bool includeRequests)
     {
         if (OwnedPolicyEnabled) throw ScopeRequired();
         lock (_gate)
         {
+            TicketSnapshot[]? requests = null;
+            if (includeRequests)
+            {
+                string[] ids;
+                lock (_ticketGate) ids = [.. _tickets.Values.Where(t => !t.IsTerminal && t.OwnedPolicy is null).Select(t => t.Id)];
+                requests = [.. ids.Select(TryGetTicket).OfType<TicketSnapshot>()
+                    .Where(t => t.State is "Queued" or "WaitingForModel" or "Executing")];
+            }
             var engines = CurrentGeneration.Engines.Values.Select(e =>
             {
                 var cap = e.Capability;
@@ -244,6 +257,8 @@ public sealed partial class RouterCore : IInferenceRouter
                     ActiveProfile = cap.Serving.Profile,
                     ActiveContextWindow = cap.Serving.ContextWindow,
                     ActiveSlots = cap.Serving.TotalSlots,
+                    Requests = requests?.Where(t => t.Engine == e.Name ||
+                        t.Engine is null && e.CanServeModel(t.Model, cap) && CanFitStatusRequest(e, cap, t)).ToArray(),
                 };
             }).ToArray();
             var queues = _queues.Values.ToDictionary(q => q.Model, q => q.Depth, StringComparer.Ordinal);
@@ -255,6 +270,18 @@ public sealed partial class RouterCore : IInferenceRouter
                 CommercialLiability = _commercialSpend?.Status(),
             };
         }
+    }
+
+    private static bool CanFitStatusRequest(EngineRuntime engine, EngineCapability capability, TicketSnapshot ticket)
+    {
+        var required = ticket.RequiredContext ?? 0;
+        if (ticket.ExactProfile is { } name)
+            return engine.GetProfile(ticket.Model, name) is { } profile && profile.MaxContext >= required;
+        if (engine.UsesHostedModelWindows)
+            return engine.ReadHostedModelWindow(capability, ticket.Model) >= Math.Max(required, 1);
+        var profiles = engine.ProfilesForModel(ticket.Model);
+        return profiles.Count == 0 || capability.Serving.WindowFor(ticket.Model) >= required ||
+            PrefixAwareScheduler.SmallestFittingProfile(profiles, required) is not null;
     }
 
     private static ThreadStats ReadThreadStats(RouterThread thread) => new()
@@ -284,6 +311,7 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             if (t.WriterTerminalUnavailable) return ReadWriterTicket(ticketId, group);
             var state = t.State;
+            var switchSteps = t.CompletedSwitchSteps;
             if (state != TicketState.Queued || !ReferenceEquals(Volatile.Read(ref t.DispatchWait)?.Report, wait)) wait = null;
             var upstream = state is TicketState.Completed or TicketState.Cancelled or TicketState.Failed
                 ? t.StreamObservation : null;
@@ -296,6 +324,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 Model = t.Model,
                 QueuedAt = t.QueuedAt,
                 State = state.ToString(),
+                CompletedSwitchSteps = state == TicketState.WaitingForModel && switchSteps >= 0 ? switchSteps : null,
                 Engine = t.Engine,
                 ErrorCode = t.ErrorCode,
                 Error = t.Error,
@@ -316,7 +345,12 @@ public sealed partial class RouterCore : IInferenceRouter
                     2 => true,
                     _ => null,
                 },
-                RequiredContext = numericFit?.Required,
+                ThreadTitle = t.ThreadTitle,
+                TmuxSession = t.TmuxSession,
+                ExactProfile = t.RequestedProfile,
+                PreferredProfile = t.RequestedPreferredProfile,
+                DispatchedProfile = t.DispatchedProfile,
+                RequiredContext = numericFit?.Required ?? t.ReportedRequestContext,
                 AllocatedContext = numericFit?.Window,
                 PhysicalSlots = numericFit?.Lanes,
                 AdmissionTarget = numericFit?.AdmissionTarget,
@@ -527,6 +561,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     MaybeFailDeadline(request);
                     continue;
                 }
+                if (TryFailHostedQueuedRequest(request, generation)) continue;
                 var evaluation = new DispatchEvaluation(request);
                 if (request.Ticket.CommercialPreparation is { } metered &&
                     !ReferenceEquals(generation.Engines.GetValueOrDefault(metered.Engine.Name), metered.Engine))
@@ -681,8 +716,10 @@ public sealed partial class RouterCore : IInferenceRouter
             }
 
             var requiredWindow = EngineRuntime.RequiredWindow(probe.Profile, candidate.ExplicitContextMinimum);
+            var preference = ReadPreferredProfile(candidate, engine, observed.Capability);
+            if (preference is not null) requiredWindow = Math.Max(requiredWindow, candidate.RequiredContextTokens);
             var needsCurrentObservation = !UsesExactAdmission(engine) && routes is not null || comparison is not null || requiredWindow > 0 ||
-                selection.Decision.TargetProfile is not null ||
+                selection.Decision.TargetProfile is not null || preference is not null ||
                 (candidate.RequiredContextTokens > 0 && engine.ProfilesForModel(candidate.Ticket.Model).Count > 0);
             EngineRuntime.DispatchObservation? expected = needsCurrentObservation ? observed : null;
             var take = TryAdmit(round, index, selection, engine, expected, requiredWindow, compared, generation,
@@ -974,8 +1011,15 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (resourceAware && (!engine.IsDispatchObservationCurrent(observation) || !PredecessorRoutesAreCurrent(predecessorRoutes)))
                     return new(TakeResult.RouteChanged);
 
-                var named = candidate.Request.Options?.Profile is not null;
-                if (named && (expected is not { } current || !engine.TryReserveNamedUse(current)))
+                var preferred = ReadPreferredProfile(candidate, engine, observation.Capability);
+                var exact = candidate.Request.Options?.Profile is not null;
+                var named = exact || preferred is not null;
+                var preferredCold = preferred is not null && selection.Decision.SwitchRequired && probe.Profile is { } cold &&
+                    cold.Name == preferred && engine.SupportsNamedProfile(candidate.Ticket.Model, cold) ? cold : null;
+                // A fallback cold launch uses the ordinary switch path, which waits for all named uses.
+                // Its own named reservation starts with the physical forward so it cannot wait on itself.
+                var reserveProfile = exact || preferred is not null && (!selection.Decision.SwitchRequired || preferredCold is not null);
+                if (reserveProfile && (expected is not { } current || !engine.TryReserveNamedUse(current)))
                     return new(TakeResult.RouteChanged);
 
                 if (!ReferenceEquals(candidate.Ticket.LocalDrain, probe.Group)) RetireLocalDrain(candidate.Ticket);
@@ -985,7 +1029,7 @@ public sealed partial class RouterCore : IInferenceRouter
                         new OwnerSwitchBudget(_clock, takenAt, generation.Settings.Scheduler.SwitchWaitTimeoutMs), groupRevision!.Value);
                     if (lease is null)
                     {
-                        if (named) engine.ReleaseNamedUse();
+                        if (reserveProfile) engine.ReleaseNamedUse();
                         return new(local.Revision == groupRevision ? TakeResult.Ineligible : TakeResult.RouteChanged);
                     }
                     candidate.LocalLease = lease;
@@ -1012,7 +1056,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 {
                     // These use reservations have never started. Prepared commercial or exact
                     // attempts keep their existing retirement paths in SettleQueueEnd.
-                    if (named) engine.ReleaseNamedUse();
+                    if (reserveProfile) engine.ReleaseNamedUse();
                     candidate.LocalLease?.Release();
                     candidate.LocalLease = null;
                     if (_commercialSpend is null) candidate.CommercialAttempt?.Finish(upstreamRetired: false);
@@ -1021,7 +1065,10 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 RemoveDispatchCandidate(queue, index, candidate);
 
-                var invocation = claim is { } exact ? _admission!.Authorize(exact, engine) : null;
+                candidate.UsesPreferredProfile = preferred is not null;
+                candidate.PreferredColdTarget = preferredCold;
+                candidate.ReservedProfileUse = reserveProfile;
+                var invocation = claim is { } admittedClaim ? _admission!.Authorize(admittedClaim, engine) : null;
                 candidate.ReservedSwitch = selection.Decision.SwitchRequired;
                 if (named || candidate.ReservedSwitch)
                 {
@@ -1337,7 +1384,9 @@ public sealed partial class RouterCore : IInferenceRouter
                 ticket.State = switchRequired ? TicketState.WaitingForModel : TicketState.Executing;
                 ticket.Engine = engine.Name;
                 ticket.SelectedCommercial = commercial;
+                if (ticket.OwnedPolicy is null && !switchRequired) ticket.DispatchedProfile = engine.ActiveProfile;
             }
+            Previews?.UpdateState(ticket);
             PublishSelection();
             BeforeSelectedExecutionForTests?.Invoke(ticket);
         }
@@ -1383,8 +1432,8 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         candidate.CommercialAttempt?.Finish(upstreamRetired: false);
         if (candidate.CommercialAttempt is not null) RetireCommercialPreparation(candidate.Ticket);
-        var named = candidate.Request.Options?.Profile is not null;
-        if (named) engine.ReleaseNamedUse();
+        var named = candidate.HasProfileSelection;
+        if (candidate.ReservedProfileUse) engine.ReleaseNamedUse();
         if (invocation is null || named || candidate.ReservedSwitch)
         {
             lock (_gate)
@@ -1466,6 +1515,21 @@ public sealed partial class RouterCore : IInferenceRouter
         ProbeRoute(candidate, engine, new PrefixAwareScheduler.Target(decision.SwitchRequired, decision.TargetProfile),
             observation, generation);
 
+    private string? ReadPreferredProfile(QueuedRequest candidate, EngineRuntime engine, EngineCapability capability)
+    {
+        if (candidate.PreferredProfile is not { } preference || !engine.AllowsLegacyPreferredProfile ||
+            _hostManager?.Owns(engine.Name) == true) return null;
+        var model = candidate.Ticket.Model;
+        var required = Math.Max(1L, candidate.RequiredContextTokens);
+        if (capability.Healthy && capability.Serving.WindowFor(model) >= required) return preference;
+        if (engine.CanSwitchTo(model))
+        {
+            foreach (var profile in engine.ProfilesForModel(model))
+                if (profile.MaxContext >= required && engine.SupportsNamedProfile(model, profile)) return preference;
+        }
+        return null;
+    }
+
     // Read only. Each mutation is a separate exact-take or explicit drain-intent commit.
     private RouteProbe ProbeRoute(QueuedRequest candidate, EngineRuntime engine, PrefixAwareScheduler.Target target,
                                   EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation)
@@ -1473,6 +1537,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var profile = engine.GetProfile(candidate.Ticket.Model, target.Profile);
         var group = LocalGroup(engine.Name);
         var named = candidate.Request.Options?.Profile;
+        var preferred = ReadPreferredProfile(candidate, engine, observation.Capability);
+        var useProfileGuard = named is not null || preferred is not null;
         var serving = observation.Capability.Serving;
         if (candidate.Request.Options?.NumericContextMinimum is not null && !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy))
             return new(profile, group, new("context_fit_unavailable", engine.Name));
@@ -1486,12 +1552,18 @@ public sealed partial class RouterCore : IInferenceRouter
             return new(profile, group, new("engine_profile_unavailable", engine.Name));
         var uses = _profileUsers.GetValueOrDefault(engine);
         var commissionedSwitch = target.SwitchRequired && _hostManager?.OwnsCommissioned(engine.Name) == true;
-        if (!commissionedSwitch && ((uses.Switching != 0 && (named is not null || uses.Named != 0)) ||
+        if (!commissionedSwitch && ((uses.Switching != 0 && (useProfileGuard || uses.Named != 0)) ||
             ((uses.Named != 0 || engine.HasNamedUse) && target.SwitchRequired) ||
-            (named is not null && target.SwitchRequired && group is null && (observation.Inflight != 0 || engine.InferenceUses != 0))))
+            (useProfileGuard && target.SwitchRequired && group is null && (observation.Inflight != 0 || engine.InferenceUses != 0))))
             return new(profile, group, new("engine_profile_in_use", engine.Name));
+        var hosted = named is null && engine.UsesHostedModelWindows;
+        if (hosted && (target.SwitchRequired || engine.ReadHostedModelWindow(observation.Capability, candidate.Ticket.Model) <
+            Math.Max(1L, candidate.RequiredContextTokens)))
+            return new(profile, group, new("hosted_context_unavailable", engine.Name));
+
         var requiredWindow = EngineRuntime.RequiredWindow(profile, candidate.ExplicitContextMinimum);
-        if (!UsesExactAdmission(engine) && requiredWindow > serving.WindowFor(candidate.Ticket.Model) &&
+        if (preferred is not null) requiredWindow = Math.Max(requiredWindow, Math.Max(1, candidate.RequiredContextTokens));
+        if (!hosted && !UsesExactAdmission(engine) && requiredWindow > serving.WindowFor(candidate.Ticket.Model) &&
             !WillWaitForModel(generation.Settings, target.SwitchRequired, profile))
             return new(profile, group, new("engine_context_unavailable", engine.Name));
 
@@ -1526,6 +1598,8 @@ public sealed partial class RouterCore : IInferenceRouter
             if (!engine.Healthy) return new("engine_unhealthy", engine.Name);
             if (!engine.LoadedModels.Contains(request.Ticket.Model, StringComparer.OrdinalIgnoreCase))
                 return new("engine_model_not_ready", engine.Name);
+            if (engine.HostedModelWindows && engine.ActiveContextWindow == 0)
+                return new("hosted_context_unavailable", engine.Name);
         }
         return new("no_available_engine");
     }
@@ -1571,13 +1645,19 @@ public sealed partial class RouterCore : IInferenceRouter
                     : engine.MatchesNamedResident(model, profile, capability));
             else named = new(null, false);
         }
+        var hosted = request.Request.Options?.Profile is null && engine.UsesHostedModelWindows;
+        var preferred = ReadPreferredProfile(request, engine, capability);
+        var profiles = engine.ProfilesForModel(model);
+        var coldTarget = preferred is not null && EngineRuntime.UniqueNamedProfile(profiles, preferred) is { } configured &&
+            engine.SupportsNamedProfile(model, configured) ? configured : null;
         return new(capability.Healthy, capability.SwitchingToward is not null, numericEligible && engine.CanServeModel(model, capability),
             group is not null || managed && CanSwitchEngine(engine, model),
-            request.Request.Options?.Profile is not null && CanSwitchEngine(engine, model),
+            (request.Request.Options?.Profile is not null || preferred is not null) && CanSwitchEngine(engine, model),
             (group is null || group.IsResident(engine.Name, model)) && (!managed || resident is not null)
                 ? capability.ModelRoster : [],
-            capability.Serving.WindowFor(model), engine.ProfilesForModel(model), observation, named, resident,
-            managed ? _hostManager!.SupportedProfiles(engine.Name, model) : null, engine.DefaultServingTier(model));
+            hosted ? engine.ReadHostedModelWindow(capability, model) : capability.Serving.WindowFor(model),
+            profiles, observation, named, resident, managed ? _hostManager!.SupportedProfiles(engine.Name, model) : null,
+            engine.DefaultServingTier(model), hosted, preferred, coldTarget);
     }
 
     private bool CanSwitchEngine(EngineRuntime engine, string model) => engine.CanSwitchTo(model) ||
@@ -1636,6 +1716,9 @@ public sealed partial class RouterCore : IInferenceRouter
                 ManagedResident = fit.ManagedResident,
                 ManagedColdProfiles = fit.ManagedColdProfiles,
                 DefaultProfile = fit.DefaultProfile,
+                HostedModelWindows = fit.HostedModelWindows,
+                PreferredProfile = fit.PreferredProfile,
+                PreferredColdTarget = fit.PreferredColdTarget,
                 CommercialRank = inspectionOnly ? null : DescribeCommercialRank(request, engine),
                 WaitEvidence = wait,
                 TuningBlocked = !tuning.Allowed,
@@ -1677,6 +1760,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 (WillWaitForModel(settings, switchRequired, targetProfile) && (switchRequired || candidate.Request.Options?.Profile is null))))
             {
                 ticket.State = TicketState.WaitingForModel;
+                Previews?.UpdateState(ticket);
                 // A ticket's own deadline bounds only its time in the queue, so the wait for a model
                 // switch needs its own ceiling: without one a request is parked through a model load as
                 // long as the engine's lifecycle wait allows (two hours for a strata select). 0 = no
@@ -1706,7 +1790,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     observed = await engine.EnsureLoadedAsync(ticket.Model, targetProfile, switchWait,
                         new SwitchQueueTiming(candidate.EnqueuedAtTimestamp, selectedAt), execCts.Token,
                         explicitContextMinimum: candidate.ExplicitContextMinimum,
-                        exactProfile: candidate.Request.Options?.Profile is not null).ConfigureAwait(false);
+                        exactProfile: candidate.RequiresExactProfile(targetProfile)).ConfigureAwait(false);
                 }
                 var switchResult = observed.Result;
                 AfterModelReadinessForTests?.Invoke(ticket.Id, switchResult.Outcome);
@@ -1744,6 +1828,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 servingProof = observed.Proof;
                 ticket.State = TicketState.Executing;
+                if (ticket.OwnedPolicy is null) ticket.DispatchedProfile = engine.ActiveProfile;
+                Previews?.UpdateState(ticket);
             }
 
             Interlocked.Increment(ref thread.Enqueued);
@@ -1792,7 +1878,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     return;
                 }
 
-                if (!engine.TryBeginForward(cts.Token, candidate.Request.Options?.Profile is not null))
+                if (!engine.TryBeginForward(cts.Token, candidate.HasProfileSelection))
                 {
                     Fail(ticket, "cancelled", "cancelled");
                     return;
@@ -1887,7 +1973,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             finally
             {
-                if (ownsForward) engine.EndForward(candidate.Request.Options?.Profile is not null);
+                if (ownsForward) engine.EndForward(candidate.HasProfileSelection);
                 if (!OwnedPolicyEnabled && engine.DirectChat is null) engine.RecordPrefix(candidate.Messages());
             }
         }
@@ -1954,7 +2040,7 @@ public sealed partial class RouterCore : IInferenceRouter
         }
         finally
         {
-            engine.EndForward(candidate.Request.Options?.Profile is not null);
+            engine.EndForward(candidate.HasProfileSelection);
             candidate.LocalLease?.Release();
             if (keepOwnedSlot)
             {
@@ -2028,6 +2114,10 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
                 if (floor is not null) RequireFitTime();
+                if (candidate.UsesPreferredProfile && !engine.RequestedProfileReady(candidate))
+                    throw EngineRuntime.ProfileNoLongerReady();
+                if (candidate.Request.Options?.Profile is null)
+                    engine.RequireHostedModelFit(ticket.Model, candidate.RequiredContextTokens);
                 return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);
             }
             catch (Exception error) when (error is HttpRequestException or IOException && !ct.IsCancellationRequested)
@@ -2055,6 +2145,7 @@ public sealed partial class RouterCore : IInferenceRouter
             req.Headers.Add("X-Inference-Thread", ThreadCacheHint(engine.Name, ticket.ScopedThreadKey ?? ticket.ThreadId));
         req.Content = freezeBody ? new ReadOnlyMemoryContent(body) : new ByteArrayContent(body);
         req.Content.Headers.TryAddWithoutValidation("Content-Type", "application/json");
+        engine.ApplyInferenceHeaders(req);
         return req;
     }
 
@@ -2341,6 +2432,7 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             if (delivery is null) await channel.Writer.WriteAsync(bytes, relayToken).ConfigureAwait(false);
             else await delivery.PublishAsync(channel.Writer, bytes, relayToken).ConfigureAwait(false);
+            Previews?.Observe(ticket, bytes.Span);
         }
 
         SseBlockDecision FilterWriterTerminal(ReadOnlySpan<byte> payload, bool _)
@@ -2359,6 +2451,7 @@ public sealed partial class RouterCore : IInferenceRouter
         ticket.DetachWaitHooks();
         RetainTerminalTicket(ticket);
         ticket.StoreTerminalState(TicketState.Completed);
+        Previews?.UpdateState(ticket);
         // Count the ticket finished BEFORE waking the caller: a caller that awaits its own ticket and
         // then reads /admin/status must see its own request accounted for, not a stale snapshot.
         var thread = TicketThread(ticket);
@@ -2418,6 +2511,7 @@ public sealed partial class RouterCore : IInferenceRouter
         ticket.ErrorCode = code;
         ticket.Error = message;
         ticket.StoreTerminalState(terminal);
+        Previews?.UpdateState(ticket);
         _events.Append(new RouterEvent
         {
             Kind = code is "cancelled" ? "request.cancelled" : "request.failed",
@@ -2492,8 +2586,11 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
         /// <summary>Token-proxy: total prompt chars (messages content or legacy prompt), from the raw body.</summary>
-    internal static long PromptCharsProbe(ReadOnlyMemory<byte> body)
+    internal static long PromptCharsProbe(ReadOnlyMemory<byte> body) => PromptCharsProbe(body, false, out _);
+
+    private static long PromptCharsProbe(ReadOnlyMemory<byte> body, bool stream, out string? preview)
     {
+        preview = null;
         try
         {
             using var doc = JsonDocument.Parse(body);
@@ -2501,7 +2598,11 @@ public sealed partial class RouterCore : IInferenceRouter
             if (doc.RootElement.ValueKind == JsonValueKind.Object)
             {
                 if (doc.RootElement.TryGetProperty("messages", out var msgs) && msgs.ValueKind == JsonValueKind.Array)
-                    total += SumContent(msgs);
+                {
+                    var latest = stream ? new StringBuilder() : null;
+                    total += SumContent(msgs, latest);
+                    preview = latest?.ToString();
+                }
                 if (doc.RootElement.TryGetProperty("prompt", out var prompt))
                 {
                     if (prompt.ValueKind == JsonValueKind.String) total += prompt.GetString()?.Length ?? 0;
@@ -2516,16 +2617,19 @@ public sealed partial class RouterCore : IInferenceRouter
         }
     }
 
-    private static long SumContent(JsonElement array)
+    private static long SumContent(JsonElement array, StringBuilder? latest = null)
     {
         long total = 0;
         foreach (var m in array.EnumerateArray())
         {
             if (m.ValueKind != JsonValueKind.Object) continue;
+            bool capture = latest is not null && m.TryGetProperty("role", out var role) &&
+                role.ValueKind == JsonValueKind.String && role.ValueEquals("user");
+            if (capture) latest!.Clear();
             if (m.TryGetProperty("content", out var content))
             {
                 if (content.ValueKind == JsonValueKind.String)
-                    total += content.GetString()?.Length ?? 0;
+                    total += CountText(content, capture ? latest : null);
                 else if (content.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var part in content.EnumerateArray())
@@ -2533,12 +2637,30 @@ public sealed partial class RouterCore : IInferenceRouter
                         if (part.ValueKind == JsonValueKind.Object &&
                             part.TryGetProperty("text", out var text) &&
                             text.ValueKind == JsonValueKind.String)
-                            total += text.GetString()?.Length ?? 0;
+                            total += CountText(text, capture ? latest : null);
                     }
                 }
             }
         }
         return total;
+    }
+
+    private static int CountText(JsonElement element, StringBuilder? preview)
+    {
+        var value = element.GetString()!;
+        if (preview is not null && value.Length > 0)
+        {
+            const int limit = 2048;
+            int room = limit - preview.Length;
+            preview.Append(value.AsSpan(0, Math.Min(room, value.Length)));
+            if (value.Length > room)
+            {
+                preview.Length = limit - 1;
+                if (char.IsHighSurrogate(preview[^1])) preview.Length--;
+                preview.Append('…');
+            }
+        }
+        return value.Length;
     }
 
     internal static bool LooksLikeCompletion(ReadOnlyMemory<byte> body)
@@ -2635,6 +2757,8 @@ public sealed record EngineStats
     public long ActiveContextWindow { get; init; }
     /// <summary>Slots the engine advertises (0 = fall back to max_inflight_per_engine).</summary>
     public int ActiveSlots { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TicketSnapshot[]? Requests { get; init; }
 }
 
 public sealed record ThreadStats
@@ -2664,6 +2788,8 @@ public sealed record RouterStats(
 /// <summary>Immutable projection of one ticket for the admin API (AOT-safe DTO).</summary>
 public sealed record TicketSnapshot
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CompletedSwitchSteps { get; init; }
     public required string Id { get; init; }
     public required string ThreadId { get; init; }
     public required string Model { get; init; }
@@ -2707,6 +2833,16 @@ public sealed record TicketSnapshot
     public bool? Sensitive { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DestinationTrust { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ThreadTitle { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TmuxSession { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExactProfile { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PreferredProfile { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DispatchedProfile { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public long? RequiredContext { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

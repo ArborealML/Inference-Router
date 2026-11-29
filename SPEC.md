@@ -1,14 +1,25 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.213)
+Status: draft, continuously revised (v0.12.214)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.214 — restore the ordinary advisory preferred-profile request label and preserve ordinary forwarding where the advisory has no usable route fit (§§6, 10).
 - v0.12.213 — request authenticated group sensitivity escalation in Pi, block dependent AIR dispatch until confirmation, and bind protected inference to its session credential (§13.2).
-- v0.12.202 — select Pi request fields from capabilities common to the model’s candidate routes (§13.2).
+- v0.12.212 — select Pi request fields from capabilities common to the model’s candidate routes (§13.2).
+- v0.12.211 — apply strict commercial provider declaration checks across TOML section casing and reject duplicate sections that differ only in case (§7).
+- v0.12.210 — start the ordinary Linux CLI server as a transient user service and support graceful or forced stop (§11).
+- v0.12.209 — align the Pi launcher’s initial output allowance with the registered model (§13.2).
+- v0.12.208 — restore ordinary legacy cold-profile preference and fitting-resident waits, retaining newer hosted, protected and numeric-fit dispatch proof (§§6, 7.6).
+- v0.12.207 — stop polling untracked local Docker group members or invalidated launches, clear the watch after a confirmed peer stop, and publish distinct health observations (§5.5).
+- v0.12.206 — expose observed local switch milestones on the waiting owner’s ticket (§10).
+- v0.12.205 — public model discovery appends cold configured canonical IDs per engine (§6).
+- v0.12.204 — restore the four-page terminal monitor, live ordinary thread previews and optional request metadata. Owned listeners and forwarders exclude unscoped preview capture and inspection (§§6.1, 10–11).
+- v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
+- v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.201 — add the read-only Pi `/sensitivity` command for the current session’s bound AIR policy group (§13.2).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
@@ -2612,8 +2623,11 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   After `/models` succeeds, the ordinary round reads the configured serving-state endpoint. It publishes the
   roster, discovery, health and serving capacity together. Missing or malformed state yields unknown capacity
   for the unavailable values while the roster remains healthy. A failed `health.expect` can coexist with valid
-  gauges. The rule determines whether a **switch** counts as ready. `engine.health` reports the completed poll
-  after the publication decision, including a stale round. Runtime shutdown suppresses late poll telemetry.
+  gauges. The rule determines whether a **switch** counts as ready. `engine.health` reports the first completed
+  poll and later changes in capability version, error, or observed model count. Runtime shutdown suppresses late
+  poll telemetry. A local Docker group polls application health after launch or adoption supplies a tracked
+  resident. A conclusively invalidated launch stops polling, and a confirmed stop of a group peer clears its
+  watch. External engines continue polling for recovery.
   A successful switch reports its profile and nudges dispatch after clearing the marker. The fence
   orders *publications*, not the engine: an engine restarted outside the router's sight, with no visible
   discontinuity, evades it. Ordinary polls publish neither a positive nor a negative while the switch marker is set.
@@ -3418,7 +3432,9 @@ OpenAI-compatible (path-for-verbatim):
   at every split of a short fixture and all 64 alignments of a longer fixture.
 - `POST /v1/completions` — same for legacy completions.
 - `GET /v1/models` returns the OpenAI model list envelope with the last reported loaded row for
-  each model and engine, in roster order. Entries retain `id`, `object`, `created`, and `owned_by`.
+  each model and engine, in roster order. Public discovery appends configured canonical IDs absent from
+  that engine's roster (case-insensitive), including before the first successful probe. These rows
+  omit `context_window`. Owned-policy discovery uses the scoped catalog in §5.6. Entries retain `id`, `object`, `created`, and `owned_by`.
   A healthy engine with no switch in flight may also report `context_window` as a positive
   signed 64-bit JSON integer in tokens. It comes from the same observed loaded row and immutable capability snapshot
   as the ID. Queries do not change this contract. Rows with the same ID on different engines each
@@ -3667,6 +3683,19 @@ again at submission. Verified transports perform this check after validating the
 and before starting issuer checkout. A changed observation fails the ticket with `switch_failed`.
 The issuer then enforces its existing route and first-write authorization. Without this header, automatic tier selection follows §7.6.
 
+`X-Inference-Preferred-Profile: <name>` is an advisory cold-launch choice for ordinary legacy
+inference. The SDK exposes `RouterRequestOptions.PreferredProfile`. An eligible loaded resident
+with enough measured context takes precedence, including while its lanes are occupied. When a
+cold launch is needed, the scheduler prefers the configured recipe of that name if it fits the
+request. An unavailable or undersized preference falls back to ordinary context-based selection.
+An ordinary route without a fitting observed window or a selectable fitting tier applies the
+normal admission requirements independently of the advisory header.
+The chosen cold preference requires exact recipe readiness and the normal drain and ownership
+checks. A request that supplies both profile headers returns 400 `invalid_profile` before queuing.
+The preference has no placement effect on hosted model-row dispatch, commissioned managers,
+protected requests, metered providers, Tune or explicit numeric context fit. Pi continues to send
+its token minimum without a named profile for ordinary turns.
+
 For ordinary and streaming completions on a loopback Docker engine with explicit router ownership and a local
 lifecycle group, AIR sets the upstream `X-Inference-Thread` to a 64-character lowercase SHA-256 digest.
 The hash input is the UTF-8 bytes of `AIR local inference thread v1`, the four-byte big-endian byte length
@@ -3680,6 +3709,16 @@ request. With the header absent, the prompt estimate informs serving-tier select
 carries its ticket id back on the response as `X-Inference-Ticket`, which is how a client reaches
 `GET|DELETE /admin/tickets/{id}` (watch / cancel) without scraping the event stream. Body-only
 callers use request-scoped admission and the configured default priority.
+
+An ordinary hosted request can carry the older `X-Inference-Preferred-Profile` advisory
+alongside its context minimum. The advisory carries no admission, recipe or slot claim.
+Hosted context fit uses the actual target model row and the configured endpoint concurrency
+bound (§7.6). A request exceeding its advertised window returns `context_does_not_fit`. An unusable
+hosted capacity configuration returns `hosted_capacity_unconfigured` with the affected model
+and relevant configuration fields. Buffered responses use HTTP 400 and 409 respectively.
+A streaming request refused before queue insertion receives the same HTTP 409 as a
+buffered request. An admitted SSE stream receives the error code in its final frame. A fitting row withdrawn before send returns `hosted_context_unavailable` without a
+provider POST. Provider failures and exhausted ordinary queue deadlines retain their own codes.
 
 `X-Inference-Context: <tokens>` independently opts into exact numeric context fit. Supply one
 positive ASCII decimal integer within the signed 64-bit range, without a sign, whitespace or
@@ -3836,6 +3875,34 @@ same policy applies when every eligible engine is unhealthy and when a healthy f
 engine leaves a declared model unloaded with `auto_switch = false`. The timer gives callers a
 finite outcome when no eligible engine can ever wake the dispatcher. Ordinary chat and legacy
 completion requests use this default. The SDK may supply its own `MaxQueueTime` (§5.5).
+
+**Outbound inference headers.** Set `inference_headers` under `[engine.<name>]`
+for an ordinary endpoint declared with `lifecycle_owner = "external"` or
+`remote = true`, or under `[commercial_provider.<name>]` for a direct chat route.
+JSON uses the same field with an object of string values. For an endpoint that
+requires a zero-retention marker, an example is
+`inference_headers = { "Isoquant-ZDR" = "required" }`.
+
+AIR sends each configured header once on every buffered and streaming generation
+request to that destination. Client-supplied values have no effect, including when
+the name uses different casing. Discovery, health, admin, count and other
+destinations receive none of these headers. The configured route uses a direct
+connection without automatic redirects, ambient proxies or cookies. Ordinary
+engines must use the built-in forward-only transport. Protected private and
+manager-backed engine declarations reject this option.
+
+TOML validates the commercial provider declaration for every accepted casing of the root section. Multiple root sections that differ only in case are ambiguous and rejected.
+
+Supply up to 32 distinct HTTP field names of at most 128 characters each. Values
+are literal printable ASCII of at most 1,024 characters with no leading or
+trailing spaces. AIR rejects case-insensitive duplicates, control characters,
+credential fields and recognized authorization values, routing and hop-by-hop
+fields, content headers, and AIR internal fields. Keep credentials in the
+existing credential configuration or authority. Changes to a header declaration
+on an existing route require restart. For a protected commercial route, the
+configuration hash and commercial enrollment stamp bind the declaration. A change
+requires a matching protected enrollment, including its existing durable spend
+and accounting requirements. The projected body and its digest are unchanged.
 
 **Direct chat providers.** Use `[commercial_provider.<name>]` in TOML or the
 `commercial_provider` object in JSON. The only protocol is `openai-chat-completions`.
@@ -4018,6 +4085,30 @@ An engine can set `models_context_window_path` in TOML or JSON when its models e
 the effective serving context as a positive signed 64-bit integer in each individual loaded row.
 The dotted object path is relative to that row. Leave it unset when the backend exposes an
 architecture limit, an engine-wide gauge, or a value whose serving meaning is unverified.
+
+For a forward-only engine explicitly declared with `lifecycle_owner = "external"` or
+`remote = true`, combine this selector with a positive `capabilities.max_slots` for
+ordinary model-row dispatch. Alternatively, when every catalog model has explicit positive
+`serving[].max_slots` values, AIR uses the smallest declared value across those models and
+tiers as the endpoint cap. Models outside that catalog require an explicit endpoint cap.
+A selector without a cap remains valid at load and reload and publishes discovery only.
+Legacy inference can continue to use a fitting name-bound serving gauge. Inference that
+requires a model-row window returns a typed configuration error if the cap is absent and
+no usable alternative exists. Explicit nonpositive endpoint caps are rejected at load and
+reload. The endpoint cap is constrained by the scheduler cap and any smaller reported slot
+limit. This cap is an admission bound shared by models on that endpoint.
+
+For example, when the provider's canonical loaded rows establish `max_model_len` as the
+effective serving window:
+
+```toml
+[engine.hosted]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:8080/v1"
+lifecycle_owner = "external"
+models_context_window_path = "max_model_len"
+capabilities = { max_slots = 2 }
+```
 
 This managed example uses one engine definition and two model instances that take turns serving
 at the same endpoint. Supply an image already present on the Docker host whose entrypoint accepts
@@ -4259,6 +4350,24 @@ against the endpoint path, so mounting an engine at `…/v1` reaches `/v1/chat/c
 this rule the base path was dropped and every such engine answered 404 (§14 revision v0.9).
 
 ### 7.6 Serving profiles and context-window escalation
+
+An ordinary hosted request uses the canonical model's positive window from its current
+healthy discovery snapshot. Different models on the same endpoint can have different windows.
+AIR checks that window during selection and again when handing the request to HTTP transport.
+The ordinary context minimum and provider capacity do not certify a physical recipe. An exact
+named-profile request still requires the existing named-profile evidence. Managed local
+admission, exact numeric fit and enrolled commercial admission retain their existing proofs
+and limits.
+
+A provider outage, missing active model row, ambiguous row, or occupied endpoint can leave
+the ticket queued. A fresh model-window publication or released slot wakes the dispatcher.
+A complete, unambiguous observation of a loaded target row without the required positive
+field establishes a capacity configuration error when no alternative can serve.
+A forward-only engine with multiple active models needs a per-model row selector for explicit
+context minimums. A legacy forwarder without that selector can still serve ordinary requests
+or use its current model-bound health gauge. A fitting alternative can serve immediately, and
+a full or temporarily unobserved alternative remains eligible to wake. An unobserved
+endpoint with an explicit endpoint concurrency cap may discover models outside its catalog.
 
 GPU memory per slot scales with `n_ctx`, so an engine that always serves the maximum window
 costs concurrency. A model's **serving profiles** define its context tiers and slot counts.
@@ -4691,6 +4800,12 @@ records, and a filter written literally as another thread's cut form selects tha
 all. On a surface that is unauthenticated and loopback-or-behind-a-proxy (§6.1) that is an operator looking at the wrong thread,
 never a way in — and it never hides the right one. Isolation on the feed is the `ticket` filter, and that one stays **exact**.
 
+While the original local switch owner is in `WaitingForModel`, its ticket can report
+`CompletedSwitchSteps`. Zero means group preparation has started. One means the group
+passed inventory and preflight checks. Two means release of other group engines completed.
+Three means the target start or adoption passed the provider checks and readiness verification
+can begin. Queued peers, executing requests and terminal tickets omit this field.
+
 The admin ticket snapshot returns the router-generated `Id` and the full `ThreadId`, `Model` and, when assigned,
 `Engine`. The ticket ID remains the exact correlation key. For HTTP inference, `ThreadId` may come from the
 `X-Inference-Thread` header, independently of the request-body limit. The model comes from the requested model,
@@ -4773,6 +4888,27 @@ views, along with a feed heartbeat, a bounded recent-request journal and deliber
 schema and casing work (§15.1). The current feed supports filtering and reconnect with the
 exclusive cursor described above.
 
+### Thread previews and request inspection
+
+The ordinary listener exposes `GET /admin/thread-previews`. It returns the latest admitted
+streamed chat for each of up to 64 recent threads in `Threads`. Optional `ticket` selects
+one preview detail; otherwise the newest row supplies it. The detail keeps up to 2,048 UTF-16
+code units from the last user message and a 16 KiB UTF-8 tail of assistant text. Complete SSE
+events contribute reply text while the original client bytes continue unchanged. The view
+tracks queued, executing and terminal states, carries no request bodies or credentials,
+and is held in memory. The response uses `Cache-Control: no-store`. Only trusted operators
+with access to the ordinary admin listener should inspect it.
+
+On the ordinary listener, `GET /admin/status?requests=1` adds current assigned requests
+and eligible unassigned queue entries to engine rows. Per-ticket and opt-in status records
+carry bounded title/tmux labels, requested exact profile or ordinary advisory `PreferredProfile`,
+dispatched profile when observed and the requested context. The advisory label records what
+the caller requested. Display labels are accepted as one percent-encoded value of
+up to 1,536 characters and decoded to at most 128 characters without control or format
+characters. They do not affect routing. Owned listeners retain their existing scoped
+status and ticket views. Owned inference does not capture thread previews or ordinary
+labels, and owned listeners and forwarders deny the unscoped preview endpoint.
+
 ## 11. CLI
 
 The terminal monitor uses a selectable table and detail pane. The table keeps the selected identity through row reordering and terminal resizing. All widgets update on the terminal event loop.
@@ -4785,7 +4921,8 @@ The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnec
 
 ```
 air completion bash|powershell|zsh|fish
-air serve [--config f.toml] [--listen url]
+air serve [--config f.toml] [--listen url] [--foreground]
+air stop [--force]
 air chat [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air complete [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air models [--server url]
@@ -4825,7 +4962,11 @@ stderr. Help, the serve host, the tune plan manifest and the completion protocol
 configuration path first, then `ARBOREAL_ROUTER_CONFIG`, then `AIR_CONFIG`. With all
 three omitted they open `~/arboreal/inference-router/router.toml` in the user's home directory.
 
-`air serve` starts the router host in the CLI process. Client verbs construct HTTP requests and
+On Linux, ordinary `air serve` starts a transient systemd user service named
+`arboreal-inference-router.service` and returns when the HTTP host signals readiness.
+`air stop` waits for graceful shutdown. `air stop --force` sends SIGKILL to processes in that unit.
+Use `--foreground` for external supervision. Other platforms and the explicitly enrolled
+protected serving roles run the host in the CLI process. Client verbs construct HTTP requests and
 read the router's responses directly.
 
 `air chat` and its alias `air complete` send `POST /v1/chat/completions`. Use `-s` or `--server`
@@ -5640,6 +5781,8 @@ existing ordinary minimum until the user makes a preview choice. A saved explici
 refuses inference with the preview disabled until the caller clears the floor or enables the
 preview again. With the preview disabled, a saved preview ceiling alone leaves the ordinary
 selection in effect.
+
+The launcher and Pi model definition use the same initial output allowance. For a context window of `W` tokens, it is `max(1, floor(W / 4), W - 32768)`, capped at 65,536 for IDs starting with `deepseek-` (case-insensitive) and 32,768 otherwise.
 
 Pi captures the model, ceiling, applicable minimum or floor, output cap and priority at a turn's
 start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
