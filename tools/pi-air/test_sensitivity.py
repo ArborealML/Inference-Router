@@ -168,10 +168,25 @@ class SessionSensitivityTest(unittest.TestCase):
                 state = pi.send("get_state")
                 self.assertEqual(state["sessionId"], session)
                 self.assertEqual(Path(state["sessionFile"]), session_file)
+                commands = pi.send("get_commands")["commands"]
+                self.assertEqual(sum(row["name"] == "sensitivity" for row in commands), 1)
+
+                def display(expected, command="/sensitivity"):
+                    before = len(pi.seen)
+                    posts = len(inference.snapshot())
+                    pi.prompt(command)
+                    def matches(event):
+                        return event.get("method") == "notify" and event.get("message") == expected
+                    if not any(matches(event) for event in pi.seen[before:]):
+                        pi.wait(matches)
+                    self.assertEqual(len(inference.snapshot()), posts)
+
                 insensitive = {"sensitivity": "insensitive", "revision": 11}
                 sensitive = {"sensitivity": "sensitive", "revision": 12}
                 self.assertEqual(wait_for_result(results, {"load", "refresh"}, session, insensitive), insensitive)
                 self.assertEqual(status.requests.get(timeout=5), ("/admin/status", True, GROUP))
+                display("AIR sensitivity: insensitive (policy revision 11). Applies to the AIR policy group bound to this Pi session.")
+                display("Use /sensitivity to show this session’s policy. Changes require separate AIR authorization.", "/sensitivity sensitive")
                 pi.prompt("/context 1m")
                 pi.prompt("first ordinary message")
                 pi.settled()
@@ -190,6 +205,7 @@ class SessionSensitivityTest(unittest.TestCase):
 
                 status.status = (12, True, "confirmed")
                 read("changed", sensitive)
+                display("AIR sensitivity: sensitive (policy revision 12). Applies to the AIR policy group bound to this Pi session.")
                 status.status = (11, False, "confirmed")
                 read("stale", UNKNOWN)
                 status.status = (12, False, "confirmed")
@@ -243,6 +259,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertEqual(wait_for_result(results, {"read-in-flight"}, session), UNKNOWN)
                 status.hold.set()
                 read("unbound", UNKNOWN, unbound)
+                display("AIR sensitivity: unknown. No verified policy group binding or confirmed status is available for this Pi session.")
                 self.assertTrue(status.requests.empty())
                 self.assertFalse(pi.send("switch_session", sessionPath=str(session_file))["cancelled"])
                 self.assertEqual(wait_for_result(results, {"load", "refresh"}, session, sensitive), sensitive)

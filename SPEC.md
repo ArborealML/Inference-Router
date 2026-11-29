@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.200)
+Status: draft, continuously revised (v0.12.201)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.201 — add the read-only Pi `/sensitivity` command for the current session’s bound AIR policy group (§13.2).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
@@ -5722,7 +5723,7 @@ earlier request.
   status hooks; it lacks `provider_stream_event`, so do not plan to parse control chunks
   through that hook.
 
-**Pi sensitivity reads.** A peer extension can send `air:sensitivity:read:v1` with the current
+**Pi sensitivity reads.** `/sensitivity` displays the confirmed level and revision for the AIR policy group bound to the current Pi session. It reports `unknown` when the binding or confirmation is unavailable. The command accepts no operands, sends no inference and changes no policy. A peer extension can send `air:sensitivity:read:v1` with the current
 Pi session ID and a reply callback. AIR loads the saved session's externally authorized
 HTTPS origin, group and enrolled read-proof reference from its private operator binding.
 The scoped `GET /admin/status` request uses that proof and the canonical group header.
