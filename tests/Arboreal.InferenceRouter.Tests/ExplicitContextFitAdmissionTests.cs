@@ -212,6 +212,47 @@ public sealed class ExplicitContextFitAdmissionTests
         }
     }
 
+    [Theory(Timeout = 20_000)]
+    [InlineData(262_144L, "256k-1")]
+    [InlineData(1_048_576L, "1m-1")]
+    public async Task LegacyContextMinimumReusesFittingOneSlotResident(long residentWindow, string residentTier)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = bound.Token;
+        using var backend = new FakeEngineHandler { LoadedModels = [Model], NCtx = residentWindow, TotalSlots = 1 };
+        var config = RouterConfigLoader.Load(Settings.Replace("auto_switch = false", "auto_switch = true", StringComparison.Ordinal) +
+            External("fitting", Model, null, 0) + """
+            default_profile = "256k-4"
+            serving = [
+              { name = "256k-4", max_context = 262144, max_slots = 4 },
+              { name = "256k-1", max_context = 262144, max_slots = 1 },
+              { name = "1m-1", max_context = 1048576, max_slots = 1 },
+            ]
+            """);
+        config.HttpHandlerFactory = _ => backend;
+        await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
+        await app.StartAsync(ct);
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        var router = app.Services.GetRequiredService<RouterCore>();
+        Assert.True(await router.Engines["fitting"].ProbeHealthOnceAsync(ct));
+        Assert.Equal(residentTier, Assert.Single(router.GetStats().Engines).ActiveProfile);
+
+        using var request = WireRequest(
+            """{"model":"fit-model","messages":[{"role":"user","content":"original"}],"stream":true}"""u8.ToArray(),
+            "context-only", 262_144);
+        request.RequestUri = new Uri("/v1/chat/completions", UriKind.Relative);
+        using var response = await http.SendAsync(request, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Contains("data: [DONE]", await response.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        var ticket = TicketHeader(response);
+        Assert.Equal("Completed", router.TryGetTicket(ticket)?.State);
+        Assert.Single(router.Events.Replay(0), entry => entry.Kind == "request.selected" && entry.TicketId == ticket);
+        Assert.DoesNotContain(router.Events.Replay(0), entry => entry.Kind == "engine.switch_started");
+        Assert.Equal(residentTier, Assert.Single(router.GetStats().Engines).ActiveProfile);
+        Assert.Equal(1, backend.CompletionCalls);
+        Assert.Equal("original", Assert.Single(backend.ExecutionOrder));
+    }
+
     private static async Task AssertWireEnqueueAsync(HttpClient http, RouterCore router, byte[] body, string threadId,
         long? floor, CancellationToken ct)
     {

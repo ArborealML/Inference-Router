@@ -130,12 +130,14 @@ export default async function air(pi) {
 
     function resolveSelection(model, choice) {
         const row = catalog.models.get(model.id);
-        const profile = row && tier(row, choice?.profile);
         const optedIn = numericPreview && choice?.numeric;
-        const capacity = (optedIn ? choice.ceiling : null) ?? (profile && (profile.window || observedWindow(row, engines)));
+        const minimum = optedIn ? null : choice?.window;
+        const ceiling = optedIn ? choice.ceiling : minimum;
+        const unavailable = !row || (choice?.unavailable && !ceiling);
+        const capacity = unavailable ? undefined : ceiling ?? (tier(row).window || observedWindow(row, engines));
         const floor = choice?.floor;
-        const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : optedIn ? "ordinary" : "legacy";
-        return {model, profile, capacity, maxTokens: capacity && outputBudget(capacity, model.id), floor, contextMode, priority};
+        const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : "ordinary";
+        return {model, capacity, maxTokens: capacity && outputBudget(capacity, model.id), minimum, floor, contextMode, priority};
     }
 
     async function refresh(signal) {
@@ -163,7 +165,7 @@ export default async function air(pi) {
 
     function definition(row) {
         const choice = selected(row.id);
-        return piModel(row, (numericPreview ? choice?.ceiling : null) ?? choice?.profile, engines);
+        return piModel(row, numericPreview && choice?.numeric ? choice.ceiling : choice?.window, engines);
     }
 
     async function publish() {
@@ -175,11 +177,11 @@ export default async function air(pi) {
         const updated = ctx.modelRegistry.find("air", current.id);
         if (!updated || !catalog.models.has(current.id)) {
             notify("AIR removed " + current.id + ". Choose an available model with /model.", "warning");
-        } else if (selected(current.id)?.profile && !tier(catalog.models.get(current.id), selected(current.id).profile)) {
+        } else if (!resolveSelection(current, selected(current.id)).capacity) {
             notify("AIR removed the saved context choice. Use /context default or choose another window.", "warning");
         } else if (updated.contextWindow !== current.contextWindow || updated.maxTokens !== current.maxTokens) {
             if (!contextFits(ctx, updated.contextWindow, current.contextWindow, () => projectedTokens(ctx), updated.id)) {
-                notify("AIR reduced the window below this transcript’s budget. Select a larger profile or compact first.", "warning");
+                notify("AIR reduced the window below this transcript’s budget. Select a larger window or compact first.", "warning");
                 return;
             }
             await pi.setModel(updated);
@@ -271,11 +273,10 @@ export default async function air(pi) {
         const threadTitle = sameSession ? ctx.sessionManager.getSessionName?.() : undefined;
         const captured = mainRequest ? turnSelection : undefined;
         const selection = captured ?? summary?.selection ?? resolveSelection(model, choice);
-        const {model: requestModel, profile: target, capacity, maxTokens, floor, contextMode} = selection;
+        const {model: requestModel, capacity, maxTokens, minimum, floor, contextMode} = selection;
         if (contextMode === "preview-disabled")
             throw new Error("A saved AIR context floor is active. Use /context floor off or restart Pi with the numeric context preview enabled.");
-        if (contextMode === "legacy" && !target) throw new Error("AIR selection was removed. Choose an available /model or /context default.");
-        if (!capacity) throw new Error("AIR has no configured or observed context budget for " + requestModel.id);
+        if (!capacity) throw new Error("AIR has no usable context window for " + requestModel.id + ". Use /context default or choose another window.");
         // The new prompt and tool definitions can arrive after /context validated the prior turn.
         // Compaction and other auxiliary calls may have their own, shorter transcript.
         const estimatedInput = transcript.messages.reduce((total, message) => total + estimateTokens(message), 0);
@@ -341,11 +342,8 @@ export default async function air(pi) {
                 const liveRow = catalog.models.get(requestModel.id);
                 if ((requestBranch && requestBranch !== branch) || !liveRow)
                     throw new Error("AIR cannot serve the captured model. Check /model.");
-                if (contextMode === "legacy") {
-                    const liveTier = tier(liveRow, target.name);
-                    if (!liveTier || liveTier.name !== target.name || (liveTier.window || observedWindow(liveRow, engines)) !== capacity)
-                        throw new Error("AIR cannot serve the captured legacy context. Check /context.");
-                }
+                if (minimum != null && !contextWindows(liveRow, engines).some(window => window >= minimum))
+                    throw new Error("AIR cannot serve the captured context minimum. Check /context.");
                 sent = true;
                 if (contextMode === "floor") {
                     const proof = await admin("catalog", {signal: boundedSignal(init.signal),
@@ -368,10 +366,8 @@ export default async function air(pi) {
                 headers.delete("X-Inference-Preferred-Profile");
                 headers.delete("X-Inference-Required-Context");
                 if (contextMode === "floor") headers.set(numericHeader, String(floor));
-                if (contextMode === "legacy") {
-                    if (target.name) headers.set("X-Inference-Profile", target.name);
-                    headers.set("X-Inference-Required-Context", String(capacity));
-                }
+                if (contextMode === "ordinary" && minimum != null)
+                    headers.set("X-Inference-Required-Context", String(minimum));
                 if (selection.priority && (requestBranch || sameSession && !headers.has("X-Inference-Priority")))
                     headers.set("X-Inference-Priority", selection.priority);
                 if (!auth) headers.delete("authorization");
@@ -472,12 +468,16 @@ export default async function air(pi) {
         for (const entry of ctx.sessionManager.getBranch()) {
             if (entry.type !== "custom") continue;
             if (entry.customType === entryType && typeof entry.data?.model === "string") {
-                const {model, profile, ceiling, floor} = entry.data;
+                const {model, profile, window, ceiling, floor} = entry.data;
+                const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
                 if (entry.data.kind === "numeric-v1") {
-                    const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
-                    choices.set(model, {numeric: true, profile: choices.get(model)?.profile, ceiling: count(ceiling), floor: count(floor)});
+                    choices.set(model, {...choices.get(model), numeric: true, ceiling: count(ceiling), floor: count(floor)});
+                } else if (entry.data.kind === "window-v1") {
+                    choices.set(model, {window: count(window)});
                 } else if (typeof profile === "string" || profile === null) {
-                    choices.set(model, {profile});
+                    const legacy = profile && catalog.models.get(model);
+                    const restored = legacy && tier(legacy, profile)?.window;
+                    choices.set(model, {window: restored || null, unavailable: profile !== null && !restored});
                 }
             }
             // The last appended priority wins so a mid-session change survives a branch rebuild.
@@ -508,9 +508,6 @@ export default async function air(pi) {
         if (event.message.role !== "user") return;
         const model = context.model;
         turnSelection = model?.provider === "air" ? resolveSelection(model, selected(model.id)) : undefined;
-        if (turnSelection?.contextMode === "legacy" && turnSelection.profile?.name === null && turnSelection.capacity)
-            notify("AIR could not resolve one serving profile for " + model.id +
-                ". This turn uses automatic routing with a " + turnSelection.capacity + "-token minimum.", "warning");
     });
     pi.on("tool_execution_start", event => {
         if (turnSelection && branch && !branch.signal.aborted) {
@@ -538,7 +535,7 @@ export default async function air(pi) {
         const originBranch = branch;
         const pending = context.model;
         if (pending?.provider === "air" && event.reason !== "manual" && (event.willRetry || budgetRefused)) {
-            notify("AIR request ended. Use /compact or select a larger profile before submitting again.", "warning");
+            notify("AIR request ended. Use /compact or select a larger window before submitting again.", "warning");
             return {cancel: true};
         }
         const selection = event.reason === "manual" ? undefined : turnSelection;
@@ -576,40 +573,31 @@ export default async function air(pi) {
         if (context.model?.provider === "air" && branch)
             summaries.set(event.signal, {branch, selection: resolveSelection(context.model, selected(context.model.id))});
     });
-    async function legacyContext(args, context, model, row, originBranch) {
-        const observed = engines.filter(e => e.Healthy && e.LoadedModels.includes(row.id)).map(e =>
-            e.Engine + ": " + (e.ActiveProfile || "unknown profile") + ", " + (e.ActiveContextWindow || "unknown") +
-            " tokens, " + (e.ActiveSlots || "unknown") + " slots");
-        const status = observed.length ? "observed " + observed.join("; ") : "configured, no observed residency";
-        const options = ["default", ...row.profiles.keys()];
-        const summary = options.map(name => {
-            const t = tier(row, name === "default" ? null : name);
-            const offers = row.profiles.get(t.name)?.map(b => b.engine + " " + b.window + " tokens/" + b.slots + " slots");
-            return name + " (" + (offers?.join(", ") || (t.window || observedWindow(row, engines) || "unknown") + " tokens") + ")";
-        });
-        const choice = selected(row.id)?.profile || "default";
-        let name = args.trim();
-        if (!name) {
-            if (context.mode !== "tui") return notify(row.id + " · selected " + choice + " · " + status + " · configured " + summary.join(", "));
-            const picked = await context.ui.select(row.id + " · selected " + choice + " · " + status, summary);
-            if (!picked) return;
-            name = options[summary.indexOf(picked)];
+    async function ordinaryContext(input, context, model, row, originBranch) {
+        const known = contextWindows(row, engines);
+        const status = row.id + " · Pi ceiling " + (resolveSelection(model, selected(row.id)).capacity || "unknown") +
+            " · observed window " + (observedWindow(row, engines) || "unknown");
+        if (!input) {
+            if (context.mode !== "tui") return notify(status + " · configured windows " + known.join(", "));
+            input = await context.ui.select(status, ["default", ...known.map(String)]);
+            if (!input) return;
         }
-        if (!options.includes(name)) return notify("Unknown AIR profile. Available: " + summary.join(", "), "warning");
         if (originBranch !== branch || ctx?.model?.provider !== "air" ||
             ctx.model.id !== model.id || catalog.models.get(row.id) !== row)
             return notify("AIR selection or catalog changed while the picker was open. Open /context again.", "warning");
-        const preference = name === "default" ? null : name;
-        const next = tier(row, preference).window || observedWindow(row, engines);
+        const window = input === "default" ? null : parseContextTokens(input);
+        if (window === undefined || window !== null && !known.includes(window))
+            return notify("Choose a configured window in tokens or use /context default.", "warning");
+        const next = window ?? resolveSelection(model, null).capacity;
         if (!next || (context.isIdle() && !contextFits(context, next, ctx.model.contextWindow, () => projectedTokens(context), row.id)))
-            return notify("The transcript and output reserve do not fit this context. Use /compact on the current profile, then retry /context.", "warning");
-        choices.set(row.id, {profile: preference});
-        pi.appendEntry(entryType, {model: row.id, profile: preference});
+            return notify("The transcript and output reserve do not fit this context. Use /compact first.", "warning");
+        choices.set(row.id, {window});
+        pi.appendEntry(entryType, {model: row.id, kind: "window-v1", window});
         await publish();
-        notify(row.id + " · " + name + " · " + next + " tokens");
+        notify(row.id + " · Pi ceiling " + next + " · AIR minimum " + (window ?? "default"));
     }
     pi.registerCommand("context", {description: numericPreview
-        ? "Preview a numeric context ceiling and explicit AIR floor" : "Show or select the AIR model’s context profile",
+        ? "Preview a numeric context ceiling and explicit AIR floor" : "Show or select the AIR model’s context window",
         handler: async (args, context) => {
             const originBranch = branch;
             const model = context.model;
@@ -621,21 +609,21 @@ export default async function air(pi) {
             if (!numericPreview && current?.floor != null) {
                 if (command !== "floor off")
                     return notify("A saved AIR context floor is active. Use /context floor off or re-enable the preview.", "warning");
-                const profile = current.profile ?? null;
-                choices.set(row.id, {profile});
-                pi.appendEntry(entryType, {model: row.id, profile});
+                const window = current.window ?? null;
+                choices.set(row.id, {window});
+                pi.appendEntry(entryType, {model: row.id, kind: "window-v1", window});
                 await publish();
-                return notify("Saved AIR floor cleared. This model uses its legacy context selection.");
+                return notify("Saved AIR floor cleared. This model uses its ordinary context selection.");
             }
             if (!numericPreview && requestsFloor)
                 return notify("The numeric floor preview requires PI_AIR_NUMERIC_CONTEXT_PREVIEW=1.", "warning");
             if (!numericPreview || !numericAvailable && !current?.numeric && !requestsFloor)
-                return legacyContext(args, context, model, row, originBranch);
+                return ordinaryContext(command, context, model, row, originBranch);
 
             const known = contextWindows(row, engines);
             const capacity = resolveSelection(model, current).capacity;
             const live = observedWindow(row, engines);
-            let ceiling = current?.ceiling ?? (current?.profile ? tier(row, current.profile)?.window : null);
+            let ceiling = current?.ceiling ?? current?.window;
             let floor = current?.floor ?? null;
             let input = command;
             if (!input) {
@@ -664,7 +652,7 @@ export default async function air(pi) {
                 ceiling = value;
             }
             const choice = {ceiling: ceiling ?? null, floor};
-            choices.set(row.id, {numeric: true, profile: current?.profile, ...choice});
+            choices.set(row.id, {...current, numeric: true, ...choice});
             pi.appendEntry(entryType, {model: row.id, kind: "numeric-v1", ...choice});
             await publish();
             notify(row.id + " · Pi ceiling " + (resolveSelection(model, choice).capacity || "unknown") + " · AIR floor " + (floor ?? "off"));

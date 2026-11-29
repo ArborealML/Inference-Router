@@ -73,10 +73,10 @@ async function runChild(ctx, mode) {
                     return stream(model, transcript, options);
                 };
                 await session.setModel(modelRuntime.getModel("air", "child.fixture"));
-                await session.prompt("/context wide");
+                await session.prompt("/context 128k");
                 await session.setModel(modelRuntime.getModel("air", "hy4.fixture"));
             }
-            await session.prompt(capped || reuseLoopOptions ? "/context compact" : "/context narrow");
+            await session.prompt(capped || reuseLoopOptions ? "/context 8k" : "/context 32k");
             const prompt = capped ? "Start capped turn" : reuseLoopOptions ? "interrupt Hy4" : "independent child";
             const work = session.prompt(prompt);
             try {
@@ -137,6 +137,8 @@ export default function(pi) {
     pi.registerTool(hold.tool);
     pi.registerCommand("fixture-release", {handler: () => hold.release()});
     pi.registerCommand("fixture-reload", {handler: async (_, context) => context.reload()});
+    pi.registerCommand("fixture-record-legacy-context", {handler: (profile, ctx) =>
+        pi.appendEntry("air-context", {model: ctx.model.id, profile})});
     pi.registerCommand("fixture-child", {handler: (args, ctx) => runChild(ctx, args.trim())});
     pi.registerCommand("fixture-registry", {handler: runRegistryCall});
     pi.registerCommand("fixture-compaction-boundary", {handler: (_, ctx) => {
