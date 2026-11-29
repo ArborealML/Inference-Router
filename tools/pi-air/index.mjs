@@ -299,13 +299,23 @@ export default async function air(pi) {
             raw.Currency !== "USD" || raw.Unit !== "microusd" ||
             raw.Attempt !== ticket && !commercialAttempt.test(raw.Attempt)) return;
         const liability = state.CommercialLiability;
-        if (liability && (typeof liability.Attempt !== "string" || liability.Attempt.replaceAll("-", "") !== raw.Attempt)) return;
+        if (liability != null && raw.Kind !== "local" &&
+            (typeof liability.Attempt !== "string" || liability.Attempt.replaceAll("-", "") !== raw.Attempt)) return;
         const amount = raw.Amount;
         const validAmount = Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER;
         const details = {kind: raw.Kind, ticket, attempt: raw.Attempt, route: raw.Route, currency: "USD", unit: "microusd"};
         switch (raw.Kind) {
             case "local":
-                if (raw.Attempt !== ticket || amount !== 0) return;
+                if (raw.Attempt !== ticket || amount !== 0 || raw.ProviderReported != null || raw.Estimated != null ||
+                    state.CommercialMayHaveSent != null && state.CommercialMayHaveSent !== false ||
+                    state.CommercialEvidence != null || state.DestinationTrust === "commercial" ||
+                    state.CommercialAttemptState != null && state.CommercialAttemptState !== "never_sent") return;
+                if (liability != null && (typeof liability.Attempt !== "string" ||
+                    !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(liability.Attempt) ||
+                    liability.Attempt === "00000000-0000-0000-0000-000000000000" ||
+                    !Number.isSafeInteger(liability.MaximumMicroUsd) || liability.MaximumMicroUsd < 0 ||
+                    liability.Disposition !== "never_sent" || liability.SettledMicroUsd != null ||
+                    liability.ObservedSubscription != null && liability.ObservedSubscription !== "unknown")) return;
                 break;
             case "provider_reported":
                 if (!validAmount || amount !== raw.ProviderReported || !["header", "json"].includes(raw.ReportedSource)) return;

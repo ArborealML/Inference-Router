@@ -225,8 +225,13 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                 ownsProvider: lifecycle is null);
         }
         _maxInflight = Math.Max(1, config.Scheduler.MaxInflightPerEngine);
+        var metering = config.ResolveMetering(def);
+        if (metering == HostMetering.Unmetered && directChat is not null)
+            throw new RouterConfigException("a commercial provider cannot be unmetered");
         _hostedForwarder = !ownedPrivateTransport && directChat is null && hostEnrollment is null &&
             _lifecycleBinding is null && def.ExplicitForwardOnly;
+        IsPrivateCostRoute = directChat is null && (metering == HostMetering.Unmetered || metering is null && !_hostedForwarder &&
+            (ownedPrivateTransport || hostEnrollment is not null || _lifecycleBinding is not null || def.Endpoint.IsLoopback));
         if (def.InferenceHeaders.Enabled && (!_hostedForwarder || handler is not null || def.Endpoint.UserInfo.Length != 0))
             throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}.inference_headers requires the built-in ordinary forward-only transport.");
         if (def.Accounting is not null && (!_hostedForwarder || handler is not null || def.Endpoint.UserInfo.Length != 0))
@@ -251,8 +256,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             var directHandler = new HttpClientHandler
             {
                 AutomaticDecompression = System.Net.DecompressionMethods.None,
-                AllowAutoRedirect = def.Accounting is null && !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
-                UseProxy = def.Accounting is null && !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
+                AllowAutoRedirect = metering != HostMetering.Unmetered && def.Accounting is null && !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
+                UseProxy = metering != HostMetering.Unmetered && def.Accounting is null && !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
                 UseCookies = def.Accounting is null && !def.InferenceHeaders.Enabled && !ownedPrivateTransport,
             };
             _ownedHandler = ownedPolicy is { Store.UsesGroupJournals: true }
@@ -2506,8 +2511,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal bool AllowsLegacyPreferredProfile => _hostEnrollment is null && DirectChat is null && !UsesHostedModelWindows;
     internal ProviderAccountingPlan? Accounting => _def.Accounting;
-    internal bool IsPrivateCostRoute => DirectChat is null && !_hostedForwarder &&
-        (_ownedPrivateTransport || _hostEnrollment is not null || _lifecycleBinding is not null || _def.Endpoint.IsLoopback);
+    internal bool IsPrivateCostRoute { get; }
     internal bool IsHostedForwarder => _hostedForwarder;
     internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;
     internal bool HasDeclaredCatalog => _catalog.Count != 0;

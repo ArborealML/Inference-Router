@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Tomlyn;
@@ -94,12 +95,25 @@ public static class RouterConfigLoader
                 DockerTargetPlans.CheckJson(doc.RootElement);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object)
                 {
+                    var root = doc.RootElement;
                     var seenHost = false;
-                    foreach (var host in doc.RootElement.EnumerateObject())
+                    foreach (var section in root.EnumerateObject())
+                    {
+                        if (section.Value.ValueKind != JsonValueKind.Object) continue;
+                        if (section.Name.Equals("engine", StringComparison.OrdinalIgnoreCase) &&
+                            section.Value.EnumerateObject().Any(static engine => engine.Value.ValueKind == JsonValueKind.Object &&
+                                engine.Value.EnumerateObject().Any(static f => f.Name.Equals("metering_host", StringComparison.OrdinalIgnoreCase))))
+                            RequireMeteringRoot(root.EnumerateObject().Select(static f => f.Name), "engine");
+                        if (!section.Name.Equals("host", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (section.Value.EnumerateObject().Any(static f => f.Name.Equals("metering", StringComparison.OrdinalIgnoreCase)))
+                            RequireMeteringRoot(root.EnumerateObject().Select(static f => f.Name), "host");
+                    }
+                    foreach (var host in root.EnumerateObject())
                     {
                         if (!host.NameEquals("host")) continue;
                         if (seenHost) throw new RouterConfigException("duplicate host configuration");
-                        CheckManagedHost(ConfigDeclaration.Read(host.Value));
+                        try { CheckManagedHost(ConfigDeclaration.Read(host.Value)); }
+                        catch (RouterConfigException error) { throw new RouterConfigException($"host: {error.Message}"); }
                         seenHost = true;
                     }
                 }
@@ -110,7 +124,8 @@ public static class RouterConfigLoader
                         section.Value.ValueKind == JsonValueKind.Object && section.Value.EnumerateObject().Any(static engine =>
                             engine.Value.ValueKind == JsonValueKind.Object && engine.Value.EnumerateObject().Any(static field =>
                                 field.Name.Equals("inference_headers", StringComparison.OrdinalIgnoreCase) ||
-                                field.Name.Equals("accounting", StringComparison.OrdinalIgnoreCase)))))
+                                field.Name.Equals("accounting", StringComparison.OrdinalIgnoreCase) ||
+                                field.Name.Equals("metering_host", StringComparison.OrdinalIgnoreCase)))))
                     CheckEngineRouteDeclarations(ConfigDeclaration.Read(doc.RootElement).Fields!["engine"]);
                 onJson?.Invoke(doc.RootElement);
                 dto = JsonSerializer.Deserialize<ConfigDto>(doc, ConfigJsonContext.Default.ConfigDto)
@@ -125,6 +140,9 @@ public static class RouterConfigLoader
                     var seenCommercial = false;
                     foreach (var section in document)
                     {
+                        if (section.Key.Equals("host", StringComparison.OrdinalIgnoreCase) && section.Value is TomlTable hostTable &&
+                            hostTable.Keys.Any(static key => key.Equals("metering", StringComparison.OrdinalIgnoreCase)))
+                            RequireMeteringRoot(document.Keys, "host");
                         if (section.Key.Equals("commercial_provider", StringComparison.OrdinalIgnoreCase))
                         {
                             if (seenCommercial) throw new RouterConfigException("duplicate commercial_provider configuration");
@@ -132,7 +150,13 @@ public static class RouterConfigLoader
                             seenCommercial = true;
                         }
                         else if (section.Key.Equals("engine", StringComparison.OrdinalIgnoreCase))
-                            CheckEngineRouteDeclarations(ConfigDeclaration.Read(section.Value));
+                        {
+                            var declarations = ConfigDeclaration.Read(section.Value);
+                            if (declarations.Fields?.Values.Any(static engine =>
+                                engine.Fields?.Keys.Any(static field => field.Equals("metering_host", StringComparison.OrdinalIgnoreCase)) == true) == true)
+                                RequireMeteringRoot(document.Keys, "engine");
+                            CheckEngineRouteDeclarations(declarations);
+                        }
                     }
                     onToml?.Invoke(document);
                 }
@@ -152,6 +176,12 @@ public static class RouterConfigLoader
         }
     }
 
+    private static void RequireMeteringRoot(IEnumerable<string> names, string expected)
+    {
+        if (!names.Where(name => name.Equals(expected, StringComparison.OrdinalIgnoreCase)).SequenceEqual([expected], StringComparer.Ordinal))
+            throw new RouterConfigException($"metering requires a single {expected} configuration table");
+    }
+
     private static void CheckEngineRouteDeclarations(ConfigDeclaration engines)
     {
         if (engines.Fields is not { } definitions) return;
@@ -165,6 +195,11 @@ public static class RouterConfigLoader
                 {
                     if (field != "inference_headers") throw new RouterConfigException($"{scope}: use inference_headers");
                     ForcedInferenceHeaders.CheckDeclaration(declaration, scope);
+                }
+                else if (field.Equals("metering_host", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (field != "metering_host" || declaration.Scalar is not string host || !DirectChatProvider.IsField(host))
+                        throw new RouterConfigException($"{scope}.metering_host requires a named host");
                 }
                 else if (field.Equals("accounting", StringComparison.OrdinalIgnoreCase))
                 {
@@ -181,6 +216,14 @@ public static class RouterConfigLoader
             throw new RouterConfigException("host must be a configuration table");
         foreach (var field in fields)
         {
+            if (field.Key == "metering")
+            {
+                if (field.Value.Fields is not { } hosts) throw new RouterConfigException("host.metering must be a table");
+                foreach (var (name, value) in hosts)
+                    if (!DirectChatProvider.IsField(name) || value.Scalar is not ("unmetered" or "metered"))
+                        throw new RouterConfigException("host.metering requires named hosts with values metered or unmetered");
+                continue;
+            }
             if (field.Key != "managed_operation_timeout_ms")
                 throw new RouterConfigException("unknown host configuration property");
             var valid = field.Value.Scalar switch
@@ -216,6 +259,12 @@ public static class RouterConfigLoader
         {
             StreamBufferLimitBytes = streamBufferLimit,
             OwnedPrivatePolicy = dto.OwnedPrivatePolicy == true,
+            MeteringHosts = dto.Host?.Metering?.ToFrozenDictionary(static pair => pair.Key, static pair => pair.Value switch
+            {
+                "metered" => HostMetering.Metered,
+                "unmetered" => HostMetering.Unmetered,
+                _ => throw new RouterConfigException("host.metering requires metered or unmetered"),
+            }, StringComparer.Ordinal) ?? FrozenDictionary<string, HostMetering>.Empty,
             ManagedOperationTimeoutMs = dto.Host?.OperationTimeoutMs ?? ManagedOperationDeadline.DefaultMilliseconds,
         };
         if (dto.Listen is { } listen) cfg.Listen = listen;
@@ -537,6 +586,7 @@ public static class RouterConfigLoader
             ApiKeyFile = e.ApiKeyFile,
             InferenceHeaders = inferenceHeaders,
             Accounting = accounting,
+            MeteringHost = e.MeteringHost,
             Health = health,
             ModelsEndpoint = e.ModelsEndpoint ?? "/models",
             ModelsContextWindowPath = e.ModelsContextWindowPath,

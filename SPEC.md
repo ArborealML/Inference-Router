@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.215)
+Status: draft, continuously revised (v0.12.222)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.222 — declare metering once for a serving host and attribute its selected route to the completed ticket (§§7, 10, 13.2).
 
 - v0.12.215 — attribute Pi session cost to the completed upstream attempt. Configure provider-reported USD charges and terminal usage, and distinguish estimates and independent verified settlement (§§7, 10, 13.2).
 - v0.12.214 — restore the ordinary advisory preferred-profile request label and preserve ordinary forwarding where the advisory has no usable route fit (§§6, 10).
@@ -4072,6 +4074,43 @@ a cardinality limit. The detailed host transcript is held outside the repository
 
 The server loads its startup file before serving. A file-backed server can optionally apply changes
 from that same path as described in §7.7.
+The router can declare the incremental cost of inference for a named host. Place the
+declarations in `[host.metering]` and reference the host from each applicable engine:
+
+```toml
+[host.metering]
+lab = "unmetered"
+gateway = "metered"
+
+[engine.first]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:8001/v1"
+metering_host = "lab"
+
+[engine.second]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:8002/v1"
+metering_host = "lab"
+```
+
+Host names use one to 64 ASCII letters, digits, underscores or hyphens. References
+are case-sensitive; declarations differing only in case conflict. Metering is independent
+of manager operation timeouts, scheduling, route trust and spending authorization.
+The declaration covers every destination behind the configured endpoint, including a
+deliberate reverse proxy. The built-in HTTP client disables redirects and system proxies
+on explicitly unmetered routes. An unmetered route cannot configure price or charge
+accounting. Commercial providers retain their original charging and authorization rules.
+A retained route or host declaration changed on reload requires a restart.
+
+When the selected host is unmetered, the completed ticket reports `Kind = "local"`
+and zero incremental microUSD, including for a remote or externally managed host.
+A metered host uses the existing receipt and tariff rules; absence of charge evidence
+leaves the amount unknown. Omission of `metering_host` preserves the legacy route
+classification. Possible previous charges on another route preclude reporting zero.
+Pi accepts ticket-bound zero alongside a separately identified commercial reservation when
+AIR confirms the reservation was never sent and the receipt carries no conflicting submission
+or settlement evidence. Missing or unauthorized ticket reads yield no attributable amount in Pi.
+
 A commissioned manager reads `managed_operation_timeout_ms` from the `[host]` table in its
 protected `router.toml`. The JSON configuration equivalent is
 `"host": {"managed_operation_timeout_ms": 600000}`. The value is a positive whole number of

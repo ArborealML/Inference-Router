@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter;
@@ -5,6 +6,8 @@ namespace Arboreal.InferenceRouter;
 /// <summary>Engine kinds the library ships adapters for. New kinds = new adapter class,
 /// still no caller code changes; unknown kinds fail fast at config load.</summary>
 public enum EngineKind : byte { OpenAiCompatible }
+
+public enum HostMetering : byte { Metered, Unmetered }
 
 /// <summary>Declared lifecycle command: exec template with {{model}}/{{profile}}/{{gpu}}/{{suffixCache}} expansion.</summary>
 public sealed class LifecycleCommand
@@ -183,6 +186,7 @@ public sealed class EngineDefinition
     public required Uri Endpoint { get; init; }       // base incl. /v1
     public string? ApiKey { get; init; }
     public string? ApiKeyFile { get; init; }
+    public string? MeteringHost { get; init; }
     internal ProviderAccountingPlan? Accounting { get; init; }
     internal ForcedInferenceHeaders InferenceHeaders { get; init; } = ForcedInferenceHeaders.Empty;
     public HealthProbeDefinition? Health { get; init; }
@@ -292,6 +296,11 @@ public sealed class RouterConfig
     public bool AutoSwitch { get; set; } = true;
     public int SwitchCooldownMs { get; set; } = 15_000;
     public SchedulerConfig Scheduler { get; set; } = new();
+    public IReadOnlyDictionary<string, HostMetering> MeteringHosts
+    {
+        get;
+        init => field = value.ToFrozenDictionary(StringComparer.Ordinal);
+    } = FrozenDictionary<string, HostMetering>.Empty;
     public int ManagedOperationTimeoutMs { get; init; } = ManagedOperationDeadline.DefaultMilliseconds;
     public IReadOnlyDictionary<string, ThreadDefinition> Threads { get; set; } =
         new Dictionary<string, ThreadDefinition>(StringComparer.Ordinal);
@@ -318,10 +327,25 @@ public sealed class RouterConfig
     /// Production config leaves it null; engines then use a default HttpClient.</summary>
     public Func<EngineDefinition, HttpMessageHandler>? HttpHandlerFactory { get; set; }
 
+    internal HostMetering? ResolveMetering(EngineDefinition engine)
+    {
+        if (engine.MeteringHost is not { } host) return null;
+        if (!MeteringHosts.TryGetValue(host, out var mode)) throw new RouterConfigException($"engine.{engine.Name}.metering_host is not declared in host.metering");
+        if (mode == HostMetering.Unmetered && engine.Accounting is not null)
+            throw new RouterConfigException($"engine.{engine.Name}: an unmetered host cannot have provider accounting");
+        return mode;
+    }
+
     internal void ValidateLifecycleTopology(EngineDefinition? runtimeEngine = null, Predicate<string>? commissioned = null)
     {
+        if (MeteringHosts.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != MeteringHosts.Count)
+            throw new RouterConfigException("metering host names must be distinct ignoring case");
+        foreach (var (name, mode) in MeteringHosts)
+            if (!DirectChatProvider.IsField(name) || mode is not (HostMetering.Metered or HostMetering.Unmetered))
+                throw new RouterConfigException("invalid host.metering declaration");
         foreach (var member in Engines.Values)
         {
+            _ = ResolveMetering(member);
             if (commissioned?.Invoke(member.Name) == true || member.LifecycleGroup is not { } group) continue;
             if (string.IsNullOrWhiteSpace(group) || group != group.Trim() ||
                 member.ResolveLifecycleOwner() != EngineLifecycleOwner.Router ||

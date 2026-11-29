@@ -7,7 +7,17 @@ public sealed partial class RouterCore
     private static TicketCostEvidence? ReadInferenceCost(RouterTicket ticket, CommercialAttemptLiability? liability)
     {
         if (ticket.Engine is not { } route) return null;
-        if (ticket.IsPrivateCostRoute) return new(ticket.Id, route, "local") { Amount = 0 };
+        if (ticket.IsPrivateCostRoute)
+        {
+            // A previous attempt may already have incurred a charge. Its liability names
+            // the attempt, but cannot attribute its amount to this newly selected route.
+            var prior = liability ?? ticket.CommercialLiability;
+            if (ticket.InferenceCost is not null || ticket.CommercialMayHaveSent || ticket.CommercialEvidence is not null ||
+                prior is { Disposition: not "never_sent" } or { SettledMicroUsd: not null } or { ObservedSubscription: not (null or "unknown") } ||
+                Volatile.Read(ref ticket.CommercialAttemptState) is not (null or "never_sent"))
+                return new(prior?.Attempt.ToString("N") ?? ticket.Id, route, "unknown");
+            return new(ticket.Id, route, "local") { Amount = 0 };
+        }
 
         var estimate = ticket.InferenceCost;
         if (liability is { Disposition: "settled", SettledMicroUsd: >= 0 and <= ProviderCostObservation.MaximumAmount } settlement)
