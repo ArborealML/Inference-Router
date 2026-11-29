@@ -49,9 +49,9 @@ A row can remain listed after its window and health evidence have been withdrawn
 readiness when it handles an inference request, which can wait for a model or use a different
 engine or profile.
 
-### HY4 Flash on the shared Maya listener
+### HY4 Flash on an external Maya backend
 
-Use the existing Maya engine catalog, shown as `engine.glm` in
+Use the example Maya engine catalog, shown as `engine.glm` in
 [samples/router.toml](../samples/router.toml). The operator selects GLM, HY4 Flash
 or MiniMax M3.1 Flash for this listener. Supply the deployment’s authorized upstream
 credential if required.
@@ -60,12 +60,12 @@ Ask for `hy4-flash`, `hy4` or `hy4-flash-maya-xs` when Maya reports the canonica
 
 The catalog defines seven context targets from 32k to 1024k. AIR's omitted launch
 tier resolves to 96k, a 98,304-token target sized for 65,536 input plus 32,768 output
-tokens. Choose 32k explicitly for a smaller launch. The installed selector still
-accepts and defaults to 32k. AIR's 96k default requires selector support and host
-qualification before it can launch. AIR forwards against the measured window for
-the loaded model. The operator retains control of which model and tier Maya loads.
+tokens. Choose 32k explicitly for a smaller launch. The archived selector
+projection covers the 32k launch. A 96k launch requires selector support and
+host qualification. AIR forwards against the measured window for the loaded
+model. The operator controls which model and tier the backend loads.
 
-### MiniMax M3.1 Flash on the shared Maya listener
+### MiniMax M3.1 Flash on an external Maya backend
 
 Use the same external `engine.glm` listener. Ask AIR for `minimax-m3.1-flash`,
 `minimax` or `minimax-maya-xs` when Maya reports the canonical `minimax-m3.1-flash`

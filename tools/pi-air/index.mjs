@@ -95,7 +95,7 @@ export default async function air(pi) {
     let speedRequest;
     const active = new Set();
     const agentRequestHeaders = new WeakSet();
-    // CLM can replace the system message while preserving the rest of Pi's prepared turn.
+    // A caller can replace the system message while preserving the rest of Pi's prepared turn.
     let preparedMessages;
     const summaries = new WeakMap();
     const currentRequests = () => Array.from(active).filter(req => req.branch === branch);
@@ -279,7 +279,7 @@ export default async function air(pi) {
         // The new prompt and tool definitions can arrive after /context validated the prior turn.
         // Compaction and other auxiliary calls may have their own, shorter transcript.
         const estimatedInput = transcript.messages.reduce((total, message) => total + estimateTokens(message), 0);
-        // CLM may project a much smaller transcript than the prior session usage.
+        // A caller may supply a shorter transcript than the prior session usage suggests.
         // Pi's agent loop carries defaults in its model, while maxTokens is a request limit.
         const requested = Math.min(maxTokens, options.maxTokens ?? maxTokens);
         const room = capacity - estimatedInput;
