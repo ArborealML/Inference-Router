@@ -273,7 +273,9 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                         enrollment.PrivateEngine, evidence, ct)
                         .ConfigureAwait(false) },
                 CommercialAuthorityOperation.RequestSensitivityLowering when request.SensitivityIntent is { } intent && IsEnrolled(intent) =>
-                    reply with { Accepted = await state.RecordLoweringAsync(intent, ct).ConfigureAwait(false) },
+                    reply with { Accepted = request.UserLoweringAuthorization is { } authorization
+                        ? await ApproveUserCommandAsync(intent, authorization, ct).ConfigureAwait(false)
+                        : await state.RecordLoweringAsync(intent, ct).ConfigureAwait(false) },
                 CommercialAuthorityOperation.AcknowledgeSensitivity when request.Sensitivity is { } applied =>
                     reply with { Accepted = RefuseAcknowledgmentForTests?.Invoke(applied) != true &&
                         await AcknowledgeAsync(request, applied, ct).ConfigureAwait(false) },
@@ -287,6 +289,16 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
         {
             lock (_leaseGate) _inFlight--;
         }
+    }
+
+    private async ValueTask<bool> ApproveUserCommandAsync(CommercialSensitivityIntent intent, string authorization, CancellationToken ct)
+    {
+        if (!ProtectedCallerVerifier.IsAuthorization(authorization)) return false;
+        var digest = ProtectedCallerVerifier.ProofDigest(authorization);
+        if (state.FindCaller(digest) is not { } caller || caller.Proofs.Lowering != digest ||
+            caller.Group != intent.Group || caller.Owner != intent.Owner) return false;
+        return await state.RecordLoweringAsync(intent, ct).ConfigureAwait(false) &&
+            await state.ApproveLoweringAsync(intent, ct).ConfigureAwait(false);
     }
 
     private async ValueTask<bool> AcknowledgeAsync(CommercialAuthorityRequest request, CommercialSensitivityApplied applied, CancellationToken ct)

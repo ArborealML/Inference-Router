@@ -422,8 +422,9 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         (await CallAsync(Request(CommercialAuthorityOperation.AcknowledgeSensitivity) with { Sensitivity = applied }, ct)
             .ConfigureAwait(false)).Accepted;
 
-    internal async ValueTask<bool> RequestSensitivityLoweringAsync(CommercialSensitivityIntent intent, CancellationToken ct) =>
-        (await CallAsync(Request(CommercialAuthorityOperation.RequestSensitivityLowering) with { SensitivityIntent = intent }, ct)
+    internal async ValueTask<bool> RequestSensitivityLoweringAsync(CommercialSensitivityIntent intent, CancellationToken ct,
+        string? userAuthorization = null) =>
+        (await CallAsync(Request(CommercialAuthorityOperation.RequestSensitivityLowering) with { SensitivityIntent = intent, UserLoweringAuthorization = userAuthorization }, ct)
             .ConfigureAwait(false)).Accepted;
 
     internal async ValueTask<VerifiedInferenceScope?> VerifyWorkstationCallerAsync(string digest, CancellationToken ct)

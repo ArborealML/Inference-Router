@@ -42,8 +42,8 @@ public sealed partial class LocalLifecycleGroupTests
             var authorityEnrollment = new WorkstationPolicyEnrollment(1, domain, owner, engine, new('A', 64),
                 writerCert.GetCertHashString(HashAlgorithmName.SHA256), grant, runtime.FullName, 1000);
             using var state = await WorkstationPolicyState.OpenAsync(authorityDirectory.FullName, domain, grant, initialize: true, ct);
-            var proofs = new[] { new string('a', 43), new string('b', 43), new string('c', 43), new string('d', 43) };
-            var caller = new WorkstationCaller(Guid.NewGuid(), owner, new(Hash(0), Hash(1), Hash(2), Hash(3)),
+            var proofs = new[] { new string('a', 43), new string('b', 43), new string('c', 43), new string('d', 43), new string('e', 43) };
+            var caller = new WorkstationCaller(Guid.NewGuid(), owner, new(Hash(0), Hash(1), Hash(2), Hash(3), Hash(4)),
                 WorkstationConversationKind.Fresh);
             Assert.True(await state.BindCallerAsync(caller, ct));
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -137,6 +137,27 @@ public sealed partial class LocalLifecycleGroupTests
                     Assert.Equal(HttpStatusCode.OK, read.StatusCode);
                     using var stateJson = JsonDocument.Parse(await read.Content.ReadAsByteArrayAsync(ct));
                     Assert.Equal(root.PolicyStore, stateJson.RootElement.GetProperty("Policy").GetProperty("Effective").GetProperty("PolicyStore").GetGuid());
+
+                    using var raise = await SendAsync(secure, HttpMethod.Post, "/admin/policy/sensitivity", ct, proofs[2], root.Group,
+                        $$"""{"operation":"user-on","expectedRevision":{{root.Revision}},"sensitive":true}""");
+                    Assert.Equal(HttpStatusCode.OK, raise.StatusCode);
+                    const string lower = "/admin/policy/sensitivity/lower";
+                    var mutation = $$"""{"operation":"user-off","expectedRevision":{{root.Revision + 1}},"sensitive":false}""";
+                    foreach (var excluded in proofs[..4])
+                    {
+                        using var denied = await SendAsync(secure, HttpMethod.Post, lower, ct, excluded, root.Group, mutation);
+                        Assert.Equal(HttpStatusCode.Forbidden, denied.StatusCode);
+                    }
+                    using var accepted = await SendAsync(secure, HttpMethod.Post, lower, ct, proofs[4], root.Group, mutation);
+                    Assert.Equal(HttpStatusCode.Accepted, accepted.StatusCode);
+                    while (true)
+                    {
+                        using var snapshot = await SendAsync(secure, HttpMethod.Get, "/admin/status", ct, proofs[1], root.Group);
+                        using var status = JsonDocument.Parse(await snapshot.Content.ReadAsByteArrayAsync(ct));
+                        var effective = status.RootElement.GetProperty("Policy").GetProperty("Effective");
+                        if (!effective.GetProperty("Sensitive").GetBoolean() && effective.GetProperty("Revision").GetInt64() == root.Revision + 2) break;
+                        await Task.Delay(25, ct);
+                    }
 
                     using var privateReply = await SendAsync(secure, HttpMethod.Post, "/v1/chat/completions", ct, proofs[3], root.Group,
                         """{"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"private fixture"}]}""",

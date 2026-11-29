@@ -31,7 +31,7 @@ internal static class ProtectedIngressProtocol
         request.Path.Value is "/v1/chat/completions" or "/v1/completions" && !request.QueryString.HasValue;
 
     internal static bool IsSensitivityControl(HttpRequest request) => HttpMethods.IsPost(request.Method) &&
-        request.Path.Value is "/admin/policy/sensitivity" or "/admin/policy/sensitivity/intent" && !request.QueryString.HasValue;
+        request.Path.Value is "/admin/policy/sensitivity" or "/admin/policy/sensitivity/intent" or "/admin/policy/sensitivity/lower" && !request.QueryString.HasValue;
 
     internal static bool IsRootBinding(HttpRequest request) => HttpMethods.IsPost(request.Method) &&
         request.Path.Value == "/admin/policy/root" && !request.QueryString.HasValue &&

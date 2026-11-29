@@ -7,7 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.244 — persist sensitivity for ordinary Pi sessions and expose user changes to peer extensions (§13.2).
+- v0.12.244 — persist sensitivity for ordinary Pi sessions and expose user changes to peer extensions and accept a distinct workstation user grant for direct group lowering (§§6, 13.2).
 
 - v0.12.242 — anchor and preserve the ordered workstation sensitivity operation history (§§5.6.2, 11, 14).
 
@@ -3652,6 +3652,14 @@ an already-insensitive group, stale revision or changed binding, `429` for a ful
 journal, `403` for unavailable approval capability and `503` for an unreachable authority.
 Store identities are serialized as dashed UUID strings.
 
+On the enrolled workstation listener, `POST /admin/policy/sensitivity/lower` accepts that same
+lowering request and intake response. It requires the separate group-bound `LowerSensitivity`
+permission. The independent authority verifies the presented user proof against the enrolled
+`Lowering` digest and the exact owner, group, store and revision before durably approving the
+operation. The writer applies it through the existing policy journal. Pi confirms the new level
+by reading the same store and group at a later revision. Read, inference and agent escalation
+proofs cannot submit a direct lowering.
+
 `POST /admin/policy/root` accepts a verified `CreateRoot` scope enrolled for one
 owner and new-root intent. The request has an empty body and omits the group header.
 A successful `200` supplies `X-Inference-Policy-Group` and a body with `PolicyStore`,
@@ -6535,7 +6543,9 @@ separately enrolled exact binding. A missing saved path or mismatched root ident
 With either command, `off` or `insensitive` reads policy first. An already-insensitive group needs
 no mutation or approval. A confirmed sensitive group with an enrolled policy change proof can submit
 an intent to the bound AIR listener. Pi retains the operation ID at the observed store, group and
-revision for retries. A matching intake receipt means the request awaits separate human approval.
+revision for retries. With a `lowerProofFile` binding, the slash command sends the user grant and waits for confirmed
+group policy without a separate prompt. A binding with only the escalation proof retains the
+separate human approval flow. A matching intent intake receipt in that flow awaits approval.
 Pi reports a lowered policy after a fresh, confirmed scoped read. When Pi previously required
 sensitivity for the session, it releases that guard only on a confirmed insensitive read at a
 strictly newer revision in the same store and group as the request. For an accepted request, Pi

@@ -28,6 +28,7 @@ STORE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 OTHER_STORE = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 PROOF = "R" * 43
 ESCALATE = "E" * 43
+LOWER = "L" * 43
 INFER = "I" * 43
 BOOTSTRAP = "B" * 43
 
@@ -65,6 +66,7 @@ class ScopedStatus(ThreadingHTTPServer):
                                           for name, window in WINDOWS.items()]} for model in MODELS]}]}
         self.mutations = []
         self.intents = []
+        self.user_lowerings = []
         self.intent_result = None
         self.chats = []
         self.roots = []
@@ -252,6 +254,16 @@ class StatusHandler(BaseHTTPRequestHandler):
                 return reply(200, stream, "text/event-stream", ticket=ticket,
                              cost_group="b" * 32 if fault == "wrong-group" else GROUP)
             return reply(200, stream, "text/event-stream")
+        if self.path == "/admin/policy/sensitivity/lower":
+            server.user_lowerings.append((proof == "Bearer " + LOWER, group, body))
+            if group != GROUP or proof != "Bearer " + LOWER:
+                return reply(403, {"error": {"code": "verified_scope_required"}})
+            revision, sensitive, _ = server.status
+            if not sensitive or body.get("expectedRevision") != revision or body.get("sensitive") is not False:
+                return reply(409, {"error": {"code": "policy_revision_conflict"}})
+            server.status = (revision + 1, False, "confirmed")
+            return reply(202, {"Operation": body["operation"], "PolicyStore": server.store, "Group": GROUP,
+                               "ExpectedRevision": revision, "Sensitive": False})
         if self.path == "/admin/policy/sensitivity/intent":
             server.intents.append((proof == "Bearer " + ESCALATE, group, body))
             if group != GROUP or proof != "Bearer " + ESCALATE or server.intent_result in {"refused", "withdrawn"}:
@@ -361,6 +373,46 @@ class SessionSensitivityTest(unittest.TestCase):
                 pi.prompt("ordinary again")
                 pi.settled()
                 self.assertEqual(before + 1, len(router.snapshot()))
+
+    def test_direct_user_lowering_confirms_store_and_revision_without_prompt(self):
+        with tempfile.TemporaryDirectory(prefix="air-direct-user-lowering-") as scratch:
+            directory = Path(scratch)
+            agent = directory / "agent"
+            agent.mkdir()
+            entry, bindings, saved = directory / "air.mjs", directory / "bindings.json", directory / "session.jsonl"
+            entry.write_bytes(extension_source())
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            for name, value in (("read", PROOF), ("escalate", ESCALATE), ("lower", LOWER)):
+                protected_write(directory / name, value)
+            with ScopedStatus(directory).running() as status, FakeRouter(numeric=True).running() as ordinary:
+                env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "AIR_API_KEY": "fixture", "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
+                with pi_process(directory, env, [entry], saved) as pi:
+                    pi.prompt("ordinary seed")
+                    pi.settled()
+                    session = pi.send("get_state")["sessionId"]
+                row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
+                       "group": GROUP, "readProofFile": str(directory / "read"), "escalateProofFile": str(directory / "escalate"),
+                       "lowerProofFile": str(directory / "lower"), "caFile": str(status.certificate)}
+                protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+                status.status = (12, True, "confirmed")
+                with pi_process(directory, env, [entry], saved) as pi:
+                    pi.prompt("/sensitivity off")
+                    def confirmed(event):
+                        return event.get("method") == "notify" and "AIR confirmed off at policy revision 13" in event.get("message", "")
+                    if not any(confirmed(event) for event in pi.seen):
+                        pi.wait(confirmed)
+                    self.assertFalse(any("approval" in event.get("message", "") for event in pi.seen if event.get("method") == "notify"))
+                self.assertEqual(1, len(status.user_lowerings))
+                authorized, group, operation = status.user_lowerings[0]
+                self.assertTrue(authorized)
+                self.assertEqual(GROUP, group)
+                self.assertEqual(12, operation["expectedRevision"])
+                self.assertFalse(operation["sensitive"])
+                self.assertEqual([], status.intents)
+                self.assertEqual([], status.chats)
+                self.assertEqual(1, len(ordinary.snapshot()))
 
     def test_scoped_picker_withdraws_all_rows_on_failed_bind_and_refresh(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-scoped-catalog-") as scratch:

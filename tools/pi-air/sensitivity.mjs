@@ -74,9 +74,10 @@ function parseSensitivityBinding(binding) {
     const url = new URL(binding.origin);
     if (url.protocol !== "https:" || url.href !== url.origin + "/" || !isAbsoluteSensitivityPath(binding.readProofFile) ||
         (binding.caFile !== undefined && !isAbsoluteSensitivityPath(binding.caFile)) ||
+        (binding.lowerProofFile !== undefined && !isAbsoluteSensitivityPath(binding.lowerProofFile)) ||
         (binding.inferenceProofFile !== undefined && !isAbsoluteSensitivityPath(binding.inferenceProofFile)))
         throw new Error("Invalid sensitivity binding");
-    return {origin: url.origin, group: binding.group, proofPath: binding.readProofFile, escalationPath: binding.escalateProofFile, inferencePath: binding.inferenceProofFile, caPath: binding.caFile};
+    return {origin: url.origin, group: binding.group, proofPath: binding.readProofFile, escalationPath: binding.escalateProofFile, loweringPath: binding.lowerProofFile, inferencePath: binding.inferenceProofFile, caPath: binding.caFile};
 }
 
 async function readSensitivityRoot(path) {
@@ -114,14 +115,14 @@ async function saveSensitivityRootState(path, state) {
     }
 }
 
-function requestScopedPolicy(binding, proof, ca, signal, {mutation, ticket, catalog} = {}) {
+function requestScopedPolicy(binding, proof, ca, signal, {mutation, ticket, catalog, userLowering} = {}) {
     return new Promise((resolve, reject) => {
         // A fresh direct TLS connection to the enrolled origin. HTTPS retains normal hostname and CA checks.
         const body = mutation && JSON.stringify(mutation);
         const createRoot = binding.group === undefined;
         const approvalIntent = mutation?.sensitive === false;
         const path = createRoot ? "/admin/policy/root" :
-            mutation ? "/admin/policy/sensitivity" + (approvalIntent ? "/intent" : "") :
+            mutation ? "/admin/policy/sensitivity" + (userLowering ? "/lower" : approvalIntent ? "/intent" : "") :
             ticket ? "/admin/tickets/" + ticket : catalog ? "/admin/catalog" : "/admin/status";
         const expectedStatus = approvalIntent ? 202 : 200;
         const request = requestSensitivityStatus(new URL(path, binding.origin), {
@@ -169,6 +170,15 @@ async function readScopedProof(path) {
         if (/^[A-Za-z0-9_-]{43}$/.test(value)) return value;
     } catch { /* Keep paths out of SDK errors. */ }
     throw new SensitivityDiagnostic("An enrolled AIR proof is unavailable. Ask the operator to verify the session binding.");
+}
+
+async function readUserLoweringProof(binding) {
+    const lower = await readScopedProof(binding.loweringPath);
+    const other = await Promise.all([binding.proofPath, binding.escalationPath, binding.inferencePath]
+        .filter(Boolean).map(readScopedProof));
+    if (other.includes(lower) || lower === process.env.AIR_API_KEY)
+        throw new SensitivityDiagnostic("The user command requires a distinct enrolled lowering proof.");
+    return lower;
 }
 
 async function readPolicyChangeProof(binding) {
@@ -575,7 +585,8 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             const store = session.confirmation.store;
             if (!isPolicyStoreId(store))
                 throw new SensitivityDiagnostic("AIR did not identify the confirmed policy store. Ask the operator to verify the bound listener supports human approval.");
-            const proof = await readPolicyChangeProof(binding);
+            const direct = Boolean(binding.loweringPath);
+            const proof = direct ? await readUserLoweringProof(binding) : await readPolicyChangeProof(binding);
             const ca = binding.caPath === undefined ? undefined : await readSensitivityFile(binding.caPath, 64 * 1024, false);
             if (key !== JSON.stringify(await resolveBinding(session)) ||
                 !sameSession(session, context) || session.changing || session.pending ||
@@ -593,10 +604,11 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             let receipt;
             try {
                 receipt = await requestScopedPolicy(binding, proof, ca, signal,
-                    {mutation: {operation: intent.operation, expectedRevision: intent.expectedRevision, sensitive: false}});
+                    {userLowering: direct, mutation: {operation: intent.operation, expectedRevision: intent.expectedRevision, sensitive: false}});
             } catch (error) {
                 if (error.status === 401 || error.status === 403)
-                    throw new SensitivityDiagnostic("AIR refused the request for human approval. Ask the operator to verify the approval enrollment.");
+                    throw new SensitivityDiagnostic(direct ? "AIR refused user lowering authority. Check the enrolled user proof." :
+                        "AIR refused the request for human approval. Ask the operator to verify the approval enrollment.");
                 if (error.status === 409)
                     throw new SensitivityDiagnostic("AIR refused the request at this revision. Check /sensitive and try again.");
                 throw new SensitivityDiagnostic("AIR did not confirm receipt of the request. Retry /sensitive off to reconcile it.");
@@ -612,7 +624,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 remember(session);
             }
             watchLowering(session);
-            return {binding, key, intent: session.loweringIntent};
+            return {binding, key, intent: session.loweringIntent, direct};
         }
     }
 
@@ -765,7 +777,24 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             if (result.sensitivity === "sensitive") {
                 try {
                     const accepted = await requestLowering(session, context, result);
-                    if (sameSession(session, context)) {
+                    if (accepted.direct && sameSession(session, context)) {
+                        const until = Date.now() + sensitivityTimeout * 2;
+                        let updated;
+                        do {
+                            updated = await currentRead(session);
+                            if (!sameSession(session, context)) return;
+                            if (session.confirmation?.key !== accepted.key || session.confirmation.store !== accepted.intent.store ||
+                                updated.sensitivity !== "sensitive" || updated.revision !== accepted.intent.expectedRevision) break;
+                            await delaySensitivity(150, undefined, {signal: session.lifetime.signal});
+                        } while (Date.now() < until);
+                        if (session.confirmation?.key === accepted.key && session.confirmation.store === accepted.intent.store &&
+                            updated.sensitivity === "insensitive" && updated.revision > accepted.intent.expectedRevision) {
+                            context.ui.notify("AIR confirmed off at policy revision " + updated.revision + ".", "info");
+                            pi.events.emit(sensitivityRefreshEvent, undefined);
+                        } else {
+                            context.ui.notify("AIR accepted the user command. Waiting for the confirmed policy revision.", "info");
+                        }
+                    } else if (sameSession(session, context)) {
                         context.ui.notify(status + " AIR accepted the request for separate human approval. Use /sensitive to check the confirmed policy.", "info");
                         void offerWorkstationApproval(session, context, accepted, terminal);
                     }

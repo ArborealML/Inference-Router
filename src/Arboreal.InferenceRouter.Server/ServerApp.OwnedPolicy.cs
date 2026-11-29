@@ -19,6 +19,7 @@ public sealed class OwnedPrivateServerComposition
     internal OwnedPrivatePolicy Policy { get; }
     internal Func<HttpContext, CancellationToken, ValueTask<VerifiedInferenceScope?>> Verify { get; }
     internal Func<OwnedPolicyGroup, string, long, bool, CancellationToken, ValueTask<bool>>? SubmitLoweringIntent { get; set; }
+    internal Func<OwnedPolicyGroup, string, long, string, CancellationToken, ValueTask<bool>>? SubmitUserLowering { get; init; }
     internal Func<VerifiedInferenceScope, OwnedPolicyGroup, CancellationToken, ValueTask<bool>>? ConfirmRoot { get; init; }
 }
 
@@ -29,6 +30,7 @@ public static partial class ServerApp
 {
     private const string PolicyGroupHeader = "X-Inference-Policy-Group";
     private const string SensitivityPath = "/admin/policy/sensitivity";
+    private const string UserLoweringPath = "/admin/policy/sensitivity/lower";
     private const string LoweringIntentPath = "/admin/policy/sensitivity/intent";
     private const string RootBindingPath = "/admin/policy/root";
     private static readonly object OwnedRequestKey = new();
@@ -190,12 +192,18 @@ public static partial class ServerApp
     private static async Task SubmitOwnedLoweringIntentAsync(HttpContext ctx, OwnedPrivateServerComposition composition,
         OwnedPolicyGroup group, string operation, long expectedRevision, CancellationToken ct)
     {
-        if (composition.SubmitLoweringIntent is not { } submit)
-            throw new RouterRequestException("policy_capability_unavailable", "lowering sensitivity is unavailable");
         var store = composition.Policy.Store;
         var isNew = store.IsNewLoweringIntent(group, operation, expectedRevision);
         bool accepted;
-        try { accepted = await submit(group, operation, expectedRevision, isNew, ct).ConfigureAwait(false); }
+        try
+        {
+            if (ctx.Request.Path.Equals(UserLoweringPath, StringComparison.OrdinalIgnoreCase))
+                accepted = composition.SubmitUserLowering is { } command && ProtectedCallerVerifier.ReadProof(ctx.Request) is { } proof &&
+                    (!isNew || await command(group, operation, expectedRevision, proof, ct).ConfigureAwait(false));
+            else
+                accepted = composition.SubmitLoweringIntent is { } submit &&
+                    await submit(group, operation, expectedRevision, isNew, ct).ConfigureAwait(false);
+        }
         catch (Exception error) when (!ct.IsCancellationRequested && OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
         {
             throw new RouterRequestException("policy_authority_unavailable", "the independent policy authority could not accept the intent");
@@ -224,6 +232,8 @@ public static partial class ServerApp
             path.Equals("/admin/status", StringComparison.OrdinalIgnoreCase) ||
             path.Equals("/admin/events", StringComparison.OrdinalIgnoreCase)) return OwnedInferencePermission.Read;
         if (path.Equals("/admin/threads", StringComparison.OrdinalIgnoreCase)) return OwnedInferencePermission.ControlThread;
+        if (HttpMethods.IsPost(request.Method) && path.Equals(UserLoweringPath, StringComparison.OrdinalIgnoreCase))
+            return OwnedInferencePermission.LowerSensitivity;
         if (HttpMethods.IsPost(request.Method) && (path.Equals(SensitivityPath, StringComparison.OrdinalIgnoreCase) ||
             path.Equals(LoweringIntentPath, StringComparison.OrdinalIgnoreCase)))
             return OwnedInferencePermission.EscalateSensitivity;
