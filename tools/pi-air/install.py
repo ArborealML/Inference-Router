@@ -53,12 +53,14 @@ def install(path, data, mode):
 
 def extension_source():
     # Pi reloads the entry but can retain imported local modules in its process cache.
-    # Embed the helper in the published entry so a single rename changes both.
+    # Embed helpers in the published entry so a single rename changes them together.
     entry = (HERE / "index.mjs").read_text()
-    lines = [line for line in entry.splitlines() if line.endswith('from "./catalog.mjs";')]
-    if len(lines) != 1:
-        raise ValueError("Expected one catalog import in the AIR extension")
-    return replace(entry, lines[0], (HERE / "catalog.mjs").read_text()).encode()
+    for helper in ("catalog.mjs", "sensitivity.mjs"):
+        lines = [line for line in entry.splitlines() if line.endswith(f'from "./{helper}";')]
+        if len(lines) != 1:
+            raise ValueError(f"Expected one {helper} import in the AIR extension")
+        entry = replace(entry, lines[0], (HERE / helper).read_text())
+    return entry.encode()
 
 
 def main():

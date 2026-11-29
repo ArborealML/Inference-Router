@@ -1,6 +1,6 @@
 # Use AIR from Pi CLM
 
-With Pi 1.3 and an existing Pi CLM installation, install the extension beside the launcher. The installer recognizes the launcher that ships an `air_provider.py` helper. It checks the launcher layout before replacing files. For upgrades, run the same installer and use `/reload` in the open session. The installer embeds the catalog helper in the extension entry so the running Pi process picks up both together.
+With Pi 1.3 and an existing Pi CLM installation, install the extension beside the launcher. The installer recognizes the launcher that ships an `air_provider.py` helper. It checks the launcher layout before replacing files. For upgrades, run the same installer and use `/reload` in the open session. The installer embeds the catalog and sensitivity helpers in the extension entry so the running Pi process picks them up together.
 
 ```sh
 python3 tools/pi-air/install.py /path/to/pi-clm.py
@@ -23,3 +23,64 @@ The extension uses read-only admin discovery and ticket snapshots. Pi streams th
 Run the catalog checks with `node --test tools/pi-air/catalog.test.mjs`. With Pi 1.3 on the path, `python3 tools/pi-air/test_prompt_budget.py` verifies a same-session extension upgrade and that a new prompt exceeding the selected window reaches the user as an error before an inference or automatic compaction request reaches the loopback fixture.
 
 `python3 tools/pi-air/test_turn_selection.py` checks the request model and profile during a held tool call, retry, queued follow-up, and cancellation. It also checks child-session attribution, direct registry calls with the caller's thread and cancellation, threshold and retention settings for automatic compaction, and separate routing for manual and automatic summaries.
+
+## Read current session sensitivity from another extension
+
+An external operator can authorize a saved Pi session to read one existing AIR policy group.
+Set `PI_AIR_SENSITIVITY_BINDINGS_FILE` to the absolute path of a private JSON file. The
+operator supplies a proof already enrolled for the group with `Read` permission. Use a
+read-only proof for this integration. Store the proof as a single line in its own file.
+The binding and proof must be regular files owned by the Pi user or root, with
+owner-only permissions such as `0600` or `0400`. AIR's ordinary API key has no role in this read.
+
+```json
+{
+  "version": 1,
+  "bindings": [{
+    "sessionId": "PI_SESSION_ID",
+    "sessionFile": "/path/to/approved-session.jsonl",
+    "origin": "https://air.example.org:7443",
+    "group": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "readProofFile": "/path/to/air-read-proof",
+    "caFile": "/path/to/air-trust-anchor.pem"
+  }]
+}
+```
+
+Use the approved direct or forwarded HTTPS origin of the mutable protected writer. Omit
+`caFile` when it uses the system trust store. HTTPS checks the configured origin's certificate
+and hostname. The file authorizes the saved session and its normal conversation turns.
+An independently authorized restored session can reuse its binding at the same path and ID.
+A fork, a new session, or a restored copy at another path needs its own authorization.
+An unbound session returns `unknown`.
+
+The peer extension can query through Pi's event bus. It receives a callback with
+`{sensitivity: "sensitive", revision: N}`, `{sensitivity: "insensitive", revision: N}`,
+or `{sensitivity: "unknown"}`.
+
+```js
+function querySensitivity(pi, ctx, show) {
+    pi.events.emit("air:sensitivity:read:v1", {
+        sessionId: ctx.sessionManager.getSessionId(),
+        reply: show,
+    });
+}
+```
+
+Register for `air:sensitivity:refresh:v1` when loading the peer extension. This event
+has no payload. Query on `session_start` and again on refresh using the current context.
+That handles either extension load order. The peer should discard a callback if its own
+view has switched sessions, or show `unknown` if no bridge replies. Each available
+read fetches fresh scoped status. A query made while another read is in flight returns
+`unknown`. Query again after a policy change or when refreshing an open view. The event bus carries no group or proof
+and is shared by extensions already trusted to run inside the Pi process.
+
+The first query can return `unknown` while the session binds. It also returns `unknown`
+when the protected writer denies the read, the request times out, or the writer cannot
+confirm its effective policy. Old or conflicting revisions get the same result.
+A local legacy writer or a protected ingress serving a fixed policy snapshot does not
+provide this observation. Session changes cancel old reads and invalidate their replies.
+The feature reads sensitivity and grants no permission to change policy or route inference.
+
+Run `python3 tools/pi-air/test_sensitivity.py` with Pi 1.3 and OpenSSL on the path. It loads
+two extensions through real Pi RPC and uses disposable loopback servers.
