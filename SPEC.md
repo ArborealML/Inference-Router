@@ -8,6 +8,7 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.209 — align the Pi launcher’s initial output allowance with the registered model (§13.2).
+- v0.12.207 — stop polling untracked local Docker group members or invalidated launches, clear the watch after a confirmed peer stop, and publish distinct health observations (§5.5).
 - v0.12.206 — expose observed local switch milestones on the waiting owner’s ticket (§10).
 - v0.12.205 — public model discovery appends cold configured canonical IDs per engine (§6).
 - v0.12.204 — restore the four-page terminal monitor, live ordinary thread previews and optional request metadata. Owned listeners and forwarders exclude unscoped preview capture and inspection (§§6.1, 10–11).
@@ -2617,8 +2618,11 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   After `/models` succeeds, the ordinary round reads the configured serving-state endpoint. It publishes the
   roster, discovery, health and serving capacity together. Missing or malformed state yields unknown capacity
   for the unavailable values while the roster remains healthy. A failed `health.expect` can coexist with valid
-  gauges. The rule determines whether a **switch** counts as ready. `engine.health` reports the completed poll
-  after the publication decision, including a stale round. Runtime shutdown suppresses late poll telemetry.
+  gauges. The rule determines whether a **switch** counts as ready. `engine.health` reports the first completed
+  poll and later changes in capability version, error, or observed model count. Runtime shutdown suppresses late
+  poll telemetry. A local Docker group polls application health after launch or adoption supplies a tracked
+  resident. A conclusively invalidated launch stops polling, and a confirmed stop of a group peer clears its
+  watch. External engines continue polling for recovery.
   A successful switch reports its profile and nudges dispatch after clearing the marker. The fence
   orders *publications*, not the engine: an engine restarted outside the router's sight, with no visible
   discontinuity, evades it. Ordinary polls publish neither a positive nor a negative while the switch marker is set.
