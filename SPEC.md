@@ -6140,9 +6140,11 @@ dispatch creates no cost record. The ordinary listener receives only ordinary
 ticket lookups.
 
 `/air-cost` reads persisted AIR cost evidence across all saved branches of the
-current session, including entries retained after compaction. It includes each
-receipt once by ticket and counts a dispatch without a ticket by its assistant
-entry. It displays the known subtotal, identifies any estimated portion, and
+current session, including entries retained after compaction. A persisted
+per-invocation identifier counts each request once, including dispatches without
+a ticket. Older receipts use an independent commercial attempt when available,
+or their saved entry identity. Ticket identifiers alone can repeat across router
+processes. The command displays the known subtotal, identifies any estimated portion, and
 counts unpriced requests. It does not query AIR or change Pi’s numeric usage
 totals. Other provider usage retains its own attribution.
 

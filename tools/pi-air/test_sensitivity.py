@@ -1,6 +1,7 @@
 """Exercise the installed sensitivity commands and policy bridge through real Pi RPC."""
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import errno
 import json
 import os
 import socket
@@ -12,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 
 from install import extension_source
 from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler
@@ -171,7 +173,11 @@ class StatusHandler(BaseHTTPRequestHandler):
                 server.chat_dispatch.set()
                 if server.cost_scenario == "abort-before-headers":
                     server.hold_chat.wait(6)
-                self.connection.shutdown(socket.SHUT_RDWR)
+                try:
+                    self.connection.shutdown(socket.SHUT_RDWR)
+                except OSError as error:
+                    if error.errno != errno.ENOTCONN:
+                        raise
                 self.close_connection = True
                 return
             if server.call_tool:
@@ -185,13 +191,16 @@ class StatusHandler(BaseHTTPRequestHandler):
             chunk = json.dumps({"choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}).encode()
             stream = b"data: " + chunk + b"\n\ndata: [DONE]\n\n"
             if fault := server.cost_scenario:
-                ticket = f"t{len(server.chats):08x}-1234"
+                ticket_sequence = 1 if fault == "reused-ticket" else len(server.chats)
+                ticket = f"t{ticket_sequence:08x}-1234"
                 state = {"Id": ticket, "ThreadId": self.headers["X-Inference-Thread"], "Model": body["model"],
                          "Engine": "fixture-hosted", "State": "Completed"}
                 attempt = f"{len(server.chats):032x}"
                 cost = {"Attempt": attempt, "Route": state["Engine"], "Currency": "USD", "Unit": "microusd",
                         "Kind": "provider_reported", "Amount": 27000, "ProviderReported": 27000,
                         "ReportedSource": "json"}
+                if fault == "reused-ticket":
+                    cost.update(Amount=31000, ProviderReported=31000)
                 state["CommercialLiability"] = {"Attempt": "e" * 32 if fault == "wrong-attempt" else attempt,
                                                 "Disposition": "unresolved"}
                 if fault in {"local", "local-never-sent", "local-contradiction"}:
@@ -739,11 +748,11 @@ class SessionSensitivityTest(unittest.TestCase):
 
                 status.change_binding = change_binding
                 publish(row)
-                scenarios = ("available", "local", "local-never-sent", "local-contradiction", "wrong-group",
+                scenarios = ("available", "reused-ticket", "local", "local-never-sent", "local-contradiction", "wrong-group",
                              "wrong-thread", "wrong-ticket", "wrong-attempt", "cancelled", "denied", "redirect",
                              "rebound", "changed-proof", "changed-inference", "rotate-on-read",
                              "rotate-inference-on-read", "change-role-on-read")
-                known = ("available", "local", "local-never-sent")
+                known = ("available", "reused-ticket", "local", "local-never-sent")
                 unpriced = len(scenarios) - len(known)
                 with pi_process(directory, env, [entry], saved, enable_tool=True) as pi:
                     for scenario in scenarios:
@@ -761,22 +770,24 @@ class SessionSensitivityTest(unittest.TestCase):
                     status.call_tool = True
                     status.cost_scenario = "tool-then-local"
                     send(pi, "protected tool and continuation")
-                    self.assertEqual(0.054, pi.send("get_session_stats")["cost"])
+                    self.assertAlmostEqual(0.085, pi.send("get_session_stats")["cost"])
                 stored_entries = [record for line in saved.read_text().splitlines()
                                   if (record := json.loads(line)).get("message", {}).get("role") == "assistant"]
                 stored = [record["message"] for record in stored_entries[-(len(scenarios)+2):]]
-                self.assertEqual([0.027, 0, 0] + [0] * unpriced + [0.027, 0],
+                self.assertEqual([0.027, 0.031, 0, 0] + [0] * unpriced + [0.027, 0],
                                  [message["usage"]["cost"]["total"] for message in stored])
                 details = [next(diagnostic["details"] for diagnostic in message["diagnostics"] if diagnostic["type"] == "air-cost")
                            for message in stored]
-                self.assertEqual(["provider_reported", "local", "local"] + ["unknown"] * unpriced +
+                self.assertEqual(["provider_reported", "provider_reported", "local", "local"] + ["unknown"] * unpriced +
                                  ["provider_reported", "local"], [detail["kind"] for detail in details])
-                self.assertEqual(f"{1:032x}", details[0]["attempt"])
-                self.assertEqual(0, details[1]["amount"])
+                self.assertEqual(details[0]["ticket"], details[1]["ticket"])
+                self.assertEqual([f"{1:032x}", f"{2:032x}"], [item["attempt"] for item in details[:2]])
+                self.assertEqual(len(details), len({uuid.UUID(item["invocation"]) for item in details}))
+                self.assertEqual(0, details[2]["amount"])
                 no_read = ("wrong-group", "rebound", "changed-proof", "changed-inference")
                 read_indices = [index for index, fault in enumerate(scenarios, 1) if fault not in no_read]
                 read_indices += [len(scenarios) + 1, len(scenarios) + 2]
-                self.assertEqual([(f"/admin/tickets/t{index:08x}-1234", True, GROUP)
+                self.assertEqual([(f"/admin/tickets/t{(1 if index == 2 else index):08x}-1234", True, GROUP)
                                   for index in read_indices], status.cost_reads)
                 self.assertEqual("tool", status.chats[-1][3]["messages"][-1]["role"])
                 self.assertEqual([], ordinary_reads)
@@ -793,21 +804,33 @@ class SessionSensitivityTest(unittest.TestCase):
                         pi.wait(match)
 
                 with pi_process(directory, env, [entry], saved) as pi:
-                    self.assertEqual(0.054, pi.send("get_session_stats")["cost"])
-                    displayed_cost(pi, f"AIR known subtotal $0.054000 · {unpriced} unpriced requests · all saved branches in this session")
-                # A duplicate event on a saved sibling entry must not double-charge its ticket.
-                duplicate = {**stored_entries[-(len(scenarios)+2)], "id": "c0fefeed"}
-                large = json.loads(json.dumps({**duplicate, "id": "c0fefeee"}))
-                large_receipt = next(item["details"] for item in large["message"]["diagnostics"] if item["type"] == "air-cost")
-                large_receipt.update(ticket="tffffffff-1234", amount=9_007_199_254_740_991, kind="estimate")
-                fraction = json.loads(json.dumps({**duplicate, "id": "c0fefee1"}))
-                fraction_receipt = next(item["details"] for item in fraction["message"]["diagnostics"] if item["type"] == "air-cost")
-                fraction_receipt.update(ticket="tfffffffe-1234", amount=0.125)
+                    self.assertAlmostEqual(0.085, pi.send("get_session_stats")["cost"])
+                    displayed_cost(pi, f"AIR known subtotal $0.085000 · {unpriced} unpriced requests · all saved branches in this session")
+                # A copied assistant entry repeats the same invocation, unlike a distinct request with a reused ticket.
+                original = stored_entries[-(len(scenarios)+2)]
+                duplicate = {**original, "id": "c0fefeed"}
+
+                def saved_receipt(entry_id, *, legacy=False, **fields):
+                    entry = json.loads(json.dumps({**original, "id": entry_id}))
+                    receipt = next(item["details"] for item in entry["message"]["diagnostics"] if item["type"] == "air-cost")
+                    receipt.update(fields)
+                    if legacy:
+                        del receipt["invocation"]
+                    else:
+                        receipt["invocation"] = str(uuid.uuid4())
+                    return entry
+
+                large = saved_receipt("c0fefeee", amount=9_007_199_254_740_991, kind="estimate")
+                fraction = saved_receipt("c0fefee1", amount=0.125)
+                legacy_attempt = saved_receipt("c0fefee2", legacy=True, attempt="a" * 32, amount=2)
+                legacy_copy = {**legacy_attempt, "id": "c0fefee3"}
+                legacy_ordinary = saved_receipt("c0fefee4", legacy=True, attempt=details[0]["ticket"], amount=3)
+                legacy_reused = saved_receipt("c0fefee5", legacy=True, attempt=details[0]["ticket"], amount=4)
                 with saved.open("a") as transcript:
-                    for record in (duplicate, large, fraction):
+                    for record in (duplicate, large, fraction, legacy_attempt, legacy_copy, legacy_ordinary, legacy_reused):
                         transcript.write(json.dumps(record) + "\n")
                 with pi_process(directory, env, [entry], saved) as pi:
-                    displayed_cost(pi, f"AIR known subtotal $9007199254.794991125 (includes $9007199254.740991 estimated)"
+                    displayed_cost(pi, f"AIR known subtotal $9007199254.826000125 (includes $9007199254.740991 estimated)"
                                        f" · {unpriced} unpriced requests · all saved branches in this session")
                 self.assertEqual(len(scenarios) + 2, len(status.chats))
                 self.assertEqual(len(read_indices), len(status.cost_reads))
@@ -859,11 +882,17 @@ class SessionSensitivityTest(unittest.TestCase):
                     (directory / "infer").unlink()
                     pi.prompt("Local refusal before opening protected transport")
                     pi.settled()
-                rows = [record["message"] for line in saved.read_text().splitlines()
+                rows = [record for line in saved.read_text().splitlines()
                         if (record := json.loads(line)).get("message", {}).get("role") == "assistant"][-3:]
-                diagnostics = [[item["details"] for item in message.get("diagnostics", []) if item["type"] == "air-cost"]
-                               for message in rows]
-                self.assertEqual([[{"kind": "unknown"}], [{"kind": "unknown"}], []], diagnostics)
+                diagnostics = [[item["details"] for item in record["message"].get("diagnostics", []) if item["type"] == "air-cost"]
+                               for record in rows]
+                self.assertEqual([1, 1, 0], [len(items) for items in diagnostics])
+                ambiguous = [items[0] for items in diagnostics if items]
+                self.assertEqual(2, len({uuid.UUID(item["invocation"]) for item in ambiguous}))
+                self.assertTrue(all(item["kind"] == "unknown" and "ticket" not in item and "amount" not in item
+                                    for item in ambiguous))
+                with saved.open("a") as transcript:
+                    transcript.write(json.dumps({**rows[0], "id": "c0fefeed"}) + "\n")
                 with pi_process(directory, env, [entry], saved) as pi:
                     self.assertEqual(0, pi.send("get_session_stats")["cost"])
                     index = len(pi.seen)

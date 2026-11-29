@@ -26,6 +26,7 @@ const costProtocol = "X-Air-Cost-Protocol";
 const costVersion = "usd-micro-v1";
 const airTicket = /^t[0-9a-f]{8,21}-[0-9a-f]{4}$/;
 const commercialAttempt = /^[0-9a-f]{32}$/;
+const costInvocationId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const priorityValues = ["normal", "high", "low"];
 const priorityType = "air-priority";
 const ticketStates = new Set(["Queued", "WaitingForModel", "Executing", "Completed", "Cancelled", "Failed"]);
@@ -43,7 +44,13 @@ function recordedAirCosts(entries) {
         if (entry.type !== "message" || entry.message.role !== "assistant" || entry.message.provider !== "air") continue;
         const receipt = entry.message.diagnostics?.findLast(diagnostic => diagnostic.type === "air-cost")?.details;
         if (!receipt) continue;
-        const identity = airTicket.test(receipt.ticket) ? "ticket:" + receipt.ticket : "entry:" + entry.id;
+        // The router can reuse a ticket ID after restart. Older receipts can only
+        // deduplicate by an independent commercial attempt or the saved entry.
+        const identity = typeof receipt.invocation === "string" && costInvocationId.test(receipt.invocation)
+            ? "invocation:" + receipt.invocation
+            : typeof receipt.attempt === "string" && commercialAttempt.test(receipt.attempt) &&
+                receipt.attempt !== "00000000000000000000000000000000"
+                ? "attempt:" + receipt.attempt : "entry:" + entry.id;
         if (counted.has(identity)) continue;
         counted.add(identity);
         if (!validAirCost(receipt.amount)) {
@@ -446,6 +453,7 @@ export default async function air(pi) {
         const underlying = options.fetch ?? fetch;
         let sent = false;
         let costTicket;
+        let costInvocation;
         let protectedTicket = false;
         let scopedCost;
         const original = adapter.streamSimple({...requestModel, ...wireModel, contextWindow: capacity, maxTokens}, transcript, {
@@ -548,7 +556,8 @@ export default async function air(pi) {
                     const cost = event.type === "done" && readCost && !lookup?.aborted
                         ? await completedCost(costTicket, thread, requestModel.id, lookup, readCost, req?.completedSnapshot).catch(() => undefined)
                         : undefined;
-                    const details = cost ?? {kind: "unknown", ticket: costTicket};
+                    costInvocation ??= randomUUID();
+                    const details = {...(cost ?? {kind: "unknown", ticket: costTicket}), invocation: costInvocation};
                     (message.diagnostics ??= []).push({type: "air-cost", timestamp: Date.now(), details});
                     if (cost?.amount != null) message.usage.cost.total = cost.amount / 1_000_000;
                     else if (event.type === "done" && mainRequest && requestBranch === branch && !lookup?.aborted)
