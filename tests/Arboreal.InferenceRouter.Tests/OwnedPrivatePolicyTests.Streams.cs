@@ -66,6 +66,7 @@ public sealed partial class OwnedPrivatePolicyTests
         Assert.DoesNotContain("beta-thread", body, StringComparison.Ordinal);
         Assert.DoesNotContain("nonpublic-title", body, StringComparison.Ordinal);
         Assert.DoesNotContain("\"Requests\"", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"Hosts\"", body, StringComparison.Ordinal);
     }
 
     [Theory(Timeout = 25_000)]

@@ -102,7 +102,7 @@ internal sealed partial class CommissionedNativeProgram(CommissionedServerBootst
             static _ => (HostStagedRuntimeFixture?)null, StringComparer.Ordinal);
         var enrollment = new HostManagerEnrollment(identity, controller, stage.Staging, this, members,
             binding => broker.Issuer.ReadResident(binding.Route) is { } resident ? resident with { Issuer = this } : null,
-            (_, target) => Resolve(target)?.Target);
+            (_, target) => Resolve(target)?.Target, LocalExecutionProved: true);
         var manager = new InProcessHostManager([enrollment], drain);
         return new(manager, AttachAsync);
 
