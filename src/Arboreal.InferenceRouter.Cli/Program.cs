@@ -76,6 +76,8 @@ public static class Program
               serve --commercial-authority PATH        use enrolled commercial serving authority
               serve --workstation-policy-authority PATH
                                                       serve the independent workstation policy authority
+              serve --workstation-policy-authority PATH --anchor-history PREIMAGE_DIRECTORY
+                                                      anchor accepted history during offline maintenance
               serve --workstation-policy-writer PATH    share one scheduler across ordinary and protected listeners
               serve --workstation-policy-control PATH ACTION
                                                       run a narrow OS-authorized policy control

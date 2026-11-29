@@ -48,7 +48,8 @@ internal sealed record WorkstationRootState(Guid Domain, OwnedPolicyHead? Head);
 internal sealed record WorkstationCallerState(Guid Domain, WorkstationCaller[] Callers);
 internal sealed record WorkstationGroupState(Guid Domain, Guid Store, string Owner, string Group, OwnedPolicyHead? Head,
     WorkstationLowering[] Lowerings, OwnedConfirmedGroupPolicy? Effective = null, Guid InitialSession = default,
-    long InitialPolicyRevision = 0);
+    long InitialPolicyRevision = 0,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkstationPolicyHistory? History = null);
 internal sealed record WorkstationLowering(CommercialSensitivityIntent Intent, bool Approved,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? AppliedRevision = null);
 
@@ -99,7 +100,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
     [System.Diagnostics.CodeAnalysis.SuppressMessage("IDisposableAnalyzers.Correctness", "IDISP001:Dispose created",
         Justification = "The authority retains the exclusive lock and disposes it when it stops.")]
     internal static async Task<WorkstationPolicyState> OpenAsync(string directory, Guid domain, Guid loweringGrant,
-        bool initialize, CancellationToken ct)
+        bool initialize, CancellationToken ct, Func<string, bool, byte[]?>? readLegacy = null)
     {
         if (!OperatingSystem.IsLinux() || domain == Guid.Empty || loweringGrant == Guid.Empty || !ProtectedIngressStartup.IsCanonicalPath(directory) ||
             File.GetUnixFileMode(directory) != (UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute))
@@ -114,7 +115,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
             if (groupFiles.Length > MaxGroups) throw Unavailable();
             if (initialize)
             {
-                if (File.Exists(rootPath) || File.Exists(callersPath) || groupFiles.Length != 0) throw Unavailable();
+                if (readLegacy is not null || File.Exists(rootPath) || File.Exists(callersPath) || groupFiles.Length != 0) throw Unavailable();
                 await PublishAsync(callersPath, new(domain, []), Json.WorkstationCallerState, false, ct).ConfigureAwait(false);
                 await PublishAsync(rootPath, new(domain, null), Json.WorkstationRootState, false, ct).ConfigureAwait(false);
             }
@@ -139,13 +140,20 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                     groupHead.Store != group.Store || group.Effective is not { Revision: > 0 } || group.Lowerings is not { Length: <= MaxLowerings } ||
                     group.InitialSession == Guid.Empty || group.InitialPolicyRevision <= 0 ||
                     group.InitialPolicyRevision > group.Effective.Revision || group.InitialPolicyRevision > head.Revision ||
-                    !callers.Callers.Any(caller => caller.Session == group.InitialSession && caller.Owner == group.Owner) ||
+                    Array.Find(callers.Callers, caller => caller.Session == group.InitialSession && caller.Owner == group.Owner) is not { } initial ||
                     group.Lowerings.Any(item => item is null || item.Intent is not { } intent || !ValidIntent(intent, group, loweringGrant) ||
                         item.AppliedRevision is { } applied &&
                         (!item.Approved || item.Intent.ExpectedRevision == long.MaxValue || applied != item.Intent.ExpectedRevision + 1 ||
-                            applied > group.Effective.Revision)) ||
-                    !groups.TryAdd(key, new(path, group)))
+                            applied > group.Effective.Revision)))
                     throw Unavailable();
+                if (group.History is null)
+                {
+                    if (readLegacy is null) throw Unavailable();
+                    var history = ReadLegacyHistory(group, groupHead, initial, loweringGrant, readLegacy) ?? throw Unavailable();
+                    group = group with { History = history };
+                    await PublishAsync(path, group, Json.WorkstationGroupState, overwrite: true, ct).ConfigureAwait(false);
+                }
+                if (!group.History.IsValid(groupHead.Revision) || !groups.TryAdd(key, new(path, group))) throw Unavailable();
             }
             if (callers.Callers.Any(caller => caller.Group is { } group &&
                 (!groups.TryGetValue(new(caller.Owner, group), out var cell) || cell.Read().InitialSession != caller.Session)))
@@ -157,6 +165,28 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
             await ownership.DisposeAsync().ConfigureAwait(false);
             throw;
         }
+    }
+
+    private static WorkstationPolicyHistory? ReadLegacyHistory(WorkstationGroupState group, OwnedPolicyHead head,
+        WorkstationCaller initial, Guid loweringGrant, Func<string, bool, byte[]?> read)
+    {
+        var evidence = ReadSnapshot(proposed: false) ?? ReadSnapshot(proposed: true);
+        if (evidence is null || evidence.RootIntent != initial.Session.ToString("N") || evidence.Policy != group.Effective) return null;
+        var effective = new OwnedConfirmedGroupPolicy(group.InitialPolicyRevision, initial.Kind == WorkstationConversationKind.Legacy);
+        foreach (var operation in evidence.Operations)
+        {
+            if (WorkstationPolicyHistory.Apply(effective, operation, loweringGrant) is not { } next) return null;
+            effective = next;
+        }
+        if (effective != group.Effective || group.Lowerings.Any(row => row.AppliedRevision is { } revision &&
+            !evidence.Operations.Any(record => record.Lowered && record.Operation == row.Intent.Operation &&
+                record.ExpectedRevision == row.Intent.ExpectedRevision && record.Revision == revision && record.Grant == row.Intent.Grant)))
+            return null;
+        return WorkstationPolicyHistory.Capture(evidence.Operations);
+
+        OwnedGroupCommitEvidence? ReadSnapshot(bool proposed) => read(group.Group, proposed) is { } bytes
+            ? OwnedPolicyStore.ReadConfirmedGroupEvidence(bytes, head, group.Owner, group.Group)
+            : null;
     }
 
     internal WorkstationCaller? FindCaller(string proofSha256)
@@ -269,31 +299,44 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
             var effective = commit.Policy;
             var lowerings = current.Lowerings;
             var initialRevision = current.InitialPolicyRevision;
+            var operations = commit.Operations;
+            var history = current.History;
             if (current.Effective is not { } prior)
             {
                 if (Array.Find(_callers.Read().Callers, row => row.Session == session && row.Owner == owner) is not { } caller ||
                     caller.Group is not null || _root.Read().Head is not { } root || effective.Revision > root.Revision ||
-                    effective.Sensitive != (caller.Kind == WorkstationConversationKind.Legacy) || commit.LastMutation is not null)
+                    effective.Sensitive != (caller.Kind == WorkstationConversationKind.Legacy) || operations.Length != 0)
                     return false;
                 initialRevision = effective.Revision;
+                history = WorkstationPolicyHistory.Capture(operations);
             }
-            else if (effective != prior)
+            else
             {
-                if (effective.Sensitive == prior.Sensitive || prior.Revision == long.MaxValue || effective.Revision != prior.Revision + 1 ||
-                    !_callers.Read().Callers.Any(row => row.Group == group && row.Owner == owner)) return false;
-                if (!effective.Sensitive)
+                if (history is null || operations.Length < history.Count || operations.Length > history.Count + 1 ||
+                    WorkstationPolicyHistory.Capture(operations.AsSpan(0, history.Count)) != history) return false;
+                if (operations.Length == history.Count)
                 {
-                    if (commit.LastMutation is not { Lowered: true, PossibleExposures: 0 } mutation ||
-                        mutation.ExpectedRevision != prior.Revision || mutation.Revision != effective.Revision) return false;
-                    var intent = new CommercialSensitivityIntent(store, mutation.Grant, owner, group,
-                        mutation.Operation, mutation.ExpectedRevision, Sensitive: false);
-                    if (!ValidIntent(intent, current, _loweringGrant) || Array.Find(lowerings,
-                        row => row.Approved && row.AppliedRevision is null && row.Intent == intent) is not { } approval) return false;
-                    lowerings = [.. lowerings.Select(row => row == approval ? row with { AppliedRevision = effective.Revision } : row)];
+                    if (effective != prior) return false;
+                }
+                else
+                {
+                    var mutation = operations[^1];
+                    if (WorkstationPolicyHistory.Apply(prior, mutation, _loweringGrant) != effective ||
+                        !_callers.Read().Callers.Any(row => row.Group == group && row.Owner == owner)) return false;
+                    if (mutation.Lowered)
+                    {
+                        var intent = new CommercialSensitivityIntent(store, mutation.Grant, owner, group,
+                            mutation.Operation, mutation.ExpectedRevision, Sensitive: false);
+                        if (Array.Find(lowerings, row => row.Approved && row.AppliedRevision is null && row.Intent == intent) is not { } approval)
+                            return false;
+                        lowerings = [.. lowerings.Select(row => row == approval ? row with { AppliedRevision = effective.Revision } : row)];
+                    }
+                    history = WorkstationPolicyHistory.Capture(operations);
                 }
             }
             await cell.CommitAsync(current with { Head = proposed, Effective = effective, Lowerings = lowerings,
-                InitialSession = session, InitialPolicyRevision = initialRevision }, Json.WorkstationGroupState, ct).ConfigureAwait(false);
+                InitialSession = session, InitialPolicyRevision = initialRevision, History = history }, Json.WorkstationGroupState, ct)
+                .ConfigureAwait(false);
             return true;
         }
         finally { cell.Writer.Release(); }
