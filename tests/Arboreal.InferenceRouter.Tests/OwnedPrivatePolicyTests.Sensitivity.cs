@@ -30,6 +30,7 @@ public sealed partial class OwnedPrivatePolicyTests
         var authority = new GroupAuthority();
         using var activeStore = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(StatePath, new Authority(),
             authority, initialize: true, ct);
+        await using var writerDrain = new PolicyWriterDrain(activeStore);
         var verifier = new Verifier();
         verifier.Scopes["alpha-root"] = new("alpha", FullScope, newRootIntent: "root", allow: ["private"]);
         verifier.Scopes["beta-root"] = new("beta", FullScope, newRootIntent: "root", allow: ["second"]);
@@ -44,6 +45,7 @@ public sealed partial class OwnedPrivatePolicyTests
             [Destination("private", first), Destination("second", second)], verifier.Verify);
         await using var app = ServerApp.BuildOwnedPrivate(["--urls=http://127.0.0.1:0"], composition, configOverride: config);
         await app.StartAsync(ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
         using var direct = DirectHandler();
         using var client = ClientAt(app, direct);
         var (alpha, original) = await OpenRoot(client, "alpha-root", ct);
@@ -69,6 +71,15 @@ public sealed partial class OwnedPrivatePolicyTests
 
         var reached = new TaskCompletionSource<OwnedPrivateAttempt>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retiringRenewed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseRetirement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        const string renewedThread = "renewed";
+        router.BeforeOwnedRetirementForTests = ticket =>
+        {
+            if (ticket.ThreadId != renewedThread) return Task.CompletedTask;
+            retiringRenewed.TrySetResult();
+            return releaseRetirement.Task.WaitAsync(ct);
+        };
         if (claimFirst) composition.Policy.AfterHandoffClaimForTests = Hold;
         else composition.Policy.BeforeHandoffForTests = Hold;
         if (reachedUpstream) alphaCapture.HoldNextInference();
@@ -91,7 +102,7 @@ public sealed partial class OwnedPrivatePolicyTests
             Assert.Equal((original, false, "pending"), await ReadStatusAsync());
             using var racing = await Send(client, HttpMethod.Post, ChatPath, "alpha-root", null, null, Chat, ct);
             Assert.Equal(HttpStatusCode.Forbidden, racing.StatusCode);
-            var engine = app.Services.GetRequiredService<RouterCore>().CurrentGeneration.Engines["private"];
+            var engine = router.CurrentGeneration.Engines["private"];
             var modelsBefore = alphaCapture.ModelsProbes;
             var servingBefore = alphaCapture.ServingProbes;
             Assert.True(await engine.ProbeHealthOnceAsync(ct));
@@ -130,19 +141,27 @@ public sealed partial class OwnedPrivatePolicyTests
             using var changedInputs = await Send(client, HttpMethod.Post, MutationPath, "escalate", alpha, null,
                 Mutation("raise", original + 1), ct);
             Assert.Equal(HttpStatusCode.Conflict, changedInputs.StatusCode);
-            using var renewed = await Send(client, HttpMethod.Post, "/v1/completions", "alpha-root", null, null, Text, ct);
+            using var renewed = await Send(client, HttpMethod.Post, "/v1/completions", "alpha-root", null, renewedThread, Text, ct);
             Assert.Equal(HttpStatusCode.OK, renewed.StatusCode);
             var next = await ReadTicket(client, "alpha-root", renewed.Headers.GetValues("X-Inference-Ticket").Single(), ct);
             Assert.Equal(original + 1, next.GetProperty("AttemptPolicyRevision").GetInt64());
             Assert.True(next.GetProperty("Sensitive").GetBoolean());
             Assert.Equal(expectedSends + 1, alphaCapture.Inferences.Count);
             Assert.Equal("/v1/completions", alphaCapture.Inferences.Last().Path);
+
+            await retiringRenewed.Task.WaitAsync(ct);
+            await router.DisposeAsync().AsTask().WaitAsync(ct);
+            var released = activeStore.DisposeAndWaitForWriterAsync();
+            Assert.False(released.IsCompleted);
+            releaseRetirement.TrySetResult();
+            await released.WaitAsync(ct);
         }
         finally
         {
             release.TrySetResult();
             alphaCapture.AllowInference.TrySetResult();
             finishCommit?.TrySetResult();
+            releaseRetirement.TrySetResult();
         }
 
         async Task<(long Revision, bool Sensitive, string? AdmissionState)> ReadStatusAsync()
@@ -162,6 +181,12 @@ public sealed partial class OwnedPrivatePolicyTests
             reached.TrySetResult(attempt);
             if (!reachedUpstream) await release.Task.WaitAsync(ct);
         }
+    }
+
+    // Declared before the app so the host stops before the store waits for its detached retirement workers.
+    private sealed class PolicyWriterDrain(OwnedPolicyStore store) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync() => new(store.DisposeAndWaitForWriterAsync().WaitAsync(TimeSpan.FromSeconds(5)));
     }
 
     [Fact(Timeout = 30_000)]
