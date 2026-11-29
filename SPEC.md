@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.202)
+Status: draft, continuously revised (v0.12.206)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.206 — expose observed local switch milestones on the waiting owner’s ticket (§10).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
@@ -4740,6 +4741,12 @@ isolation. The `thread` and `engine` filters are **excerpt matching**: two filte
 records, and a filter written literally as another thread's cut form selects that thread's records with no collision involved at
 all. On a surface that is unauthenticated and loopback-or-behind-a-proxy (§6.1) that is an operator looking at the wrong thread,
 never a way in — and it never hides the right one. Isolation on the feed is the `ticket` filter, and that one stays **exact**.
+
+While the original local switch owner is in `WaitingForModel`, its ticket can report
+`CompletedSwitchSteps`. Zero means group preparation has started. One means the group
+passed inventory and preflight checks. Two means release of other group engines completed.
+Three means the target start or adoption passed the provider checks and readiness verification
+can begin. Queued peers, executing requests and terminal tickets omit this field.
 
 The admin ticket snapshot returns the router-generated `Id` and the full `ThreadId`, `Model` and, when assigned,
 `Engine`. The ticket ID remains the exact correlation key. For HTTP inference, `ThreadId` may come from the

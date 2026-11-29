@@ -136,6 +136,7 @@ public sealed class LocalLifecycleGroupTests
         try
         {
             await stopping.Task.WaitAsync(ct);
+            Assert.Equal(1, router.TryGetTicket(first.Id)!.CompletedSwitchSteps);
             successor = await Enqueue("second");
             Assert.Equal(TicketState.Queued, successor.State);
         }

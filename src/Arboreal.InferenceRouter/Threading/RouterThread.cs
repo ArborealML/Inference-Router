@@ -107,6 +107,8 @@ public sealed class RouterTicket
     }
 
     public string Id { get; }
+    // Only the original cold local switch owner records completed steps.
+    internal volatile int CompletedSwitchSteps = -1;
     internal MayaFitEvidence? ContextFit;
     public string ThreadId { get; }
     internal string? ScopedThreadKey { get; init; }
