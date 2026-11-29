@@ -64,12 +64,19 @@ public partial class StreamRelayTests
             await pipe.Writer.WriteAsync("data: {}\n\n"u8.ToArray(), ct);
             using var stream = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
             var id = Assert.Single(stream.Headers.GetValues("X-Inference-Ticket"));
+            using var reader = new StreamReader(await stream.Content.ReadAsStreamAsync(ct));
+            string line;
+            do { line = Assert.IsType<string>(await reader.ReadLineAsync(ct)); }
+            while (line.Length == 0 || line.StartsWith(':'));
+            Assert.Equal("data: {}", line);
+            Assert.Equal("", await reader.ReadLineAsync(ct));
             using var ordinary = JsonDocument.Parse(await client.GetStringAsync("/admin/status", ct));
             Assert.False(Assert.Single(ordinary.RootElement.GetProperty("Engines").EnumerateArray()).TryGetProperty("Requests", out _));
             using var detailed = JsonDocument.Parse(await client.GetStringAsync("/admin/status?requests=1", ct));
             var engine = Assert.Single(detailed.RootElement.GetProperty("Engines").EnumerateArray());
             var active = Assert.Single(engine.GetProperty("Requests").EnumerateArray());
             Assert.Equal(id, active.GetProperty("Id").GetString());
+            Assert.Equal("Executing", active.GetProperty("State").GetString());
             Assert.Equal("title value", active.GetProperty("ThreadTitle").GetString());
             Assert.False(active.TryGetProperty("TmuxSession", out _));
             Assert.Equal("advisory", active.GetProperty("PreferredProfile").GetString());
@@ -82,7 +89,7 @@ public partial class StreamRelayTests
             Assert.Equal("title value", Assert.Single(preview.RootElement.GetProperty("Threads").EnumerateArray()).GetProperty("Title").GetString());
             await pipe.Writer.WriteAsync(Done, ct);
             await pipe.Writer.CompleteAsync();
-            await stream.Content.ReadAsByteArrayAsync(ct);
+            Assert.Equal(Done, WithoutComments(Encoding.UTF8.GetBytes(await reader.ReadToEndAsync(ct))));
         }
         finally { await pipe.Writer.CompleteAsync(); }
     }

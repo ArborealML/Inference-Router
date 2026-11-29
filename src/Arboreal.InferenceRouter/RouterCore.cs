@@ -716,7 +716,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
 
             var requiredWindow = EngineRuntime.RequiredWindow(probe.Profile, candidate.ExplicitContextMinimum);
-            var preference = ReadPreferredProfile(candidate, engine);
+            var preference = ReadPreferredProfile(candidate, engine, observed.Capability);
             if (preference is not null) requiredWindow = Math.Max(requiredWindow, candidate.RequiredContextTokens);
             var needsCurrentObservation = !UsesExactAdmission(engine) && routes is not null || comparison is not null || requiredWindow > 0 ||
                 selection.Decision.TargetProfile is not null || preference is not null ||
@@ -1011,7 +1011,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (resourceAware && (!engine.IsDispatchObservationCurrent(observation) || !PredecessorRoutesAreCurrent(predecessorRoutes)))
                     return new(TakeResult.RouteChanged);
 
-                var preferred = ReadPreferredProfile(candidate, engine);
+                var preferred = ReadPreferredProfile(candidate, engine, observation.Capability);
                 var exact = candidate.Request.Options?.Profile is not null;
                 var named = exact || preferred is not null;
                 var preferredCold = preferred is not null && selection.Decision.SwitchRequired && probe.Profile is { } cold &&
@@ -1515,9 +1515,20 @@ public sealed partial class RouterCore : IInferenceRouter
         ProbeRoute(candidate, engine, new PrefixAwareScheduler.Target(decision.SwitchRequired, decision.TargetProfile),
             observation, generation);
 
-    private string? ReadPreferredProfile(QueuedRequest candidate, EngineRuntime engine) =>
-        candidate.PreferredProfile is { } preference && engine.AllowsLegacyPreferredProfile &&
-            _hostManager?.Owns(engine.Name) != true ? preference : null;
+    private string? ReadPreferredProfile(QueuedRequest candidate, EngineRuntime engine, EngineCapability capability)
+    {
+        if (candidate.PreferredProfile is not { } preference || !engine.AllowsLegacyPreferredProfile ||
+            _hostManager?.Owns(engine.Name) == true) return null;
+        var model = candidate.Ticket.Model;
+        var required = Math.Max(1L, candidate.RequiredContextTokens);
+        if (capability.Healthy && capability.Serving.WindowFor(model) >= required) return preference;
+        if (engine.CanSwitchTo(model))
+        {
+            foreach (var profile in engine.ProfilesForModel(model))
+                if (profile.MaxContext >= required && engine.SupportsNamedProfile(model, profile)) return preference;
+        }
+        return null;
+    }
 
     // Read only. Each mutation is a separate exact-take or explicit drain-intent commit.
     private RouteProbe ProbeRoute(QueuedRequest candidate, EngineRuntime engine, PrefixAwareScheduler.Target target,
@@ -1526,7 +1537,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var profile = engine.GetProfile(candidate.Ticket.Model, target.Profile);
         var group = LocalGroup(engine.Name);
         var named = candidate.Request.Options?.Profile;
-        var preferred = ReadPreferredProfile(candidate, engine);
+        var preferred = ReadPreferredProfile(candidate, engine, observation.Capability);
         var useProfileGuard = named is not null || preferred is not null;
         var serving = observation.Capability.Serving;
         if (candidate.Request.Options?.NumericContextMinimum is not null && !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy))
@@ -1635,7 +1646,7 @@ public sealed partial class RouterCore : IInferenceRouter
             else named = new(null, false);
         }
         var hosted = request.Request.Options?.Profile is null && engine.UsesHostedModelWindows;
-        var preferred = ReadPreferredProfile(request, engine);
+        var preferred = ReadPreferredProfile(request, engine, capability);
         var profiles = engine.ProfilesForModel(model);
         var coldTarget = preferred is not null && EngineRuntime.UniqueNamedProfile(profiles, preferred) is { } configured &&
             engine.SupportsNamedProfile(model, configured) ? configured : null;

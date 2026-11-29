@@ -7,7 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.214 — restore the ordinary advisory preferred-profile request label in the ticket, engine inspection and terminal monitor (§10).
+- v0.12.214 — restore the ordinary advisory preferred-profile request label and preserve ordinary forwarding where the advisory has no usable route fit (§§6, 10).
 - v0.12.212 — select Pi request fields from capabilities common to the model’s candidate routes (§13.2).
 - v0.12.211 — apply strict commercial provider declaration checks across TOML section casing and reject duplicate sections that differ only in case (§7).
 - v0.12.210 — start the ordinary Linux CLI server as a transient user service and support graceful or forced stop (§11).
@@ -3687,6 +3687,8 @@ inference. The SDK exposes `RouterRequestOptions.PreferredProfile`. An eligible 
 with enough measured context takes precedence, including while its lanes are occupied. When a
 cold launch is needed, the scheduler prefers the configured recipe of that name if it fits the
 request. An unavailable or undersized preference falls back to ordinary context-based selection.
+An ordinary route without a fitting observed window or a selectable fitting tier applies the
+normal admission requirements independently of the advisory header.
 The chosen cold preference requires exact recipe readiness and the normal drain and ownership
 checks. A request that supplies both profile headers returns 400 `invalid_profile` before queuing.
 The preference has no placement effect on hosted model-row dispatch, commissioned managers,
