@@ -5,7 +5,7 @@ status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T10:40:00Z'
-updated_date: '2026-11-29T18:29:00Z'
+updated_date: '2026-11-29T18:56:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -31,10 +31,12 @@ Ordinary Pi conversations start with sensitivity off. The user's slash command s
 
 <!-- SECTION:PLAN:BEGIN -->
 Use the same read and refresh hooks for ordinary and enrolled conversations. Record ordinary settings durably for the current conversation and preserve any earlier protected state. Enforce sensitive inference restrictions. Limit lowering to the user command. Exercise startup, resume, an independent reader and the escalation-only agent tool. Install through the normal user launcher and check the selected conversation.
+
+Present effective sensitivity as on or off for the current conversation. Show only s: y or s: n in the Pi footer. Keep unconfirmed protected groups restricted and preserve the router's authoritative revision when it is available.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [implementation and focused checks](https://github.com/ArborealML/Inference-Router/pull/199) deliver ordinary command defaults, persistence, and enrolled user authority. The final ordering review verified that earlier pending off operations cannot release a later on, an explicit user can accept an independently confirmed off, and peer reads respect the current guard at delivery. The focused Pi cases and the two protected server tests passed. The installed peer allowed, blocked and allowed access across interactive reloads on a copy of the selected conversation. A read-only reopen of the original fetched its authenticated peer catalog and preserved the transcript digest.
+The [original controls](https://github.com/ArborealML/Inference-Router/pull/199) were verified on the selected conversation and its peer extension. The [binary effective setting](https://github.com/ArborealML/Inference-Router/commit/fb8d344) keeps unconfirmed protected sessions on. In the real terminal, the peer allowed access with s: n, blocked with s: y, and retained each setting after interactive reload. All ten focused Pi tests passed.
 <!-- SECTION:NOTES:END -->
