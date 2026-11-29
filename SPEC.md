@@ -10,6 +10,7 @@ relative to the checkout unless the example specifies an absolute path.
 - v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
+- v0.12.198 — bind the measured Bonsai HIP server's original text chat task to the existing accepted-socket broker proof. Join the HIP scheduler before slot reset, including cancellation after no-output prefill (§12.1).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
 - v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
@@ -5356,6 +5357,18 @@ the launch committed and admission closed. A restart can finish only the identic
 The normal manager attach still requires both exact protected probes to retire and verifies the
 held generation before opening checkout. Native terminal instrumentation for each installed
 backend and independent on-host proof of exclusion remain deployment qualifications.
+
+The pinned Bonsai HIP adapter serves one text chat at a time in the verified
+8,192-token slot. Its original task ID is registered before queue publication
+and claimed before prompt-cache work. Cancellation prevents a pending task
+from starting even if the yielded queue worker has already popped it. The
+compute owner attributes every submitted batch view to that task, including
+prefill with no output. It synchronizes the target and any distinct draft
+context before slot reset with synchronization trimming disabled. The handler
+stops the result reader before sealing the broker exchange. Positive application
+retirement requires an exact native receipt and independent closure of the
+accepted descriptor. A failure to prove submission or release leaves the
+original use unresolved.
 
 The accepted successor uses one protected checkpoint and worker history. The broker records
 its closed cutoff against the installed incumbent, the proposed stop ID, and the approved
