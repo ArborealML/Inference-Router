@@ -17,6 +17,14 @@ public interface IOwnedPolicyGroupHeadAuthority
         OwnedPolicyHead proposed, CancellationToken cancellationToken);
 }
 
+internal interface IOwnedPolicyGroupEvidenceAuthority : IOwnedPolicyGroupHeadAuthority
+{
+    ValueTask<bool> CompareAndCommitEvidenceAsync(Guid store, string owner, string group, OwnedPolicyHead? previous,
+        OwnedPolicyHead proposed, byte[] evidence, CancellationToken ct);
+}
+
+internal sealed record OwnedConfirmedGroupPolicy(long Revision, bool Sensitive);
+
 public sealed class OwnedPolicyAuthorityUnavailableException() : IOException("The policy authority is unavailable.");
 
 internal sealed record OwnedSensitivityOutcome(string Operation, long Revision, bool Sensitive, long CurrentRevision,
@@ -118,6 +126,39 @@ public sealed partial class OwnedPolicyStore
 
     private bool IsCurrentInJournal(OwnedPolicyGroup group) => _journals.TryGetValue(group.Key, out var journal) &&
         !journal.Fenced && !journal.Uncertain && ReferenceEquals(Volatile.Read(ref journal.View)?.Policy, group);
+
+    internal async ValueTask InitializeConfirmedGroupAsync(OwnedPolicyGroup group, CancellationToken ct)
+    {
+        using var operation = EnterOperation() ?? throw GroupUnavailable();
+        if (!_journals.TryGetValue(group.Key, out var journal)) throw GroupUnavailable();
+        await journal.Writer.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            GroupSnapshot current;
+            lock (journal.Gate)
+            {
+                if (!Available || journal.Uncertain || journal.View is not { } snapshot) throw GroupUnavailable();
+                if (journal.Head is not null) return;
+                if (journal.Fenced) throw GroupUnavailable();
+                current = snapshot;
+            }
+            await CommitGroupAsync(journal, null, current with { Sequence = 1 }, retiring: false, ct).ConfigureAwait(false);
+        }
+        finally { journal.Writer.Release(); }
+    }
+
+    internal static OwnedConfirmedGroupPolicy? ReadConfirmedGroupEvidence(byte[] evidence, OwnedPolicyHead head, string owner, string group)
+    {
+        if (evidence.Length is <= 0 or > MaxBytes || Digest(evidence) != head.Sha256) return null;
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize(evidence, OwnedPolicyJsonContext.Default.GroupSnapshot);
+            return snapshot is { Version: 1, Policy: { Revision: > 0 } policy } && snapshot.Store == head.Store &&
+                snapshot.Sequence == head.Revision && policy.Owner == owner && policy.Group == group
+                ? new(policy.Revision, policy.Sensitive) : null;
+        }
+        catch (JsonException) { return null; }
+    }
 
     internal bool IsNewLoweringIntent(OwnedPolicyGroup group, string operation, long expectedRevision)
     {
@@ -333,7 +374,12 @@ public sealed partial class OwnedPolicyStore
             var confirmed = GroupPath(key, proposed: false);
             var head = new OwnedPolicyHead(proposed.Store, proposed.Sequence, Digest(bytes));
             await WriteSnapshotAsync(pending, bytes, overwrite: true, cancellationToken).ConfigureAwait(false);
-            if (!await _groupAuthority!.CompareAndCommitAsync(proposed.Store, key.Owner, key.Group, previous, head, cancellationToken).ConfigureAwait(false))
+            var accepted = _groupAuthority is IOwnedPolicyGroupEvidenceAuthority withEvidence
+                ? await withEvidence.CompareAndCommitEvidenceAsync(proposed.Store, key.Owner, key.Group, previous, head,
+                    bytes, cancellationToken).ConfigureAwait(false)
+                : await _groupAuthority!.CompareAndCommitAsync(proposed.Store, key.Owner, key.Group, previous, head,
+                    cancellationToken).ConfigureAwait(false);
+            if (!accepted)
                 throw new IOException("The policy group authority rejected its predecessor.");
             if (!AuthorityAvailable || !retiring && !Available) throw GroupUnavailable();
             Promote(pending, confirmed);
