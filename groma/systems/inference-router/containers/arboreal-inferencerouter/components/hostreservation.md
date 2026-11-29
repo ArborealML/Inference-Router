@@ -8,6 +8,9 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/HostReservation.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/HostReservation.Enrolled.cs
+  group: Serving authority
 description: Serializes cooperating launchers through an exclusive file handle and records unresolved stop or launch operations across restarts.
 ---
 

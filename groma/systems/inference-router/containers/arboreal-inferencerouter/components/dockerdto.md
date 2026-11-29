@@ -8,6 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerDto.cs
+  group: configuration
 description: The Docker Engine request and response shapes this provider uses.
 ---
 

@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: RouterConfig
+title: Router configuration
 status: stable
 groma:
   id: routerconfig
@@ -9,7 +9,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Config/RouterConfig.cs
   group: configuration
-description: Immutable startup configuration.
+description: Carries the immutable configuration for one published generation.
 ---
 
-Typed config compiled once at start: engine definitions, capabilities, serving profiles, probes, lifecycle commands and model catalogues, plus scheduler limits, threads and defaults. Nothing re-reads TOML at runtime, which is what keeps the hot path allocation-light.
+Includes engine definitions, serving recipes, probes, defaults and scheduler limits. Authenticated reload can publish a validated next generation while accepted work keeps its captured configuration.

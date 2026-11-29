@@ -9,6 +9,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/EngineLifecycleCoordinator.cs
       symbol: EngineLifecycleCoordinator
+  group: Local lifecycle
 description: Runs one lifecycle transaction in the order that makes it safe.
 ---
 
