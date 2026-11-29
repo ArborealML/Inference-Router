@@ -1843,6 +1843,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                     return;
                 }
             }
+            if (state.LocalOwner is { } owner) owner.Request.Ticket.CompletedSwitchSteps = 3;
             timing.TryStartStage(SwitchStage.Readiness);
             var readiness = lifecycle.Readiness(target);
             if (UsesVllmArgv)

@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.205)
+Status: draft, continuously revised (v0.12.206)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.206 — expose observed local switch milestones on the waiting owner’s ticket (§10).
 - v0.12.205 — public model discovery appends cold configured canonical IDs per engine (§6).
 - v0.12.204 — restore the four-page terminal monitor, live ordinary thread previews and optional request metadata. Owned listeners and forwarders exclude unscoped preview capture and inspection (§§6.1, 10–11).
 - v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
@@ -4771,6 +4772,12 @@ isolation. The `thread` and `engine` filters are **excerpt matching**: two filte
 records, and a filter written literally as another thread's cut form selects that thread's records with no collision involved at
 all. On a surface that is unauthenticated and loopback-or-behind-a-proxy (§6.1) that is an operator looking at the wrong thread,
 never a way in — and it never hides the right one. Isolation on the feed is the `ticket` filter, and that one stays **exact**.
+
+While the original local switch owner is in `WaitingForModel`, its ticket can report
+`CompletedSwitchSteps`. Zero means group preparation has started. One means the group
+passed inventory and preflight checks. Two means release of other group engines completed.
+Three means the target start or adoption passed the provider checks and readiness verification
+can begin. Queued peers, executing requests and terminal tickets omit this field.
 
 The admin ticket snapshot returns the router-generated `Id` and the full `ThreadId`, `Model` and, when assigned,
 `Engine`. The ticket ID remains the exact correlation key. For HTTP inference, `ThreadId` may come from the

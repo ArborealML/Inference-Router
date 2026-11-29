@@ -311,6 +311,7 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             if (t.WriterTerminalUnavailable) return ReadWriterTicket(ticketId, group);
             var state = t.State;
+            var switchSteps = t.CompletedSwitchSteps;
             if (state != TicketState.Queued || !ReferenceEquals(Volatile.Read(ref t.DispatchWait)?.Report, wait)) wait = null;
             var upstream = state is TicketState.Completed or TicketState.Cancelled or TicketState.Failed
                 ? t.StreamObservation : null;
@@ -323,6 +324,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 Model = t.Model,
                 QueuedAt = t.QueuedAt,
                 State = state.ToString(),
+                CompletedSwitchSteps = state == TicketState.WaitingForModel && switchSteps >= 0 ? switchSteps : null,
                 Engine = t.Engine,
                 ErrorCode = t.ErrorCode,
                 Error = t.Error,
@@ -2747,6 +2749,8 @@ public sealed record RouterStats(
 /// <summary>Immutable projection of one ticket for the admin API (AOT-safe DTO).</summary>
 public sealed record TicketSnapshot
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? CompletedSwitchSteps { get; init; }
     public required string Id { get; init; }
     public required string ThreadId { get; init; }
     public required string Model { get; init; }
