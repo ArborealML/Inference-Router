@@ -399,11 +399,12 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
             ? caller.Scope(digest, engine) : null;
     }
 
-    internal async ValueTask<bool> ConfirmWorkstationCallerAsync(Guid conversation, Guid store, string owner, string group, CancellationToken ct)
+    internal async ValueTask<bool> ConfirmWorkstationCallerAsync(Guid conversation, Guid store, string owner, string group,
+        byte[] rootEvidence, CancellationToken ct)
     {
         if (_workstationIdentity is null) throw Unavailable();
         var reply = await CallAsync(Request(CommercialAuthorityOperation.ConfirmWorkstationCaller) with
-            { Conversation = conversation, PolicyStore = store, Owner = owner, Group = group }, ct).ConfigureAwait(false);
+            { Conversation = conversation, PolicyStore = store, Owner = owner, Group = group, RootEvidence = rootEvidence }, ct).ConfigureAwait(false);
         return reply.Accepted;
     }
 
@@ -420,16 +421,18 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(_peer.TimeoutMs));
         await using var connection = await ConnectAsync(_peer, _workstationIdentity, deadline.Token).ConfigureAwait(false);
-        var reply = await ExchangeAsync(connection, request, deadline.Token).ConfigureAwait(false);
+        var reply = await ExchangeAsync(connection, request, deadline.Token,
+            _workstationIdentity is null ? CommercialAuthorityRequest.FrameLimit : WorkstationPolicyService.WriterFrameLimit).ConfigureAwait(false);
         return IsCurrent ? reply : throw Unavailable();
     }
 
-    private static async Task<CommercialAuthorityReply> ExchangeAsync(SslStream connection, CommercialAuthorityRequest request, CancellationToken ct)
+    private static async Task<CommercialAuthorityReply> ExchangeAsync(SslStream connection, CommercialAuthorityRequest request, CancellationToken ct,
+        int frameLimit = CommercialAuthorityRequest.FrameLimit)
     {
         await BoundedJsonFrame.WriteAsync(connection, request, CommercialAuthorityJson.Default.CommercialAuthorityRequest,
-            CommercialAuthorityRequest.FrameLimit, ct).ConfigureAwait(false);
+            frameLimit, ct).ConfigureAwait(false);
         var reply = await BoundedJsonFrame.ReadAsync(connection, CommercialAuthorityJson.Default.CommercialAuthorityReply,
-            CommercialAuthorityRequest.FrameLimit, ct).ConfigureAwait(false);
+            frameLimit, ct).ConfigureAwait(false);
         return reply.Matches(request) ? reply : throw Unavailable();
     }
 

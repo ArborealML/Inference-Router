@@ -49,6 +49,7 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
 {
     internal const string SocketName = "policy-authority.sock";
     internal const int FrameLimit = 64 * 1024;
+    internal const int WriterFrameLimit = 3 * 1024 * 1024;
     private static WorkstationPolicyServiceJson Json => WorkstationPolicyServiceJson.Default;
     private readonly object _leaseGate = new();
     private Lease? _active;
@@ -148,7 +149,7 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                     AllowTlsResume = false,
                 }, initial.Token).ConfigureAwait(false);
                 var request = await BoundedJsonFrame.ReadAsync(writer, CommercialAuthorityJson.Default.CommercialAuthorityRequest,
-                    FrameLimit, initial.Token).ConfigureAwait(false);
+                    WriterFrameLimit, initial.Token).ConfigureAwait(false);
                 if (request.Version != CommercialAuthorityRequest.CurrentVersion || request.Domain != enrollment.Domain ||
                     request.Manifest != enrollment.WriterManifest || request.Nonce == Guid.Empty)
                     return;
@@ -247,8 +248,10 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                 CommercialAuthorityOperation.VerifyWorkstationCaller when OperationHeadProtocol.IsCanonicalDigest(request.CallerProofSha256) =>
                     reply with { Accepted = true, WorkstationCaller = state.FindCaller(request.CallerProofSha256!),
                         WorkstationPrivateEngine = enrollment.PrivateEngine },
-                CommercialAuthorityOperation.ConfirmWorkstationCaller when request.Owner is { } owner && request.Group is { } group =>
-                    reply with { Accepted = await state.ConfirmCallerAsync(request.Conversation, request.PolicyStore, owner, group, ct).ConfigureAwait(false) },
+                CommercialAuthorityOperation.ConfirmWorkstationCaller when request.Owner is { } owner && request.Group is { } group &&
+                    request.RootEvidence is { } evidence =>
+                    reply with { Accepted = await state.ConfirmCallerAsync(request.Conversation, request.PolicyStore, owner, group, evidence, ct)
+                        .ConfigureAwait(false) },
                 CommercialAuthorityOperation.RequestSensitivityLowering when request.SensitivityIntent is { } intent && IsEnrolled(intent) =>
                     reply with { Accepted = await state.RecordLoweringAsync(intent, ct).ConfigureAwait(false) },
                 CommercialAuthorityOperation.AcknowledgeSensitivity when request.Sensitivity is { } applied =>

@@ -165,7 +165,8 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
         finally { _callers.Writer.Release(); }
     }
 
-    internal async ValueTask<bool> ConfirmCallerAsync(Guid session, Guid store, string owner, string group, CancellationToken ct)
+    internal async ValueTask<bool> ConfirmCallerAsync(Guid session, Guid store, string owner, string group,
+        byte[] rootEvidence, CancellationToken ct)
     {
         ValidateGroupScope(store, new(owner, group));
         await _callers.Writer.WaitAsync(ct).ConfigureAwait(false);
@@ -174,6 +175,8 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
             var current = _callers.Read();
             var caller = Array.Find(current.Callers, row => row.Session == session && row.Owner == owner);
             if (caller is null || current.Callers.Any(row => row.Group == group && row.Session != session)) return false;
+            if (_root.Read().Head is not { } root || root.Store != store ||
+                !OwnedPolicyStore.ProvesRoot(rootEvidence, root, owner, session.ToString("N"), group)) return false;
             if (caller.Group is not null) return caller.Group == group;
             var next = current with { Callers = [.. current.Callers.Select(row => row == caller ? row with { Group = group } : row)] };
             var proofs = Proofs(next);

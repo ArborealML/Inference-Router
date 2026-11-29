@@ -49,8 +49,15 @@ public sealed class WorkstationPolicyStateTests
                     Assert.Equal(PrivateEngine, Assert.Single(early.Allow ?? []));
                     using var policy = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(directory.FullName, "policy"),
                         authority, authority, initialize: true, ct);
+                    var unbound = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(new(enrollment.Owner,
+                        OwnedInferencePermission.Read, newRootIntent: "other-conversation"), null, true, ct));
                     var group = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(early, null, true, ct));
-                    Assert.True(await authority.ConfirmWorkstationCallerAsync(caller.Session, policy.Identity, group.Owner, group.Group, ct));
+                    var evidence = await policy.ReadConfirmedRootEvidenceAsync(ct);
+                    Assert.False(await authority.ConfirmWorkstationCallerAsync(caller.Session, policy.Identity, group.Owner, unbound.Group,
+                        evidence, ct));
+                    Assert.Null(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Read, ct));
+                    Assert.True(await authority.ConfirmWorkstationCallerAsync(caller.Session, policy.Identity, group.Owner, group.Group,
+                        evidence, ct));
                     var read = Assert.IsType<VerifiedInferenceScope>(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Read, ct));
                     Assert.Equal(group.Group, read.ExistingGroup);
                     Assert.False(read.Permits(OwnedInferencePermission.EscalateSensitivity));
@@ -125,9 +132,11 @@ public sealed class WorkstationPolicyStateTests
                 Assert.Equal(PrivateEngine, Assert.Single(freshGroup.Allow ?? []));
                 Assert.Equal(PrivateEngine, Assert.Single(legacyGroup.Allow ?? []));
                 Assert.NotEqual(freshGroup.Group, legacyGroup.Group);
-                Assert.True(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, ct));
-                Assert.True(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, legacyGroup.Group, ct));
-                Assert.False(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, freshGroup.Group, ct));
+                var evidence = await policy.ReadConfirmedRootEvidenceAsync(ct);
+                Assert.False(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, freshGroup.Group, evidence, ct));
+                Assert.False(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, [], ct));
+                Assert.True(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, evidence, ct));
+                Assert.True(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, legacyGroup.Group, evidence, ct));
                 VerifyRoles(authority, fresh, freshGroup);
                 VerifyRoles(authority, legacy, legacyGroup);
 

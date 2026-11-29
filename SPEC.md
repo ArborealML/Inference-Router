@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.228)
+Status: draft, continuously revised (v0.12.230)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.230 — require authoritative root snapshot evidence before activating a workstation caller's scoped proofs (§§5.6.2, 14).
 
 - v0.12.228 — bind workstation caller scopes to the enrolled private engine and restrict the inference credential to generation (§5.6.2).
 
@@ -3085,7 +3087,9 @@ restart so the previous timeout can expire.
 A trusted launcher enrolls an exact conversation identity with four distinct
 proof digests. The bootstrap proof allows binding that stable root. The read,
 escalation and inference proofs become usable only after the bound policy group
-is independently confirmed. The three session proofs carry only their scoped
+is independently confirmed. The authority authenticates the exact owner,
+session root intent and group against its current anchored root snapshot before
+publishing the association. The three session proofs carry only their scoped
 operations. All session scopes and the durable root carry the exact independently
 enrolled private engine allow-list. Stream disconnect cancels its own request.
 Explicit ticket deletion requires a separate authorization.
