@@ -527,6 +527,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     MaybeFailDeadline(request);
                     continue;
                 }
+                if (TryFailHostedQueuedRequest(request, generation)) continue;
                 var evaluation = new DispatchEvaluation(request);
                 if (request.Ticket.CommercialPreparation is { } metered &&
                     !ReferenceEquals(generation.Engines.GetValueOrDefault(metered.Engine.Name), metered.Engine))
@@ -1490,8 +1491,13 @@ public sealed partial class RouterCore : IInferenceRouter
             ((uses.Named != 0 || engine.HasNamedUse) && target.SwitchRequired) ||
             (named is not null && target.SwitchRequired && group is null && (observation.Inflight != 0 || engine.InferenceUses != 0))))
             return new(profile, group, new("engine_profile_in_use", engine.Name));
+        var hosted = named is null && engine.UsesHostedModelWindows;
+        if (hosted && (target.SwitchRequired || engine.ReadHostedModelWindow(observation.Capability, candidate.Ticket.Model) <
+            Math.Max(1L, candidate.RequiredContextTokens)))
+            return new(profile, group, new("hosted_context_unavailable", engine.Name));
+
         var requiredWindow = EngineRuntime.RequiredWindow(profile, candidate.ExplicitContextMinimum);
-        if (!UsesExactAdmission(engine) && requiredWindow > serving.WindowFor(candidate.Ticket.Model) &&
+        if (!hosted && !UsesExactAdmission(engine) && requiredWindow > serving.WindowFor(candidate.Ticket.Model) &&
             !WillWaitForModel(generation.Settings, target.SwitchRequired, profile))
             return new(profile, group, new("engine_context_unavailable", engine.Name));
 
@@ -1526,6 +1532,8 @@ public sealed partial class RouterCore : IInferenceRouter
             if (!engine.Healthy) return new("engine_unhealthy", engine.Name);
             if (!engine.LoadedModels.Contains(request.Ticket.Model, StringComparer.OrdinalIgnoreCase))
                 return new("engine_model_not_ready", engine.Name);
+            if (engine.HostedModelWindows && engine.ActiveContextWindow == 0)
+                return new("hosted_context_unavailable", engine.Name);
         }
         return new("no_available_engine");
     }
@@ -1571,13 +1579,15 @@ public sealed partial class RouterCore : IInferenceRouter
                     : engine.MatchesNamedResident(model, profile, capability));
             else named = new(null, false);
         }
+        var hosted = request.Request.Options?.Profile is null && engine.UsesHostedModelWindows;
         return new(capability.Healthy, capability.SwitchingToward is not null, numericEligible && engine.CanServeModel(model, capability),
             group is not null || managed && CanSwitchEngine(engine, model),
             request.Request.Options?.Profile is not null && CanSwitchEngine(engine, model),
             (group is null || group.IsResident(engine.Name, model)) && (!managed || resident is not null)
                 ? capability.ModelRoster : [],
-            capability.Serving.WindowFor(model), engine.ProfilesForModel(model), observation, named, resident,
-            managed ? _hostManager!.SupportedProfiles(engine.Name, model) : null, engine.DefaultServingTier(model));
+            hosted ? engine.ReadHostedModelWindow(capability, model) : capability.Serving.WindowFor(model),
+            engine.ProfilesForModel(model), observation, named, resident,
+            managed ? _hostManager!.SupportedProfiles(engine.Name, model) : null, engine.DefaultServingTier(model), hosted);
     }
 
     private bool CanSwitchEngine(EngineRuntime engine, string model) => engine.CanSwitchTo(model) ||
@@ -1636,6 +1646,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 ManagedResident = fit.ManagedResident,
                 ManagedColdProfiles = fit.ManagedColdProfiles,
                 DefaultProfile = fit.DefaultProfile,
+                HostedModelWindows = fit.HostedModelWindows,
                 CommercialRank = inspectionOnly ? null : DescribeCommercialRank(request, engine),
                 WaitEvidence = wait,
                 TuningBlocked = !tuning.Allowed,
@@ -2028,6 +2039,8 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
                 if (floor is not null) RequireFitTime();
+                if (candidate.Request.Options?.Profile is null)
+                    engine.RequireHostedModelFit(ticket.Model, candidate.RequiredContextTokens);
                 return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);
             }
             catch (Exception error) when (error is HttpRequestException or IOException && !ct.IsCancellationRequested)

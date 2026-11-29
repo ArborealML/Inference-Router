@@ -145,7 +145,8 @@ public sealed class EngineCapabilities
     public bool Vision { get; set; }
     public bool SuffixCache { get; set; }
     public long MaxContext { get; set; }
-    public int MaxSlots { get; set; } = 1;
+    internal int? DeclaredMaxSlots { get; private set; }
+    public int MaxSlots { get => DeclaredMaxSlots ?? 1; set => DeclaredMaxSlots = value; }
 }
 
 /// <summary>One model the engine can serve (catalog), with switch command + aliases.</summary>
@@ -212,6 +213,10 @@ public sealed class EngineDefinition
     // Loaded legacy configurations retain their existing Docker transport and delegated declaration.
     internal bool LegacyLifecycleConfiguration { get; init; }
     internal bool HasExplicitRouterLifecycle => LifecycleOwner == EngineLifecycleOwner.Router && !LegacyLifecycleConfiguration;
+    internal bool ExplicitForwardOnly => ResolveLifecycleOwner() == EngineLifecycleOwner.External &&
+        (Remote || LifecycleOwner == EngineLifecycleOwner.External && !LegacyLifecycleConfiguration);
+    internal int? CatalogHostedParallelism { get; init; }
+    internal int? ConfiguredHostedParallelism => Capabilities.DeclaredMaxSlots ?? CatalogHostedParallelism;
 
     internal EngineLifecycleOwner ResolveLifecycleOwner()
     {

@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.200)
+Status: draft, continuously revised (v0.12.202)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
@@ -3678,6 +3679,16 @@ carries its ticket id back on the response as `X-Inference-Ticket`, which is how
 `GET|DELETE /admin/tickets/{id}` (watch / cancel) without scraping the event stream. Body-only
 callers use request-scoped admission and the configured default priority.
 
+An ordinary hosted request can carry the older `X-Inference-Preferred-Profile` advisory
+alongside its context minimum. The advisory carries no admission, recipe or slot claim.
+Hosted context fit uses the actual target model row and the configured endpoint concurrency
+bound (§7.6). A request exceeding its advertised window returns `context_does_not_fit`. An unusable
+hosted capacity configuration returns `hosted_capacity_unconfigured` with the affected model
+and relevant configuration fields. Buffered responses use HTTP 400 and 409 respectively.
+A streaming request refused before queue insertion receives the same HTTP 409 as a
+buffered request. An admitted SSE stream receives the error code in its final frame. A fitting row withdrawn before send returns `hosted_context_unavailable` without a
+provider POST. Provider failures and exhausted ordinary queue deadlines retain their own codes.
+
 `X-Inference-Context: <tokens>` independently opts into exact numeric context fit. Supply one
 positive ASCII decimal integer within the signed 64-bit range, without a sign, whitespace or
 leading zeros. A present named profile or legacy context header conflicts with this mode. A
@@ -4016,6 +4027,30 @@ the effective serving context as a positive signed 64-bit integer in each indivi
 The dotted object path is relative to that row. Leave it unset when the backend exposes an
 architecture limit, an engine-wide gauge, or a value whose serving meaning is unverified.
 
+For a forward-only engine explicitly declared with `lifecycle_owner = "external"` or
+`remote = true`, combine this selector with a positive `capabilities.max_slots` for
+ordinary model-row dispatch. Alternatively, when every catalog model has explicit positive
+`serving[].max_slots` values, AIR uses the smallest declared value across those models and
+tiers as the endpoint cap. Models outside that catalog require an explicit endpoint cap.
+A selector without a cap remains valid at load and reload and publishes discovery only.
+Legacy inference can continue to use a fitting name-bound serving gauge. Inference that
+requires a model-row window returns a typed configuration error if the cap is absent and
+no usable alternative exists. Explicit nonpositive endpoint caps are rejected at load and
+reload. The endpoint cap is constrained by the scheduler cap and any smaller reported slot
+limit. This cap is an admission bound shared by models on that endpoint.
+
+For example, when the provider's canonical loaded rows establish `max_model_len` as the
+effective serving window:
+
+```toml
+[engine.hosted]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:8080/v1"
+lifecycle_owner = "external"
+models_context_window_path = "max_model_len"
+capabilities = { max_slots = 2 }
+```
+
 This managed example uses one engine definition and two model instances that take turns serving
 at the same endpoint. Supply an image already present on the Docker host whose entrypoint accepts
 `--model` and `--profile` and serves a single model on container port 8080. It must
@@ -4256,6 +4291,24 @@ against the endpoint path, so mounting an engine at `…/v1` reaches `/v1/chat/c
 this rule the base path was dropped and every such engine answered 404 (§14 revision v0.9).
 
 ### 7.6 Serving profiles and context-window escalation
+
+An ordinary hosted request uses the canonical model's positive window from its current
+healthy discovery snapshot. Different models on the same endpoint can have different windows.
+AIR checks that window during selection and again when handing the request to HTTP transport.
+The ordinary context minimum and provider capacity do not certify a physical recipe. An exact
+named-profile request still requires the existing named-profile evidence. Managed local
+admission, exact numeric fit and enrolled commercial admission retain their existing proofs
+and limits.
+
+A provider outage, missing active model row, ambiguous row, or occupied endpoint can leave
+the ticket queued. A fresh model-window publication or released slot wakes the dispatcher.
+A complete, unambiguous observation of a loaded target row without the required positive
+field establishes a capacity configuration error when no alternative can serve.
+A forward-only engine with multiple active models needs a per-model row selector for explicit
+context minimums. A legacy forwarder without that selector can still serve ordinary requests
+or use its current model-bound health gauge. A fitting alternative can serve immediately, and
+a full or temporarily unobserved alternative remains eligible to wake. An unobserved
+endpoint with an explicit endpoint concurrency cap may discover models outside its catalog.
 
 GPU memory per slot scales with `n_ctx`, so an engine that always serves the maximum window
 costs concurrency. A model's **serving profiles** define its context tiers and slot counts.
