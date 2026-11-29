@@ -40,6 +40,8 @@ class FakeRouter(ThreadingHTTPServer):
         self.retry_summaries = retry_summaries
         self.numeric = numeric
         self.parallel_tiers = parallel_tiers
+        self.engines_override = None
+        self.status_engines = []
 
     @contextmanager
     def running(self):
@@ -93,7 +95,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                 ]
             self.write_response(200, "application/json", json.dumps({
                 "Instance": "fixture", "Generation": 1, "DefaultModel": MODELS[0],
-                "Engines": [
+                "Engines": self.server.engines_override or [
                     {"Name": "maya", "Models": models},
                     {"Name": "hyper_classic", "Models": [
                         {"Id": "mixed.fixture", "DefaultProfile": "wide", "Aliases": [], "Profiles": profiles},
@@ -107,7 +109,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                      "ErrorCode": "cancelled" if cancelled else "switch_failed"}
             self.write_response(200, "application/json", json.dumps(state).encode())
         elif self.path == "/admin/status":
-            self.write_response(200, "application/json", b'{"Engines":[]}')
+            self.write_response(200, "application/json", json.dumps({"Engines": self.server.status_engines}).encode())
         else:
             self.send_error(404)
 
@@ -442,6 +444,39 @@ class TurnSelectionTest(unittest.TestCase):
                 {"model": MODELS[0], "kind": "window-v1", "window": None},
                 {"model": MODELS[0], "kind": "window-v1", "window": 262144},
             ], recorded)
+
+    def test_saved_minimum_considers_each_healthy_catalog_resident(self):
+        with FakeRouter().running() as router, pi_session(router) as pi:
+            pi.prompt("/context 64k")
+            model = {"Id": MODELS[0], "DefaultProfile": None, "Aliases": [], "Profiles": []}
+            router.engines_override = [{"Name": name, "Models": [model]} for name in ("low", "high")]
+            router.status_engines = [
+                {"Engine": "low", "Healthy": True, "LoadedModels": [MODELS[0]], "ActiveContextWindow": 32768},
+                {"Engine": "high", "Healthy": True, "LoadedModels": [MODELS[0]], "ActiveContextWindow": 131072},
+            ]
+            pi.prompt("/fixture-reload")
+            pi.prompt("/context")
+            self.assertTrue(any("observed window 32768" in event.get("message", "") for event in pi.seen))
+            pi.prompt("One resident fits the saved minimum")
+            pi.settled()
+            posts = router.snapshot()
+            self.assertEqual(1, len(posts))
+            post, = posts
+            self.assertEqual("65536", post["context"])
+            self.assertIsNone(post["profile"])
+            self.assertIsNone(post["preferred"])
+
+            # An unhealthy catalog resident and a healthy status-only route cannot attest fit.
+            router.status_engines[1]["Healthy"] = False
+            router.status_engines.append(
+                {"Engine": "unrelated", "Healthy": True, "LoadedModels": [MODELS[0]], "ActiveContextWindow": 131072})
+            pi.prompt("/fixture-reload")
+            pi.prompt("No observed catalog resident fits")
+            error = pi.wait(lambda event: event["type"] == "message_end" and
+                            event["message"].get("stopReason") == "error")
+            self.assertTrue(error["message"]["errorMessage"])
+            pi.settled()
+            self.assertEqual(1, len(router.snapshot()))
 
     def test_mixed_route_omits_family_specific_request_flags(self):
         with FakeRouter().running() as router, pi_session(router) as pi:

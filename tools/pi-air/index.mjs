@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { contextFits, contextWindows, observedWindow, outputBudget, parseCatalog, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
+import { contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, parseCatalog, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
 import { attachSessionSensitivity } from "./sensitivity.mjs";
 
 class PermanentTicketError extends Error {}
@@ -342,7 +342,7 @@ export default async function air(pi) {
                 const liveRow = catalog.models.get(requestModel.id);
                 if ((requestBranch && requestBranch !== branch) || !liveRow)
                     throw new Error("AIR cannot serve the captured model. Check /model.");
-                if (minimum != null && !contextWindows(liveRow, engines).some(window => window >= minimum))
+                if (minimum != null && !hasFittingWindow(liveRow, engines, minimum))
                     throw new Error("AIR cannot serve the captured context minimum. Check /context.");
                 sent = true;
                 if (contextMode === "floor") {
