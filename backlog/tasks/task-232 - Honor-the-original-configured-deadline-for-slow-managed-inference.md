@@ -1,10 +1,11 @@
 ---
 id: TASK-232
 title: Configure managed operation timeouts per host
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-lifecycle'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-28T22:21:00Z'
+updated_date: '2026-11-29T00:30:00Z'
 labels: []
 milestone: m-18
 dependencies: []
@@ -33,3 +34,9 @@ Read managed_operation_timeout_ms from the host section of its operator configur
 
 Preserve the original ingress cutoff in Tune and bind the selected host policy in its digest. Keep queue expiry, startup, first stream body byte or completed nonstream response, and idle limits distinct. Control and upload stay bounded. Test two simultaneous hosts, independently varied budgets below and above five minutes, a shorter caller deadline, recovery and zero duplicate operations or samples. Document a copyable two-host configuration; verify slow original requests through TASK-124.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The [previous hosted failure](https://github.com/ArborealML/Inference-Router/actions/runs/46201638922/job/141154950694) and [board run](https://github.com/ArborealML/Inference-Router/actions/runs/46203419122/job/141160600246) observed a second readiness poll at expiry. The correction passed 49 focused cases and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46202752461/job/141158448011). The [per-host timeout fix](https://github.com/ArborealML/Inference-Router/pull/135) now bounds upload and delivery by the original lease, cleans up abandoned durable admission and releases every dequeued byte exactly once. Independent review cleared a5061fc, which passed 118 focused Release tests. With publication held, the client received the complete 408 without a ticket header; releasing publication settled the flush false and returned all credits. Integrate the newer main documentation and qualify hosted CI.
+<!-- SECTION:NOTES:END -->
