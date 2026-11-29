@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.245)
+Status: draft, continuously revised (v0.12.246)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.246 — display binary effective Pi session sensitivity and keep it on while protected authority is unavailable (§13.2).
 
 - v0.12.245 — attribute zero incremental cost to interrupted requests assigned to explicitly unmetered hosts (§§7, 13.2).
 
@@ -6519,7 +6521,7 @@ numeric context floor requires a qualified fit path and is unavailable for this 
 
 **Pi sensitivity commands.** Pi handles `/sensitive` and `/sensitivity` as commands before inference.
 A bare command reads the confirmed level and revision for the AIR policy group bound to the current Pi session.
-It reports `unknown` when the binding or confirmation is unavailable. Both spellings accept `on` or
+The footer shows `s: y` for on or `s: n` for off. A protected session reports effective on while confirmation is unavailable. Both spellings accept `on` or
 `sensitive` to request escalation with the separate protected group escalation proof. The one-way
 `set_thread_sensitivity` tool uses the same escalation path. The operation uses the last confirmed
 revision and retains its operation ID across an ambiguous response. Pi retries an unresolved
@@ -6557,7 +6559,7 @@ strictly newer revision in the same store and group as the request. For an accep
 polls scoped status while the session is active for up to one minute from intake. A confirmed off
 result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
 sessions stops that wait. A restored session can resume the remaining wait. An unresolved
-escalation keeps dependent inference blocked. Peer readers receive unknown while an outstanding guard conflicts with an older insensitive group observation. An ambiguous direct off command retries the same operation at the same revision. A confirmed newer off resolves it, and a newer sensitive revision requires a fresh user decision.
+escalation keeps dependent inference blocked. Peer readers receive effective session sensitivity on while an outstanding guard conflicts with an older insensitive group observation. An ambiguous direct off command retries the same operation at the same revision. A confirmed newer off resolves it, and a newer sensitive revision requires a fresh user decision.
 If an earlier off could still commit, a later on keeps inference blocked across reload and requires a fresh on after the earlier revision changes.
 An explicit off accepts a fresh insensitive observation from the same bound group and store when no escalation is pending. It retains the protected inference route.
 Peer reads check the current guard again when delivering the observation.
@@ -6583,15 +6585,15 @@ A peer extension can send `air:sensitivity:read:v1` with the current
 Pi session ID and a reply callback. AIR loads the saved session's externally authorized
 HTTPS origin, group and enrolled read-proof reference from its private operator binding.
 The scoped `GET /admin/status` request uses that proof and the canonical group header.
-Its result contains only `sensitivity` and, for a known value, the positive policy `revision`.
+A confirmed group result contains `sensitivity` and the positive policy `revision`.
 Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
 bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
-produce `unknown`. Pi retains the highest observed revision and its store for the bound group
+yield effective on for the active protected session, with `scope: "session"` and a Pi revision. Pi retains the highest observed revision and its store for the bound group
 across reloads and credential rotation. A read-only binding can query a legacy store-less response
 until it confirms a store identity. To activate mutation or inference, Pi needs a store-identified
 response at a consistent revision. One read can be in flight per active binding. Later queries can share a
 fresh read started after their arrival. Replies follow read order. The bounded waiting list
-returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
+returns effective on when full for the active session. The active binding stays valid through ordinary turns in the same session.
 Switches, forks, tree changes and reload discard outstanding reads and resolve scope
 from the current session. A matching saved-session binding is required on restore.
 
