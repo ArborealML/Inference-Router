@@ -1,11 +1,11 @@
 ---
 id: TASK-245
 title: Route a shared model across eligible private and commercial variants
-status: Preparing
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T15:41:00Z'
+updated_date: '2026-11-29T15:44:00Z'
 labels: []
 dependencies:
   - TASK-240
@@ -17,7 +17,7 @@ ordinal: 244000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The shared alias must retain each eligible private and commercial variant through placement. Determine candidates by sensitivity, capacity, model equivalence and budget. The monitor and protected cost prerequisites have landed. The coordinator is reviewing the admission design against the existing fixtures.
+Implement shared selectors across configured private and commercial variants. Preserve exact variant requests, then apply sensitivity, capacity, model equivalence and budget before choosing a shared placement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -30,9 +30,7 @@ The shared alias must retain each eligible private and commercial variant throug
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Trace shared and exact names through discovery, placement, protected admission and payload construction. Reproduce the live catalog shape with synthetic private and commercial endpoints in both orders. Exercise sensitive, capacity-limited, budget-exhausted and authorized funded requests. Reuse the existing authorities for policy, capacity and spend.
-
-Exercise the same routing policy after renaming the logical model and all deployment IDs in configuration. Deliver user sensitivity controls and live Threads reasoning and tool calls ahead of this change.
+Carry one admitted generation and its concrete route/model candidates through the existing ticket. Explicitly configure shared selectors and reject ambiguous exact spellings. Preserve unavailable exact models as exact. Fit context on the concrete model and distinguish unknown capacity from a terminal mismatch. Use the selected provider and model for quotas, spend, credential fences, dispatch and recovery. Match discovery surfaces at the same scope without importing another variant’s window. Exercise reordered and renamed placements, two models on one provider, decline and cancellation races, and recovery on synthetic transports.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
@@ -41,4 +39,6 @@ Exercise the same routing policy after renaming the logical model and all deploy
 A local-first fixture with an 8,192-token quant rejected a 16,384-token request although the hosted route advertised 1,048,576. Reversing engine declaration order returned success. A protected request with enrolled equivalence returned policy_route_denied before placement. An exact-quant control reached only the intended private engine.
 
 On the shipped protected writer a paying caller saw three direct commercial IDs and a private ID in /v1/models. Its /admin/catalog returned only the private ID. Pi registers its picker models from that catalog. Verify both discovery surfaces with eligible and restricted callers.
+
+Independent review confirmed the placement-order defect and the danger of a shared spelling shadowing an exact model. The plan now requires explicit shared declarations, provider plus concrete model identity throughout metering, and recovery from the recorded attempt.
 <!-- SECTION:NOTES:END -->
