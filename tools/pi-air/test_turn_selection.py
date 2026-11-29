@@ -408,7 +408,7 @@ class NumericContextTest(unittest.TestCase):
 
 
 class TurnSelectionTest(unittest.TestCase):
-    def test_saved_parallel_profile_restores_as_window_without_pin(self):
+    def test_saved_parallel_profile_survives_removal_after_window_restore(self):
         with tempfile.TemporaryDirectory() as directory, FakeRouter(parallel_tiers=True).running() as router:
             session = Path(directory) / "session.jsonl"
             with pi_session(router, session=session) as pi:
@@ -424,6 +424,17 @@ class TurnSelectionTest(unittest.TestCase):
                 self.assertEqual("262144, 1048576", notice.split("configured windows ", 1)[1])
                 pi.prompt("Use the restored minimum")
                 pi.settled()
+                pi.prompt("/fixture-record-stale-window")
+
+            model = {"Id": MODELS[0], "DefaultProfile": "256k-1", "Aliases": [], "Profiles": [
+                {"Name": "256k-1", "MaxContext": 262144, "MaxSlots": 1},
+                {"Name": "1m-1", "MaxContext": 1048576, "MaxSlots": 1},
+            ]}
+            router.engines_override = [{"Name": "maya", "Models": [model]}]
+            with pi_session(router, session=session) as pi:
+                self.assertEqual(thread, pi.send("get_state")["sessionId"])
+                pi.prompt("Use the saved window after the tier is removed")
+                pi.settled()
                 pi.prompt("/context default")
                 pi.prompt("Use the ordinary default")
                 pi.settled()
@@ -431,19 +442,21 @@ class TurnSelectionTest(unittest.TestCase):
                 pi.prompt("Use a new minimum")
                 pi.settled()
             posts = router.snapshot()
-            self.assertEqual([None, "262144", None, "262144"], [post["context"] for post in posts])
+            self.assertEqual([None, "262144", "262144", None, "262144"], [post["context"] for post in posts])
             for post in posts:
                 self.assertEqual(thread, post["thread"])
                 self.assertIsNone(post["profile"])
                 self.assertIsNone(post["preferred"])
                 self.assertIsNone(post["floor"])
             entries = [json.loads(line) for line in session.read_text().splitlines()]
-            recorded = [entry["data"] for entry in entries if entry.get("customType") == "air-context"]
+            records = [entry for entry in entries if entry.get("customType") == "air-context"]
             self.assertEqual([
                 {"model": MODELS[0], "profile": "256k-4"},
+                {"model": MODELS[0], "kind": "window-migration-v1", "source": records[0]["id"], "window": 262144},
+                {"model": MODELS[0], "kind": "window-migration-v1", "source": records[0]["id"], "window": 131072},
                 {"model": MODELS[0], "kind": "window-v1", "window": None},
                 {"model": MODELS[0], "kind": "window-v1", "window": 262144},
-            ], recorded)
+            ], [entry["data"] for entry in records])
 
     def test_saved_minimum_considers_each_healthy_catalog_resident(self):
         with FakeRouter().running() as router, pi_session(router) as pi:

@@ -5626,7 +5626,8 @@ Pi's `/context` command lists each token window once. An ordinary explicit selec
 local ceiling for transcript, compaction and output budgeting and sends its value as
 `X-Inference-Required-Context`. `/context default` uses the catalog or observed window for
 the local ceiling and sends no context header. Saved named choices restore their configured
-token count. Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
+token count and retain that count if the old tier is later removed or renamed.
+Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
 can serve the request regardless of which configured profile supplied the selected window.
 
 With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can

@@ -139,6 +139,11 @@ export default function(pi) {
     pi.registerCommand("fixture-reload", {handler: async (_, context) => context.reload()});
     pi.registerCommand("fixture-record-legacy-context", {handler: (profile, ctx) =>
         pi.appendEntry("air-context", {model: ctx.model.id, profile})});
+    pi.registerCommand("fixture-record-stale-window", {handler: (_, ctx) => {
+        const source = ctx.sessionManager.getBranch().find(entry =>
+            entry.type === "custom" && entry.customType === "air-context" && entry.data.profile);
+        pi.appendEntry("air-context", {kind: "window-migration-v1", model: ctx.model.id, source: source.id, window: 131072});
+    }});
     pi.registerCommand("fixture-child", {handler: (args, ctx) => runChild(ctx, args.trim())});
     pi.registerCommand("fixture-registry", {handler: runRegistryCall});
     pi.registerCommand("fixture-compaction-boundary", {handler: (_, ctx) => {

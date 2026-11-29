@@ -465,19 +465,37 @@ export default async function air(pi) {
         turnSelection = undefined;
         choices = new Map();
         priority = undefined;
-        for (const entry of ctx.sessionManager.getBranch()) {
+        const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
+        const entries = ctx.sessionManager.getBranch();
+        const sources = new Map();
+        const migrated = new Map();
+        for (const entry of entries) {
+            if (entry.type !== "custom" || entry.customType !== entryType || typeof entry.data?.model !== "string") continue;
+            const {kind, model, profile, source, window} = entry.data;
+            if (kind === "window-migration-v1") {
+                if (sources.get(source) === model && count(window) && !migrated.has(source)) migrated.set(source, window);
+            } else if (typeof profile === "string") {
+                sources.set(entry.id, model);
+            }
+        }
+        const pending = new Map();
+        for (const entry of entries) {
             if (entry.type !== "custom") continue;
             if (entry.customType === entryType && typeof entry.data?.model === "string") {
                 const {model, profile, window, ceiling, floor} = entry.data;
-                const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
                 if (entry.data.kind === "numeric-v1") {
                     choices.set(model, {...choices.get(model), numeric: true, ceiling: count(ceiling), floor: count(floor)});
                 } else if (entry.data.kind === "window-v1") {
+                    pending.delete(model);
                     choices.set(model, {window: count(window)});
                 } else if (typeof profile === "string" || profile === null) {
+                    pending.delete(model);
+                    const saved = migrated.get(entry.id);
                     const legacy = profile && catalog.models.get(model);
-                    const restored = legacy && tier(legacy, profile)?.window;
+                    const restored = profile && (saved ?? (legacy && tier(legacy, profile)?.window));
                     choices.set(model, {window: restored || null, unavailable: profile !== null && !restored});
+                    if (restored && saved === undefined)
+                        pending.set(model, {model, source: entry.id, window: restored});
                 }
             }
             // The last appended priority wins so a mid-session change survives a branch rebuild.
@@ -485,6 +503,10 @@ export default async function air(pi) {
                      (entry.data?.priority === null || priorityValues.includes(entry.data?.priority)))
                 priority = entry.data.priority ?? undefined;
         }
+        // Persist before yielding. Each record refers to the exact legacy entry on this branch,
+        // so its presence does not replace a later numeric preview, priority, or context choice.
+        for (const details of pending.values())
+            pi.appendEntry(entryType, {kind: "window-migration-v1", ...details});
         await publish();
     }
     pi.on("session_start", async (_event, context) => {
