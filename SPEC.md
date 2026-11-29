@@ -1,11 +1,29 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.226)
+Status: draft, continuously revised (v0.12.235)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.235 — require the authority's exact human approval before it commits a workstation lowering and check the enrolled initial classification before activating session proofs (§§5.6.2, 14).
+
+- v0.12.234 — accept the advertised private Pi reasoning levels, continuous usage and bounded context warnings on enrolled text routes (§§5.6, 13.2).
+
+- v0.12.233 — supervise the workstation approval stream and check exact protected route enrollment before initialization (§§5.6.2, 14). offer the exact workstation approval command after confirmed intent intake and open an optional OS prompt on the originating interactive Pi terminal (§13.2).
+
+- v0.12.232 — order caller activation against root publication and verify exact current policy during human approval (§§5.6.2, 14).
+
+- v0.12.231 — serve ordinary and protected workstation requests on separate listeners in one router and retain the enrolled engine through ordinary reload (§§5.6.2, 6, 11, 14).
+
+- v0.12.230 — require authoritative root snapshot evidence before activating a workstation caller's scoped proofs (§§5.6.2, 14).
+
+- v0.12.229 — exercise workstation private generation through the ordinary native resident lease and current owned policy in one router (§§5.6.2, 14). admit the bounded Pi text and function-history dialect through independently enrolled private destinations (§§5.6, 12.1.1, 13.2).
+
+- v0.12.228 — bind workstation caller scopes to the enrolled private engine and restrict the inference credential to generation (§5.6.2).
+
+- v0.12.227 — add a stock independent workstation policy authority and OS-controlled scoped caller enrollment (§§5.6.2, 11, 14).
 
 - v0.12.226 — refuse new sensitivity lowering intents for insensitive groups and exhausted operation journals while preserving exact replay (§§6, 14).
 
@@ -2963,8 +2981,24 @@ managed or delegated lifecycle providers and unenrolled auxiliary paths are refu
 before they can send. Startup and reload validate the enabled topology before probes.
 Reload also refuses a change to owned mode. Rollback to an earlier binary requires
 deployment controls that preserve the authority boundary. Private text chat and text
-completion, including streaming forms, are qualified. Tools and media prompts receive
-`policy_capability_unavailable`. The destination predicate intersects capability,
+completion, including streaming forms, are qualified. A destination independently
+enrolled for `Chat | PiTextChat` also accepts the bounded streaming Pi request
+dialect. A request using its added fields or message shapes requires both capabilities.
+Its messages carry text and matched function call and result history. The writer checks
+bounded schemas and JSON-object function arguments. The extended envelope requires a
+model, `stream: true` and a positive integer `max_tokens` up to 1,048,576. It permits
+4,096 messages, 256 text parts per user message, 64 tool definitions per request and
+64 calls per assistant message. Each function schema has at most 12 levels and 128 members
+per property or value list. Empty tool definitions and required-property lists are valid.
+Encoded argument strings are capped at 256 KiB and parse as JSON objects
+with depth at most 32. Tool identifiers are unique within the history. External schemas,
+media, extra request fields and unsupported controls
+receive `policy_capability_unavailable`. The writer forwards tool content for rendering.
+Pi owns any tool execution. A valid extended request without an enrolled eligible route
+receives `policy_route_denied` before queue insertion. Pure text requests retain their
+previous classification. An independently verified private Pi inference scope restricts
+plain and extended requests to its exact private destination and grants no commercial
+permissions. The destination predicate intersects capability,
 independent trust, durable allow/deny and verified request-scope restrictions. Deny
 wins and an explicit empty allow permits no destination. Engine errors are reported
 through bounded router codes and text. Owned SSE uses the HTTP relay's byte credits
@@ -3059,6 +3093,95 @@ fence and advances the revision when the level changes. The transition preserves
 prior attempt and spending evidence. The journal records the target for historical
 operation retries. A replay reports the recorded result and the current effective
 policy even after a later change. Existing escalation records retain their meaning.
+
+### 5.6.2 Workstation policy authority
+
+The Linux x64 AIR binary can run a separate local authority for owned policy.
+The OS starts this process in a protected root service role. An installation
+protects its state from router restores and grants the writer access only to
+the authority socket. The writer authenticates the authority's pinned TLS leaf.
+The authority requires its enrolled writer's distinct client leaf and exact
+manifest digest. A singleton session binds every writer exchange to the domain,
+epoch, manifest and request nonce. The workstation enrollment carries no
+provider credential or manager authority.
+
+The authority persists the owned root and group compare-and-commit heads.
+Head publication synchronizes exact predecessor and successor evidence before
+replying. Independent groups use separate publication locks. An uncertain group
+publication withholds acknowledgment and delivery for that group until recovery.
+The authority delays replacement writer grants after a lost lease or authority
+restart so the previous timeout can expire.
+
+A trusted launcher enrolls an exact conversation identity with four distinct
+proof digests. The bootstrap proof allows binding that stable root. The read,
+escalation and inference proofs become usable only after the bound policy group
+is independently confirmed. The authority authenticates the exact owner,
+session root intent and group against its current anchored root snapshot before
+publishing the association. The root proof also commits the enrolled private
+engine restriction. Root advancement and caller activation share a writer
+lock. Restore requires the recorded proof revision for every enabled binding.
+The three session proofs carry only their scoped
+operations. All session scopes and the durable root carry the exact independently
+enrolled private engine allow-list. Stream disconnect cancels its own request.
+Explicit ticket deletion requires a separate authorization.
+A trusted fresh launch starts insensitive. An explicit legacy migration with
+no existing verified association starts sensitive. Repeating a recorded
+association preserves its classification and group. A copied transcript or
+conversation identifier supplies no launcher authority.
+
+The writer records a lowering intent without the approval bit. A separate OS
+control request can approve only the exact recorded store, owner, group, grant,
+operation, revision and false target. The authority retains approved intents
+until applied acknowledgment and redelivers them after a new writer lease.
+The workstation writer submits exact group snapshot evidence with each head
+advance. The authority records the confirmed policy revision and level under
+the same group lock that decides approval. A change from sensitive to
+insensitive must contain the exact lowering operation and grant in its
+digest-verified mutation journal. The authority matches that mutation to its
+approved intent and the anchored predecessor policy revision before it commits
+the new head and application receipt together. Acknowledgment requires that
+durable application receipt. Changes to the attempt journal can advance its
+sequence while leaving the policy revision eligible for approval.
+Initial group publication requires the enrolled fresh or legacy sensitivity.
+Caller activation requires both the digest-verified root association and its
+matching confirmed initial group policy revision.
+Protected launcher and human authentication belong to the installation. The
+ordinary router, Pi and its tools receive only their scoped operations.
+
+This authority role has no inference listener and starts no engines. Using it
+with a live workstation router also requires a protected writer integration
+that shares the existing queue and physical admission for each enrolled device.
+An authority process or enrolled caller alone supplies no confirmed Pi session
+state. The client displays policy after a scoped writer read confirms its binding
+and current journal.
+
+The shared-admission core accepts one explicitly enrolled local Docker engine and
+model. Ordinary and protected requests enter the same scheduler and contend for
+the same local lifecycle group and serving capacity. Before a protected request
+can consume its final one-use intent, it must still hold that exact ticket's
+active resident lease for the enrolled engine and model. The protected transport
+uses the frozen body and the qualified loopback destination with redirects,
+ambient proxies and cookies disabled. Each ticket's scope governs error
+sanitization and cache hints. A private thread cache hint requires explicit
+enrollment. Protected auxiliary operations require separate qualification.
+
+The workstation writer binds the existing literal-loopback HTTP listener and an
+independent literal-loopback HTTPS listener in one process. Only the HTTPS
+listener uses the independently verified session and bootstrap scopes. The
+plain listener refuses the protected group header and policy endpoints. The
+protected listener admits generation, scoped models, catalog, status, tickets
+and events, and the policy controls. Its catalog lists the exact enrolled model.
+The ordinary status view reports ordinary queue and thread state, and the
+ordinary ticket lookup and feed exclude owned records. The ordinary listener
+continues to serve when the authority lease expires. Scoped work requires the
+current lease and confirmed policy. An unexpected end of the approval reader
+withdraws the protected writer fence while ordinary service continues.
+
+The protected writer manifest commits the authorized baseline configuration.
+Startup verifies the exact enrolled engine declaration against the current
+ordinary configuration. Runtime reload retains the same engine declaration and
+instance. Changes to the enrolled declaration require new external enrollment.
+Other compatible ordinary reloads use the existing transaction.
 
 ### 5.7 Configured direct chat transport
 
@@ -5103,6 +5226,41 @@ labels, and owned listeners and forwarders deny the unscoped preview endpoint.
 
 ## 11. CLI
 
+`air serve --workstation-policy-authority DIRECTORY --initialize` provisions
+blank authority state once. Without `--initialize` the same role serves the
+enrolled Unix socket. The root-owned authority directory uses mode `0700`,
+with fixed regular `0600` files `authority.json`, `authority-certificate.pem`
+and `authority-key.pem`. The [enrollment record](src/Arboreal.InferenceRouter.Server/WorkstationPolicyService.cs)
+specifies the domain, owner, private engine, writer manifest and TLS leaf digest, lowering
+grant, lease duration and canonical runtime directory. A root-owned runtime
+directory with mode `0710` allows a provisioned group to reach the socket.
+The installer owns socket startup and boot ordering. The Unix socket path is
+at most 107 UTF-8 bytes.
+
+`air serve --workstation-policy-control RUNTIME_DIRECTORY ACTION` and the
+authority confirm the OS root identity of their socket peer. The command exposes
+four named actions. `fresh OWNER SESSION` and `migrate OWNER SESSION` take the four
+typed proof digests on stdin from an independently authenticated launcher.
+`pending` reads pending lowering intents. `approve STORE GROUP REVISION OPERATION`
+reads the exact recorded intent, displays its scope and asks for its operation ID
+on the authenticated operator's terminal. The OS authenticates the human for this
+control role independently of Pi. The authority verifies the requested action
+again at application. The ordinary Pi process receives its bound session proofs.
+
+`air serve --workstation-policy-writer DIRECTORY --initialize` creates its
+blank router policy store against the initialized authority and exits without
+binding an inference listener. A subsequent invocation omits `--initialize`
+and serves both listeners. The authority's old lease expiration must elapse
+before reopening. The protected writer directory contains the fixed
+`workstation-writer.json`, approved baseline `router.toml`, writer mTLS client
+certificate and key named `writer-certificate.pem` and `writer-key.pem`, and
+HTTPS listener certificate and key named `ingress-certificate.pem` and
+`ingress-key.pem`. The [writer enrollment](src/Arboreal.InferenceRouter.Server/WorkstationPolicyWriter.cs)
+specifies the current ordinary TOML path, pinned baseline digest, authority peer,
+private destination and model, and separate protected listener. The authority's
+writer manifest pins the exact enrollment bytes. The writer, authority and
+HTTPS ingress use distinct certificate identities.
+
 The terminal monitor uses a selectable table and detail pane. The table keeps the selected identity through row reordering and terminal resizing. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
@@ -5773,8 +5931,9 @@ Version 1 writer bootstrap names `WriterFence`, `Direct`, `Forwarded`, `Forwarde
 policy snapshot directory. The writer confirms the exact preprovisioned, immutable groups at
 startup. Nonempty `Managers` uses the same bindings as the standalone router and the separate
 `router-certificate.pem` and `router-key.pem`. A nonempty manager list requires one manager placement
-for every configured engine. Each managed private destination has explicit private chat enrollment
-and exact verified manager recipes. An empty manager list selects owned, forward-only loopback
+for every configured engine. Each managed private destination has explicit `Chat` enrollment
+and exact verified manager recipes. The bounded Pi text dialect requires the additional
+`PiTextChat` capability. An empty manager list selects owned, forward-only loopback
 destinations. Local lifecycle and mutable policy
 groups require their own qualified compositions. The writer sends managed traffic through the
 authenticated manager and its existing first-write and physical-retirement checks.
@@ -6079,6 +6238,17 @@ earlier request.
 
 **Pi request dialect.** A model with a hosted or unknown candidate uses the standard OpenAI envelope. All candidate offers, including aliases, must agree on optional fields and reasoning efforts. Pi advertises only those shared settings and serializes top-level reasoning effort for qualified OpenAI offers. Qualified local-only offers retain their native template controls and telemetry. Explicit unsupported payload requirements fail before inference. The same provider boundary covers ordinary, retry and auxiliary requests. [Operator capability file](tools/pi-air/README.md#configure-request-fields-for-an-air-route)
 
+The private Pi writer enrollment accepts the observed Pi streaming envelope with user
+text parts, bounded text reasoning history, matched function call and tool result
+records, local thinking options and progress/timing flags. The inference credential
+binds ordinary prompts, tool continuations and compaction to the enrolled private route.
+Local thinking efforts are `low`, `medium`, `high`, `xhigh` and `max`. The hyper
+request can include `continuous_usage_stats: true` with `include_usage: true`. Continuous
+usage requires private Pi enrollment even in an otherwise plain request. The local
+template can carry a nonempty context warning up to 256 encoded UTF-8 bytes.
+An explicit ordinary context choice carries its token minimum. The separate exact
+numeric context floor requires a qualified fit path and is unavailable for this dialect.
+
 **Pi sensitivity commands.** Pi handles `/sensitive` and `/sensitivity` as commands before inference.
 A bare command reads the confirmed level and revision for the AIR policy group bound to the current Pi session.
 It reports `unknown` when the binding or confirmation is unavailable. Both spellings accept `on` or
@@ -6110,6 +6280,16 @@ polls scoped status while the session is active for up to one minute from intake
 result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
 sessions stops that wait. A restored session can resume the remaining wait. An unresolved
 escalation keeps dependent inference blocked.
+
+After exact intake and a fresh same-store, same-revision sensitive read, Pi can show the
+token-free workstation approval command for that operation. The optional popup requires
+a direct terminal submission, a root-owned workstation pin for the origin, CA and store, and
+one visible attached tmux client on the originating pane. Pi revalidates the session and
+request before starting the pinned approval program with `sudo -k`. Other terminals can
+run the printed command. The workstation must require interactive OS authentication and
+the authority's exact-operation confirmation. Pi observes approval only through a later
+authenticated read. A stale receipt, changed binding or already-insensitive state produces
+no popup.
 
 Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference
 proof. Failed escalation, unavailable inference authority or a changed protected binding blocks
@@ -6229,6 +6409,26 @@ actual provider's admission contract.
   confirmation from intake. These fixtures establish the writer's verification.
   The installed deployment supplies independent evidence of launcher and human
   authorization and credential isolation.
+- **Workstation policy authority** (`WorkstationPolicyStateTests`): use exact
+  durable caller proofs for fresh and explicit legacy roots, exercise a distinct
+  read, escalation and inference scope through recovery, and drive an
+  authenticated writer over the authority's Unix socket. Reject a different
+  writer certificate and verify that a recorded intent produces an application
+  command only after separate approval. Reject an incorrect initial
+  classification, unapproved group advancement, a mismatched operation or grant,
+  and acknowledgment before an approved lowering commits. Recover and replay the
+  committed lowering before acknowledging the same operation.
+- **Workstation shared admission** (`LocalLifecycleGroupTests`): hold a physical
+  slot with an ordinary request and prepare a protected request to the same
+  engine. Pass the existing resident lease to the final protected handoff and
+  fence an older policy revision there. Verify the new revision reaches the
+  same resident without another launch, preserving the ordinary cache hint and
+  the private route's narrower capabilities. Exercise separate loopback HTTP
+  and HTTPS listeners against the same router. Verify root confirmation over
+  the authority socket, deny the protected group on the plain listener, prove
+  ordinary diagnostics and previews exclude the protected ticket, and reject
+  replacement of the enrolled engine in a reload. Close the authority connection
+  and verify the protected path refuses new reads while ordinary status responds.
 
 - **Unit**: priority comparability, queue ordering/overflow, scheduler
   scoring (affinity vs busy), serving-profile escalation decisions (fit, smallest

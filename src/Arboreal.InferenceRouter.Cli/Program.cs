@@ -74,6 +74,11 @@ public static class Program
               serve --ingress-writer PATH                  serve the protected shared queue
               serve --ingress-forwarder PATH               relay to the configured protected writer
               serve --commercial-authority PATH        use enrolled commercial serving authority
+              serve --workstation-policy-authority PATH
+                                                      serve the independent workstation policy authority
+              serve --workstation-policy-writer PATH    share one scheduler across ordinary and protected listeners
+              serve --workstation-policy-control PATH ACTION
+                                                      run a narrow OS-authorized policy control
               chat  [-m model] [-t thread] [-p prio]    send a chat completion (prompt args or stdin)
                     [--system text] [--no-stream] [--json] [-s server-url]
               models [-s server-url]                    list configured and observed models
@@ -122,6 +127,7 @@ public static class Program
     // ── serve ───────────────────────────────────────────────────────────────
     private static async Task<int> RunServeAsync(string[] args)
     {
+        if (await ServerApp.TryRunWorkstationPolicyAsync(args).ConfigureAwait(false) is { } workstation) return workstation;
         if (await ServerApp.TryRunCommercialAsync(args).ConfigureAwait(false) is { } commercial) return commercial;
         if (await ServerApp.TryRunCommissionedAsync(args).ConfigureAwait(false) is { } commissioned) return commissioned;
         return await AirBackgroundService.ServeAsync(args).ConfigureAwait(false);

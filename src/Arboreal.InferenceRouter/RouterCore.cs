@@ -20,6 +20,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private readonly ExactTicketAdmission? _admission;
     private readonly InProcessHostManager? _hostManager;
     private readonly OwnedPrivatePolicy? _ownedPolicy;
+    private readonly WorkstationLocalRoute? _workstationRoute;
     private readonly DirectChatDispatch? _directChat;
     private readonly CommercialCapacity? _commercialCapacity;
     private readonly CommercialSpendStore? _commercialSpend;
@@ -77,18 +78,28 @@ public sealed partial class RouterCore : IInferenceRouter
                         ExactTicketAdmission? admission = null, ReloadConfiguration? reload = null, string? nativeResetStartupInstance = null,
                         InProcessHostManager? hostManager = null, OwnedPrivatePolicy? ownedPolicy = null,
                         DirectChatDispatch? directChat = null, bool protectedFixedPlacement = false,
-                        Func<WriterRequestJournal?>? openWriterJournal = null, bool combinedCommercial = false)
+                        Func<WriterRequestJournal?>? openWriterJournal = null, bool combinedCommercial = false,
+                        WorkstationLocalRoute? workstationRoute = null)
     {
-        if (config.OwnedPrivatePolicy != (ownedPolicy is not null))
+        if (workstationRoute is null && config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
         var fixedRemote = protectedFixedPlacement && hostManager?.IsRemoteOnly == true;
         if (combinedCommercial && (!fixedRemote || openWriterJournal is null || directChat is not EnrolledDirectChat || ownedPolicy is null))
             throw new RouterConfigException("Combined commercial serving requires the protected managed writer composition.");
-        ownedPolicy?.ValidateTopology(config, scheduler is not null || lifecycleFactory is not null ||
-            admission is not null || hostManager is not null && !fixedRemote || nativeResetStartupInstance is not null,
-            fixedRemote ? hostManager : null, combinedCommercial);
+        if (workstationRoute is null)
+            ownedPolicy?.ValidateTopology(config, scheduler is not null || lifecycleFactory is not null ||
+                admission is not null || hostManager is not null && !fixedRemote || nativeResetStartupInstance is not null,
+                fixedRemote ? hostManager : null, combinedCommercial);
+        else
+        {
+            if (ownedPolicy is null || scheduler is not null || admission is not null || hostManager is not null ||
+                directChat is not null || openWriterJournal is not null)
+                throw new RouterConfigException("Shared workstation admission requires the ordinary local scheduler.");
+            ownedPolicy.ValidateWorkstationRoute(config, workstationRoute);
+        }
         _ownedPolicy = ownedPolicy;
-        if (ownedPolicy is null) Previews = new();
+        _workstationRoute = workstationRoute;
+        if (!RequiresOwnedPolicy) Previews = new();
         _directChat = directChat;
         _combinedCommercial = combinedCommercial;
         _commercialSpend = directChat?.Spend;
@@ -195,7 +206,8 @@ public sealed partial class RouterCore : IInferenceRouter
         return new(definition, settings, _events, _config.HttpHandlerFactory?.Invoke(definition),
             enrollment is null ? _lifecycleFactory?.Invoke(definition) : null, SignalDispatch, enrollment, _clock, source,
             localManaged: definition.LifecycleGroup is not null,
-            ownedPolicy: _ownedPolicy);
+            ownedPolicy: _workstationRoute is null || _workstationRoute.Engine == definition.Name ? _ownedPolicy : null,
+            sharedOwnedTransport: _workstationRoute?.Engine == definition.Name);
     }
 
     private bool UsesExactAdmission(EngineRuntime engine) => _admission is not null && (_hostManager?.Owns(engine.Name) ?? true);
@@ -234,7 +246,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     public RouterStats GetStats(bool includeRequests)
     {
-        if (OwnedPolicyEnabled) throw ScopeRequired();
+        if (RequiresOwnedPolicy) throw ScopeRequired();
         lock (_gate)
         {
             TicketSnapshot[]? requests = null;
@@ -253,7 +265,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     Engine = e.Name,
                     Healthy = cap.Healthy,
                     LoadedModels = cap.LoadedModels,
-                    Inflight = e.Inflight,
+                    Inflight = _workstationRoute is null ? e.Inflight : OrdinaryInflight(e.Name),
                     SwitchingToward = cap.SwitchingToward,
                     ActiveProfile = cap.Serving.Profile,
                     ActiveContextWindow = cap.Serving.ContextWindow,
@@ -262,8 +274,10 @@ public sealed partial class RouterCore : IInferenceRouter
                         t.Engine is null && e.CanServeModel(t.Model, cap) && CanFitStatusRequest(e, cap, t)).ToArray(),
                 };
             }).ToArray();
-            var queues = _queues.Values.ToDictionary(q => q.Model, q => q.Depth, StringComparer.Ordinal);
-            var threads = _threads.Values.Select(ReadThreadStats).ToArray();
+            var queues = _workstationRoute is null ? _queues.Values.ToDictionary(q => q.Model, q => q.Depth, StringComparer.Ordinal) :
+                _queues.Values.Select(q => (q.Model, Count: q.CaptureRound().Requests.Count(static request => request.Ticket.OwnedPolicy is null)))
+                    .Where(static queue => queue.Count != 0).ToDictionary(static queue => queue.Model, static queue => queue.Count, StringComparer.Ordinal);
+            var threads = _threads.Values.Where(static thread => thread.OwnerGroup is null).Select(ReadThreadStats).ToArray();
             return new RouterStats(Engines: engines, QueueDepths: queues, Threads: threads)
             {
                 FeedSubscriberFaults = _events.SubscriberFaults,
@@ -299,7 +313,7 @@ public sealed partial class RouterCore : IInferenceRouter
     /// follows it up — a query, a retry, a cancel — and a cut id is a value that looks valid and matches nothing.
     /// What this response cannot inherit from a request body is an unbounded <b>sentence</b>: <c>Error</c> is capped
     /// where the ticket became terminal, so it arrives here already at reporting length (§10).</summary>
-    public TicketSnapshot? TryGetTicket(string ticketId) => !OwnedPolicyEnabled ? TryGetTicket(ticketId, null) : null;
+    public TicketSnapshot? TryGetTicket(string ticketId) => !RequiresOwnedPolicy ? TryGetTicket(ticketId, null) : null;
 
     internal TicketSnapshot? TryGetTicket(string ticketId, PolicyGroupKey? group, bool includeCost = true)
     {
@@ -368,7 +382,19 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     public IAsyncEnumerable<RouterEvent> SubscribeEvents(RouterEventFilter? filter = null, CancellationToken ct = default)
-        => !OwnedPolicyEnabled ? new EventEnumerable(_events, filter ?? new RouterEventFilter(), ct, _shutdown.Token) : throw ScopeRequired();
+    {
+        if (RequiresOwnedPolicy) throw ScopeRequired();
+        filter ??= new();
+        if (_workstationRoute is not null) filter = filter with { UnownedOnly = true };
+        return new EventEnumerable(_events, filter, ct, _shutdown.Token);
+    }
+
+    private int OrdinaryInflight(string engine)
+    {
+        lock (_ticketGate)
+            return _tickets.Values.Count(ticket => ticket.OwnedPolicy is null &&
+                ticket.State == TicketState.Executing && ticket.Engine == engine);
+    }
 
     private int OwnedInflight(PolicyGroupKey key, string engine)
     {
@@ -1689,7 +1715,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private EngineRuntimeInfo[] BuildEngineInfos(QueuedRequest request, ConfigurationGeneration generation,
         SwitchComparison? comparison, DispatchEvaluation? evaluation = null, bool inspectionOnly = false)
     {
-        var includeAffinity = !inspectionOnly && !OwnedPolicyEnabled;
+        var includeAffinity = !inspectionOnly && request.Ticket.OwnedPolicy is null;
         var messages = includeAffinity ? request.Messages() : [];
         var infos = new EngineRuntimeInfo[generation.Engines.Count];
         var index = 0;
@@ -2005,7 +2031,7 @@ public sealed partial class RouterCore : IInferenceRouter
             finally
             {
                 if (ownsForward) engine.EndForward(candidate.HasProfileSelection);
-                if (!OwnedPolicyEnabled && engine.DirectChat is null) engine.RecordPrefix(candidate.Messages());
+                if (ticket.OwnedPolicy is null && engine.DirectChat is null) engine.RecordPrefix(candidate.Messages());
             }
         }
         catch (Exception ex)
@@ -2039,7 +2065,7 @@ public sealed partial class RouterCore : IInferenceRouter
             else if (error is OperationCanceledException) Fail(ticket, "cancelled", "cancelled");
             else if (error is RouterRequestException refusal) Fail(ticket, refusal.Code, refusal.Message);
             else Fail(ticket, "engine_unreachable", engine.DirectChat is not null ? "the configured chat exchange failed" :
-                OwnedPolicyEnabled ? "the private upstream exchange failed" : error.Message);
+                ticket.OwnedPolicy is not null ? "the private upstream exchange failed" : error.Message);
         }
 
         void ReleaseLogical()
@@ -2112,6 +2138,9 @@ public sealed partial class RouterCore : IInferenceRouter
             if (Volatile.Read(ref candidate.Ticket.PrivatePreparation) is not { Ready: true, Attempt: { } attempt } prepared ||
                 !ReferenceEquals(prepared.Engine, engine))
                 throw new RouterRequestException("policy_route_denied", "the owned private route preparation is no longer eligible");
+            if (_workstationRoute is not null)
+                attempt.BindLocalLease(candidate.LocalLease ?? throw new RouterRequestException(
+                    "policy_route_denied", "the shared private request has no active local lease"));
             return await ForwardAsync(attempt.Request).ConfigureAwait(false);
         }
         using var direct = MakeUpstreamRequest(engine, body, suffix, candidate.Ticket, freezeBody: automatic is not null);
@@ -2189,7 +2218,8 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             try
             {
-                var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
+                var client = floor is not null ? engine.MayaFitHttp : ticket.OwnedPolicy is not null
+                    ? engine.OwnedInferenceHttp : engine.InferenceHttp;
                 if (bound is not null)
                 {
                     BeforeAutomaticFitSendForTests?.Invoke(ticket);
@@ -2235,7 +2265,9 @@ public sealed partial class RouterCore : IInferenceRouter
         var req = new HttpRequestMessage(HttpMethod.Post, engine.CompletionUri(suffix));
         if (engine.ApiKey is not null)
             req.Headers.TryAddWithoutValidation("Authorization", $"Bearer {engine.ApiKey}");
-        if ((engine.SendsThreadCacheHint || _ownedPolicy?.SendsThreadCacheHint(engine.Name) == true) &&
+        var maySendThreadHint = ticket.OwnedPolicy is null ? engine.SendsThreadCacheHint :
+            _ownedPolicy?.SendsThreadCacheHint(engine.Name) == true;
+        if (maySendThreadHint &&
             !ticket.IsStateless && !string.IsNullOrWhiteSpace(ticket.ThreadId) && ticket.ThreadId != "anon")
             req.Headers.Add("X-Inference-Thread", ThreadCacheHint(engine.Name, ticket.ScopedThreadKey ?? ticket.ThreadId));
         req.Content = freezeBody ? new ReadOnlyMemoryContent(body) : new ByteArrayContent(body);
@@ -2279,7 +2311,7 @@ public sealed partial class RouterCore : IInferenceRouter
         if (!res.IsSuccessStatusCode)
         {
             ticket.ObserveStreamRefusal();
-            if (OwnedPolicyEnabled)
+            if (ticket.OwnedPolicy is not null)
             {
                 // Response status alone is not proof that an ambiguous private attempt settled.
                 gate?.Pass();
@@ -2476,7 +2508,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (limitExceeded) throw DirectChatProtocol.BadResponse();
                 continue;
             }
-            if (OwnedPolicyEnabled && observer.SawError)
+            if (ticket.OwnedPolicy is not null && observer.SawError)
             {
                 observer.End(StreamInputEnd.Fault);
                 return SemanticStreamObserver.ReportedError;

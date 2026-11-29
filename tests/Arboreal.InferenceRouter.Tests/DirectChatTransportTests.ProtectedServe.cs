@@ -90,7 +90,7 @@ public sealed partial class DirectChatTransportTests
         {
             var paid = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(new(payingOwner, paidPermissions, newRootIntent: "paid-root"), null, true, ct));
             var privateOnly = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(new(privateOwner, OwnedInferencePermission.Inference,
-                newRootIntent: "private-root"), null, true, ct));
+                newRootIntent: "private-root", allow: ["private"]), null, true, ct));
             paidGroup = paid.Group;
             privateGroup = privateOnly.Group;
             var tariffs = config.CommercialProviders.Values.Select(static provider => new CommercialTariff(provider,
@@ -106,7 +106,7 @@ public sealed partial class DirectChatTransportTests
                 payingOwner, paidGroup, "fixture-period", bindingKey,
                 [
                     new(HashProof(paidProof), payingOwner, paidGroup, paidPermissions, null, null),
-                    new(HashProof(privateProof), privateOwner, privateGroup, OwnedInferencePermission.Inference | OwnedInferencePermission.Read, null, null),
+                    new(HashProof(privateProof), privateOwner, privateGroup, OwnedInferencePermission.Inference | OwnedInferencePermission.Read, ["private"], null),
                     .. subscription ? new ProtectedCallerEnrollment[]
                     {
                         new(HashProof(overflowProof), payingOwner, paidGroup, paidPermissions | OwnedInferencePermission.CommercialOverflow, null, null),
@@ -148,6 +148,14 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal(HttpStatusCode.Forbidden, forgery.StatusCode);
             using var privateProbe = await SendMeteredAsync(privateClient, "public", ct);
             Assert.Equal(HttpStatusCode.Forbidden, privateProbe.StatusCode);
+            foreach (var payload in new[] { PrivatePiChatSamples.Initial("public"), PrivatePiChatSamples.Summary("public"),
+                PrivatePiChatSamples.ContinuousUsageOnly("public") })
+            {
+                using var deniedPi = await SendMeteredAsync(paidClient, "public", payload, ct);
+                Assert.Equal(HttpStatusCode.Forbidden, deniedPi.StatusCode);
+                Assert.Contains("\"code\":\"policy_route_denied\"", await deniedPi.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+                Assert.False(deniedPi.Headers.Contains("X-Inference-Ticket"));
+            }
             Assert.Equal(0, authority.CredentialReads);
             Assert.Empty(handshakes);
             Assert.Empty(requests);

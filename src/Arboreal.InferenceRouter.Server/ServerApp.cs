@@ -21,7 +21,7 @@ public static partial class ServerApp
         path = null;
         foreach (var arg in args)
         {
-            if (ReadRole(arg) is null && arg != "--commercial-authority" &&
+            if (ReadRole(arg) is null && !IsWorkstationPolicyOption(arg) && arg != "--commercial-authority" &&
                 !arg.StartsWith("--commercial-authority=", StringComparison.Ordinal)) continue;
             Console.Error.WriteLine("error: protected serving roles require protected startup");
             return false;
@@ -67,20 +67,21 @@ public static partial class ServerApp
         OwnedPrivateServerComposition? ownedComposition = null, InProcessHostManager? hostManager = null,
         bool startDispatcher = true,
         DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null,
-        ProtectedIngressWriter? protectedIngress = null, TimeProvider? routerClock = null, ProtectedWriterTuning? tuning = null)
+        ProtectedIngressWriter? protectedIngress = null, TimeProvider? routerClock = null, ProtectedWriterTuning? tuning = null,
+        WorkstationPolicyServing? workstation = null)
     {
         configPath = RouterConfigLoader.ResolveFilePath(configPath);
         var credential = configOverride is null && hostManager is null
             ? reloadTokenForTests ?? Environment.GetEnvironmentVariable("ARBOREAL_ROUTER_RELOAD_TOKEN")
             : null;
         FileReloadEndpoint? reload = null;
-        ReloadConfiguration? loaded = null;
+        ReloadConfiguration? loaded = workstation?.Configuration;
         string? targetResetInstance = null;
         var instance = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
         if (!string.IsNullOrWhiteSpace(credential))
         {
             var path = Path.GetFullPath(configPath);
-            loaded = RouterConfigLoader.LoadForReload(File.ReadAllText(path), path);
+            loaded ??= RouterConfigLoader.LoadForReload(File.ReadAllText(path), path);
             reload = new FileReloadEndpoint(path, credential, instance);
             var resetOptIn = readTargetResetOptInForTests is { } readOptIn
                 ? readOptIn() : Environment.GetEnvironmentVariable("ARBOREAL_ROUTER_TARGET_RESET_ENABLED");
@@ -89,14 +90,26 @@ public static partial class ServerApp
         }
         var config = configOverride ?? loaded?.Config ?? RouterConfigLoader.LoadFile(configPath);
         if (httpHandlerFactoryForTests is not null) config.HttpHandlerFactory = httpHandlerFactoryForTests;
-        if (config.OwnedPrivatePolicy != (ownedComposition is not null) || protectedIngress is not null && ownedComposition is null)
+        if (workstation is null
+            ? config.OwnedPrivatePolicy != (ownedComposition is not null) || protectedIngress is not null && ownedComposition is null
+            : config.OwnedPrivatePolicy || ownedComposition is null || hostManager is not null || protectedIngress is not null ||
+                protectedListen is not null || directChat is not null)
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
         var fixedRemote = protectedIngress is not null && hostManager?.IsRemoteOnly == true;
         var combinedCommercial = protectedIngress?.CombinedCommercial == true;
-        ownedComposition?.Policy.ValidateTopology(config, lifecycleFactory is not null || targetResetInstance is not null ||
-            hostManager is not null && !fixedRemote, fixedRemote ? hostManager : null, combinedCommercial);
+        if (workstation is null)
+            ownedComposition?.Policy.ValidateTopology(config, lifecycleFactory is not null || targetResetInstance is not null ||
+                hostManager is not null && !fixedRemote, fixedRemote ? hostManager : null, combinedCommercial);
 
         var builder = WebApplication.CreateSlimBuilder(args);
+        if (workstation is not null)
+            builder.WebHost.ConfigureKestrel(options =>
+            {
+                options.Configure(new ConfigurationBuilder().Build());
+                options.Listen(workstation.Ordinary.Address, workstation.Ordinary.Port);
+                ProtectedIngressStartup.Listen(options, workstation.Protected, workstation.Identity,
+                    ProtectedIngressStartup.PreRequestTimeout(workstation.DeadlineMs));
+            });
         if (protectedListen is not null && protectedIngress is not null)
             throw new RouterConfigException("Protected listeners require one serving authority.");
         if (protectedListen is not null)
@@ -110,7 +123,7 @@ public static partial class ServerApp
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat,
             protectedFixedPlacement: fixedRemote, openWriterJournal: protectedIngress is null ? null : protectedIngress.OpenJournal,
-            combinedCommercial: combinedCommercial));
+            combinedCommercial: combinedCommercial, workstationRoute: workstation?.Route));
         builder.Services.AddSingleton(streamClock);
         builder.Services.AddSingleton(new AdminSwitchOperations(adminSwitchClockForTests ?? TimeProvider.System));
 
@@ -120,11 +133,13 @@ public static partial class ServerApp
                 tuning is not null));
         if (tuning is not null && protectedIngress is not null && ownedComposition is not null)
             app.Use((ctx, next) => AcceptTuningAsync(ctx, next, tuning, protectedIngress, ownedComposition, streamClock));
-        if (ownedComposition is not null)
+        if (workstation is not null)
+            app.Use((ctx, next) => AcceptWorkstationPolicyAsync(ctx, next, workstation, ownedComposition!, streamClock));
+        else if (ownedComposition is not null)
             app.Use((ctx, next) => AuthorizeOwnedRequestAsync(ctx, next, ownedComposition));
         // Explicit --urls / ASPNETCORE_URLS win over the config's listen address; setting
         // app.Urls at all replaces the host's address list, so only do it when needed.
-        if (protectedListen is null && protectedIngress is null && string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
+        if (workstation is null && protectedListen is null && protectedIngress is null && string.IsNullOrWhiteSpace(builder.Configuration["urls"]))
             app.Urls.Add(config.Listen);
 
         // Request-delegate lambdas: under PublishAot the RDG source generator rewrites every
@@ -194,7 +209,7 @@ public static partial class ServerApp
     {
         var ct = ctx.RequestAborted;
         var owned = ReadOwnedRequest(ctx);
-        if (router.OwnedPolicyEnabled && owned is null)
+        if (router.RequiresOwnedPolicy && owned is null)
         {
             await WriteErrorAsync(ctx, 403, "verified_scope_required", "a verified owned inference scope is required").ConfigureAwait(false);
             return;
@@ -689,7 +704,7 @@ public static partial class ServerApp
     private static async Task HandleModels(HttpContext ctx, RouterCore router)
     {
         var owned = ReadOwnedRequest(ctx);
-        if (router.OwnedPolicyEnabled && owned?.Group is null)
+        if (router.RequiresOwnedPolicy && owned?.Group is null)
         {
             await OwnedScopeError(ctx).ConfigureAwait(false);
             return;
@@ -706,7 +721,8 @@ public static partial class ServerApp
                 if (owned?.Group is { } group)
                 {
                     if (!router.CanSeeOwnedEngine(group, owned.Scope, e.Name)) continue;
-                    foreach (var model in e.Definition.Catalog.Values.OrderBy(static model => model.Name, StringComparer.Ordinal).Take(128))
+                    foreach (var model in e.Definition.Catalog.Values.Where(model => router.CanSeeOwnedModel(e.Name, model.Name))
+                        .OrderBy(static model => model.Name, StringComparer.Ordinal).Take(128))
                         WriteModel(WireText.Ident(model.Name), e.Name, created: 0, window: null);
                     continue;
                 }
@@ -740,10 +756,11 @@ public static partial class ServerApp
     private static Task HandleCatalog(HttpContext ctx, RouterCore router, string instance)
     {
         var owned = ReadOwnedRequest(ctx);
-        if (router.OwnedPolicyEnabled && owned?.Group is null) return OwnedScopeError(ctx);
+        if (router.RequiresOwnedPolicy && owned?.Group is null) return OwnedScopeError(ctx);
         var generation = router.CurrentGeneration;
         var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}\"");
-        ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
+        if (owned is null || !router.HasWorkstationPolicy)
+            ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
         if (owned is null)
         {
             ctx.Response.Headers.ETag = tag;
@@ -757,7 +774,9 @@ public static partial class ServerApp
         var settings = generation.Settings;
         var engines = settings.Engines.Values.Where(engine => owned?.Group is not { } group ||
                 router.CanSeeOwnedEngine(group, owned.Scope, engine.Name)).OrderBy(engine => engine.Name, StringComparer.Ordinal)
-            .Select(engine => new CatalogEngine(engine.Name, engine.Catalog.Values.OrderBy(model => model.Name, StringComparer.Ordinal)
+            .Select(engine => new CatalogEngine(engine.Name, engine.Catalog.Values
+                .Where(model => owned is null || router.CanSeeOwnedModel(engine.Name, model.Name))
+                .OrderBy(model => model.Name, StringComparer.Ordinal)
                 .Select(model => new CatalogModel(model.Name, model.Aliases,
                     model.Profile ?? (engine.Lifecycle == EngineLifecycleKind.Docker && model.ServingProfiles.Count == 1
                         ? model.ServingProfiles[0].Name : null), model.ServingProfiles,
@@ -773,7 +792,7 @@ public static partial class ServerApp
     private static async Task HandleStatus(HttpContext ctx, RouterCore router)
     {
         var owned = ReadOwnedRequest(ctx);
-        if (router.OwnedPolicyEnabled && owned?.Group is null)
+        if (router.RequiresOwnedPolicy && owned?.Group is null)
         {
             await OwnedScopeError(ctx).ConfigureAwait(false);
             return;
@@ -798,7 +817,7 @@ public static partial class ServerApp
     private static Task HandleEvents(HttpContext ctx, RouterCore router, string? ticketOverride = null)
     {
         var owned = ReadOwnedRequest(ctx);
-        if (router.OwnedPolicyEnabled && owned?.Group is null) return OwnedScopeError(ctx);
+        if (router.RequiresOwnedPolicy && owned?.Group is null) return OwnedScopeError(ctx);
         var filter = BuildEventFilter(ctx, ticketOverride);
         var key = owned?.Group?.Key;
         if (key is { } scope && filter.TicketId is { } ticket && router.TryGetTicket(ticket, scope) is null &&
@@ -874,7 +893,7 @@ public static partial class ServerApp
     private static async Task HandleThreads(HttpContext ctx, RouterCore router)
     {
         var owned = ReadOwnedRequest(ctx);
-        if (router.OwnedPolicyEnabled && owned?.Group is null)
+        if (router.RequiresOwnedPolicy && owned?.Group is null)
         {
             await OwnedScopeError(ctx).ConfigureAwait(false);
             return;
@@ -983,7 +1002,7 @@ public static partial class ServerApp
 
     private static async Task HandleSwitch(HttpContext ctx, RouterCore router, AdminSwitchOperations operations)
     {
-        if (router.OwnedPolicyEnabled)
+        if (router.RequiresOwnedPolicy)
         {
             await WriteErrorAsync(ctx, 403, "policy_capability_unavailable", "the owned private composition provides forward-only engines")
                 .ConfigureAwait(false);
@@ -1111,7 +1130,7 @@ public static partial class ServerApp
     private static async Task HandleTicket(HttpContext ctx, RouterCore router, string id)
     {
         var key = ReadOwnedRequest(ctx)?.Group?.Key;
-        if (router.OwnedPolicyEnabled && key is null)
+        if (router.RequiresOwnedPolicy && key is null)
         {
             await OwnedScopeError(ctx).ConfigureAwait(false);
             return;
@@ -1129,7 +1148,7 @@ public static partial class ServerApp
     private static Task HandleCancel(HttpContext ctx, RouterCore router, string id)
     {
         var key = ReadOwnedRequest(ctx)?.Group?.Key;
-        if (router.OwnedPolicyEnabled && key is null) return OwnedScopeError(ctx);
+        if (router.RequiresOwnedPolicy && key is null) return OwnedScopeError(ctx);
         var ok = router.TryCancel(id, key);
         ctx.Response.StatusCode = ok ? 204 : 404;
         return Task.CompletedTask;

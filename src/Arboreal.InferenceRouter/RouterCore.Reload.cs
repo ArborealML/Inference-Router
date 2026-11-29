@@ -102,9 +102,15 @@ public sealed partial class RouterCore
         }
         var file = previous.File;
         if (file is null || _admission is not null || _commercialSpend is not null) return (ConfigReloadStatus.RestartRequired, previous.Number);
-        if (candidate.Config.OwnedPrivatePolicy != (_ownedPolicy is not null))
+        if (candidate.Config.OwnedPrivatePolicy != RequiresOwnedPolicy)
             return (ConfigReloadStatus.RestartRequired, previous.Number);
-        try { _ownedPolicy?.ValidateTopology(candidate.Config, unqualifiedComposition: false); }
+        if (_workstationRoute is { } route && !file.RetainsEngine(candidate, route.Engine))
+            return (ConfigReloadStatus.RestartRequired, previous.Number);
+        try
+        {
+            if (_workstationRoute is null) _ownedPolicy?.ValidateTopology(candidate.Config, unqualifiedComposition: false);
+            else _ownedPolicy?.ValidateWorkstationRoute(candidate.Config, _workstationRoute);
+        }
         catch (RouterConfigException) { return (ConfigReloadStatus.Invalid, previous.Number); }
 
         var change = file.Compare(candidate, out var addedNames, out var removedNames, out var aliasesChanged);

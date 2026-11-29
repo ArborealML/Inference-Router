@@ -123,7 +123,7 @@ public sealed partial class OwnedPolicyStore : IDisposable
                     throw new IOException("The stored policy has changed.");
                 if (!Available) return null;
                 var revision = checked(state.Snapshot.Revision + 1);
-                var group = new OwnedPolicyGroup(scope.Owner, Guid.NewGuid().ToString("N"), intent, false, revision,
+                var group = new OwnedPolicyGroup(scope.Owner, Guid.NewGuid().ToString("N"), intent, scope.NewRootSensitive, revision,
                     scope.Allow, scope.Deny);
                 var snapshot = state.Snapshot with { Revision = revision, Groups = [.. state.Snapshot.Groups, group] };
                 var next = await PersistAsync(_path, _authority, state.Head, snapshot, cancellationToken).ConfigureAwait(false);
@@ -145,6 +145,36 @@ public sealed partial class OwnedPolicyStore : IDisposable
 
     internal bool IsCurrent(OwnedPolicyGroup group) => Available && (UsesGroupJournals ? IsCurrentInJournal(group) :
         ReferenceEquals(Volatile.Read(ref _current).Groups.GetValueOrDefault(group.Key), group));
+
+    internal async ValueTask<byte[]> ReadConfirmedRootEvidenceAsync(CancellationToken ct)
+    {
+        using var operation = EnterOperation() ?? throw new OwnedPolicyAuthorityUnavailableException();
+        await _updates.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (!Available) throw new OwnedPolicyAuthorityUnavailableException();
+            var bytes = await ReadAsync(_path, ct).ConfigureAwait(false);
+            if (Digest(bytes) != _current.Head.Sha256) throw new OwnedPolicyAuthorityUnavailableException();
+            return bytes;
+        }
+        finally { _updates.Release(); }
+    }
+
+    internal static bool ProvesRoot(byte[] evidence, OwnedPolicyHead head, string owner, string rootIntent, string group,
+        string privateEngine, OwnedConfirmedGroupPolicy initialPolicy)
+    {
+        if (evidence.Length is <= 0 or > MaxBytes || Digest(evidence) != head.Sha256) return false;
+        try
+        {
+            var snapshot = JsonSerializer.Deserialize(evidence, OwnedPolicyJsonContext.Default.Snapshot);
+            return IsValid(snapshot) && snapshot!.GroupAuthorityRequired &&
+                snapshot.Store == head.Store && snapshot.Revision == head.Revision &&
+                snapshot.Groups.Any(row => row.Owner == owner && row.RootIntent == rootIntent && row.Group == group &&
+                    row.Revision == initialPolicy.Revision && row.Sensitive == initialPolicy.Sensitive &&
+                    row.Allow is [var allowed] && allowed == privateEngine && row.Deny.Length == 0);
+        }
+        catch (JsonException) { return false; }
+    }
 
     public void Dispose()
     {

@@ -20,6 +20,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     private readonly SwitchAttemptHistory _switchHistory;
     private long _switchSequence;
     private readonly HttpClient _http;
+    private readonly HttpClient? _sharedOwnedHttp;
+    private readonly HttpMessageHandler? _sharedOwnedHandler;
     private readonly HttpClient? _mayaFitHttp;
     private readonly HttpClientHandler? _mayaFitHandler;
     private readonly OwnedPrivatePolicy? _mayaOwnedPolicy;
@@ -179,14 +181,18 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     internal EngineRuntime(EngineDefinition def, RouterConfig config, EventRing events, HttpMessageHandler? handler,
                            IEngineLifecycleProvider? lifecycle, Action? dispatchHint, HostEngineEnrollment? hostEnrollment,
                            TimeProvider? clock = null, ReloadConfiguration? reloadSource = null, bool localManaged = false,
-                           OwnedPrivatePolicy? ownedPolicy = null, DirectChatProvider? directChat = null)
+                           OwnedPrivatePolicy? ownedPolicy = null, DirectChatProvider? directChat = null,
+                           bool sharedOwnedTransport = false)
     {
-        var ownedPrivateTransport = ownedPolicy is not null;
+        var ownedPrivateTransport = ownedPolicy is not null && !sharedOwnedTransport;
+        if (sharedOwnedTransport && (ownedPolicy is null || config.OwnedPrivatePolicy || handler is not null ||
+            directChat is not null || hostEnrollment is not null))
+            throw new RouterConfigException("The shared workstation transport requires an exact local destination.");
         if (directChat is null ? config.OwnedPrivatePolicy != ownedPrivateTransport || ownedPrivateTransport && handler is not null :
             ownedPrivateTransport || handler is not null)
             throw new RouterConfigException("Owned private destinations require the qualified router transport.");
         _ownedPrivateTransport = ownedPrivateTransport;
-        _mayaOwnedPolicy = ownedPolicy;
+        _mayaOwnedPolicy = sharedOwnedTransport ? null : ownedPolicy;
         DirectChat = directChat;
         var manager = hostEnrollment?.Manager;
         localManaged |= manager?.OwnsCommissioned(def.Name) == true;
@@ -260,7 +266,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                 UseProxy = metering != HostMetering.Unmetered && def.Accounting is null && !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
                 UseCookies = def.Accounting is null && !def.InferenceHeaders.Enabled && !ownedPrivateTransport,
             };
-            _ownedHandler = ownedPolicy is { Store.UsesGroupJournals: true }
+            _ownedHandler = ownedPrivateTransport && ownedPolicy is { Store.UsesGroupJournals: true }
                 ? new OwnedPrivateTransport(ownedPolicy, this, Combine(def.Endpoint, def.ModelsEndpoint),
                     Combine(def.Endpoint, ServingProbePath(def)), directHandler)
                 : directHandler;
@@ -272,6 +278,16 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
         _http.BaseAddress = def.Endpoint;
         _http.Timeout = TimeSpan.FromMilliseconds(Timeout.Infinite); // long streams; per-request CTS applies
+        if (sharedOwnedTransport)
+        {
+            _sharedOwnedHandler = new OwnedPrivateTransport(ownedPolicy!, this,
+                Combine(def.Endpoint, def.ModelsEndpoint), Combine(def.Endpoint, ServingProbePath(def)));
+            _sharedOwnedHttp = new HttpClient(_sharedOwnedHandler, disposeHandler: false)
+            {
+                BaseAddress = def.Endpoint,
+                Timeout = TimeSpan.FromMilliseconds(Timeout.Infinite),
+            };
+        }
         if (def.MayaContextFit is not null && !ownedPrivateTransport && handler is null && directChat is null)
         {
             _mayaFitHandler = new HttpClientHandler
@@ -2500,11 +2516,13 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         try
         {
             _http.Dispose();
+            _sharedOwnedHttp?.Dispose();
             _mayaFitHttp?.Dispose();
         }
         finally
         {
             _ownedHandler?.Dispose();
+            _sharedOwnedHandler?.Dispose();
             _mayaFitHandler?.Dispose();
         }
     }
@@ -2607,6 +2625,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal HttpClient InferenceHttp => _hostEnrollment?.Manager is null ? _http :
         throw new InvalidOperationException("This runtime uses the enrolled issuer for upstream requests.");
+    internal HttpClient OwnedInferenceHttp => _sharedOwnedHttp ?? InferenceHttp;
     internal HttpClient MayaFitHttp => _mayaFitHttp ?? InferenceHttp;
     public string? ApiKey => _apiKey;
 

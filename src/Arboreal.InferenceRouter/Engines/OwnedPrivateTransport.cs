@@ -11,6 +11,7 @@ internal class OwnedPolicyAttempt(RouterTicket ticket, string engine, Guid attem
     private int _consumed;
 
     internal OwnedTicketPolicy Policy { get; } = ticket.OwnedPolicy!;
+    internal RouterTicket Ticket => ticket;
     internal PolicyGroupKey Key => Policy.Key;
     internal OwnedPolicyStore.AttemptRecord Record { get; } = new(attempt.ToString("N"), ticket.Id, engine,
         ticket.OwnedPolicy!.Group.Revision, bodyAuthenticator);
@@ -45,6 +46,7 @@ internal sealed class OwnedPrivateAttempt : OwnedPolicyAttempt, IDisposable
     private readonly byte[] _bodyAuthenticator;
     private readonly Version _version;
     private readonly HttpVersionPolicy _versionPolicy;
+    private LocalLifecycleGroup.Lease? _localLease;
     internal OwnedPrivateAttempt(RouterTicket ticket, EngineRuntime engine, Func<HttpRequestMessage> project, byte[] body,
         byte[] fingerprintKey)
         : this(ticket, engine, project, body, fingerprintKey, HMACSHA256.HashData(fingerprintKey, body))
@@ -72,6 +74,16 @@ internal sealed class OwnedPrivateAttempt : OwnedPolicyAttempt, IDisposable
 
     internal HttpRequestMessage Request => _request!;
     internal EngineRuntime Engine { get; }
+
+    internal void BindLocalLease(LocalLifecycleGroup.Lease lease)
+    {
+        if (!ReferenceEquals(lease.Request.Ticket, Ticket) || !ReferenceEquals(lease.Engine, Engine) ||
+            Interlocked.CompareExchange(ref _localLease, lease, null) is not null)
+            throw new RouterRequestException("policy_route_denied", "the shared private request cannot bind the local lease");
+    }
+
+    internal bool HoldsLocalLease() =>
+        Volatile.Read(ref _localLease)?.HoldsResident(Engine, Ticket.Model) == true && !Ticket.IsTerminal;
 
     public void Dispose()
     {
@@ -110,9 +122,22 @@ internal sealed class OwnedPrivateAttempt : OwnedPolicyAttempt, IDisposable
 }
 
 internal sealed class OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRuntime engine, Uri models, Uri serving,
-    HttpMessageHandler inner) : DelegatingHandler(inner)
+    HttpMessageHandler inner, bool requireLocalLease = false) : DelegatingHandler(inner)
 {
     internal static readonly HttpRequestOptionsKey<bool> ServiceProbe = new("AIR enrolled private service probe");
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
+        Justification = "DelegatingHandler owns its inner handler. EngineRuntime closes this transport after the final active use.")]
+    internal OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRuntime engine, Uri models, Uri serving)
+        : this(policy, engine, models, serving, new HttpClientHandler
+        {
+            AutomaticDecompression = System.Net.DecompressionMethods.None,
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            UseCookies = false,
+        }, requireLocalLease: true)
+    {
+    }
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -122,14 +147,18 @@ internal sealed class OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRun
                 await before(attempt).ConfigureAwait(false);
             if (!attempt.Matches(engine, request) || !policy.Allows(attempt.Policy, engine.Name)) throw Refuse();
             // This is the final router-controlled handoff before the enrolled handler can transmit.
-            policy.Store.ClaimIntent(attempt, cancellationToken);
+            if (requireLocalLease)
+            {
+                if (!policy.Store.TryClaimIntent(attempt, attempt.HoldsLocalLease, cancellationToken)) throw Refuse();
+            }
+            else policy.Store.ClaimIntent(attempt, cancellationToken);
             if (policy.AfterHandoffClaimForTests is { } after)
             {
                 await after(attempt).ConfigureAwait(false);
                 if (!attempt.Matches(engine, request)) throw Refuse();
             }
         }
-        else if (!policy.Store.Available || request.Method != HttpMethod.Get || request.Content is not null ||
+        else if (requireLocalLease || !policy.Store.Available || request.Method != HttpMethod.Get || request.Content is not null ||
             !request.Options.TryGetValue(ServiceProbe, out var trustedProbe) || !trustedProbe ||
             request.RequestUri != models && request.RequestUri != serving) throw Refuse();
 

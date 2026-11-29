@@ -39,7 +39,7 @@ public sealed partial class RouterCore
 
     internal bool HasAutomaticContextFit(ConfigurationGeneration generation, string engineName, string model,
         OwnedPolicyGroup? group, VerifiedInferenceScope? scope) =>
-        (_ownedPolicy is null || group is not null && scope?.Permits(OwnedInferencePermission.Inference) == true) &&
+        (group is null ? !RequiresOwnedPolicy : !HasWorkstationPolicy && scope?.Permits(OwnedInferencePermission.Inference) == true) &&
         generation.Engines.TryGetValue(engineName, out var engine) &&
         SupportsNumericCandidate(engine, model,
             group is not null && scope is not null ? new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat) : null,

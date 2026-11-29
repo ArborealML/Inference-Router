@@ -31,20 +31,26 @@ public enum PrivateDestinationCapability
     Count = 8,
     Tokenize = 16,
     ThreadCache = 32,
+    PiTextChat = 64,
 }
 
 public sealed record PrivateDestinationEnrollment(string Engine, Uri Endpoint, string ModelsPath, string ServingProbePath,
     PrivateDestinationCapability Capabilities);
 
+internal sealed record WorkstationLocalRoute(string Engine, string Model);
+
 /// <summary>Values supplied by the deployment's verified credential adapter.</summary>
 public sealed class VerifiedInferenceScope
 {
     public VerifiedInferenceScope(string owner, OwnedInferencePermission permissions, string? newRootIntent = null,
-        string? existingGroup = null, IReadOnlyList<string>? allow = null, IReadOnlyList<string>? deny = null)
+        string? existingGroup = null, IReadOnlyList<string>? allow = null, IReadOnlyList<string>? deny = null,
+        bool newRootSensitive = false)
     {
         if (!OwnedPrivatePolicy.IsIdentifier(owner)) throw new ArgumentException("Invalid verified owner.", nameof(owner));
         if (newRootIntent is not null && !OwnedPrivatePolicy.IsIdentifier(newRootIntent))
             throw new ArgumentException("Invalid verified root intent.", nameof(newRootIntent));
+        if (newRootSensitive && newRootIntent is null)
+            throw new ArgumentException("A verified initial sensitivity requires a root intent.", nameof(newRootSensitive));
         if (existingGroup is not null && (newRootIntent is not null || !Guid.TryParseExact(existingGroup, "N", out _)))
             throw new ArgumentException("Invalid verified group association.", nameof(existingGroup));
         if ((permissions & ~(OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
@@ -59,6 +65,7 @@ public sealed class VerifiedInferenceScope
         Owner = owner;
         Permissions = permissions;
         NewRootIntent = newRootIntent;
+        NewRootSensitive = newRootSensitive;
         ExistingGroup = existingGroup is null ? null : Guid.ParseExact(existingGroup, "N").ToString("N");
         Allow = allow is null ? null : [.. allow];
         Deny = deny is null ? [] : [.. deny];
@@ -67,6 +74,7 @@ public sealed class VerifiedInferenceScope
     public string Owner { get; }
     public OwnedInferencePermission Permissions { get; }
     internal string? NewRootIntent { get; }
+    internal bool NewRootSensitive { get; }
     internal string? ExistingGroup { get; }
     internal string[]? Allow { get; }
     internal string[] Deny { get; }
@@ -116,16 +124,44 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
                 engine.Kind != EngineKind.OpenAiCompatible || engine.ResolveLifecycleOwner() != EngineLifecycleOwner.External ||
                 engine.LifecycleGroup is not null ||
                 !IsPrivateLiteral(endpoint) || endpoint != enrollment.Endpoint ||
-                fixedRemote is not null && (!fixedRemote.OwnsRemote(name) || enrollment.Capabilities != PrivateDestinationCapability.Chat) ||
+                fixedRemote is not null && (!fixedRemote.OwnsRemote(name) ||
+                    (enrollment.Capabilities & ~PrivateDestinationCapability.PiTextChat) != PrivateDestinationCapability.Chat) ||
                 engine.ModelsEndpoint != enrollment.ModelsPath || EngineRuntime.ServingProbePath(engine) != enrollment.ServingProbePath ||
                 !IsProbePath(engine.ModelsEndpoint) || !IsProbePath(enrollment.ServingProbePath) ||
                 engine.Catalog.Count > 128 || engine.Catalog.Values.Any(static model => model.Name.Length > 128 ||
                     model.Aliases.Length > 16 || model.Aliases.Any(static alias => alias.Length > 128) ||
                     model.ServingProfiles.Count > 16 || model.ServingProfiles.Any(static profile => profile.Name.Length > 96)) ||
-                (enrollment.Capabilities & (PrivateDestinationCapability.Chat | PrivateDestinationCapability.Text)) == PrivateDestinationCapability.None)
+                (enrollment.Capabilities & (PrivateDestinationCapability.Chat | PrivateDestinationCapability.Text)) == PrivateDestinationCapability.None ||
+                (enrollment.Capabilities & PrivateDestinationCapability.PiTextChat) != PrivateDestinationCapability.None &&
+                    (enrollment.Capabilities & PrivateDestinationCapability.Chat) == PrivateDestinationCapability.None)
                 throw new RouterConfigException("An owned private engine has no matching qualified destination enrollment.");
         }
     }
+
+    internal void ValidateWorkstationRoute(RouterConfig config, WorkstationLocalRoute route)
+    {
+        if (!store.UsesGroupJournals || _destinations.Count != 1 || !_destinations.TryGetValue(route.Engine, out var enrollment))
+            throw InvalidWorkstationRoute();
+        ValidateWorkstationRoute(config, route, enrollment);
+    }
+
+    internal static void ValidateWorkstationRoute(RouterConfig config, WorkstationLocalRoute route, PrivateDestinationEnrollment enrollment)
+    {
+        if (config.OwnedPrivatePolicy || config.HttpHandlerFactory is not null || enrollment.Engine != route.Engine ||
+            !config.Engines.TryGetValue(route.Engine, out var engine) || engine.Name != route.Engine ||
+            !IsIdentifier(route.Engine) || engine.Kind != EngineKind.OpenAiCompatible ||
+            !engine.HasExplicitRouterLifecycle || engine.Lifecycle != EngineLifecycleKind.Docker ||
+            engine.LifecycleGroup is null || !IsPrivateLiteral(engine.Endpoint) || engine.Endpoint != enrollment.Endpoint ||
+            engine.ModelsEndpoint != enrollment.ModelsPath || EngineRuntime.ServingProbePath(engine) != enrollment.ServingProbePath ||
+            !IsProbePath(enrollment.ModelsPath) || !IsProbePath(enrollment.ServingProbePath) ||
+            !enrollment.Capabilities.HasFlag(PrivateDestinationCapability.Chat) ||
+            !engine.Catalog.TryGetValue(route.Model, out var model) || model.Name != route.Model ||
+            engine.InferenceHeaders.Enabled || config.CommercialProviders.Values.Any(static provider => provider.Enabled))
+            throw InvalidWorkstationRoute();
+    }
+
+    private static RouterConfigException InvalidWorkstationRoute() =>
+        new("Shared workstation admission requires one exact enrolled local Docker route.");
 
     internal bool ValidRestrictions(VerifiedInferenceScope scope) => ValidNames(scope.Allow) && ValidNames(scope.Deny);
 

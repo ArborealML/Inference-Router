@@ -52,9 +52,14 @@ internal sealed class ProtectedCallerVerifier
     {
         ct.ThrowIfCancellationRequested();
         if (ReadProof(context.Request) is not { } authorization) return ValueTask.FromResult<VerifiedInferenceScope?>(null);
+        return ValueTask.FromResult(_scopes.GetValueOrDefault(ProofDigest(authorization)));
+    }
+
+    internal static string ProofDigest(string authorization)
+    {
         Span<byte> proof = stackalloc byte[43];
         Encoding.ASCII.GetBytes(authorization.AsSpan(Bearer.Length), proof);
-        return ValueTask.FromResult(_scopes.GetValueOrDefault(Convert.ToHexString(SHA256.HashData(proof))));
+        return Convert.ToHexString(SHA256.HashData(proof));
     }
 
     internal static string? ReadProof(HttpRequest request) => request.Headers.Authorization is [var value] &&

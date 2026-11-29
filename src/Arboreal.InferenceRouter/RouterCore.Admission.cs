@@ -26,13 +26,13 @@ public sealed partial class RouterCore
 
     public RouterThread RegisterThread(string threadId, ThreadPriority priority, RouterThreadOptions? options = null)
     {
-        if (OwnedPolicyEnabled) throw ScopeRequired();
+        if (RequiresOwnedPolicy) throw ScopeRequired();
         return ApplyThreadPriority(threadId, priority, options, expected: null)!;
     }
 
     public void SetThreadPriority(string threadId, ThreadPriority priority)
     {
-        if (OwnedPolicyEnabled) throw ScopeRequired();
+        if (RequiresOwnedPolicy) throw ScopeRequired();
         ApplyThreadPriority(threadId, priority, options: null, expected: null);
     }
 
@@ -192,13 +192,16 @@ public sealed partial class RouterCore
     private ValueTask<RouterTicket> EnqueueAsync(string? threadId, InferenceRequest request, bool httpRequest, CancellationToken ct,
         OwnedTicketPolicy? policy = null, OwnedHttpAdmission? admission = null)
     {
-        if (OwnedPolicyEnabled != (policy is not null)) throw ScopeRequired();
+        if (policy is null ? RequiresOwnedPolicy : !OwnedPolicyEnabled)
+            throw ScopeRequired();
         var httpStream = httpRequest && request.Stream;
         var displayId = threadId;
         if (policy is not null && threadId is not null) threadId = ScopedThreadKey(policy.Key, threadId);
         var opts = request.Options;
         var automatic = opts?.AutomaticContextFit == true;
         var numeric = automatic || opts?.NumericContextMinimum is not null;
+        if (numeric && policy?.Capability.HasFlag(PrivateDestinationCapability.PiTextChat) == true)
+            throw MayaContextFit.Unavailable();
         var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
         if (policy is null && !numeric && request.Tuning is null && opts is { Profile: not null, PreferredProfile: not null })
             throw new RouterRequestException("invalid_profile", "Choose either an exact or a preferred profile.");
@@ -545,7 +548,7 @@ public sealed partial class RouterCore
         queued.Ticket.ChangeQueueTimer(remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining > maxDue ? maxDue : remaining);
     }
 
-    public bool TryCancel(string ticketId) => !OwnedPolicyEnabled && TryCancel(ticketId, null);
+    public bool TryCancel(string ticketId) => !RequiresOwnedPolicy && TryCancel(ticketId, null);
 
     internal bool CancelTicket(RouterTicket ticket) => TryCancel(ticket.Id, ticket.OwnedPolicy?.Key);
 

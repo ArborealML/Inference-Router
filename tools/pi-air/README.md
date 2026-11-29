@@ -194,6 +194,18 @@ sensitivity requirement only after it confirms
 insensitive policy at a later revision in the same store and group. It continues to use the
 bound protected inference route. The agent tool remains escalation-only.
 
+After AIR accepts a still-current request, Pi can print the exact approval command for
+the store, group, revision and operation. Run it in a terminal on the workstation that
+hosts the approval authority. A workstation can opt in to opening an approval popup
+from the originating attached tmux pane. The root-owned
+`/etc/arboreal-air/workstation-pi.json` must match the bound HTTPS origin, CA and store.
+It contains `version` (1), `origin`, `caFile`, `policyStore` and the public `owner` name.
+The configuration and public CA must have root-owned, non-writable ancestors and regular,
+root-owned files. The popup invokes `sudo -k` with the pinned workstation policy program.
+Configure the workstation to require fresh interactive authentication for that command,
+followed by its exact-operation confirmation. Dismissing the popup leaves approval to
+the independent authority. Pi displays the next policy state after an authenticated read.
+
 A binding with `inferenceProofFile` sends ordinary AIR chat, tool continuations, retries and
 auxiliary calls, including compaction, to the bound HTTPS origin. It sends the inference
 credential and group header there. An unavailable proof, lost binding or unconfirmed escalation
@@ -201,6 +213,13 @@ blocks the request before sending its transcript. A control-only binding can con
 policy. AIR blocks all inference for that session until the operator enrolls its inference credential. Unrelated unbound sessions keep their
 ordinary AIR route. A positive group read alone does not establish that previous traffic went
 through protected inference. For a bound or escalation-marked session, Pi refuses ordinary prompts and summarization through another selected provider. A child using another session ID must obtain its own binding. An independently loaded extension, external tool, or process making its own network calls requires separate egress controls. Catalog discovery uses the ordinary listener. Protected ticket status and remote cancellation are unavailable in this adapter. It suppresses protected ticket headers so the ordinary listener never receives the protected ticket ID. Closing the stream closes its client connection. Protected chat currently rejects an explicit numeric context floor.
+
+Enroll the writer's exact private destination with `Chat | PiTextChat` to use Pi's
+streaming tool definitions, text tool results, local thinking controls and tool-free
+summaries. Bind the Pi inference proof to that destination without commercial inference
+or overflow authority. Tool execution stays in Pi. The writer rejects media, external
+schema references and other controls outside this dialect before dispatch. An ordinary
+context choice still sends its token minimum for AIR to route.
 
 Run `python3 tools/pi-air/test_sensitivity.py` with Pi 1.3 and OpenSSL on the path. It loads
 two extensions through real Pi RPC and uses disposable loopback servers.

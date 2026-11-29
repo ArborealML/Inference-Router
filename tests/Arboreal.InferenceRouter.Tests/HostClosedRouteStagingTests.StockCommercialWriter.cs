@@ -67,6 +67,7 @@ public sealed partial class HostClosedRouteStagingTests
             var declaration = config.CommercialProviders["fixture"];
             var tariff = new CommercialTariff(declaration, "max_completion_tokens", 1024, 2, 12, 16, 2, 3);
             IngressCaller caller, freeOnly, readOnly, inferenceOnly;
+            IngressCaller? piInference = null;
             string unrelatedGroup;
             OwnedPolicyGroup group;
             Guid storeId;
@@ -118,6 +119,7 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal("confirmed", fresh.AdmissionState);
             Assert.Equal(fresh, await BindRootAsync(direct));
             var resumed = newRoot with { Group = fresh.Group };
+            piInference = Caller(OwnedInferencePermission.Inference, existingGroup: fresh.Group, allow: [host.B.Key.Engine]);
             Assert.Equal((fresh.Revision, false, "confirmed"), await ReadSensitivityAsync(direct, resumed));
             using (var wrongRoot = await IngressSendAsync(direct, HttpMethod.Get, "/admin/status", resumed with { Group = group.Group }, ct))
                 Assert.Equal(HttpStatusCode.Forbidden, wrongRoot.StatusCode);
@@ -455,6 +457,38 @@ public sealed partial class HostClosedRouteStagingTests
                 using var replay = await IngressSendAsync(direct, HttpMethod.Post, intentPath, resumed, ct, intentBody);
                 Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
                 Assert.Single(authority.LoweringIntents);
+
+                var credentialReads = authority.CredentialReads;
+                var privateProof = Assert.IsType<IngressCaller>(piInference);
+                var samples = new[]
+                {
+                    (Direct: true, Payload: PrivatePiChatSamples.Initial(host.B.Key.Model), Thread: "pi-turn"),
+                    (Direct: false, Payload: PrivatePiChatSamples.Continuation(host.B.Key.Model), Thread: "pi-turn"),
+                    (Direct: false, Payload: PrivatePiChatSamples.Summary(host.B.Key.Model), Thread: "pi-summary"),
+                };
+                var privateWrites = File.ReadAllLines(host.ReceiptsB).Length;
+                foreach (var (useDirect, json, thread) in samples)
+                {
+                    var payload = Encoding.UTF8.GetBytes(json);
+                    using var result = await IngressSendAsync(useDirect ? direct : renewedIngress, HttpMethod.Post,
+                        "/v1/chat/completions", privateProof, ct, payload, thread: thread, requiredContext: profileB.Context);
+                    await RequireRecoveryOkAsync(result, "Pi text chat after approved lowering", ct);
+                    await ValidateStockStreamAsync(result, host.B.Key.Model, new(), ct);
+                    var ticket = Ticket(result);
+                    await WaitAsync(() => readJournal()?.Tickets.Any(row => row.Id == ticket && row.Engine == host.B.Key.Engine &&
+                        row.Commercial is null && row.Dispatch?.Proof?.Retirement == ManagerRetirement.Retired) == true,
+                        "one retired private Pi invocation", ct, replacement, manager, head);
+                    Assert.Equal(++privateWrites, File.ReadAllLines(host.ReceiptsB).Length);
+                }
+                foreach (var payload in new[] { PaidBody(), Encoding.UTF8.GetBytes(PrivatePiChatSamples.Initial("public")) })
+                {
+                    using var noPaidRoute = await IngressSendAsync(renewedIngress, HttpMethod.Post, "/v1/chat/completions",
+                        privateProof, ct, payload);
+                    Assert.Equal(HttpStatusCode.Forbidden, noPaidRoute.StatusCode);
+                    Assert.False(noPaidRoute.Headers.Contains(ProtectedIngressProtocol.Ticket));
+                }
+                Assert.Equal(credentialReads, authority.CredentialReads);
+                Assert.Single(provider.Requests);
             }
 
             async Task<OwnedRootBinding> BindRootAsync(HttpClient ingress)
@@ -493,8 +527,11 @@ public sealed partial class HostClosedRouteStagingTests
             {
                 var enrollment = new CommercialServerEnrollment(1, authority.Domain, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configText))),
                     new(authority.Endpoint, authorityTls.Pin, 10_000), callerOwner, group.Group, period, spendingKey,
-                    [caller.Enrollment, freeOnly.Enrollment, readOnly.Enrollment, inferenceOnly.Enrollment, newRoot.Enrollment], [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name,
-                        engine.Endpoint.AbsoluteUri, engine.ModelsEndpoint, EngineRuntime.ServingProbePath(engine), PrivateDestinationCapability.Chat))],
+                    [caller.Enrollment, freeOnly.Enrollment, readOnly.Enrollment, inferenceOnly.Enrollment, newRoot.Enrollment,
+                        .. piInference is { } pi ? new[] { pi.Enrollment } : []],
+                    [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name, engine.Endpoint.AbsoluteUri,
+                        engine.ModelsEndpoint, EngineRuntime.ServingProbePath(engine), engine.Name == host.B.Key.Engine
+                            ? PrivateDestinationCapability.Chat | PrivateDestinationCapability.PiTextChat : PrivateDestinationCapability.Chat))],
                     [new(declaration.Name, declaration.ChatUri.AbsoluteUri, ["127.0.0.1"], tariff.OutputCapField, tariff.MaxProjectedBytes,
                         tariff.InputTokensPerByte, tariff.InputTemplateTokens, tariff.MaxOutputTokens, tariff.MaximumCacheMicroUsd,
                         tariff.MaximumFeesMicroUsd, providerRoot.RawData)], budgets, [], Managed: managed);
@@ -512,12 +549,13 @@ public sealed partial class HostClosedRouteStagingTests
                 await WritePrivateAsync(root, name + "-key.pem", Encoding.UTF8.GetBytes(key.PrivateKey), 0, ct);
             }
 
-            IngressCaller Caller(OwnedInferencePermission granted, string? rootIntent = null)
+            IngressCaller Caller(OwnedInferencePermission granted, string? rootIntent = null, string? existingGroup = null,
+                string[]? allow = null)
             {
                 var proof = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-                var existing = rootIntent is null ? group.Group : null;
+                var existing = rootIntent is null ? existingGroup ?? group.Group : null;
                 return new(proof, existing ?? "", new(Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))), group.Owner,
-                    existing, granted, null, null, rootIntent));
+                    existing, granted, allow, null, rootIntent));
             }
         }
 

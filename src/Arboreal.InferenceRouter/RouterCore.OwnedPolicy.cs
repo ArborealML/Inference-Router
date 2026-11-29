@@ -13,6 +13,8 @@ public sealed partial class RouterCore
 {
     private const int OwnedDefaultStreamBufferLimitBytes = 256 * 1024;
     internal bool OwnedPolicyEnabled => _ownedPolicy is not null;
+    internal bool RequiresOwnedPolicy => _ownedPolicy is not null && _workstationRoute is null;
+    internal bool HasWorkstationPolicy => _workstationRoute is not null;
     internal EventRing EventFeed => _events;
     internal EventRing OwnedEventFeed => _writerJournal?.Events ?? _events;
 
@@ -37,6 +39,9 @@ public sealed partial class RouterCore
         if (!policy.Scope.Permits(OwnedInferencePermission.Inference) || policy.Scope.Owner != policy.Group.Owner ||
             (policy.Scope.ExistingGroup is { } group ? group != policy.Group.Group : policy.Scope.NewRootIntent != policy.Group.RootIntent))
             throw ScopeRequired();
+        if (_workstationRoute is not null && (request.Options?.NumericContextMinimum is not null ||
+            request.Options?.AutomaticContextFit == true || request.Tuning is not null))
+            throw new RouterRequestException("policy_capability_unavailable", "the shared private route qualifies generation only");
         return EnqueueAsync(threadId, request, httpRequest: true, cancellationToken, policy, admission);
     }
 
@@ -49,11 +54,15 @@ public sealed partial class RouterCore
             ? _directChat is EnrolledDirectChat commercial && commercial.Allows(policy, provider)
             : authority.Allows(policy, engine.Name));
 
-    private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine) => _ownedPolicy is null ||
-        ticket.OwnedPolicy is { } policy && AllowsOwnedRoute(policy, engine) &&
-        (_writerJournal is null || (!_combinedCommercial || _writerJournal.AllowsChoice(ticket.Id, engine.Name, engine.DirectChat is not null)) &&
-            (engine.DirectChat is not null && _combinedCommercial ||
-                _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine.Name), engine.Definition.Endpoint)));
+    private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine)
+    {
+        if (ticket.OwnedPolicy is not { } policy) return _ownedPolicy is null || _workstationRoute is not null;
+        if (_workstationRoute is { } route && (route.Engine != engine.Name || route.Model != ticket.Model)) return false;
+        return AllowsOwnedRoute(policy, engine) &&
+            (_writerJournal is null || (!_combinedCommercial || _writerJournal.AllowsChoice(ticket.Id, engine.Name, engine.DirectChat is not null)) &&
+                (engine.DirectChat is not null && _combinedCommercial ||
+                    _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine.Name), engine.Definition.Endpoint)));
+    }
 
     private void RequireOwnedDispatchRoute(QueuedRequest request, EngineRuntime engine)
     {
@@ -66,6 +75,8 @@ public sealed partial class RouterCore
         string? canonical = null;
         foreach (var engine in generation.Engines.Values)
         {
+            if (_workstationRoute is { } route && (engine.Name != route.Engine ||
+                engine.CanonicalModel(requested) != route.Model)) continue;
             if (!AllowsOwnedRoute(policy, engine)) continue;
             foreach (var model in engine.Definition.Catalog.Values)
             {
@@ -135,15 +146,19 @@ public sealed partial class RouterCore
     internal bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, string engine) =>
         CurrentGeneration.Engines.TryGetValue(engine, out var runtime) && CanSeeOwnedEngine(group, scope, runtime);
 
+    internal bool CanSeeOwnedModel(string engine, string model) =>
+        _workstationRoute is not { } route || route.Engine == engine && route.Model == model;
+
     private bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, EngineRuntime engine) =>
         AllowsOwnedRoute(new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat), engine) ||
         AllowsOwnedRoute(new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Text), engine);
 
     internal static PrivateDestinationCapability CheckOwnedWorkload(JsonElement root, bool chat)
     {
-        // Only the text completion dialects are qualified by this composition. An input which
-        // would change paths or give the backend tool/media work is refused at ingress.
+        // Plain requests retain their existing admission. Expanded Pi text requests
+        // require independent destination enrollment and cannot select a commercial route.
         if (root.ValueKind != JsonValueKind.Object) throw WorkloadRefused();
+        var piFields = false;
         foreach (var property in root.EnumerateObject())
         {
             var value = property.Value;
@@ -160,26 +175,34 @@ public sealed partial class RouterCore
             };
             if (allowed) continue;
             if (chat && property.Name == "messages" || !chat && property.Name == "prompt") continue;
+            if (chat && PrivatePiTextChat.IsDialectField(property))
+            {
+                piFields = true;
+                continue;
+            }
             throw WorkloadRefused();
         }
         if (chat)
         {
             if (!root.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array ||
                 messages.GetArrayLength() == 0) throw WorkloadRefused();
-            foreach (var message in messages.EnumerateArray())
-            {
-                if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content", out var content) ||
-                    content.ValueKind != JsonValueKind.String || !message.TryGetProperty("role", out var role) ||
-                    role.ValueKind != JsonValueKind.String || role.GetString() is not ("system" or "user" or "assistant") ||
-                    !message.EnumerateObject().All(static property => property.Name is "content" or "role")) throw WorkloadRefused();
-            }
-            return PrivateDestinationCapability.Chat;
+            if (!piFields && messages.EnumerateArray().All(IsPlainChatMessage))
+                return PrivateDestinationCapability.Chat;
+            if (PrivatePiTextChat.IsSupported(root, messages))
+                return PrivateDestinationCapability.Chat | PrivateDestinationCapability.PiTextChat;
+            throw WorkloadRefused();
         }
         if (!root.TryGetProperty("prompt", out var prompt) || prompt.ValueKind != JsonValueKind.String) throw WorkloadRefused();
         return PrivateDestinationCapability.Text;
 
         static RouterRequestException WorkloadRefused() => new("policy_capability_unavailable", "the request is outside the qualified private text dialect");
     }
+
+    private static bool IsPlainChatMessage(JsonElement message) =>
+        message.ValueKind == JsonValueKind.Object && message.TryGetProperty("content", out var content) &&
+        content.ValueKind == JsonValueKind.String && message.TryGetProperty("role", out var role) &&
+        role.ValueKind == JsonValueKind.String && role.GetString() is "system" or "user" or "assistant" &&
+        message.EnumerateObject().All(static property => property.Name is "content" or "role");
 }
 
 internal sealed record ScopedPolicyStatus(long Revision, bool Sensitive,
