@@ -202,5 +202,12 @@ policy. AIR blocks all inference for that session until the operator enrolls its
 ordinary AIR route. A positive group read alone does not establish that previous traffic went
 through protected inference. For a bound or escalation-marked session, Pi refuses ordinary prompts and summarization through another selected provider. A child using another session ID must obtain its own binding. An independently loaded extension, external tool, or process making its own network calls requires separate egress controls. Catalog discovery uses the ordinary listener. Protected ticket status and remote cancellation are unavailable in this adapter. It suppresses protected ticket headers so the ordinary listener never receives the protected ticket ID. Closing the stream closes its client connection. Protected chat currently rejects an explicit numeric context floor.
 
+Enroll the writer's exact private destination with `Chat | PiTextChat` to use Pi's
+streaming tool definitions, text tool results, local thinking controls and tool-free
+summaries. Bind the Pi inference proof to that destination without commercial inference
+or overflow authority. Tool execution stays in Pi. The writer rejects media, external
+schema references and other controls outside this dialect before dispatch. An ordinary
+context choice still sends its token minimum for AIR to route.
+
 Run `python3 tools/pi-air/test_sensitivity.py` with Pi 1.3 and OpenSSL on the path. It loads
 two extensions through real Pi RPC and uses disposable loopback servers.

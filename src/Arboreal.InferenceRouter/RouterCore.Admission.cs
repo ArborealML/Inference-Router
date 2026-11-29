@@ -200,6 +200,8 @@ public sealed partial class RouterCore
         var opts = request.Options;
         var automatic = opts?.AutomaticContextFit == true;
         var numeric = automatic || opts?.NumericContextMinimum is not null;
+        if (numeric && policy?.Capability.HasFlag(PrivateDestinationCapability.PiTextChat) == true)
+            throw MayaContextFit.Unavailable();
         var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
         if (policy is null && !numeric && request.Tuning is null && opts is { Profile: not null, PreferredProfile: not null })
             throw new RouterRequestException("invalid_profile", "Choose either an exact or a preferred profile.");
