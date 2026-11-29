@@ -509,11 +509,12 @@ public static class RouterConfigLoader
         if (kind != EngineKind.OpenAiCompatible || !OwnedPrivatePolicy.IsPrivateLiteral(endpoint) ||
             endpoint.AbsolutePath is not ("/v1" or "/v1/") ||
             owner != EngineLifecycleOwner.External && !(owner == EngineLifecycleOwner.Router && group is not null && docker?.ImageIdentity is not null) ||
-            fit.Renderer != MayaContextFit.Renderer || fit.Model is not { Length: > 0 and <= 128 } model || !catalog.ContainsKey(model) ||
+            fit.Renderer is not (MayaContextFit.Renderer or MayaContextFit.NativeRenderer) ||
+            fit.Model is not { Length: > 0 and <= 128 } model || !catalog.ContainsKey(model) ||
             fit.Version is not { Length: > 0 and <= 128 } version || version != version.Trim() ||
             fit.TemplateSha256 is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigit) ||
-            fit.ContextReserve is not >= 8)
-            throw new RouterConfigException($"engine.{name}.maya_context_fit requires a loopback Maya /v1 endpoint, renderer deepseek-text-v1, a catalog model, version, template SHA-256 and a context reserve of at least eight tokens. Router-managed enrollment requires a local Docker group and pinned image.");
+            fit.ContextReserve is not >= 8 || fit.Renderer == MayaContextFit.NativeRenderer && fit.ContextReserve != 8)
+            throw new RouterConfigException($"engine.{name}.maya_context_fit requires a loopback Maya /v1 endpoint, a qualified renderer, a catalog model, version, template SHA-256 and a context reserve of at least eight tokens (exactly eight for deepseek-native-v1). Router-managed enrollment requires a local Docker group and pinned image.");
         return new(fit.Renderer, model, version, digest.ToUpperInvariant(), fit.ContextReserve.Value);
     }
 

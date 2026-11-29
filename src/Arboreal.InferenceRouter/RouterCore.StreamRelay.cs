@@ -154,7 +154,9 @@ public sealed partial class RouterCore
                 await RunControlledDirectChatAsync(candidate, engine, ct).ConfigureAwait(false);
                 return;
             }
-            var body = UsesOwnedJournal(ticket, engine) ? [] : ModelRewriter.Rewrite(candidate.Request.Body, upstreamModel, stream: true, out expectedChoices);
+            var body = UsesOwnedJournal(ticket, engine) ? [] : candidate.AutomaticFit?.Body ??
+                ModelRewriter.Rewrite(candidate.Request.Body, upstreamModel, stream: true, out expectedChoices);
+            if (candidate.AutomaticFit is { } automatic) expectedChoices = automatic.Choices;
             var suffix = CompletionSuffix(candidate);
             if (invocation is not null)
             {

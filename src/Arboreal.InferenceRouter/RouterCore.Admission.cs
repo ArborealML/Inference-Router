@@ -196,9 +196,10 @@ public sealed partial class RouterCore
         var displayId = threadId;
         if (policy is not null && threadId is not null) threadId = ScopedThreadKey(policy.Key, threadId);
         var opts = request.Options;
-        var numeric = opts?.NumericContextMinimum is not null;
+        var automatic = opts?.AutomaticContextFit == true;
+        var numeric = automatic || opts?.NumericContextMinimum is not null;
         var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
-        if (numeric) MayaContextFit.ValidateBody(request);
+        var output = automatic ? MayaContextFit.ReadNativeOutputLimit(request) : numeric ? MayaContextFit.ValidateBody(request) : 0;
         var promptChars = PromptCharsProbe(request.Body);
         var createdAt = _clock.GetUtcNow();
         var timestamp = ReadQueueTimestamp();
@@ -221,10 +222,18 @@ public sealed partial class RouterCore
                 throw ControlledDirectChat.Unavailable();
             var model = policy is null ? ResolveCanonical(requested, generation) : ResolveOwnedModel(requested, generation, policy);
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
-            var required = request.Tuning?.RequiredContext ?? (opts?.Profile is not null ? Math.Max(estimated, explicitContext)
+            var required = automatic ? explicitContext : request.Tuning?.RequiredContext ?? (opts?.Profile is not null ? Math.Max(estimated, explicitContext)
                 : explicitContext > 0 ? explicitContext : estimated);
             var commercialService = numeric ? null : ReadCommercialService(generation, model, request, estimated, policy);
-            if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy);
+            AutomaticMayaFit? frozen = null;
+            if (automatic)
+            {
+                if (!generation.Engines.Values.Any(engine => SupportsNumericCandidate(engine, model, policy, automatic: true)))
+                    throw MayaContextFit.Unavailable();
+                var body = ModelRewriter.Rewrite(request.Body, model, request.Stream, out var choices);
+                frozen = new(body, choices, output);
+            }
+            else if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy);
             var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
                 generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model) &&
                     (policy is null || AllowsOwnedRoute(policy, e))) &&
@@ -273,6 +282,7 @@ public sealed partial class RouterCore
                     OwnedPolicy = policy,
                     WriterDeadline = admission?.Deadline,
                     TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,
+                    UsesAutomaticFit = automatic,
                     ScopedThreadKey = policy is null ? null : threadId,
                     IsStreamingRequest = request.Stream,
                     IsHttpRequest = httpRequest,
@@ -294,6 +304,7 @@ public sealed partial class RouterCore
                     PromptChars = promptChars,
                     RequiredContextTokens = required,
                     CommercialService = commercialService,
+                    AutomaticFit = frozen,
                 };
 
                 if (commercialOnlyUnsupported)
@@ -324,6 +335,7 @@ public sealed partial class RouterCore
                             ticket.AcceptedByQueue = true;
                             if (_writerJournal is not null) ticket.WriterAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             ticket.ExecCts = new CancellationTokenSource();
+                            if (frozen is not null) frozen.Execution = ticket.ExecCts.Token;
                             lock (_ticketGate) _tickets.Add(ticket.Id, ticket);
                         }
                         else
@@ -622,7 +634,8 @@ public sealed partial class RouterCore
         Fail(ticket, code, reason, queueEndClaimed: true);
         RetireOwnedPreparation(ticket, queued: true);
         RetireCommercialPreparation(ticket);
-        ReleaseExecutionCancellation(ticket);
+        if (ticket.UsesAutomaticFit) _ = CancelQueuedActivationAsync(ticket);
+        else ReleaseExecutionCancellation(ticket);
     }
 
     private static async Task CancelQueuedActivationAsync(RouterTicket ticket)

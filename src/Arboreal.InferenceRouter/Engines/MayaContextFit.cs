@@ -9,12 +9,38 @@ namespace Arboreal.InferenceRouter;
 internal static class MayaContextFit
 {
     internal const string Renderer = "deepseek-text-v1";
+    internal const string NativeRenderer = "deepseek-native-v1";
+    internal const string NativeFormat = "maya-deepseek-fit-v1";
+    internal const string NativeHeader = "X-Maya-Request-Fit";
     internal const int MaximumReplyBytes = 128 * 1024;
 
     internal static int ValidateBody(InferenceRequest request)
     {
         if (request.IsLegacyCompletionHttp || request.Tuning is not null) throw Invalid();
         return ReadOutputLimit(request.Body);
+    }
+
+    internal static int ReadNativeOutputLimit(InferenceRequest request)
+    {
+        if (request.IsLegacyCompletionHttp || request.Tuning is not null) throw InvalidNative();
+        try
+        {
+            using var json = JsonDocument.Parse(request.Body, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            var root = json.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("messages", out var messages) ||
+                messages.ValueKind != JsonValueKind.Array || messages.GetArrayLength() == 0)
+                throw InvalidNative();
+            var tokens = root.TryGetProperty("max_tokens", out var max);
+            var completions = root.TryGetProperty("max_completion_tokens", out var completion);
+            var limit = tokens ? max : completion;
+            if (tokens == completions || limit.ValueKind != JsonValueKind.Number ||
+                !limit.TryGetInt32(out var output) || output <= 0 ||
+                root.TryGetProperty("n", out var choices) &&
+                (choices.ValueKind != JsonValueKind.Number || !choices.TryGetInt32(out var n) || n != 1))
+                throw InvalidNative();
+            return output;
+        }
+        catch (JsonException) { throw InvalidNative(); }
     }
 
     internal static int ReadOutputLimit(ReadOnlyMemory<byte> body)
@@ -84,7 +110,8 @@ internal static class MayaContextFit
             (request.RequestUri == EngineRuntime.Combine(engine.Endpoint, "/v1/models") ||
              request.RequestUri == EngineRuntime.Combine(engine.Endpoint, "/props") || request.RequestUri == EngineRuntime.Combine(engine.Endpoint, "/health")) ||
          request.Method == HttpMethod.Post && request.Content is ReadOnlyMemoryContent &&
-            request.RequestUri == EngineRuntime.Combine(engine.Endpoint, "/api/tokens"));
+            request.RequestUri == EngineRuntime.Combine(engine.Endpoint,
+                engine.MayaContextFit.Renderer == NativeRenderer ? "/api/request-fit" : "/api/tokens"));
 
     internal static bool ReadNumber(JsonElement root, string name, out long value)
     {
@@ -100,22 +127,38 @@ internal static class MayaContextFit
     internal static RouterRequestException Invalid() =>
         new("invalid_context", "numeric context requires a supported text prompt, thinking off and one positive output limit");
 
+    internal static RouterRequestException InvalidNative() =>
+        new("invalid_context", "automatic context fit requires a supported Maya DeepSeek text chat with one choice and one positive output limit");
+
     internal static RouterRequestException Unavailable() => new("context_fit_unavailable", "no current qualified Maya context count is available");
 }
 
-internal sealed record MayaFitEvidence(EngineCapability Capability, long Required, long Window, int Lanes, int AdmissionTarget);
+internal sealed record MayaFitEvidence(EngineCapability Capability, long Required, long Window, int Lanes, int AdmissionTarget,
+    string? NativePlan = null);
 
 public sealed partial class EngineRuntime
 {
+    // Leave one of Maya's preparation permits available for checked generation.
+    // As with the switch gate, waits are cancelled by the router rather than
+    // disposing this semaphore while a physical exchange might still release it.
+    private readonly SemaphoreSlim _mayaPlanGate = new(1, 1);
+    internal bool TryEnterMayaPlan() => _mayaPlanGate.Wait(0);
+    internal Task EnterMayaPlanAsync(CancellationToken ct) => _mayaPlanGate.WaitAsync(ct);
+    internal void ExitMayaPlan() => _mayaPlanGate.Release();
+
     internal async Task<MayaFitEvidence> ProveMayaFitAsync(string model, long floor, ReadOnlyMemory<byte> body,
-        OwnedTicketPolicy? owned, LocalLifecycleGroup.Lease? lease, Action requireTime, CancellationToken ct)
+        OwnedTicketPolicy? owned, LocalLifecycleGroup.Lease? lease, Action requireTime, CancellationToken ct,
+        AutomaticMayaFit? automatic = null, EngineCapability? expected = null)
     {
-        if (ResponseTimeout is null || _def.MayaContextFit is not { Renderer: MayaContextFit.Renderer } enrollment || model != enrollment.Model) throw MayaContextFit.Unavailable();
-        var output = MayaContextFit.ReadOutputLimit(body);
+        if (ResponseTimeout is null || _def.MayaContextFit is not { } enrollment || model != enrollment.Model ||
+            enrollment.Renderer != (automatic is null ? MayaContextFit.Renderer : MayaContextFit.NativeRenderer))
+            throw MayaContextFit.Unavailable();
+        var output = automatic?.Output ?? MayaContextFit.ReadOutputLimit(body);
         var capability = Capability;
+        if (expected is not null && !ReferenceEquals(expected, capability)) throw MayaContextFit.Unavailable();
         var window = capability.Serving.WindowFor(model);
         var lanes = capability.Serving.TotalSlots;
-        var fit = new MayaFitEvidence(capability, floor, window, lanes, EffectiveSlotLimit(capability));
+        var fit = new MayaFitEvidence(capability, automatic is null ? floor : 0, window, lanes, EffectiveSlotLimit(capability));
         try
         {
             if (!HasCurrentMayaFit(model, fit, lease)) throw MayaContextFit.Unavailable();
@@ -123,19 +166,21 @@ public sealed partial class EngineRuntime
             await VerifyMayaNativeResidentAsync(capability.NativeWatch, ct).ConfigureAwait(false);
             await CheckRosterAsync().ConfigureAwait(false);
             await CheckServingAsync().ConfigureAwait(false);
-            using var count = await QueryAsync("/api/tokens", body).ConfigureAwait(false);
+            using var count = await QueryAsync(automatic is null ? "/api/tokens" : "/api/request-fit", body).ConfigureAwait(false);
             var result = count.RootElement;
+            if (automatic is not null)
+            {
+                var native = ReadNativeFit(result, automatic, fit with { Required = floor }, enrollment);
+                await RecheckResidentAsync().ConfigureAwait(false);
+                return native;
+            }
             if (!MayaContextFit.ReadNumber(result, "tokens", out var tokens) || tokens <= 0 ||
                 !MayaContextFit.ReadNumber(result, "images", out var images) || images != 0 ||
                 !MayaContextFit.ReadNumber(result, "max_context", out var available) || available != window ||
                 !result.TryGetProperty("approximate", out var approximate) || approximate.ValueKind != JsonValueKind.False)
                 throw MayaContextFit.Unavailable();
 
-            await CheckRosterAsync().ConfigureAwait(false);
-            await CheckServingAsync().ConfigureAwait(false);
-            requireTime();
-            await VerifyMayaNativeResidentAsync(capability.NativeWatch, ct).ConfigureAwait(false);
-            if (!HasCurrentMayaFit(model, fit, lease)) throw MayaContextFit.Unavailable();
+            await RecheckResidentAsync().ConfigureAwait(false);
             if (tokens > long.MaxValue - output - enrollment.ContextReserve)
                 throw MayaContextFit.Invalid();
             var required = Math.Max(floor, tokens + output + enrollment.ContextReserve);
@@ -148,6 +193,15 @@ public sealed partial class EngineRuntime
         {
             ct.ThrowIfCancellationRequested();
             throw MayaContextFit.Unavailable();
+        }
+
+        async Task RecheckResidentAsync()
+        {
+            await CheckRosterAsync().ConfigureAwait(false);
+            await CheckServingAsync().ConfigureAwait(false);
+            requireTime();
+            await VerifyMayaNativeResidentAsync(capability.NativeWatch, ct).ConfigureAwait(false);
+            if (!HasCurrentMayaFit(model, fit, lease)) throw MayaContextFit.Unavailable();
         }
 
         async Task CheckRosterAsync()
@@ -202,7 +256,9 @@ public sealed partial class EngineRuntime
             var token = discovery?.Token ?? ct;
             requireTime();
             using var response = await MayaFitHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType != "application/json" ||
+            var canDescribeNativeRefusal = automatic is not null && !payload.IsEmpty &&
+                response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.RequestEntityTooLarge;
+            if ((!response.IsSuccessStatusCode && !canDescribeNativeRefusal) || response.Content.Headers.ContentType?.MediaType != "application/json" ||
                 response.Content.Headers.ContentLength > MayaContextFit.MaximumReplyBytes)
                 throw MayaContextFit.Unavailable();
             await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
@@ -215,19 +271,59 @@ public sealed partial class EngineRuntime
                 if (bytes.Length + read > MayaContextFit.MaximumReplyBytes) throw MayaContextFit.Unavailable();
                 bytes.Write(buffer, 0, read);
             }
-            return JsonDocument.Parse(bytes.GetBuffer().AsMemory(0, (int)bytes.Length),
+            var document = JsonDocument.Parse(bytes.GetBuffer().AsMemory(0, (int)bytes.Length),
                 new JsonDocumentOptions { AllowDuplicateProperties = false });
+            if (!canDescribeNativeRefusal) return document;
+            using (document)
+            {
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error) &&
+                    error.ValueKind == JsonValueKind.Object && error.TryGetProperty("code", out var code) &&
+                    code.ValueKind == JsonValueKind.String)
+                {
+                    if (code.GetString() is "invalid_request_fit" or "request_fit_shape_limit" or "request_fit_body_limit" or "request_fit_work_limit")
+                        throw MayaContextFit.InvalidNative();
+                    if (code.ValueEquals("request_fit_bound_exceeded"))
+                        throw new RouterRequestException("context_does_not_fit", "The native continuation exceeds the qualified context range.");
+                }
+                throw MayaContextFit.Unavailable();
+            }
         }
     }
 
+    private static MayaFitEvidence ReadNativeFit(JsonElement result, AutomaticMayaFit request, MayaFitEvidence resident,
+        MayaContextFitDefinition enrollment)
+    {
+        if (!MayaContextFit.ReadValue(result, "format", MayaContextFit.NativeFormat) ||
+            !MayaContextFit.ReadValue(result, "model", enrollment.Model) ||
+            !MayaContextFit.ReadValue(result, "request_sha256", request.Digest) ||
+            !MayaContextFit.ReadValue(result, "template_sha256", enrollment.TemplateSha256.ToLowerInvariant()) ||
+            !MayaContextFit.ReadNumber(result, "input_tokens", out var input) || input is <= 0 or > int.MaxValue ||
+            !MayaContextFit.ReadNumber(result, "output_tokens", out var output) || output != request.Output ||
+            !MayaContextFit.ReadNumber(result, "hidden_growth", out var growth) || growth is < 0 or > int.MaxValue ||
+            !MayaContextFit.ReadNumber(result, "native_slack", out var slack) || slack != 8 ||
+            !MayaContextFit.ReadNumber(result, "required_context", out var required) || required > int.MaxValue ||
+            required != input + output + growth + slack ||
+            !MayaContextFit.ReadNumber(result, "max_context", out var window) || window != resident.Window || window > int.MaxValue ||
+            !result.TryGetProperty("fits", out var fits) || fits.ValueKind != (required <= window ? JsonValueKind.True : JsonValueKind.False) ||
+            !result.TryGetProperty("plan", out var token) || token.ValueKind != JsonValueKind.String ||
+            token.GetString() is not { Length: 64 } plan || plan.Any(static c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')))
+            throw MayaContextFit.Unavailable();
+        return resident with { Required = Math.Max(resident.Required, required), NativePlan = plan };
+    }
+
     internal bool HasCurrentMayaFit(string model, MayaFitEvidence fit, LocalLifecycleGroup.Lease? lease) =>
-        ReferenceEquals(Capability, fit.Capability) && fit.Lanes > 0 && fit.Required <= fit.Window &&
-        ReadyIn(fit.Capability, model, fit.Window) && (_def.ResolveLifecycleOwner() != EngineLifecycleOwner.Router ||
-            lease?.HoldsResident(this, model) == true && fit.Capability.NativeWatch is
+        ReferenceEquals(Capability, fit.Capability) && fit.Required <= fit.Window && IsMayaFitResident(model, fit.Capability) &&
+        (_def.ResolveLifecycleOwner() != EngineLifecycleOwner.Router || lease?.HoldsResident(this, model) == true);
+
+    internal bool IsMayaFitResident(string model, EngineCapability capability) =>
+        capability.Serving.TotalSlots > 0 && capability.Serving.WindowFor(model) > 0 &&
+        ReadyIn(capability, model, capability.Serving.WindowFor(model)) && (_def.ResolveLifecycleOwner() != EngineLifecycleOwner.Router ||
+            capability.NativeWatch is
                 { Health: NativeLaunchHealth.Eligible, Baseline: not null } watch && watch.Launch.Model == model &&
             watch.Launch.ImageId == _def.Docker?.ImageIdentity?.Id &&
             // A verified adopted resident also publishes a watch, but it never contributes a timed fresh-launch sample.
-            fit.Capability.SwitchProof is { } proof && proof.Attempt == watch.Attempt &&
+            capability.SwitchProof is { } proof && proof.Attempt == watch.Attempt &&
             watch.Launch.Matches(proof.Target));
 
     private async Task VerifyMayaNativeResidentAsync(NativeLaunchWatch? watch, CancellationToken ct)

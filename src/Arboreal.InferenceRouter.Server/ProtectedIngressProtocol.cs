@@ -19,6 +19,8 @@ internal static class ProtectedIngressProtocol
     internal const string NumericContext = "X-Inference-Context";
     internal const string ContextProtocol = "X-Air-Context-Protocol";
     internal const string ContextVersion = "numeric-floor-v1";
+    internal const string AutomaticContextVersion = "numeric-fit-v2";
+    internal const string AutomaticContextPrefix = "v2:";
     internal static readonly string[] RequestHeaders = [Group, "X-Inference-Thread", "X-Inference-Priority",
         "X-Inference-Profile", "X-Inference-Required-Context", NumericContext, "Last-Event-ID"];
     internal static readonly string[] ResponseHeaders = [Group, Ticket, ContextProtocol, "Cache-Control"];

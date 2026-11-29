@@ -10,6 +10,8 @@ public sealed class QueuedRequest
     internal CommercialCapacity.Attempt? CommercialAttempt { get; set; }
     internal bool ReservedSwitch { get; set; }
     internal LocalLifecycleGroup.Lease? LocalLease { get; set; }
+    internal AutomaticMayaFit? AutomaticFit { get; init; }
+    internal MayaFitEvidence? SelectedFit { get; set; }
     public required RouterTicket Ticket { get; init; }
     public required InferenceRequest Request { get; init; }
     internal string? OriginalModel { get; init; }

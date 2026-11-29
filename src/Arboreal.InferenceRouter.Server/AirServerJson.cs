@@ -27,7 +27,8 @@ internal static partial class AirServerJson
 
 internal sealed record CatalogSnapshot(string Instance, long Generation, string DefaultModel, CatalogEngine[] Engines);
 internal sealed record CatalogEngine(string Name, CatalogModel[] Models);
-internal sealed record CatalogModel(string Id, string[] Aliases, string? DefaultProfile, IReadOnlyList<ServingProfile> Profiles);
+internal sealed record CatalogModel(string Id, string[] Aliases, string? DefaultProfile, IReadOnlyList<ServingProfile> Profiles,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ContextProtocol = null);
 
 internal sealed record ReloadAck(long Generation);
 
