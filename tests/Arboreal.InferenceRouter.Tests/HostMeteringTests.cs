@@ -27,23 +27,42 @@ public sealed class HostMeteringTests
         Assert.Equal(ConfigReloadStatus.RestartRequired, toml.Compare(renamed, out _, out _));
     }
 
-    [Theory]
-    [InlineData("")]
-    [InlineData("[host.metering]\nlab = \"free\"\n")]
-    [InlineData("[host.metering]\nlab = true\n")]
-    [InlineData("[host.metering]\nlab = \"unmetered\"\nLab = \"metered\"\n")]
-    [InlineData("[host.metering]\nlab = \"unmetered\"\nlab = \"metered\"\n")]
-    [InlineData("[HOST.metering]\nlab = \"unmetered\"\n")]
-    public void InvalidTomlHostDeclarationsFail(string declarations) =>
-        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(declarations + Engine));
+    private const string UnboundEngine = "[engine.fixture]\nkind = \"openai-compatible\"\nendpoint = \"http://127.0.0.1:9/v1\"\n";
 
     [Theory]
-    [InlineData("""{"lab":"unmetered","lab":"metered"}""")]
-    [InlineData("""{"lab":"free"}""")]
-    [InlineData("""{"lab":null}""")]
-    [InlineData("null")]
-    public void InvalidJsonHostDeclarationsFail(string value) =>
-        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load("{\"host\":{\"metering\":" + value + "}}", isJson: true));
+    [InlineData("[host.metering]\nlab = \"free\"\n", "host.metering")]
+    [InlineData("[host.metering]\nlab = true\n", "host.metering")]
+    [InlineData("[host.metering]\nlab = \"unmetered\"\nLab = \"metered\"\n", "metering host names")]
+    [InlineData("[host.metering]\nlab = \"unmetered\"\nlab = \"metered\"\n", "lab")]
+    [InlineData("[HOST.metering]\nlab = \"unmetered\"\n", "host")]
+    public void InvalidTomlHostDeclarationsFail(string declarations, string diagnostic)
+    {
+        Assert.Single(RouterConfigLoader.Load(Host + UnboundEngine).Engines);
+        var error = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(declarations + UnboundEngine));
+        Assert.Contains(diagnostic, error.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData("""{"lab":"unmetered","lab":"metered"}""", "host: duplicate JSON configuration property")]
+    [InlineData("""{"lab":"free"}""", "host.metering")]
+    [InlineData("""{"lab":null}""", "host.metering")]
+    [InlineData("null", "host.metering")]
+    public void InvalidJsonHostDeclarationsFail(string value, string diagnostic)
+    {
+        static string Config(string policy) =>
+            """{"engine":{"fixture":{"kind":"openai-compatible","endpoint":"http://127.0.0.1:9/v1"}},"host":{"metering":""" + policy + "}}";
+        Assert.Single(RouterConfigLoader.Load(Config("""{"lab":"unmetered"}"""), isJson: true).Engines);
+        var error = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(Config(value), isJson: true));
+        Assert.Contains(diagnostic, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void MissingHostReferenceNamesTheEngineField()
+    {
+        Assert.Single(RouterConfigLoader.Load(Host + Engine).Engines);
+        var error = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(Engine));
+        Assert.Contains("engine.fixture.metering_host", error.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void AnUnmeteredHostCannotDeclareChargeEvidence()

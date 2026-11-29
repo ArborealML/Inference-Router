@@ -77,6 +77,8 @@ public sealed partial class DirectChatTransportTests
     [InlineData(false, false, "unpriced_unmetered_loopback", "local", 0)]
     [InlineData(false, false, "unpriced_prior_submission", "unknown", null)]
     [InlineData(false, false, "unpriced_prior_liability", "unknown", null)]
+    [InlineData(false, false, "unpriced_never_sent", "local", 0)]
+    [InlineData(false, false, "unpriced_conflicting_never_sent", "unknown", null)]
     public async Task SessionCostIsScopedToTheCompletedUpstreamResponse(bool commercial, bool idleDeadline, string evidence,
         string expectedKind, int? expectedAmount)
     {
@@ -132,7 +134,7 @@ public sealed partial class DirectChatTransportTests
             var engine = HostedHeaders(origin, null);
             if (evidence is "unpriced_legacy_loopback" or "unpriced_metered_legacy")
                 engine = engine.Replace("lifecycle_owner = \"external\"", "", StringComparison.Ordinal);
-            if (evidence is "unpriced_metered_legacy" or "unpriced_unmetered_loopback" or "unpriced_prior_submission" or "unpriced_prior_liability")
+            if (evidence is "unpriced_metered_legacy" or "unpriced_unmetered_loopback" or "unpriced_prior_submission" or "unpriced_prior_liability" or "unpriced_never_sent" or "unpriced_conflicting_never_sent")
                 engine = "[host.metering]\nnode = \"" + (evidence == "unpriced_metered_legacy" ? "metered" : "unmetered") +
                     "\"\n" + engine + "metering_host = \"node\"\n";
             config = RouterConfigLoader.Load(engine);
@@ -145,6 +147,12 @@ public sealed partial class DirectChatTransportTests
             var router = app.Services.GetRequiredService<RouterCore>();
             if (evidence == "unpriced_prior_submission")
                 router.BeforeSelectedExecutionForTests = ticket => ticket.CommercialMayHaveSent = true;
+            if (evidence is "unpriced_never_sent" or "unpriced_conflicting_never_sent")
+                router.BeforeSelectedExecutionForTests = ticket =>
+                {
+                    ticket.CommercialAttemptState = "never_sent";
+                    ticket.CommercialLiability = new(Guid.NewGuid(), 100, "never_sent", evidence == "unpriced_conflicting_never_sent" ? 25 : null);
+                };
             if (evidence == "unpriced_prior_liability")
                 router.BeforeSelectedExecutionForTests = ticket => ticket.CommercialLiability = new(Guid.Empty, 100, "settled", 25);
             Assert.True(await router.Engines["fixture"].ProbeHealthOnceAsync(ct));
@@ -163,7 +171,7 @@ public sealed partial class DirectChatTransportTests
         Assert.Equal("fixture", cost.GetProperty("Route").GetString());
         if (evidence == "unpriced_prior_liability")
             Assert.Equal(Guid.Empty.ToString("N"), cost.GetProperty("Attempt").GetString());
-        else if (commercial)
+        else if (commercial || evidence == "unpriced_conflicting_never_sent")
             Assert.True(Guid.TryParseExact(cost.GetProperty("Attempt").GetString(), "N", out _));
         else
             Assert.Equal(ticket.GetProperty("Id").GetString(), cost.GetProperty("Attempt").GetString());

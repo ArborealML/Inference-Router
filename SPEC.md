@@ -4107,7 +4107,9 @@ and zero incremental microUSD, including for a remote or externally managed host
 A metered host uses the existing receipt and tariff rules; absence of charge evidence
 leaves the amount unknown. Omission of `metering_host` preserves the legacy route
 classification. Possible previous charges on another route preclude reporting zero.
-Missing or unauthorized ticket reads yield no attributable amount in Pi.
+Pi accepts ticket-bound zero alongside a separately identified commercial reservation when
+AIR confirms the reservation was never sent and the receipt carries no conflicting submission
+or settlement evidence. Missing or unauthorized ticket reads yield no attributable amount in Pi.
 
 A commissioned manager reads `managed_operation_timeout_ms` from the `[host]` table in its
 protected `router.toml`. The JSON configuration equivalent is

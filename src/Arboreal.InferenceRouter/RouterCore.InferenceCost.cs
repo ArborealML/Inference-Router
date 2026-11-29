@@ -12,7 +12,8 @@ public sealed partial class RouterCore
             // A previous attempt may already have incurred a charge. Its liability names
             // the attempt, but cannot attribute its amount to this newly selected route.
             var prior = liability ?? ticket.CommercialLiability;
-            if (ticket.InferenceCost is not null || ticket.CommercialMayHaveSent || prior is { Disposition: not "never_sent" } ||
+            if (ticket.InferenceCost is not null || ticket.CommercialMayHaveSent || ticket.CommercialEvidence is not null ||
+                prior is { Disposition: not "never_sent" } or { SettledMicroUsd: not null } or { ObservedSubscription: not (null or "unknown") } ||
                 Volatile.Read(ref ticket.CommercialAttemptState) is not (null or "never_sent"))
                 return new(prior?.Attempt.ToString("N") ?? ticket.Id, route, "unknown");
             return new(ticket.Id, route, "local") { Amount = 0 };

@@ -112,7 +112,8 @@ public static class RouterConfigLoader
                     {
                         if (!host.NameEquals("host")) continue;
                         if (seenHost) throw new RouterConfigException("duplicate host configuration");
-                        CheckManagedHost(ConfigDeclaration.Read(host.Value));
+                        try { CheckManagedHost(ConfigDeclaration.Read(host.Value)); }
+                        catch (RouterConfigException error) { throw new RouterConfigException($"host: {error.Message}"); }
                         seenHost = true;
                     }
                 }
