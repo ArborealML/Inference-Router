@@ -136,8 +136,14 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
 
     internal void ValidateWorkstationRoute(RouterConfig config, WorkstationLocalRoute route)
     {
-        if (config.OwnedPrivatePolicy || !store.UsesGroupJournals || config.HttpHandlerFactory is not null ||
-            _destinations.Count != 1 || !_destinations.TryGetValue(route.Engine, out var enrollment) ||
+        if (!store.UsesGroupJournals || _destinations.Count != 1 || !_destinations.TryGetValue(route.Engine, out var enrollment))
+            throw InvalidWorkstationRoute();
+        ValidateWorkstationRoute(config, route, enrollment);
+    }
+
+    internal static void ValidateWorkstationRoute(RouterConfig config, WorkstationLocalRoute route, PrivateDestinationEnrollment enrollment)
+    {
+        if (config.OwnedPrivatePolicy || config.HttpHandlerFactory is not null || enrollment.Engine != route.Engine ||
             !config.Engines.TryGetValue(route.Engine, out var engine) || engine.Name != route.Engine ||
             !IsIdentifier(route.Engine) || engine.Kind != EngineKind.OpenAiCompatible ||
             !engine.HasExplicitRouterLifecycle || engine.Lifecycle != EngineLifecycleKind.Docker ||
@@ -147,8 +153,11 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
             !enrollment.Capabilities.HasFlag(PrivateDestinationCapability.Chat) ||
             !engine.Catalog.TryGetValue(route.Model, out var model) || model.Name != route.Model ||
             engine.InferenceHeaders.Enabled || config.CommercialProviders.Values.Any(static provider => provider.Enabled))
-            throw new RouterConfigException("Shared workstation admission requires one exact enrolled local Docker route.");
+            throw InvalidWorkstationRoute();
     }
+
+    private static RouterConfigException InvalidWorkstationRoute() =>
+        new("Shared workstation admission requires one exact enrolled local Docker route.");
 
     internal bool ValidRestrictions(VerifiedInferenceScope scope) => ValidNames(scope.Allow) && ValidNames(scope.Deny);
 

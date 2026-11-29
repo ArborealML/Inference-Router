@@ -127,6 +127,11 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         if (!current) changed?.Invoke(false);
     }
 
+    internal void FenceWorkstationPolicy()
+    {
+        if (_workstationIdentity is not null) Fence();
+    }
+
     private Dictionary<string, CommercialCredentialEpoch> ValidateEpochs(CommercialCredentialEpoch[]? epochs)
     {
         if (epochs is null || epochs.Length > _providers.Count) throw Unavailable();

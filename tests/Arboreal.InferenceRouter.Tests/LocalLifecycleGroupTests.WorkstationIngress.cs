@@ -47,7 +47,9 @@ public sealed partial class LocalLifecycleGroupTests
                 WorkstationConversationKind.Fresh);
             Assert.True(await state.BindCallerAsync(caller, ct));
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var controlService = new WorkstationPolicyService(authorityEnrollment, state).ServeAsync(authorityCert, ct, () => ready.SetResult());
+            using var authorityStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var controlService = new WorkstationPolicyService(authorityEnrollment, state).ServeAsync(authorityCert,
+                authorityStop.Token, () => ready.SetResult());
             try
             {
                 await ready.Task.WaitAsync(ct);
@@ -94,6 +96,8 @@ public sealed partial class LocalLifecycleGroupTests
                 var destination = new PrivateDestinationEnrollment(engine, endpoint, "/models", "/props", PrivateDestinationCapability.Chat);
                 var binding = new WorkstationWriterEnrollment(1, domain, owner, configPath, new('B', 64),
                     peer, grant, new("127.0.0.1", protectedPort), destination, model);
+                Assert.Throws<RouterConfigException>(() =>
+                    OwnedPrivatePolicy.ValidateWorkstationRoute(config.Config, new(engine, "missing-model"), destination));
                 using var store = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(directory.FullName, "router-policy"),
                     authority, authority, initialize: true, ct);
                 store.BindWriterFence(() => authority.IsCurrent, authority.TryConsumeWriter);
@@ -135,7 +139,8 @@ public sealed partial class LocalLifecycleGroupTests
                     Assert.Equal(root.PolicyStore, stateJson.RootElement.GetProperty("Policy").GetProperty("Effective").GetProperty("PolicyStore").GetGuid());
 
                     using var privateReply = await SendAsync(secure, HttpMethod.Post, "/v1/chat/completions", ct, proofs[3], root.Group,
-                        """{"model":"fixture-model","messages":[{"role":"user","content":"private fixture"}]}""");
+                        """{"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"private fixture"}]}""",
+                        thread: "private-scope");
                     Assert.Equal(HttpStatusCode.OK, privateReply.StatusCode);
                     var ticket = Assert.Single(privateReply.Headers.GetValues("X-Inference-Ticket"));
                     using var privateLookup = await SendAsync(ordinary, HttpMethod.Get, "/admin/tickets/" + ticket, ct);
@@ -145,8 +150,15 @@ public sealed partial class LocalLifecycleGroupTests
                     Assert.DoesNotContain(root.Group, await ordinaryStatus.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
                     Assert.DoesNotContain(ticket, await ordinaryStatus.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
                     using var ordinaryReply = await SendAsync(ordinary, HttpMethod.Post, "/v1/chat/completions", ct, body:
-                        """{"model":"fixture-model","messages":[{"role":"user","content":"ordinary fixture"}]}""");
+                        """{"model":"fixture-model","stream":true,"messages":[{"role":"user","content":"ordinary fixture"}]}""",
+                        thread: "ordinary-scope");
                     Assert.Equal(HttpStatusCode.OK, ordinaryReply.StatusCode);
+                    using var previews = await ordinary.GetAsync("/admin/thread-previews", ct);
+                    Assert.Equal(HttpStatusCode.OK, previews.StatusCode);
+                    var preview = await previews.Content.ReadAsStringAsync(ct);
+                    Assert.Contains("ordinary-scope", preview, StringComparison.Ordinal);
+                    Assert.DoesNotContain("private-scope", preview, StringComparison.Ordinal);
+                    Assert.DoesNotContain("private fixture", preview, StringComparison.Ordinal);
                     var ordinaryTicket = Assert.Single(ordinaryReply.Headers.GetValues("X-Inference-Ticket"));
                     using var events = await ordinary.GetAsync("/admin/events?kinds=request.completed", HttpCompletionOption.ResponseHeadersRead, ct);
                     Assert.Equal(HttpStatusCode.OK, events.StatusCode);
@@ -160,6 +172,15 @@ public sealed partial class LocalLifecycleGroupTests
                         StringComparison.Ordinal), configPath);
                     Assert.Equal(ConfigReloadStatus.RestartRequired, (await router.ApplyConfigurationAsync(altered, 1, ct)).Status);
                     Assert.Equal(1, router.CurrentGeneration.Number);
+
+                    await authorityStop.CancelAsync();
+                    await controlService;
+                    await controls.WaitAsync(ct);
+                    Assert.False(authority.IsCurrent);
+                    using var privateAfterLoss = await SendAsync(secure, HttpMethod.Get, "/admin/status", ct, proofs[1], root.Group);
+                    Assert.Equal(HttpStatusCode.Forbidden, privateAfterLoss.StatusCode);
+                    using var ordinaryAfterLoss = await ordinary.GetAsync("/admin/status", ct);
+                    Assert.Equal(HttpStatusCode.OK, ordinaryAfterLoss.StatusCode);
                 }
                 finally
                 {
@@ -177,11 +198,12 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     private static async Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string path, CancellationToken ct,
-        string? proof = null, string? group = null, string? body = null)
+        string? proof = null, string? group = null, string? body = null, string? thread = null)
     {
         using var request = new HttpRequestMessage(method, path);
         if (proof is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", proof);
         if (group is not null) request.Headers.Add("X-Inference-Policy-Group", group);
+        if (thread is not null) request.Headers.Add("X-Inference-Thread", thread);
         if (body is not null) request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         return await client.SendAsync(request, ct);
     }

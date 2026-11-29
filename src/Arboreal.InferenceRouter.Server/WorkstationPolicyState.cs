@@ -119,7 +119,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                 callers.Domain != domain || callers.Callers is not { Length: <= MaxCallers } ||
                 callers.Callers.Any(caller => caller is null || !caller.IsValid()) ||
                 callers.Callers.Any(caller => caller.RootProofRevision is { } revision && (root.Head is null || revision > root.Head.Revision)) ||
-                callers.Callers.Where(static caller => caller.Group is not null).GroupBy(static caller => caller.Group)
+                callers.Callers.Where(static caller => caller.Group is not null).GroupBy(static caller => caller.Group, StringComparer.Ordinal)
                     .Any(static records => records.Count() != 1) ||
                 callers.Callers.Select(caller => caller.Session).Distinct().Count() != callers.Callers.Length ||
                 callers.Callers.SelectMany(caller => caller.Proofs.Digests()).Distinct(StringComparer.Ordinal).Count() != callers.Callers.Length * 4)

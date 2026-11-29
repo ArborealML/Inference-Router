@@ -58,6 +58,7 @@ internal static class WorkstationPolicyWriter
             await using var app = ServerApp.Build([], enrollment.OrdinaryConfig, null, TimeProvider.System,
                 ownedComposition: composition, workstation: shared);
             var router = app.Services.GetRequiredService<RouterCore>();
+            authority.OnChanged(_ => router.CommercialAuthorityChanged());
             using var controls = CancellationTokenSource.CreateLinkedTokenSource(ct, app.Lifetime.ApplicationStopping);
             var control = ApplyLoweringAsync(enrollment, store, router, authority, controls.Token);
             try
@@ -68,6 +69,7 @@ internal static class WorkstationPolicyWriter
             }
             finally
             {
+                authority.OnChanged(null);
                 await controls.CancelAsync().ConfigureAwait(false);
                 await control.ConfigureAwait(false);
             }
@@ -136,6 +138,10 @@ internal static class WorkstationPolicyWriter
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        finally
+        {
+            if (!ct.IsCancellationRequested) authority.FenceWorkstationPolicy();
+        }
     }
 
     private static (WorkstationWriterEnrollment Enrollment, string Manifest, ReloadConfiguration Configuration,
@@ -150,6 +156,8 @@ internal static class WorkstationPolicyWriter
             var approvedConfig = RouterConfigLoader.LoadForReload(new UTF8Encoding(false, true).GetString(approved), enrollment.OrdinaryConfig);
             var ordinaryConfig = RouterConfigLoader.LoadForReload(File.ReadAllText(enrollment.OrdinaryConfig), enrollment.OrdinaryConfig);
             if (!approvedConfig.RetainsEngine(ordinaryConfig, enrollment.Destination.Engine)) throw Invalid();
+            OwnedPrivatePolicy.ValidateWorkstationRoute(ordinaryConfig.Config,
+                new(enrollment.Destination.Engine, enrollment.Model), enrollment.Destination);
             if (!Uri.TryCreate(ordinaryConfig.Config.Listen, UriKind.Absolute, out var listen) || listen.Scheme != Uri.UriSchemeHttp ||
                 listen.AbsolutePath != "/" || listen.UserInfo.Length != 0 || listen.Query.Length != 0 || listen.Fragment.Length != 0 ||
                 listen.Port <= 0 || listen.Port == enrollment.Protected.Port ||

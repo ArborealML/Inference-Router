@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.232)
+Status: draft, continuously revised (v0.12.233)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.233 — supervise the workstation approval stream and check exact protected route enrollment before initialization (§§5.6.2, 14).
 
 - v0.12.232 — order caller activation against root publication and verify exact current policy during human approval (§§5.6.2, 14).
 
@@ -3146,7 +3148,8 @@ and events, and the policy controls. Its catalog lists the exact enrolled model.
 The ordinary status view reports ordinary queue and thread state, and the
 ordinary ticket lookup and feed exclude owned records. The ordinary listener
 continues to serve when the authority lease expires. Scoped work requires the
-current lease and confirmed policy.
+current lease and confirmed policy. An unexpected end of the approval reader
+withdraws the protected writer fence while ordinary service continues.
 
 The protected writer manifest commits the authorized baseline configuration.
 Startup verifies the exact enrolled engine declaration against the current
@@ -6372,8 +6375,9 @@ actual provider's admission contract.
   the private route's narrower capabilities. Exercise separate loopback HTTP
   and HTTPS listeners against the same router. Verify root confirmation over
   the authority socket, deny the protected group on the plain listener, prove
-  ordinary diagnostics exclude the protected ticket, and reject replacement of
-  the enrolled engine in a reload.
+  ordinary diagnostics and previews exclude the protected ticket, and reject
+  replacement of the enrolled engine in a reload. Close the authority connection
+  and verify the protected path refuses new reads while ordinary status responds.
 
 - **Unit**: priority comparability, queue ordering/overflow, scheduler
   scoring (affinity vs busy), serving-profile escalation decisions (fit, smallest
