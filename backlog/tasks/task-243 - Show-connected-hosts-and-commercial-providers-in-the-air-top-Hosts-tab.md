@@ -1,14 +1,15 @@
 ---
 id: TASK-243
 title: Show connected hosts and commercial providers in the air top Hosts tab
-status: Blocked
+status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:34:00Z'
-updated_date: '2026-11-29T05:06:00Z'
+updated_date: '2026-11-29T14:51:00Z'
 labels: []
 milestone: m-15
-dependencies: []
+dependencies:
+  - TASK-247
 priority: high
 ordinal: 242000
 ---
@@ -16,7 +17,7 @@ ordinal: 242000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The owner’s source assignment in TASK-246 unblocks the next monitor feature. The Hosts tab should show connected machines and commercial providers, their engines and observed work.
+The live Threads inspector handoff in TASK-247 wakes the next monitor assignment. The Hosts tab should show connected machines and commercial providers, their engines and observed work.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
