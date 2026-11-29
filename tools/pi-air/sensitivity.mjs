@@ -868,6 +868,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 session.releasedAt = {scope: policyScope(binding), store: confirmation.store, revision: result.revision};
                 session.guarded = false;
                 remember(session);
+                session.ui.setStatus("air-sensitivity", "s: n");
             }
             const controlOnly = previouslyGuarded && !session.confirmation?.inference;
             context.ui.notify(status + " Already off." + (controlOnly ? " " + blockedInference : ""),

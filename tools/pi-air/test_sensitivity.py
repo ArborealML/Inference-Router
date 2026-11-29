@@ -442,6 +442,16 @@ class SessionSensitivityTest(unittest.TestCase):
                     status.status = (18, True, "confirmed")
                     notice("/sensitive off", "group or revision changed")
                     self.assertEqual(4, len(status.user_lowerings))
+                    notice("/sensitive on", "already confirms this policy group is sensitive")
+                    status.status = (19, False, "confirmed")
+                    offset = len(pi.seen)
+                    notice("/sensitive off", "Already off.")
+                    events = pi.seen[offset:]
+                    acknowledged = next(i for i, event in enumerate(events) if event.get("method") == "notify"
+                                        and "Already off." in event.get("message", ""))
+                    labels = [event.get("statusText") for event in events[:acknowledged]
+                              if event.get("method") == "setStatus" and event.get("statusKey") == "air-sensitivity"]
+                    self.assertEqual("s: n", labels[-1])
                     self.assertFalse(any("approval" in event.get("message", "") for event in pi.seen if event.get("method") == "notify"))
                 authorized, group, operation = status.user_lowerings[0]
                 self.assertTrue(authorized)
