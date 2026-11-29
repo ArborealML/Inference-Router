@@ -167,7 +167,30 @@ class SessionCostTest(unittest.TestCase):
         env.update(PI_CODING_AGENT_DIR=str(work), PI_OFFLINE="1", TERM="xterm-256color",
                    PI_AIR_BASE_URL=f"http://127.0.0.1:{router.server_port}/v1", PI_AIR_WIRE_CAPABILITIES_FILE=str(wire))
         entry = Path(__file__).resolve().with_name("index.mjs")
-        args = ["pi", "--no-extensions", "-e", str(entry), "--no-skills", "--no-context-files", "--no-mcp",
+        notifications = work / "notifications.jsonl"
+        notifications.touch()
+        wrapper = work / "observe-notifications.mjs"
+        wrapper.write_text('import air from ' + json.dumps(str(entry)) + ';\n' + r"""
+import {appendFileSync} from "node:fs";
+export default function observe(pi) {
+    return air({...pi, on(event, handler) {
+        pi.on(event, (payload, context) => {
+            const notify = (message, severity) => {
+                appendFileSync(process.env.FIXTURE_NOTIFICATIONS, JSON.stringify({message, severity}) + "\n");
+                return context.ui.notify(message, severity);
+            };
+            const ui = Object.create(context.ui, {notify: {value: notify}});
+            return handler(payload, Object.create(context, {ui: {value: ui}}));
+        });
+    }});
+}
+""")
+        env["FIXTURE_NOTIFICATIONS"] = str(notifications)
+        def cost_warnings():
+            return [row for line in notifications.read_text().splitlines()
+                    if (row := json.loads(line))["severity"] == "warning" and "could not attribute" in row["message"]]
+
+        args = ["pi", "--no-extensions", "-e", str(wrapper), "--no-skills", "--no-context-files", "--no-mcp",
                 "--tools", "read", "--provider", "air", "--model", MODEL, "--session-dir", str(session_dir)]
 
         @contextmanager
@@ -225,12 +248,17 @@ class SessionCostTest(unittest.TestCase):
             expect(terminal, b"fixture t00000002-1111")
             wait_saved(2)
             for index, prompt in enumerate(prompts, 3):
+                before = len(cost_warnings())
                 os.write(terminal, prompt.encode() + b"\r")
                 expect(terminal, f"fixture t{index:08x}-1111".encode())
                 wait_saved(index)
+                if prompt == "unknown":
+                    self.assertEqual(before + 1, len(cost_warnings()))
+            before_tool = cost_warnings()
             os.write(terminal, b"cancelled tool\r")
             expect(terminal, f"fixture t{count:08x}-1111".encode())
             wait_saved(count)
+            self.assertEqual(before_tool, cost_warnings())
             os.write(terminal, b"/session\r")
             expect(terminal, b"Total: $0.031")
 
