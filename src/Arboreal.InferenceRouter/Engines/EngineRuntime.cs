@@ -432,7 +432,6 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         HealthFromClaim = false,
         ModelContextWindows = EngineCapability.NoModelContextWindows,
         MissingHostedWindows = EngineCapability.NoHostedModels,
-        ConfirmedMissingHostedWindows = EngineCapability.NoHostedModels,
         Serving = default,
         SwitchProof = null,
         NativeWatch = UnknownNativeWatch(current.NativeWatch),
@@ -524,10 +523,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     {
         var (sameRoster, sameWindows) = CompareModelsObservation(current, observation);
         var missing = observation.MissingHostedWindows ?? EngineCapability.NoHostedModels;
-        var repeated = current.Healthy && !missing.IsEmpty ? current.MissingHostedWindows.Intersect(missing) : EngineCapability.NoHostedModels;
         var sameMissing = current.MissingHostedWindows.SetEquals(missing);
-        var sameRepeated = current.ConfirmedMissingHostedWindows.SetEquals(repeated);
-        if (current.Healthy && sameRoster && sameWindows && sameMissing && sameRepeated && current.Serving == serving) return current;
+        if (current.Healthy && sameRoster && sameWindows && sameMissing && current.Serving == serving) return current;
         var compatibleProof = current.Healthy && sameRoster &&
             current.Serving.ContextWindow == serving.ContextWindow &&
             string.Equals(current.Serving.Model, serving.Model, StringComparison.OrdinalIgnoreCase) &&
@@ -539,7 +536,6 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             ModelRoster = sameRoster ? current.ModelRoster : observation.LoadedModels,
             ModelContextWindows = sameWindows ? current.ModelContextWindows : observation.ContextWindows,
             MissingHostedWindows = sameMissing ? current.MissingHostedWindows : missing,
-            ConfirmedMissingHostedWindows = sameRepeated ? current.ConfirmedMissingHostedWindows : repeated,
             Serving = serving,
             HealthFromClaim = false,
             SwitchProof = compatibleProof ? current.SwitchProof : null,
@@ -2520,7 +2516,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             return new RouterRequestException("hosted_capacity_unconfigured",
                 $"Hosted engine {WireText.Ident(Name)} requires positive maximum parallelism (capabilities.max_slots) to route model {WireText.Ident(model)} outside its configured catalog.");
 
-        if (UsesHostedModelWindows && cap.Healthy && cap.ConfirmedMissingHostedWindows.Contains(model))
+        if (UsesHostedModelWindows && cap.Healthy && cap.MissingHostedWindows.Contains(model))
             return new RouterRequestException("hosted_capacity_unconfigured",
                 $"Hosted engine {WireText.Ident(Name)} has no positive context window for model {WireText.Ident(model)}. Check models_context_window_path against the provider's model row.");
 

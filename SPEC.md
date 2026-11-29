@@ -4298,8 +4298,8 @@ and limits.
 
 A provider outage, missing active model row, ambiguous row, or occupied endpoint can leave
 the ticket queued. A fresh model-window publication or released slot wakes the dispatcher.
-If two consecutive complete observations identify a healthy target row without the required
-positive field, AIR treats it as a capacity configuration error when no alternative can serve.
+A complete, unambiguous observation of a loaded target row without the required positive
+field establishes a capacity configuration error when no alternative can serve.
 A forward-only engine with multiple active models needs a per-model row selector for explicit
 context minimums. A legacy forwarder without that selector can still serve ordinary requests
 or use its current model-bound health gauge. A fitting alternative can serve immediately, and

@@ -25,7 +25,8 @@ public sealed class HostedModelContextTests
     {
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = bound.Token;
-        using var provider = new HostedHandler();
+        string? forwardedBody = null;
+        using var provider = new HostedHandler { CaptureCompletionBodyForTests = body => forwardedBody = body };
         var config = Config(Engine("host", rowPath: true, parallelism: null, tiers: true), _ => provider);
         await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
         await app.StartAsync(ct);
@@ -45,6 +46,9 @@ public sealed class HostedModelContextTests
         Assert.Equal("host", router.TryGetTicket(Ticket(served))?.Engine);
         Assert.Equal("Completed", router.TryGetTicket(Ticket(served))?.State);
         Assert.Equal("original", Assert.Single(provider.ExecutionOrder));
+        Assert.NotNull(forwardedBody);
+        using var forwarded = JsonDocument.Parse(forwardedBody);
+        Assert.Equal(WideModel, forwarded.RootElement.GetProperty("model").GetString());
 
         using var small = Request("short", "too large for this model", 262_144);
         using var rejected = await http.SendAsync(small, ct);
@@ -148,14 +152,16 @@ public sealed class HostedModelContextTests
             HoldCompletions = true,
             AfterHeldCompletionEnteredForTests = () => entered.TrySetResult(),
         };
-        var config = Config(Engine("broken", rowPath: false, parallelism: null, tiers: true) +
-            Engine("good", rowPath: true, parallelism: 1, tiers: true),
+        var brokenDeclaration = Engine("broken", rowPath: true, parallelism: 1, tiers: true)
+            .Replace("max_model_len", "incorrect_context_field", StringComparison.Ordinal);
+        var config = Config(brokenDeclaration + Engine("good", rowPath: true, parallelism: 1, tiers: true),
             definition => definition.Name == "broken" ? broken : good);
         await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
         await app.StartAsync(ct);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var router = app.Services.GetRequiredService<RouterCore>();
         foreach (var engine in router.Engines.Values) Assert.True(await engine.ProbeHealthOnceAsync(ct));
+        Assert.Contains(WideModel, router.Engines["broken"].Capability.MissingHostedWindows);
 
         using var held = Request(WideModel, "held", 262_144);
         var first = http.SendAsync(held, ct);
@@ -227,7 +233,7 @@ public sealed class HostedModelContextTests
     }
 
     [Fact(Timeout = 20_000)]
-    public async Task RepeatedHealthyRowWithoutItsConfiguredFieldRefusesTheOriginal()
+    public async Task FirstHealthyRowWithMissingFieldRefusesBeforeAnotherPoll()
     {
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = bound.Token;
@@ -235,15 +241,17 @@ public sealed class HostedModelContextTests
         var declaration = Engine("host", rowPath: true, parallelism: 1)
             .Replace("max_model_len", "incorrect_context_field", StringComparison.Ordinal);
         var config = Config(declaration, _ => provider);
-        await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
+        await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configPath: null, configOverride: config,
+            streamClock: TimeProvider.System, startDispatcher: false);
         await app.StartAsync(ct);
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         var router = app.Services.GetRequiredService<RouterCore>();
         var engine = router.Engines["host"];
+        Assert.Equal(0, engine.Capability.Version);
         Assert.True(await engine.ProbeHealthOnceAsync(ct));
-        Assert.True(await engine.ProbeHealthOnceAsync(ct));
+        Assert.Equal(1, engine.Capability.Version);
         Assert.True(engine.Capability.Healthy);
-        Assert.Contains(WideModel, engine.Capability.ConfirmedMissingHostedWindows);
+        Assert.Contains(WideModel, engine.Capability.MissingHostedWindows);
         using var request = Request(WideModel, "wrong operator field", 262_144);
         using var response = await http.SendAsync(request, ct);
         await AssertError(response, HttpStatusCode.Conflict, "hosted_capacity_unconfigured",
