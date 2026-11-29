@@ -1,11 +1,11 @@
 ---
 id: TASK-234
 title: Prove DeepSeek request fit from the same prompt Maya generates
-status: Preparing
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T00:18:00Z'
-updated_date: '2026-11-29T00:22:00Z'
+updated_date: '2026-11-29T00:46:00Z'
 labels: []
 milestone: m-22
 dependencies: []
@@ -18,7 +18,7 @@ ordinal: 233000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The native fit plan has passed source review. Implementation follows the explicit-floor preview correction. The installed Maya meter undercounted a forced tool call and overcounted repeated tool results. Automatic allocation needs a native fit contract for ordinary text, tools and reasoning that preserves the existing meter, cache and legacy generation.
+Maya is implementing native fit for ordinary DeepSeek text, tools and reasoning. Both planning and generation must use the actual renderer and preserve existing loop guards and cache behavior.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -38,5 +38,5 @@ Extract the text-only initial preparation shared with generation; retain guard d
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Independent source review identified mutable tool ordering, loop-guard notes and collapse, forced tool prefixes, hidden tokens on reasoning restarts and the one-token continuation after exhaustion. These distinguish an actual native fit receipt from the existing UI counter. The initial AIR ingress and Pi explicit minimum can land separately.
+The [native implementation](https://github.com/ArborealML/project-maya/pull/3) matched three recorded generation counts using the deployed template and real tokenizer: 291 for forced tools with reasoning off and on, and 421 for repeated tool results. The old meter gave 278, 302 and 458. Independent review reproduced shared cache mutation during planning. Corrections also bound planner input and concurrent work, and bind the actual generation write to the verified worker across a parallel restart. Live qualification follows.
 <!-- SECTION:NOTES:END -->
