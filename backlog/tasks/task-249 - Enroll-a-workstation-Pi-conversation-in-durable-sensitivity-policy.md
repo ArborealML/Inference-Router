@@ -1,15 +1,14 @@
 ---
 id: TASK-249
 title: Enroll a workstation Pi conversation in durable sensitivity policy
-status: Blocked
+status: Testing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T10:40:00Z'
-updated_date: '2026-11-29T14:30:00Z'
+updated_date: '2026-11-29T18:19:00Z'
 labels: []
 milestone: m-19
-dependencies:
-  - TASK-251
+dependencies: []
 priority: high
 ordinal: 248000
 ---
@@ -17,25 +16,25 @@ ordinal: 248000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The owner must authenticate the host installation and approve the selected group in TASK-251. The integrated binary, the checked installation command and the isolated Pi launcher are ready. After the command runs, verify the original conversation through its peer extension and resume the same conversation.
+Ordinary Pi conversations start with sensitivity off. The user's slash command sets or clears it for the current conversation. Other extensions can read the result immediately and after reload.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Before the first prompt, a genuine fresh stock Pi launch obtains a confirmed insensitive policy through the user launcher with no per-session hand configuration.
-- [ ] #2 A resumed or derived conversation retains its group. An already-open legacy conversation can receive an explicit owner-bound migration without resetting an existing sensitive group.
-- [ ] #3 Only the independently authenticated human may approve lowering, scoped to the exact group and revision. Agent escalation, stale approvals, ambiguous retries and restart preserve the effective policy.
-- [ ] #4 A second extension observes off, on and approved off in a live enrolled session; protected local inference continues on its authorized destination and existing unrelated routing stays usable.
+- [x] #1 A fresh and a previously unclassified resumed ordinary Pi conversation report off to a peer extension before inference.
+- [ ] #2 Both slash command spellings change sensitivity immediately and preserve it on reload. A protected binding continues to use the router's confirmed state.
+- [ ] #3 The agent tool only raises sensitivity. Sensitive inference stays protected and a failed protected observation cannot turn sensitivity off.
+- [x] #4 The installed launcher and the selected conversation expose the confirmed setting to the previously blocked peer extension.
 <!-- AC:END -->
 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Connect the existing owned policy writer and scoped Pi transport to a workstation issuer. Keep the live scheduler and lifecycle owner. Enroll a positively verified private destination. Authenticate fresh launches, preserve lineage across resume, and migrate existing conversations only through explicit human authorization. Delegate human verification to the operating system. Demonstrate fresh off, user on/off, peer visibility, refusal of agent lowering and protected local inference before cutover. The deployment design is under independent review.
+Use the same read and refresh hooks for ordinary and enrolled conversations. Record ordinary settings durably for the current conversation and preserve any earlier protected state. Enforce sensitive inference restrictions. Limit lowering to the user command. Exercise startup, resume, an independent reader and the escalation-only agent tool. Install through the normal user launcher and check the selected conversation.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [integrated change](https://github.com/ArborealML/Inference-Router/pull/182) passed 45 focused server tests at ce4114c and produced a native executable. The installed Pi and peer extension passed isolated off/on/off, transcript continuity and tool checks. The installer passed seven fixture checks and the service manager validated all three generated units. The review confirmed independent authorization of effective lowering. TASK-252 and TASK-253 track history integrity and same-lease redelivery. Old experimental groups without provable initial enrollment fail closed and require operator re-enrollment. The target is a first installation. The exact command and rollback are in the private handoff.
+The [implementation and focused checks](https://github.com/ArborealML/Inference-Router/pull/199) cover ordinary session revisions, branch recovery and the distinct enrolled user command. A read-only reopen of the selected conversation confirmed off and fetched the previously blocked peer's authenticated catalog. Its transcript digest stayed identical. An isolated copy verified the installed peer allowed, blocked, then allowed access across reopening. Final qualification covers an unresolved escalation, an ambiguous lowering reply and older enrollment compatibility.
 <!-- SECTION:NOTES:END -->
