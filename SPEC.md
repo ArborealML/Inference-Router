@@ -7,6 +7,8 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.238 — reconcile an idle Pi session’s thinking level after catalog capability reload (§13.2).
+
 - v0.12.235 — require the authority's exact human approval before it commits a workstation lowering and check the enrolled initial classification before activating session proofs (§§5.6.2, 14).
 
 - v0.12.234 — accept the advertised private Pi reasoning levels, continuous usage and bounded context warnings on enrolled text routes (§§5.6, 13.2).
@@ -6237,6 +6239,10 @@ earlier request.
   through that hook.
 
 **Pi request dialect.** A model with a hosted or unknown candidate uses the standard OpenAI envelope. All candidate offers, including aliases, must agree on optional fields and reasoning efforts. Pi advertises only those shared settings and serializes top-level reasoning effort for qualified OpenAI offers. Qualified local-only offers retain their native template controls and telemetry. Explicit unsupported payload requirements fail before inference. The same provider boundary covers ordinary, retry and auxiliary requests. [Operator capability file](tools/pi-air/README.md#configure-request-fields-for-an-air-route)
+
+When Pi reloads a model with different reasoning capabilities, it reconciles the idle session’s
+thinking level with the refreshed model before sending another turn. Explicit unsupported request
+controls still fail before dispatch.
 
 The private Pi writer enrollment accepts the observed Pi streaming envelope with user
 text parts, bounded text reasoning history, matched function call and tool result

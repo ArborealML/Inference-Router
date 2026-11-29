@@ -202,6 +202,9 @@ export default async function air(pi) {
                 return;
             }
             await pi.setModel(updated);
+        } else {
+            // Reload can restore the new model definition while retaining the previous turn's level.
+            pi.setThinkingLevel(pi.getThinkingLevel());
         }
     }
 
