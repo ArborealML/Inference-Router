@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.203)
+Status: draft, continuously revised (v0.12.211)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.211 — apply strict commercial provider declaration checks across TOML section casing and reject duplicate sections that differ only in case (§7).
 - v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
@@ -3860,6 +3861,8 @@ destinations receive none of these headers. The configured route uses a direct
 connection without automatic redirects, ambient proxies or cookies. Ordinary
 engines must use the built-in forward-only transport. Protected private and
 manager-backed engine declarations reject this option.
+
+TOML validates the commercial provider declaration for every accepted casing of the root section. Multiple root sections that differ only in case are ambiguous and rejected.
 
 Supply up to 32 distinct HTTP field names of at most 128 characters each. Values
 are literal printable ASCII of at most 1,024 characters with no leading or
