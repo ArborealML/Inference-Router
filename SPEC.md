@@ -5336,7 +5336,7 @@ private destination and model, and separate protected listener. The authority's
 writer manifest pins the exact enrollment bytes. The writer, authority and
 HTTPS ingress use distinct certificate identities.
 
-The terminal monitor has Engines, Queues, Events, Threads and Hosts tables with a shared detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. When a row disappears or is reassigned, the selection falls back to the nearest remaining row and refreshes its detail. All widgets update on the terminal event loop.
+The terminal monitor has Engines, Queues, Events, Threads and Hosts tables with a shared detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host starts at the top of its detail. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
 
@@ -6496,6 +6496,8 @@ actual provider's admission contract.
   two execution machines with shared and independent manager links, explicit
   hints, a configured provider, an unassigned route and scoped status. Select a
   row through disconnect, reorder, resize, a stale poll and restored reachability.
+  Scroll within a host across refreshed status and verify selecting another host
+  resets its detail position.
 - **Live Threads previews** (`ThreadPreviewTests`, `StreamRelayTests` and
   `tools/air-top/check-navigation.py --relay`): hold ordinary streams after
   reasoning, tool name and argument fragments and verify the selected prompt and

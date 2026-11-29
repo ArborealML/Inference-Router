@@ -92,6 +92,8 @@ internal static class TopScreen
         string? lastDetail = null;
         int lastWidth = 0;
         string? lastPreviewTicket = null;
+        string? lastHost = null;
+        int lastHostHeight = 0;
         int Row() => table.Value?.SelectedCell.Y ?? 0;
         TopRow? Selected() => (table.Table as TopTable)?.At(Row());
 
@@ -99,8 +101,11 @@ internal static class TopScreen
         {
             if (updating) return;
             int i = page;
-            watch(i == ThreadsPage, i == ThreadsPage ? Selected()?.PreviewTicket : null);
-            string text = Selected()?.Detail ?? (i switch
+            var selected = Selected();
+            string? ticket = i == ThreadsPage ? selected?.PreviewTicket : null;
+            string? host = i == HostsPage ? selected?.Id : null;
+            watch(i == ThreadsPage, ticket);
+            string text = selected?.Detail ?? (i switch
             {
                 1 => "No queued requests.",
                 2 => "No observed events.",
@@ -111,20 +116,41 @@ internal static class TopScreen
             if (i == ThreadsPage && frame.PreviewError is { } error) text = "Preview unavailable (" + error + ")\n" + text;
             if (i == 2) text = (frame.TicketDetail is { } ticketDetail ? ticketDetail + "\n" : "") + frame.Scope + "\n" + text;
             int width = Math.Max(1, detail.Viewport.Width - 1);
-            if (width == lastWidth && string.Equals(text, lastDetail, StringComparison.Ordinal)) return;
+            int height = Math.Max(1, detail.Viewport.Height);
+            if (width == lastWidth && string.Equals(text, lastDetail, StringComparison.Ordinal) &&
+                host == lastHost && (i != HostsPage || height == lastHostHeight)) return;
             lastWidth = width;
             lastDetail = text;
+            int priorHeight = lastHostHeight;
+            lastHostHeight = height;
             var lines = text.Split('\n').SelectMany(line => TextFormatter.WordWrapText(line, width)).ToArray();
             var priorLine = detail.SelectedItem;
-            string? ticket = i == ThreadsPage ? Selected()?.PreviewTicket : null;
-            bool preserve = ticket is not null && ticket == lastPreviewTicket && detail.HasFocus;
+            int priorTop = detail.Viewport.Y;
+            bool preservePreview = ticket is not null && ticket == lastPreviewTicket && detail.HasFocus;
+            bool preserveHost = host is not null && host == lastHost;
             lastPreviewTicket = ticket;
-            detail.SetSource<string>(new(lines));
-            if (ticket is not null && lines.Length > 0)
+            lastHost = host;
+            updating = true;
+            try
             {
-                if (preserve) detail.SelectedItem = Math.Clamp(priorLine ?? 0, 0, lines.Length - 1);
-                else detail.MoveEnd(false);
+                detail.SetSource<string>(new(lines));
+                if (i == HostsPage && lines.Length > 0)
+                {
+                    int line = preserveHost ? Math.Clamp(priorLine ?? 0, 0, lines.Length - 1) : 0;
+                    int maxTop = Math.Max(0, lines.Length - height);
+                    int top = preserveHost ? Math.Clamp(priorTop, 0, maxTop) : 0;
+                    if (preserveHost && priorLine is { } previous && previous >= priorTop && previous - priorTop < priorHeight)
+                        top = Math.Clamp(top, Math.Max(0, line - height + 1), Math.Min(line, maxTop));
+                    detail.SelectedItem = line;
+                    detail.ScrollVertical(top - detail.Viewport.Y);
+                }
+                else if (ticket is not null && lines.Length > 0)
+                {
+                    if (preservePreview) detail.SelectedItem = Math.Clamp(priorLine ?? 0, 0, lines.Length - 1);
+                    else detail.MoveEnd(false);
+                }
             }
+            finally { updating = false; }
         }
         void RememberPosition() =>
             positions[page] = (Selected()?.Id, Row(), table.RowOffset, table.ColumnOffset);
