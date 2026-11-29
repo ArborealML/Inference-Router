@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -202,12 +203,16 @@ public sealed partial class ServingBrokerDirectSocketTests
     }
 
     [Theory(Timeout = 15_000)]
-    [InlineData(1_000, false, false)]
-    [InlineData(8_000, false, false)]
-    [InlineData(8_000, true, false)]
-    [InlineData(8_000, false, true)]
-    public async Task WriterTuningCancelsTheClaimedHttpQueueAtTheEarlierCutoffWithoutDispatch(
-        int ingressMs, bool disconnect, bool expireBeforeHeaders)
+    [InlineData(1_000, "started-stream")]
+    [InlineData(8_000, "started-stream")]
+    [InlineData(8_000, "caller-disconnect")]
+    [InlineData(8_000, "before-headers")]
+    [InlineData(8_000, "before-headers-late-timer")]
+    [InlineData(8_000, "started-stream-late-timer")]
+    [InlineData(8_000, "held-upload")]
+    [InlineData(8_000, "late-final-byte")]
+    [InlineData(450_000, "queue-deadline")]
+    public async Task WriterTuningCancelsTheClaimedHttpQueueAtTheEarlierCutoffWithoutDispatch(int ingressMs, string outcome)
     {
         using var guard = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = guard.Token;
@@ -226,7 +231,9 @@ public sealed partial class ServingBrokerDirectSocketTests
         var offer = ManagerUse(broker.Binding, authority, 1, now);
         var target = offer.Recipe;
         var lease = Tune(offer, now.AddMinutes(-9));
-        var clock = new TuningHttpClock(lease.Expires!.Value.AddSeconds(-2));
+        var leaseMs = outcome == "queue-deadline" ? 400_000 : 2_000;
+        var cutoffMs = Math.Min(ingressMs, leaseMs);
+        var clock = new TuningHttpClock(lease.Expires!.Value.AddMilliseconds(-leaseMs));
         Assert.Equal(TuningBrokerOutcome.Pending, ledger.AcquireTuning(lease, now).Outcome);
         var idle = new TuningExchange(lease.Id, Guid.NewGuid(), TuningExchangeKind.Observe, null, null, 0);
         var idleUse = JoinTune(ledger, broker.Binding, lease, idle, now);
@@ -242,6 +249,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         var settings = new ManagerServingSettings(authority, "127.0.0.1", 0, writerKey.GetCertHashString(HashAlgorithmName.SHA256),
             Tuning: enrollment);
         var original = Guid.NewGuid();
+        var claims = 0;
         var service = new AdoptionManager(ledger, new(authority, 0, 0, route, target, 0, 1, 32_768, 1,
             ManagedOperationTimeoutMs: 300_000), tune: Claim);
         await using var manager = ManagerTransportServer.Build(settings, managerKey, service);
@@ -288,13 +296,13 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.True(host.Admission.PublishRemoteVerified(resident, () => true, duringTransition: false, null));
         Assert.True(router.TryFenceTuning(lease, new(group, scope, PrivateDestinationCapability.Chat)));
         Assert.True(journal.RegisterTuning(lease));
-        var cutoffMs = Math.Min(ingressMs, 2000);
         var expectedCutoff = clock.GetUtcNow().AddMilliseconds(cutoffMs);
+        var expireBeforeHeaders = outcome is "before-headers" or "before-headers-late-timer";
         var enqueued = new TaskCompletionSource<RouterTicket>(TaskCreationOptions.RunContinuationsAsynchronously);
         router.BeforeEnqueueEligibilityForTests = ticket =>
         {
             enqueued.TrySetResult(ticket);
-            if (expireBeforeHeaders) clock.AdvanceTo(cutoffMs);
+            if (expireBeforeHeaders) clock.AdvanceTo(cutoffMs, fireTimers: outcome == "before-headers");
         };
         await app.StartAsync(ct);
 
@@ -308,6 +316,41 @@ public sealed partial class ServingBrokerDirectSocketTests
         await BoundedJsonFrame.WriteAsync(packet,
             new(WriterTuningAction.Start, lease.Id, target.Engine, target.Model, target.Tier, target.PlanDigest, Guid.Empty, original, body.Length),
             TuningTransportJson.Default.WriterTuningRequest, RemoteManagerProtocol.MaximumMetadata, ct);
+        if (outcome is "held-upload" or "late-final-byte")
+        {
+            using var tcp = new TcpClient();
+            await tcp.ConnectAsync(IPAddress.Loopback, directPort, ct);
+            await using var tls = new SslStream(tcp.GetStream());
+            await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+            {
+                TargetHost = "127.0.0.1",
+                RemoteCertificateValidationCallback = (_, cert, _, _) => cert?.GetCertHashString(HashAlgorithmName.SHA256) == writerPin,
+            }, ct);
+            var headers = FormattableString.Invariant($"POST {WriterTuningRequest.Path} HTTP/1.1\r\nHost: 127.0.0.1:{directPort}\r\nContent-Type: application/octet-stream\r\nContent-Length: {packet.Length + body.Length}\r\nConnection: close\r\n\r\n");
+            await tls.WriteAsync(Encoding.ASCII.GetBytes(headers), ct);
+            await tls.WriteAsync(packet.ToArray(), ct);
+            await tls.WriteAsync(body.AsMemory(0, body.Length - 1), ct);
+            await tls.FlushAsync(ct);
+            // The shorter timer can be installed only after valid Start metadata was consumed.
+            await WaitForTimerAsync(cutoffMs);
+            var notifyTimer = outcome == "held-upload";
+            clock.AdvanceTo(cutoffMs, fireTimers: notifyTimer);
+            if (!notifyTimer)
+            {
+                await tls.WriteAsync(body.AsMemory(body.Length - 1), ct);
+                await tls.FlushAsync(ct);
+            }
+            using var reader = new StreamReader(tls, leaveOpen: true);
+            Assert.StartsWith("HTTP/1.1 408 ", await reader.ReadLineAsync(ct));
+            Assert.Contains("deadline_exceeded", await reader.ReadToEndAsync(ct), StringComparison.Ordinal);
+            Assert.Equal(0, Volatile.Read(ref claims));
+            Assert.Equal(0, service.Effects);
+            Assert.False(enqueued.Task.IsCompleted);
+            Assert.Empty(journal.Read().Tickets);
+            Assert.Null(ledger.ReadTuningOriginal(lease, original));
+            return;
+        }
+
         await packet.WriteAsync(body, ct);
         using var request = new HttpRequestMessage(HttpMethod.Post, WriterTuningRequest.Path) { Content = new ByteArrayContent(packet.ToArray()) };
         request.Content.Headers.ContentType = new("application/octet-stream");
@@ -330,31 +373,56 @@ public sealed partial class ServingBrokerDirectSocketTests
             Assert.StartsWith(": [router keepalive seq=0", await reader.ReadLineAsync(ct));
             Assert.Equal("", await reader.ReadLineAsync(ct));
             var remainingBody = reader.ReadToEndAsync(caller.Token);
-            var beforeCutoff = disconnect ? 500 : cutoffMs - 1;
-            clock.AdvanceTo(beforeCutoff);
-            Assert.False(remainingBody.IsCompleted);
-            if (disconnect)
+            if (outcome == "queue-deadline")
             {
+                clock.AdvanceTo(300_000);
+                var terminal = await remainingBody.WaitAsync(ct);
+                Assert.Contains("deadline_exceeded", terminal, StringComparison.Ordinal);
+                Assert.Equal(1, terminal.Split("data: [DONE]", StringSplitOptions.None).Length - 1);
+            }
+            else if (outcome == "caller-disconnect")
+            {
+                clock.AdvanceTo(500);
+                Assert.False(remainingBody.IsCompleted);
                 await caller.CancelAsync();
                 await Assert.ThrowsAnyAsync<OperationCanceledException>(() => remainingBody);
                 response.Dispose();
             }
             else
             {
-                clock.AdvanceTo(cutoffMs);
+                clock.AdvanceTo(cutoffMs - 1);
+                Assert.False(remainingBody.IsCompleted);
+                if (outcome == "started-stream-late-timer")
+                {
+                    await WaitForTimerAsync(4_000);
+                    var heartbeat = clock.CaptureCallback(TimeSpan.FromSeconds(4).Ticks);
+                    clock.AdvanceTo(4_000, fireTimers: false);
+                    heartbeat();
+                }
+                else clock.AdvanceTo(cutoffMs);
                 await Assert.ThrowsAnyAsync<IOException>(() => remainingBody.WaitAsync(ct));
             }
         }
         _ = await Record.ExceptionAsync(() => ticket.CompletionTask.WaitAsync(ct));
         var row = Assert.Single(journal.Read().Tickets);
-        Assert.Equal(TicketState.Cancelled, row.Terminal?.State);
+        var absoluteQueueCheck = outcome is "before-headers-late-timer" or "queue-deadline";
+        Assert.Equal(absoluteQueueCheck ? TicketState.Failed : TicketState.Cancelled, row.Terminal?.State);
+        Assert.Equal(absoluteQueueCheck ? "deadline_exceeded" : "cancelled", row.Terminal?.Code);
         Assert.Null(row.SelectedEvent);
         Assert.Null(row.Dispatch);
+        Assert.Equal(1, Volatile.Read(ref claims));
         Assert.Equal(0, service.Effects);
         Assert.Equal(TuningOriginalPhase.Claimed, ledger.ReadTuningOriginal(lease, original)?.Phase);
 
+        async Task WaitForTimerAsync(int milliseconds)
+        {
+            var due = TimeSpan.FromMilliseconds(milliseconds).Ticks;
+            while (!clock.HasTimerAt(due)) await Task.Delay(1, ct);
+        }
+
         ManagerTuningReply Claim(ManagerTuningRequest command, ReadOnlyMemory<byte> _)
         {
+            Interlocked.Increment(ref claims);
             Assert.Equal(ManagerTuningAction.Claim, command.Action);
             Assert.Equal(original, command.Original);
             Assert.Equal(bodyDigest, command.BodySha256);

@@ -212,61 +212,50 @@ public static partial class ServerApp
         ctx.Response.Headers.CacheControl = "no-store";
         UseCountedIngressBody(ctx);
         WriterTuningRequest command;
-        byte[] payload;
         try
         {
             command = await BoundedJsonFrame.ReadAsync(ctx.Request.Body, TuningTransportJson.Default.WriterTuningRequest,
                 RemoteManagerProtocol.MaximumMetadata, token).ConfigureAwait(false);
-            if (!command.IsValid() || !tuning.Admits(scope, command))
-            {
-                await OwnedScopeError(ctx).ConfigureAwait(false);
-                return;
-            }
-            if (command.BodyLength > router.MaxRequestBodyBytes)
-            {
-                await IngressBodyTooLarge(ctx).ConfigureAwait(false);
-                return;
-            }
-            payload = new byte[command.BodyLength];
-            await ctx.Request.Body.ReadExactlyAsync(payload, token).ConfigureAwait(false);
-            if (await ctx.Request.Body.ReadAsync(new byte[1], token).ConfigureAwait(false) != 0)
-                throw new IOException("Unexpected tuning payload.");
         }
         catch (Exception error) when (!token.IsCancellationRequested && OperationHeadTransport.IsUnavailable(error))
         {
-            await WriteErrorAsync(ctx, 400, "invalid_request", "the tuning request could not be read").ConfigureAwait(false);
+            await InvalidTuningBodyAsync(ctx).ConfigureAwait(false);
             return;
         }
-
-        OwnedPolicyGroup group;
-        try { group = await router.ResolveOwnedPolicyAsync(scope, scope.ExistingGroup, OwnedInferencePermission.Tune, false, token)
-                .ConfigureAwait(false); }
-        catch (RouterRequestException)
+        if (!command.IsValid() || !tuning.Admits(scope, command))
         {
             await OwnedScopeError(ctx).ConfigureAwait(false);
             return;
         }
-
-        var policy = new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat);
-        var reservation = journal.Read().Tuning?.Acquire;
-        if (command.Action == WriterTuningAction.Start)
+        if (command.BodyLength > router.MaxRequestBodyBytes)
         {
-            if (reservation is { Expires: { } leaseCutoff } && reservation.Id == command.Lease && leaseCutoff < ingressCutoff)
-            {
-                ingressCutoff = leaseCutoff;
-                var remaining = leaseCutoff - clock.GetUtcNow();
-                if (remaining <= TimeSpan.Zero)
-                {
-                    await IngressDeadline(ctx).ConfigureAwait(false);
-                    return;
-                }
-                await RunWithinIngressDeadlineAsync(ctx, StartSampleAsync, remaining, clock).ConfigureAwait(false);
-            }
-            else await StartSampleAsync(ctx).ConfigureAwait(false);
+            await IngressBodyTooLarge(ctx).ConfigureAwait(false);
             return;
         }
 
-        var reply = await tuning.ActAsync(router, journal, policy, command, payload, token).ConfigureAwait(false);
+        var reservation = journal.Read().Tuning?.Acquire;
+        if (command.Action == WriterTuningAction.Start)
+        {
+            if (reservation is not { Expires: { } leaseCutoff } || reservation.Id != command.Lease)
+            {
+                await TuningOriginalUnavailableAsync(ctx).ConfigureAwait(false);
+                return;
+            }
+            if (leaseCutoff < ingressCutoff) ingressCutoff = leaseCutoff;
+            var remaining = ingressCutoff - clock.GetUtcNow();
+            token.ThrowIfCancellationRequested();
+            if (remaining <= TimeSpan.Zero)
+            {
+                await IngressDeadline(ctx).ConfigureAwait(false);
+                return;
+            }
+            await RunWithinIngressDeadlineAsync(ctx, StartSampleAsync, remaining, clock).ConfigureAwait(false);
+            return;
+        }
+
+        if (await ReadTuningArgumentsAsync().ConfigureAwait(false) is not { } arguments) return;
+        var reply = await tuning.ActAsync(router, journal, new(arguments.Group, scope, PrivateDestinationCapability.Chat),
+            command, arguments.Payload, token).ConfigureAwait(false);
         if (command.Action == WriterTuningAction.Acquire && reply.Outcome == TuningBrokerOutcome.Held)
             reply = reply with { MaximumBodyBytes = Math.Min(router.MaxRequestBodyBytes, RemoteManagerProtocol.MaximumBody) };
 
@@ -282,32 +271,75 @@ public static partial class ServerApp
         await BoundedJsonFrame.WriteAsync(ctx.Response.Body, reply, TuningTransportJson.Default.ManagerTuningReply,
             RemoteManagerProtocol.MaximumMetadata, token).ConfigureAwait(false);
 
-        async Task StartSampleAsync(HttpContext context)
+        async Task<(byte[] Payload, OwnedPolicyGroup Group)?> ReadTuningArgumentsAsync(Action? checkCutoff = null)
+        {
+            var readToken = ctx.RequestAborted;
+            var payload = new byte[command.BodyLength];
+            try
+            {
+                checkCutoff?.Invoke();
+                await ctx.Request.Body.ReadExactlyAsync(payload, readToken).ConfigureAwait(false);
+                checkCutoff?.Invoke();
+                if (await ctx.Request.Body.ReadAsync(new byte[1], readToken).ConfigureAwait(false) != 0)
+                    throw new IOException("Unexpected tuning payload.");
+                checkCutoff?.Invoke();
+            }
+            catch (Exception error) when (!readToken.IsCancellationRequested && OperationHeadTransport.IsUnavailable(error))
+            {
+                checkCutoff?.Invoke();
+                await InvalidTuningBodyAsync(ctx).ConfigureAwait(false);
+                return null;
+            }
+
+            try
+            {
+                var group = await router.ResolveOwnedPolicyAsync(scope, scope.ExistingGroup, OwnedInferencePermission.Tune, false, readToken)
+                    .ConfigureAwait(false);
+                return (payload, group);
+            }
+            catch (RouterRequestException)
+            {
+                checkCutoff?.Invoke();
+                await OwnedScopeError(ctx).ConfigureAwait(false);
+                return null;
+            }
+        }
+
+        async Task StartSampleAsync(HttpContext context, CancellationTokenSource expiry)
         {
             var sampleToken = context.RequestAborted;
-            sampleToken.ThrowIfCancellationRequested();
-            var claim = reservation?.Id == command.Lease
-                ? await tuning.ActAsync(router, journal, policy, command, payload, sampleToken).ConfigureAwait(false)
-                : new ManagerTuningReply(TuningBrokerOutcome.Refused, RefusalStage: TuningRefusalStage.WriterLease);
-            sampleToken.ThrowIfCancellationRequested();
-            if (clock.GetUtcNow() >= ingressCutoff)
-            {
-                await IngressDeadline(context).ConfigureAwait(false);
-                return;
-            }
-            if (ProtectedWriterTuning.ToAuthorizedSample(journal, command, payload, claim) is not { } sample)
+            if (await ReadTuningArgumentsAsync(CheckCutoff).ConfigureAwait(false) is not { } sampleArguments) return;
+            CheckCutoff();
+            var claim = await tuning.ActAsync(router, journal, new(sampleArguments.Group, scope, PrivateDestinationCapability.Chat),
+                command, sampleArguments.Payload, sampleToken).ConfigureAwait(false);
+            CheckCutoff();
+            if (ProtectedWriterTuning.ToAuthorizedSample(journal, command, sampleArguments.Payload, claim) is not { } sample)
             {
                 if (claim.Original is { Ticket: { } ticket } existing && existing.Request == command.Original)
                     context.Response.Headers[ProtectedIngressProtocol.Ticket] = ticket;
-                await WriteErrorAsync(context, 409, "tuning_original_unavailable", "the original tuning sample was not admitted")
-                    .ConfigureAwait(false);
+                await TuningOriginalUnavailableAsync(context).ConfigureAwait(false);
                 return;
             }
-            context.Items[OwnedRequestKey] = new OwnedHttpRequest(scope, group.Group, group);
+            context.Items[OwnedRequestKey] = new OwnedHttpRequest(scope, sampleArguments.Group.Group, sampleArguments.Group);
             ingressAdmission.Deadline = ingressCutoff;
-            await HandleInference(context, router, clock, payload, sample).ConfigureAwait(false);
+            await HandleInference(context, router, clock, sampleArguments.Payload, sample, CheckCutoff).ConfigureAwait(false);
+
+            void CheckCutoff()
+            {
+                sampleToken.ThrowIfCancellationRequested();
+                if (clock.GetUtcNow() < ingressCutoff) return;
+                // A late timer callback cannot turn a crossed cutoff into an upload, claim or reply.
+                expiry.Cancel();
+                sampleToken.ThrowIfCancellationRequested();
+            }
         }
     }
+
+    private static Task InvalidTuningBodyAsync(HttpContext context) =>
+        WriteErrorAsync(context, 400, "invalid_request", "the tuning request could not be read");
+
+    private static Task TuningOriginalUnavailableAsync(HttpContext context) =>
+        WriteErrorAsync(context, 409, "tuning_original_unavailable", "the original tuning sample was not admitted");
 
     internal static string TuningDeadlineDigest(string backendDeadline, TimeSpan ingressDeadline, TuningAcquire acquire)
     {

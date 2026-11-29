@@ -98,16 +98,17 @@ public static partial class ServerApp
 
         var allowed = Minimum(remaining.Value, ingress.Deadline);
         if (admission is not null) admission.Deadline = now + allowed;
-        await RunWithinIngressDeadlineAsync(ctx, next, allowed, clock).ConfigureAwait(false);
+        await RunWithinIngressDeadlineAsync(ctx, (context, _) => next(context), allowed, clock).ConfigureAwait(false);
     }
 
-    private static async Task RunWithinIngressDeadlineAsync(HttpContext ctx, RequestDelegate next, TimeSpan allowed, TimeProvider clock)
+    private static async Task RunWithinIngressDeadlineAsync(HttpContext ctx, Func<HttpContext, CancellationTokenSource, Task> next,
+        TimeSpan allowed, TimeProvider clock)
     {
         using var timer = new CancellationTokenSource(allowed, clock);
         var connection = ctx.RequestAborted;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection, timer.Token);
         ctx.RequestAborted = lifetime.Token;
-        try { await next(ctx).ConfigureAwait(false); }
+        try { await next(ctx, timer).ConfigureAwait(false); }
         catch (OperationCanceledException) when (timer.IsCancellationRequested && !connection.IsCancellationRequested)
         {
             ctx.RequestAborted = connection;

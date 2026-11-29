@@ -185,7 +185,7 @@ public static partial class ServerApp
     // ── inference endpoints ─────────────────────────────────────────────────
 
     private static async Task HandleInference(HttpContext ctx, RouterCore router, TimeProvider streamClock,
-        byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null)
+        byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null, Action? checkCutoff = null)
     {
         var ct = ctx.RequestAborted;
         var owned = ReadOwnedRequest(ctx);
@@ -249,6 +249,7 @@ public static partial class ServerApp
 
         var affinity = ctx.Request.Headers["X-Inference-Affinity"].ToString() is { Length: > 0 } a ? a : null;
 
+        checkCutoff?.Invoke();
         RouterTicket ticket;
         try
         {
@@ -279,7 +280,7 @@ public static partial class ServerApp
         }
         catch (RouterRequestException ex)
         {
-            if (tuning is not null) ct.ThrowIfCancellationRequested();
+            checkCutoff?.Invoke();
             await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             return;
         }
@@ -300,11 +301,12 @@ public static partial class ServerApp
             core.CancelTicket(admitted);
         }, (router, ticket));
 
+        checkCutoff?.Invoke();
         // A protected refusal before queue insertion has an ordinary HTTP error even
         // when SSE was requested. Its ticket index entry cannot acknowledge admission.
         if (stream && (!protectedRequest || ticket.AcceptedByQueue))
         {
-            await StreamTicketAsync(ctx, ticket, streamClock, router, propagateRequestCancellation: tuning is not null).ConfigureAwait(false);
+            await StreamTicketAsync(ctx, ticket, streamClock, router, checkCutoff).ConfigureAwait(false);
         }
         else
         {
@@ -312,17 +314,19 @@ public static partial class ServerApp
             try
             {
                 var result = await ticket.CompletionTask.WaitAsync(ct).ConfigureAwait(false);
+                checkCutoff?.Invoke();
                 ctx.Response.Headers.ContentType = "application/json";
                 await ctx.Response.Body.WriteAsync(result.AsMemory(), ct).ConfigureAwait(false);
                 if (ticket.RemoteBufferedDelivery is not null)
                 {
                     await ctx.Response.Body.FlushAsync(ct).ConfigureAwait(false);
+                    checkCutoff?.Invoke();
                     delivered = !ct.IsCancellationRequested;
                 }
             }
             catch (RouterRequestException ex)
             {
-                if (tuning is not null) ct.ThrowIfCancellationRequested();
+                checkCutoff?.Invoke();
                 await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             }
             finally { ticket.RemoteBufferedDelivery?.TrySetResult(delivered); }
@@ -376,7 +380,7 @@ public static partial class ServerApp
 
     /// <summary>SSE passthrough with keepalive comments until a complete upstream block or terminal result.</summary>
     internal static async Task StreamTicketAsync(HttpContext ctx, RouterTicket ticket, TimeProvider clock,
-        RouterCore? router = null, bool propagateRequestCancellation = false)
+        RouterCore? router = null, Action? checkCutoff = null)
     {
         var ct = ctx.RequestAborted;
         var writerFlushed = false;
@@ -392,7 +396,8 @@ public static partial class ServerApp
             var output = ticket.HttpDelivery is null && ticket.IsHttpStream ? new DefaultStreamOutput() : null;
             var sink = new InferenceStreamSink(writer, ticket, router, clock, output);
             ct.ThrowIfCancellationRequested();
-            var (reader, first) = await ReadFirstChunkAsync(sink, ticket, clock, ct).ConfigureAwait(false);
+            var (reader, first) = await ReadFirstChunkAsync(sink, ticket, clock, checkCutoff, ct).ConfigureAwait(false);
+            checkCutoff?.Invoke();
             // Commissioned selection installs delivery before publishing its stream reader.
             var delivery = ticket.HttpDelivery;
             if (delivery is not null && ticket.HttpOutputEnded) throw new OperationCanceledException(ct);
@@ -402,7 +407,10 @@ public static partial class ServerApp
                 while (await WaitForStreamDataAsync(reader, delivery, ct).ConfigureAwait(false))
                 {
                     while (reader.TryRead(out var chunk))
+                    {
+                        checkCutoff?.Invoke();
                         await sink.WritePayloadAsync(chunk, ct).ConfigureAwait(false);
+                    }
                     if (delivery is null)
                     {
                         var result = await writer.FlushAsync(ct).ConfigureAwait(false);
@@ -412,6 +420,7 @@ public static partial class ServerApp
             }
 
             ct.ThrowIfCancellationRequested();
+            checkCutoff?.Invoke();
             if (delivery is not null && delivery.Sealed.IsCompletedSuccessfully)
             {
                 delivery.AcknowledgeFlush(ticket.ExecCts, ct);
@@ -419,6 +428,7 @@ public static partial class ServerApp
                 try { await ticket.CompletionTask.WaitAsync(ct).ConfigureAwait(false); }
                 catch (RouterRequestException) { }
             }
+            checkCutoff?.Invoke();
             var defaultShutdown = delivery is null && ticket.State is TicketState.Cancelled && ticket.DefaultStreamReadShutdown &&
                 ctx.Response.HasStarted && ctx.Response.StatusCode == 200 && output?.CanAppendTerminal == true;
             if (ticket.WriterTerminalUnavailable)
@@ -437,10 +447,11 @@ public static partial class ServerApp
             {
                 var terminal = ticket.WriterStreamTail ?? (ticket.WriterStreamDone ? WriterStreamDoneFrame : null);
                 if (terminal is not null) await sink.WriteFrameAsync(terminal, ct).ConfigureAwait(false);
+                checkCutoff?.Invoke();
                 writerFlushed = !ct.IsCancellationRequested;
             }
         }
-        catch (OperationCanceledException) when (propagateRequestCancellation && ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (checkCutoff is not null && ct.IsCancellationRequested)
         {
             throw;
         }
@@ -486,8 +497,9 @@ public static partial class ServerApp
     }
 
     private static async Task<(ChannelReader<ReadOnlyMemory<byte>>? Reader, ReadOnlyMemory<byte> First)> ReadFirstChunkAsync(
-        InferenceStreamSink sink, RouterTicket ticket, TimeProvider clock, CancellationToken ct)
+        InferenceStreamSink sink, RouterTicket ticket, TimeProvider clock, Action? checkCutoff, CancellationToken ct)
     {
+        checkCutoff?.Invoke();
         var lastStatus = await WriteKeepaliveAsync(sink, ticket, 0, "", ct).ConfigureAwait(false);
         var sequence = 1;
         using var stopHeartbeat = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -531,6 +543,7 @@ public static partial class ServerApp
                 ct.ThrowIfCancellationRequested();
                 if (progress.IsCompleted || ticket.IsTerminal || reader?.TryPeek(out _) == true) return;
 
+                checkCutoff?.Invoke();
                 lastStatus = await WriteKeepaliveAsync(sink, ticket, sequence++, lastStatus, ct).ConfigureAwait(false);
                 heartbeat = null;
             }
