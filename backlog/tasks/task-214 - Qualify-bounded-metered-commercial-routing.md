@@ -25,7 +25,7 @@ ordinal: 214000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Qualify direct bounded metered inference for the explicitly authorized account; synthetic integrated tests land in TASK-212 first. No Pi UX or subscription prerequisite. Live calls need affirmative authorization, complete fail-closed egress controls and external root/principal contract for the supported policy mode; lowering may remain disabled.
+Qualify direct bounded metered inference for the explicitly authorized account; synthetic integrated tests land in TASK-212 first. No Pi UX or subscription prerequisite. Live calls need affirmative authorization, complete fail-closed egress controls and external root/principal contract for the supported policy mode. The privacy milestone separately requires human on/off under decision-85.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -36,12 +36,12 @@ Qualify direct bounded metered inference for the explicitly authorized account; 
 - [ ] #4 Same AOT release supports ordinary local forwarding and direct configured provider. Operator rollback and account disable are tested.
 - [ ] #5 Legacy and new commercial paths obey the same policy/admission/spend guard; rollback disables or migrates legacy routes without bypass.
 - [ ] #6 Actual enablement is limited to approved accounts, models, ceiling and expiry; a declined/fixture-only decision cannot unlock live calls.
-- [ ] #7 Record verified external singleton, protected principal/root scope and actual enabled privilege mode; disabled lowering is allowed, denied root or spend authority never is.
+- [ ] #7 Record verified external singleton, protected principal/root scope and actual enabled privilege mode; verify root and spend authority for every live call. Fixed-root evidence qualifies the commercial route only.
 <!-- AC:END -->
 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Use already completed synthetic guard tests then qualify only an approved direct authenticated client. Pi release separately needs TASK-209/186/188. External deployment establishes protected ingress, singleton writer, root/credential scope and any enabled lowering authority. TASK-217's applicable root refusal or TASK-218's absent affirmative scope keeps live work parked; disabled lowering alone does not. Verify rollback and actual entitlement without implicit account changes.
+Use already completed synthetic guard tests then qualify only an approved direct authenticated client. Pi release separately needs TASK-209/186/188. External deployment establishes protected ingress, singleton writer, root/credential scope and any enabled lowering authority. TASK-217's applicable root refusal or TASK-218's absent affirmative scope keeps live work parked. A fixed-root run covers only this metering task. Verify rollback and actual entitlement without implicit account changes.
 Review at 01a94fc distinguished frame intake from durable settlement. Restart both authority and router around frame acknowledgment, account-head commit and rate confirmation. The authority must redeliver until the exact committed head is acknowledged. Exercise protected HTTPS streaming, stalled TLS/headers/body, expired and untrusted chains, the enrolled CA and shared-name equivalence refusal. Record the deployed trust policy, including certificate revocation behavior. Only the controlled fixture supplied authority and tariff in the first executable run.
 <!-- SECTION:PLAN:END -->

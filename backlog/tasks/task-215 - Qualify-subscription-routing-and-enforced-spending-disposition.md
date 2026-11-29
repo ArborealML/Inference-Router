@@ -36,5 +36,5 @@ Qualify DeepRelay weighted allowance, actual billing disposition and fallback fo
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Use read-only account evidence where separately authorized, then controlled calls only within verified applicable principal/root scope and affirmative account permission (TASK-217/218). Lowering may remain disabled. Fixture-only or declined approval leaves live release parked. No automatic top-up or account changes. Defer unsupported enforcement instead of fabricating a guarantee.
+Use read-only account evidence where separately authorized, then controlled calls only within verified applicable principal/root scope and affirmative account permission (TASK-217/218). A fixed-root subscription run covers subscription behavior. Qualify installed human sensitivity controls separately under decision-85. Fixture-only or declined approval leaves live release parked. No automatic top-up or account changes. Defer unsupported enforcement instead of fabricating a guarantee.
 <!-- SECTION:PLAN:END -->
