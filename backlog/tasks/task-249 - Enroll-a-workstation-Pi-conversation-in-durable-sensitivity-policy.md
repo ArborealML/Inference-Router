@@ -1,15 +1,15 @@
 ---
 id: TASK-249
 title: Enroll a workstation Pi conversation in durable sensitivity policy
-status: In Progress
+status: Blocked
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T10:40:00Z'
-updated_date: '2026-11-29T14:08:00Z'
+updated_date: '2026-11-29T14:30:00Z'
 labels: []
 milestone: m-19
 dependencies:
-  - TASK-250
+  - TASK-251
 priority: high
 ordinal: 248000
 ---
@@ -17,7 +17,7 @@ ordinal: 248000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Integrate the confirmed policy, protected listener, Pi tool traffic and host installer. The owner authorized isolation of the conversation tools and the changeover. Resume the existing transcript, preserve ordinary inference and keep approval under independent control.
+The owner must authenticate the host installation and approve the selected group in TASK-251. The integrated binary, the checked installation command and the isolated Pi launcher are ready. After the command runs, verify the original conversation through its peer extension and resume the same conversation.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -37,5 +37,5 @@ Connect the existing owned policy writer and scoped Pi transport to a workstatio
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [Pi commands and protected policy endpoints](https://github.com/ArborealML/Inference-Router/pull/177) landed. The [workstation authority](https://github.com/ArborealML/Inference-Router/pull/179) and [private Pi tool support](https://github.com/ArborealML/Inference-Router/pull/180) are under qualification. The installed peer extension honored off, on, pending and independently confirmed off in an isolated Pi session. A staged launcher verified exact legacy enrollment and retry against a loopback authority. Live assurance still requires an isolated tool boundary, one mixed scheduler and installation.
+The [integrated change](https://github.com/ArborealML/Inference-Router/pull/182) passed 45 focused server tests at ce4114c and produced a native executable. The installed Pi and peer extension passed isolated off/on/off, transcript continuity and tool checks. The installer passed seven fixture checks and the service manager validated all three generated units. The review confirmed independent authorization of effective lowering. TASK-252 and TASK-253 track history integrity and same-lease redelivery. Old experimental groups without provable initial enrollment fail closed and require operator re-enrollment. The target is a first installation. The exact command and rollback are in the private handoff.
 <!-- SECTION:NOTES:END -->
