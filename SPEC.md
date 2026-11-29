@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.194)
+Status: draft, continuously revised (v0.12.198)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.198 — bind the measured Bonsai HIP server's original text chat task to the existing accepted-socket broker proof. Join the HIP scheduler before slot reset, including cancellation after no-output prefill (§12.1).
 - v0.12.194 — bind measured serial HIP and single-lane Vulkan native release to the existing accepted socket and original-use broker proof. Qualify the HIP window using the requested `--spec 2` and the measured default suffix expansion (§12.1).
 - v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
@@ -5181,6 +5182,18 @@ and admission closed. A restart can finish only the identical candidate or reope
 The normal manager attach still requires both exact protected probes to retire and verifies the
 held generation before opening checkout. Native terminal instrumentation for each installed
 backend and independent on-host proof of exclusion remain deployment qualifications.
+
+The pinned Bonsai HIP adapter serves one text chat at a time in the verified
+8,192-token slot. Its original task ID is registered before queue publication
+and claimed before prompt-cache work. Cancellation prevents a pending task
+from starting even if the yielded queue worker has already popped it. The
+compute owner attributes every submitted batch view to that task, including
+prefill with no output. It synchronizes the target and any distinct draft
+context before slot reset with synchronization trimming disabled. The handler
+stops the result reader before sealing the broker exchange. Positive application
+retirement requires an exact native receipt and independent closure of the
+accepted descriptor. A failure to prove submission or release leaves the
+original use unresolved.
 
 The accepted successor uses one protected checkpoint and worker history. The broker records
 its closed cutoff against the installed incumbent, the proposed stop ID, and the approved

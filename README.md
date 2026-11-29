@@ -62,6 +62,7 @@ AIR gives OpenAI-compatible clients one HTTP endpoint for local inference engine
 ### In progress
 
 - **Fenced writer restart.** An optional anchored journal preserves private ticket outcomes and exact manager use proofs. Writer-only crash qualification and installed multi-host deployment remain in progress. [Writer recovery](SPEC.md#1211-protected-fixed-placement-ingress)
+- **Managed Bonsai peer.** A source-pinned adapter connects the single-slot Bonsai HIP server to the existing native broker. Installed end-to-end retirement and rollback remain in qualification. [Backend adapter](tools/serving-terminal/README.md)
 
 ### Planned features
 

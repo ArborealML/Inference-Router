@@ -1,9 +1,9 @@
 # Native terminal adapters
 
-These Linux overlays cover the commissioned serial Strata HIP worker and the
-single-lane llama-server Vulkan recipe. The existing AIR serving broker joins
-device release and accepted socket closure. Physical qualification of the
-rebuilt bundles remains open.
+These Linux overlays cover the commissioned serial Strata HIP worker, the
+single-lane llama-server Vulkan recipe and the single-slot Bonsai HIP fork.
+The AIR serving broker joins native release and accepted socket closure.
+Physical qualification of the rebuilt bundles remains open.
 
 ## Source and build
 
@@ -43,8 +43,22 @@ the wrapper and the implementation library against the matching cpp-httplib.
 Use the enrolled single-lane Vulkan/CPU topology with the ordinary transfer
 and compute fence path. Leave `GGML_VK_SERIALIZE_SUBMISSIONS` unset.
 
+For Bonsai, verify `bonsai-hip.sources.sha256` against the approved
+`c9c34bc9c4042c13a31598ebf43461cd0ad8f00d` HIP fork checkout before applying
+`bonsai-hip.patch`. Copy
+`air_native_terminal.hpp` to `tools/server/` and rebuild the wrapper,
+implementation library and vendored cpp-httplib against that checkout. Enroll
+the rebuilt binary and libraries with the measured HIP worker, the one-slot
+8,192-token text recipe and `LLAMA_SYNC_TRIM=0` in the launch environment.
+The adapter synchronizes the target and any distinct draft context on the
+compute owner before resetting the slot. It retains the original task ID
+across pre-slot cancellation and counts submitted work even when the prefill
+batch has no output. HTTP completion stops the result reader before sealing
+the broker exchange. Commissioned Bonsai refuses the fork's resumable
+`X-Conversation-Id` stream mode.
+
 Set `AIR_SERVING_TERMINAL_SOCKET` in the approved handler environment to the
-existing protected terminal listener. With the variable absent, both overlays
+existing protected terminal listener. With the variable absent, the overlays
 leave ordinary HTTP behavior available. Commissioned HTTP allows roster,
 state and single-lane text chat over the broker's connection-per-use
 transport. Strata tags each serial command before dispatch and sends the final
@@ -66,9 +80,15 @@ wire fields and ownership reducer without requiring an inference engine.
 ```sh
 python3 -B tools/serving-terminal/test_air_native_terminal.py
 python3 -B tools/serving-terminal/test_strata_serial_window.py /path/to/pinned/strata-source
+python3 -B tools/serving-terminal/test_bonsai_hip_overlay.py /path/to/pinned/bonsai-source
 g++ -std=c++17 -Wall -Wextra -Werror -pthread tools/serving-terminal/test_air_native_terminal.cpp -o /tmp/air-native-terminal-test
 /tmp/air-native-terminal-test
 ```
+
+The Bonsai control verifies the source manifest, applies the full patch to a
+temporary copy and compiles the patched queue and response reader with
+peripheral task and logging stubs. It checks cancellation with an original
+in the ready queue, in the deferred queue and popped by the yielded worker.
 
 The Strata window control applies the overlay to a temporary copy of the
 manifest-verified native source and compiles the option parsing, normalization

@@ -156,4 +156,5 @@ int main() {
         failed.expect_closed();
     }
     std::puts("5 native terminal controls passed");
+    return 0;
 }

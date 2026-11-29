@@ -1,0 +1,491 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+index 5c76f4b..76f132d 100644
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,4 +1,5 @@
+ #include "server-context.h"
++#include "air_native_terminal.hpp"
+ #include "server-chat.h"
+ #include "server-common.h"
+ #include "server-http.h"
+@@ -512,21 +513,40 @@ struct server_slot {
+
+             t_last_used = ggml_time_us();
+
+-            state = SLOT_STATE_IDLE;
++            const auto native_use = task->native_use;
++            const int original_id = task->id;
++            if (!native_use) state = SLOT_STATE_IDLE;
+
+-            // do not keep context of the child slots - the parent's context is enough
+-            if (task->is_child()) {
+-                prompt_clear();
+-            }
++            try {
++                // do not keep context of the child slots - the parent's context is enough
++                if (task->is_child()) {
++                    prompt_clear();
++                }
+
+-            callback_on_reset(*this);
++                callback_on_reset(*this);
++
++                if (native_use) {
++                    // Join the actual compute owner even after a no-output batch.
++                    llama_synchronize(ctx_tgt);
++                    if (ctx_dft && ctx_dft != ctx_tgt) llama_synchronize(ctx_dft);
++                    state = SLOT_STATE_IDLE;
++                }
+
+-            reset();
++                reset();
++            } catch (...) {
++                if (native_use) native_use->fail();
++                throw;
++            }
+
++            if (native_use) native_use->released(original_id);
+             callback_on_release(id);
+         }
+     }
+
++    void abandon_native_use() {
++        if (task && task->native_use) task->native_use->fail();
++    }
++
+     size_t find_stopping_strings(const std::string & text, const size_t last_token_size, bool is_full_stop) {
+         GGML_ASSERT(task);
+
+@@ -977,6 +997,10 @@ private:
+         params_base.n_outputs_max_per_seq = output_limits.per_seq;
+
+         const bool has_mmproj = !params.mmproj.path.empty();
++        if (air_terminal::endpoint() && (has_mmproj || params_base.n_parallel != 1)) {
++            SRV_ERR("%s", "AIR native terminal requires one text-only slot\n");
++            return false;
++        }
+         const bool has_draft = params.speculative.has_dft();
+         const bool spec_mtp = std::find(params_base.speculative.types.begin(),
+                                         params_base.speculative.types.end(),
+@@ -1170,6 +1194,11 @@ private:
+             n_ctx_slot = n_ctx_train;
+         }
+
++        if (air_terminal::endpoint() && n_ctx_slot != 8192) {
++            SRV_ERR("%s", "AIR native terminal requires the enrolled 8192-token context\n");
++            return false;
++        }
++
+         slots.clear();
+
+         ctx_tgt_seq_rm_type = common_context_can_seq_rm(ctx_tgt);
+@@ -1492,11 +1521,9 @@ private:
+         return nullptr;
+     }
+
+-    server_slot * get_available_slot(const server_task & task) {
++    server_slot * get_available_slot(const server_task & task, bool & update_cache) {
+         server_slot * ret = nullptr;
+
+-        bool update_cache = false;
+-
+         // if a specific slot is requested, use it (still goes through cache update logic below)
+         if (task.id_slot != -1) {
+             ret = get_slot_by_id(task.id_slot);
+@@ -1581,30 +1608,22 @@ private:
+             }
+         }
+
+-        if (ret) {
+-            update_cache = update_cache && prompt_cache;
+-
+-            // cache prompts only for completion tasks
+-            update_cache = update_cache && task.type == SERVER_TASK_TYPE_COMPLETION;
+-
+-            if (update_cache) {
+-                SRV_TRC("%s", "updating prompt cache\n");
+-
+-                const int64_t t_start = ggml_time_us();
++        return ret;
++    }
+
+-                ret->prompt_save(*prompt_cache);
++    void update_slot_prompt_cache(server_slot & slot, const server_task & task) {
++        if (!prompt_cache || task.type != SERVER_TASK_TYPE_COMPLETION) return;
+
+-                if (!ret->prompt_load(*prompt_cache, task.tokens)) {
+-                    ret->prompt_clear();
+-                }
+-
+-                prompt_cache->update();
++        SRV_TRC("%s", "updating prompt cache\n");
++        const int64_t t_start = ggml_time_us();
+
+-                SRV_TRC("prompt cache update took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
+-            }
++        slot.prompt_save(*prompt_cache);
++        if (!slot.prompt_load(*prompt_cache, task.tokens)) {
++            slot.prompt_clear();
+         }
++        prompt_cache->update();
+
+-        return ret;
++        SRV_TRC("prompt cache update took %.2f ms\n", (ggml_time_us() - t_start) / 1000.0);
+     }
+
+     // return true if at least one slot has been cleared
+@@ -2324,7 +2343,12 @@ private:
+
+                     const int id_task = task.id;
+
+-                    server_slot * slot = get_available_slot(task);
++                    bool update_cache = false;
++                    server_slot * slot = get_available_slot(task, update_cache);
++                    const auto native_use = task.native_use;
++                    if (!native_use && slot && update_cache) {
++                        update_slot_prompt_cache(*slot, task);
++                    }
+
+                     //
+                     // slot scheduling logic
+@@ -2344,7 +2368,19 @@ private:
+                         break;
+                     }
+
+-                    if (task.is_parent()) {
++                    if (native_use) {
++                        if (!native_use->start(id_task, {})) break;
++                        try {
++                            if (update_cache) update_slot_prompt_cache(*slot, task);
++                            if (!launch_slot_with_task(*slot, std::move(task))) {
++                                native_use->fail();
++                                break;
++                            }
++                        } catch (...) {
++                            native_use->fail();
++                            throw;
++                        }
++                    } else if (task.is_parent()) {
+                         // try getting free slots for all child tasks
+                         size_t n_child_tasks = task.child_tasks.size();
+                         std::vector<server_slot *> child_slots = get_free_slots(n_child_tasks, slot->id);
+@@ -2662,6 +2698,7 @@ private:
+                 callback(slot);
+             } catch (const std::exception & e) {
+                 SLT_ERR(slot, "got exception: %s\n", e.what());
++                slot.abandon_native_use();
+                 send_error(slot, std::string("got exception: ") + e.what(), ERROR_TYPE_SERVER);
+                 slot.release();
+             }
+@@ -2674,6 +2711,7 @@ private:
+                 callback(*slot);
+             } catch (const std::exception & e) {
+                 SLT_ERR(*slot, "got exception: %s\n", e.what());
++                slot->abandon_native_use();
+                 send_error(*slot, std::string("got exception: ") + e.what(), ERROR_TYPE_SERVER);
+                 slot->release();
+             }
+@@ -2683,6 +2721,7 @@ private:
+     void abort_all_slots(const std::string & reason) {
+         for (auto & slot : slots) {
+             if (slot.is_processing()) {
++                slot.abandon_native_use();
+                 send_error(slot, reason, ERROR_TYPE_SERVER);
+                 slot.release();
+             }
+@@ -3599,9 +3638,21 @@ private:
+             }
+         }
+
++        const bool commissioned = air_terminal::endpoint() != nullptr;
++        const auto * owner = commissioned ? batch.slot_batched : nullptr;
++        if (commissioned && (!owner || !owner->task || !owner->task->native_use)) {
++            throw std::runtime_error("commissioned decode has no original task");
++        }
++        const auto native_use = owner ? owner->task->native_use : nullptr;
++        const int original_id = owner ? owner->task->id : -1;
++
+         bool has_output = false;
+         for (int i = off; i < off + batch_view.n_tokens; ++i) {
+-            has_output |= batch.tokens[i].output;
++            const auto & token = batch.tokens[i];
++            if (owner && token.id_slot != owner->id) {
++                throw std::runtime_error("commissioned batch crossed the original task");
++            }
++            has_output |= token.output;
+         }
+
+         // yield to the queue, so we can still handle metrics tasks while decoding
+@@ -3640,6 +3691,7 @@ private:
+
+                     for (auto & slot : slots) {
+                         if (slot.is_processing()) {
++                            slot.abandon_native_use();
+                             send_error(slot, err);
+                             slot.release();
+
+@@ -3663,6 +3715,7 @@ private:
+
+             return false; // retry with the updated n_batch
+         } else {
++            if (native_use) native_use->submitted(original_id);
+             // success, apply batch metrics
+             metrics_post_decode(off, batch_view.n_tokens, has_output);
+         }
+@@ -4165,6 +4218,11 @@ struct server_res_generator : server_res_spipe {
+             queue_tasks.wait_until_no_sleep();
+         }
+     }
++    void on_complete() override {
++        server_res_spipe::on_complete();
++        rd.complete_native_use();
++    }
++
+     void ok(const json & response_data) {
+         status = 200;
+         data = safe_json_to_str(response_data);
+@@ -4196,6 +4254,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+     auto & rd = res->rd;
+     auto & params = this->params;
+
++    if (req.native_use && (ctx_server.mctx || !files.empty() || !req.files.empty() ||
++            !server_stream_conv_id_from_headers(req.headers).empty())) {
++        res->error(format_error_response("commissioned serving requires non-resumable text chat", ERROR_TYPE_NOT_SUPPORTED));
++        return res;
++    }
++
+     res->set_req(&req); // will also set spipe if needed
+
+     int32_t sse_ping_interval = params.sse_ping_interval;
+@@ -4268,7 +4332,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_completions_impl(
+             tasks.push_back(std::move(task));
+         }
+
+-        rd.post_tasks(std::move(tasks));
++        if (req.native_use && (tasks.size() != 1 || tasks.front().is_parent() ||
++                (tasks.front().id_slot != -1 && tasks.front().id_slot != 0))) {
++            res->error(format_error_response("commissioned serving requires one text chat in slot 0", ERROR_TYPE_NOT_SUPPORTED));
++            return res;
++        }
++        rd.post_tasks(std::move(tasks), false, req.native_use);
+     } catch (const std::exception & e) {
+         res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
+         return res;
+diff --git a/tools/server/server-http.cpp b/tools/server/server-http.cpp
+index 2ec137a..efbccd0 100644
+--- a/tools/server/server-http.cpp
++++ b/tools/server/server-http.cpp
+@@ -1,6 +1,7 @@
+ #include "common.h"
+ #include "http.h"
+ #include "server-http.h"
++#include "air_native_terminal.hpp"
+ #include "server-common.h"
+ #include "ui.h"
+
+@@ -87,6 +88,14 @@ struct gcp_params {
+
+ bool server_http_context::init(const common_params & params) {
+     const gcp_params gcp;
++    if (air_terminal::endpoint()) {
++        const auto * trim = std::getenv("LLAMA_SYNC_TRIM");
++        if (!trim || std::string(trim) != "0" || params.n_parallel != 1 || gcp.enabled ||
++            !params.api_prefix.empty() || params.model.path.empty()) {
++            SRV_ERR("%s", "AIR native terminal requires one local model slot and LLAMA_SYNC_TRIM=0\n");
++            return false;
++        }
++    }
+
+     path_prefix = params.api_prefix;
+     port = params.port;
+@@ -275,6 +284,11 @@ bool server_http_context::init(const common_params & params) {
+
+     // register server middlewares
+     srv->set_pre_routing_handler([&params, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
++        if (air_terminal::endpoint() && (!air_terminal::request_kind(req.method, req.path) ||
++                req.get_header_value("Connection") != "close")) {
++            res.status = 403;
++            return httplib::Server::HandlerResponse::Handled;
++        }
+         if (params.cors_credentials && params.cors_origins == "*") {
+             // special case: echo back the Origin header to allow any origin to access the server with credentials
+             res.set_header("Access-Control-Allow-Origin", req.get_header_value("Origin"));
+@@ -542,6 +556,16 @@ static std::string build_query_string(const httplib::Request & req) {
+ // using unique_ptr for request to allow safe capturing in lambdas
+ using server_http_req_ptr = std::unique_ptr<server_http_req>;
+
++static bool begin_air_use(const httplib::Request & req, httplib::Response & res, server_http_req & request) {
++    const auto * path = air_terminal::endpoint();
++    if (!path) return true;
++    request.native_use = air_terminal::use::begin(static_cast<int>(req.accepted_socket), path,
++        air_terminal::request_kind(req.method, req.path));
++    if (request.native_use) return true;
++    res.status = 503;
++    return false;
++}
++
+ static void process_handler_response(server_http_req_ptr && request, server_http_res_ptr & response, httplib::Response & res) {
+     if (response->is_stream()) {
+         res.status = response->status;
+@@ -571,6 +595,7 @@ static void process_handler_response(server_http_req_ptr && request, server_http
+         const auto on_complete = [request = q_ptr, response = r_ptr](bool) mutable {
+             response->on_complete();
+             response.reset();
++            if (request->native_use) request->native_use->seal();
+             request.reset();
+         };
+         res.set_chunked_content_provider(content_type, chunked_content_provider, on_complete);
+@@ -579,6 +604,7 @@ static void process_handler_response(server_http_req_ptr && request, server_http
+         set_headers(res, response->headers);
+         res.set_content(response->data, response->content_type);
+         response->on_complete();
++        if (request->native_use) request->native_use->seal();
+     }
+ }
+
+@@ -594,6 +620,7 @@ void server_http_context::get(const std::string & path, const server_http_contex
+             {},
+             req.is_connection_closed
+         });
++        if (!begin_air_use(req, res, *request)) return;
+         server_http_res_ptr response = handler(*request);
+         process_handler_response(std::move(request), response, res);
+     });
+@@ -641,6 +668,7 @@ void server_http_context::post(const std::string & path, const server_http_conte
+             std::move(files),
+             req.is_connection_closed
+         });
++        if (!begin_air_use(req, res, *request)) return;
+         server_http_res_ptr response = handler(*request);
+         process_handler_response(std::move(request), response, res);
+     });
+diff --git a/tools/server/server-http.h b/tools/server/server-http.h
+index 032b08d..97704b8 100644
+--- a/tools/server/server-http.h
++++ b/tools/server/server-http.h
+@@ -11,6 +11,7 @@
+ #include <unordered_map>
+
+ struct common_params;
++namespace air_terminal { class use; }
+
+ // generator-like API for HTTP response generation
+ // this object response with one of the 2 modes:
+@@ -54,6 +55,7 @@ struct server_http_req {
+     std::string body;
+     std::map<std::string, uploaded_file> files; // used for file uploads (form data)
+     const std::function<bool()> & should_stop;
++    std::shared_ptr<air_terminal::use> native_use = {};
+
+     std::string get_param(const std::string & key, const std::string & def = "") const {
+         auto it = params.find(key);
+diff --git a/tools/server/server-queue.cpp b/tools/server/server-queue.cpp
+index 78169e9..9d8a408 100644
+--- a/tools/server/server-queue.cpp
++++ b/tools/server/server-queue.cpp
+@@ -1,5 +1,6 @@
+ #include "server-task.h"
+ #include "server-queue.h"
++#include "air_native_terminal.hpp"
+
+ #include "log.h"
+
+@@ -522,8 +523,15 @@ void server_response_reader::post_task(server_task && task, bool front) {
+     queue_tasks.post(std::move(task), front);
+ }
+
+-void server_response_reader::post_tasks(std::vector<server_task> && tasks, bool front) {
++void server_response_reader::post_tasks(std::vector<server_task> && tasks, bool front,
++                                       std::shared_ptr<air_terminal::use> use) {
+     GGML_ASSERT(id_tasks.empty() && "post_tasks() can only be called once per reader");
++    if (use) {
++        GGML_ASSERT(tasks.size() == 1 && !tasks.front().is_parent());
++        use->register_legs({tasks.front().id});
++        tasks.front().native_use = use;
++        native_use = std::move(use);
++    }
+     id_tasks = server_task::get_list_id(tasks);
+     states.reserve(tasks.size());
+     size_t index = 0;
+@@ -599,7 +607,13 @@ server_response_reader::batch_response server_response_reader::wait_for_all(cons
+     return batch_res;
+ }
+
++void server_response_reader::complete_native_use() {
++    if (native_use) stop();
++}
++
+ void server_response_reader::stop() {
++    // Tombstone an original ID even when the yielded worker has popped it.
++    if (native_use) native_use->cancel_pending();
+     queue_results.remove_waiting_task_ids(id_tasks);
+     if (has_next() && !cancelled) {
+         // if tasks is not finished yet, cancel them
+diff --git a/tools/server/server-queue.h b/tools/server/server-queue.h
+index e17733a..e59f1f8 100644
+--- a/tools/server/server-queue.h
++++ b/tools/server/server-queue.h
+@@ -206,6 +206,7 @@ struct server_response_reader {
+     server_response & queue_results;
+     size_t received_count = 0;
+     bool cancelled = false;
++    std::shared_ptr<air_terminal::use> native_use;
+     int polling_interval_seconds;
+
+     // tracking generation state and partial tool calls
+@@ -225,7 +226,9 @@ struct server_response_reader {
+
+     // if front = true, the task will be posted to the front of the queue (high priority)
+     void post_task(server_task && task, bool front = false);
+-    void post_tasks(std::vector<server_task> && tasks, bool front = false);
++    void post_tasks(std::vector<server_task> && tasks, bool front = false,
++                    std::shared_ptr<air_terminal::use> use = {});
++    void complete_native_use();
+     bool has_next() const;
+
+     // return nullptr if should_stop() is true before receiving a result
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+index 9c99143..2dede50 100644
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -11,6 +11,8 @@
+ // TODO: prevent including the whole server-common.h as we only use server_tokens
+ #include "server-common.h"
+
++namespace air_terminal { class use; }
++
+
+ enum server_task_type {
+     SERVER_TASK_TYPE_COMPLETION,
+@@ -148,6 +150,7 @@ struct server_task {
+     // temporary store of child tasks for scheduling
+     // note: accessing to elements is invalid after the task is moved to server_slot
+     std::vector<server_task> child_tasks;
++    std::shared_ptr<air_terminal::use> native_use;
+
+     // used by SERVER_TASK_TYPE_INFERENCE
+     task_params   params;
+diff --git a/vendor/cpp-httplib/httplib.cpp b/vendor/cpp-httplib/httplib.cpp
+index 81cdcfe..ed28ef8 100644
+--- a/vendor/cpp-httplib/httplib.cpp
++++ b/vendor/cpp-httplib/httplib.cpp
+@@ -9017,6 +9017,7 @@ Server::process_request(Stream &strm, const std::string &remote_addr,
+
+   // Setup `is_connection_closed` method
+   auto sock = strm.socket();
++  req.accepted_socket = sock;
+   req.is_connection_closed = [sock]() {
+     return !detail::is_socket_alive(sock);
+   };
+diff --git a/vendor/cpp-httplib/httplib.h b/vendor/cpp-httplib/httplib.h
+index 6fc86c7..be52378 100644
+--- a/vendor/cpp-httplib/httplib.h
++++ b/vendor/cpp-httplib/httplib.h
+@@ -1679,6 +1679,7 @@ struct Request {
+   Match matches;
+   std::unordered_map<std::string, std::string> path_params;
+   std::function<bool()> is_connection_closed = []() { return true; };
++  socket_t accepted_socket = INVALID_SOCKET;
+
+   // for client
+   std::vector<std::string> accept_content_types;
