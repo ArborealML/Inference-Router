@@ -1,10 +1,13 @@
 """Exercise air top row boundaries and repaints in an isolated tmux terminal."""
 import argparse
 from contextlib import suppress
+from concurrent.futures import ThreadPoolExecutor
+import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import shlex
+import socket
 import subprocess
 import tempfile
 import threading
@@ -116,7 +119,166 @@ def check(binary):
             server.shutdown()
 
 
+def event(delta):
+    return (f"data: {json.dumps(dict(choices=[dict(index=0, delta=delta)]))}\r\n\r\n").encode()
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if self.path.endswith("/models"):
+            body = json.dumps(dict(data=[dict(id="qwen-3.8-flash-next", meta=dict(n_ctx=131072))])).encode()
+        else:
+            body = b'{"n_ctx":131072,"total_slots":8}'
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.end_headers()
+        with suppress(BrokenPipeError, ConnectionResetError):
+            for ready, frame in zip(self.server.gates, self.server.frames, strict=True):
+                if not ready.wait(15):
+                    return
+                split = len(frame) // 2
+                self.wfile.write(frame[:split])
+                self.wfile.flush()
+                self.wfile.write(frame[split:])
+                self.wfile.flush()
+
+
+def check_relay(binary, credit):
+    with tempfile.TemporaryDirectory(prefix="air-top-preview-") as directory, \
+            ThreadingHTTPServer(("127.0.0.1", 0), Provider) as provider, ThreadPoolExecutor() as pool:
+        provider.frames = [
+            b": fixture provider comment\r\n" + event(dict(reasoning_content="\x1b[31mplanning")),
+            event(dict(tool_calls=[dict(index=0, id="fixture-call", function=dict(name="look\u202eup"))])),
+            event(dict(tool_calls=[dict(index=0, function=dict(arguments='{"path":"fixture\\\\notes"}'))])),
+            event(dict(content="fixture answer")),
+            event(dict(content="x" * (70 * 1024))),
+            b"data: [DONE]\r\n\r\n",
+        ]
+        provider.gates = [threading.Event() for _ in provider.frames]
+        threading.Thread(target=provider.serve_forever, daemon=True).start()
+        with socket.socket() as free:
+            free.bind(("127.0.0.1", 0))
+            port = free.getsockname()[1]
+        tmux_socket = str(Path(directory) / "socket")
+        route = f"http://127.0.0.1:{port}"
+        config = Path(directory) / "router.toml"
+        safe = Path(__file__).resolve().parents[2] / "samples/router.safe-smoke.toml"
+        config.write_text(
+            f"stream_buffer_limit_bytes = {credit}\n"
+            + safe.read_text().split("\n[engine.hyperqwen]", 1)[0]
+            .replace("http://127.0.0.1:8399", route)
+            .replace("http://127.0.0.1:18021/v1", f"http://127.0.0.1:{provider.server_port}/v1")
+        )
+
+        def tmux(*args):
+            return subprocess.check_output(["tmux", "-S", tmux_socket, *args], text=True)
+
+        def read(path):
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+            try:
+                connection.request("GET", path)
+                reply = connection.getresponse()
+                return reply.status, reply.getheader("Cache-Control"), reply.read()
+            finally:
+                connection.close()
+
+        def wait_for(check, name):
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                with suppress(ConnectionError, http.client.HTTPException):
+                    if check():
+                        return
+                time.sleep(.05)
+            raise AssertionError(f"Timed out waiting for {name}.")
+
+        def ready():
+            status, _, response = read("/admin/status")
+            return status == 200 and any(
+                engine["Healthy"] and "qwen-3.8-flash-next" in engine["LoadedModels"]
+                and engine["ActiveProfile"] == "128k" and engine["ActiveContextWindow"] == 131072
+                for engine in json.loads(response)["Engines"]
+            )
+
+        def post():
+            body = json.dumps(dict(model="qwen-3.8-flash-next", stream=True, messages=[
+                dict(role="user", content="previous prompt"), dict(role="user", content="latest prompt"),
+                dict(role="tool", content="previous tool result"),
+            ]))
+            connection = http.client.HTTPConnection("127.0.0.1", port, timeout=12)
+            try:
+                connection.request("POST", "/v1/chat/completions", body,
+                                   {"Content-Type": "application/json", "X-Inference-Thread": "preview-fixture"})
+                reply = connection.getresponse()
+                assert reply.status == 200, reply.status
+                return reply.read()
+            finally:
+                connection.close()
+
+        first = ["[Threads]", "User", "latest prompt", "Reasoning", "[31mplanning"]
+        stages = [first, first + ["Tool calls", "look up", "fixture-call"],
+                  first + ['{"path":"fixture\\\\notes"}'], first + ["Assistant", "fixture answer"],
+                  first + ["Some preview details were omitted."]]
+
+        with (Path(directory) / "router.log").open("wb") as log:
+            router = subprocess.Popen([str(binary), "serve", "--foreground", "--config", str(config)],
+                                      stdout=log, stderr=subprocess.STDOUT)
+            try:
+                wait_for(ready, "the healthy fixture model and its verified serving profile")
+                tmux("new-session", "-d", "-s", "monitor", "-x", "100", "-y", "48",
+                     shlex.join([str(binary), "top", "-s", route]))
+                wait_for(lambda: "[Engines]" in tmux("capture-pane", "-pt", "monitor"), "the monitor")
+                tmux("send-keys", "-t", "monitor", "Left")
+                in_flight = pool.submit(post)
+                for gate, words in zip(provider.gates[:-1], stages, strict=True):
+                    gate.set()
+
+                    def drawn():
+                        rendered = tmux("capture-pane", "-pt", "monitor")
+                        assert "\u202e" not in rendered and "\x1b" not in rendered
+                        return all(word in rendered for word in words)
+
+                    wait_for(drawn, ", ".join(words))
+                    assert not in_flight.done(), "Expected an in-flight preview."
+                status, cache, preview = read("/admin/thread-previews")
+                detail = json.loads(preview)["Detail"]
+                assert status == 200 and cache == "no-store"
+                assert detail["User"] == "latest prompt" and detail["Reply"] == "fixture answer" and detail["Omitted"]
+                assert detail["Choices"][0]["ToolCalls"][0]["Arguments"] == '{"path":"fixture\\\\notes"}'
+                provider.gates[-1].set()
+                wire = in_flight.result(timeout=12)
+                while wire.startswith(b": [router keepalive "):
+                    wire = wire.split(b"\n\n", 1)[1]
+                assert wire == b"".join(provider.frames), "The router changed the provider stream."
+            finally:
+                for gate in provider.gates:
+                    gate.set()
+                subprocess.run(["tmux", "-S", tmux_socket, "kill-server"], check=False, stderr=subprocess.DEVNULL)
+                router.terminate()
+                try:
+                    router.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    router.kill()
+                    router.wait()
+                provider.shutdown()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
-    check(parser.parse_args().binary)
+    parser.add_argument("--relay", action="store_true", help="Check live preview over a disposable native relay.")
+    args = parser.parse_args()
+    if args.relay:
+        for credit in (0, 262_144):
+            check_relay(args.binary.resolve(), credit)
+    else:
+        check(args.binary)

@@ -1,13 +1,15 @@
 ---
 id: TASK-245
 title: Route a shared model across eligible private and commercial variants
-status: Blocked
+status: Waiting
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T05:36:00Z'
+updated_date: '2026-11-29T14:51:00Z'
 labels: []
-dependencies: []
+dependencies:
+  - TASK-240
+  - TASK-247
 priority: high
 ordinal: 244000
 ---
@@ -15,7 +17,7 @@ ordinal: 244000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The owner’s source assignment in TASK-246 is needed to resume implementation. A shared model request can match a private quant-qualified model and a commercial upstream ID. Preserve both identities. Apply the existing sensitivity, capacity, model-equivalence and budget rules to eligible destinations. Reordering engines must preserve the outcome. The live catalog exposed an absent context window for the commercial row although the provider reported one.
+The protected cost integration handoff and the higher-priority Threads inspector handoff wake shared routing implementation. A shared model can match a private quant-qualified model and a commercial upstream ID. Preserve both identities and apply sensitivity, capacity, model equivalence and budget before placement. Engine ordering must not determine the choice.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

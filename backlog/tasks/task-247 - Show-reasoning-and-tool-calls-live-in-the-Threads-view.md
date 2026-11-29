@@ -1,10 +1,11 @@
 ---
 id: TASK-247
 title: Show reasoning and tool calls live in the Threads view
-status: Blocked
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-29T04:08:00Z'
+updated_date: '2026-11-29T15:01:00Z'
 labels: []
 milestone: m-15
 dependencies: []
@@ -15,7 +16,7 @@ ordinal: 243000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The owner’s source assignment in TASK-246 is needed for implementation. The selected thread should show the user prompt, reasoning output emitted by the provider, tool calls with their arguments, and the assistant response. Use the existing capped preview for the latest streamed request.
+The selected thread should show the latest user prompt, provider-emitted reasoning, tool calls with arguments and the assistant response as the stream arrives. Source capacity has returned. The preview implementation is in qualification. The first Release build found a variable-shadowing analyzer error before the tests ran. The implementer is correcting it.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -35,4 +36,6 @@ Extend the existing preview accumulator and additive admin detail fields, reuse 
 
 <!-- SECTION:NOTES:BEGIN -->
 A disposable native router and terminal reproduced the missing fields. The synthetic client received reasoning, a tool call in two fragments and assistant text in one upstream request. The live preview contained only TicketId, User and Reply. The existing stream observer recognizes reasoning and tool output, while the preview accumulator reads only content.
+
+Plan review fixed the compatibility boundary: use the existing aggregate provider-text cap, parse complete bounded events before committing, preserve opaque argument fragments, keep call identity per choice, and cover held wire and terminal output. Only the selected preview contains provider text.
 <!-- SECTION:NOTES:END -->
