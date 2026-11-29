@@ -5,7 +5,7 @@ status: Blocked
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T05:05:00Z'
+updated_date: '2026-11-29T05:36:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -29,6 +29,8 @@ The owner’s source assignment in TASK-246 is needed to resume implementation. 
 
 <!-- SECTION:PLAN:BEGIN -->
 Trace shared and exact names through discovery, placement, protected admission and payload construction. Reproduce the live catalog shape with synthetic private and commercial endpoints in both orders. Exercise sensitive, capacity-limited, budget-exhausted and authorized funded requests. Reuse the existing authorities for policy, capacity and spend.
+
+Exercise the same routing policy after renaming the logical model and all deployment IDs in configuration. Deliver user sensitivity controls and live Threads reasoning and tool calls ahead of this change.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
