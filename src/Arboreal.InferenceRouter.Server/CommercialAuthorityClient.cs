@@ -422,7 +422,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         deadline.CancelAfter(TimeSpan.FromMilliseconds(_peer.TimeoutMs));
         await using var connection = await ConnectAsync(_peer, _workstationIdentity, deadline.Token).ConfigureAwait(false);
         var reply = await ExchangeAsync(connection, request, deadline.Token,
-            _workstationIdentity is null ? CommercialAuthorityRequest.FrameLimit : WorkstationPolicyService.WriterFrameLimit).ConfigureAwait(false);
+            _workstationIdentity is null ? CommercialAuthorityRequest.FrameLimit : CommercialAuthorityRequest.WorkstationFrameLimit).ConfigureAwait(false);
         return IsCurrent ? reply : throw Unavailable();
     }
 

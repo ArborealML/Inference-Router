@@ -49,7 +49,6 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
 {
     internal const string SocketName = "policy-authority.sock";
     internal const int FrameLimit = 64 * 1024;
-    internal const int WriterFrameLimit = 3 * 1024 * 1024;
     private static WorkstationPolicyServiceJson Json => WorkstationPolicyServiceJson.Default;
     private readonly object _leaseGate = new();
     private Lease? _active;
@@ -149,7 +148,7 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                     AllowTlsResume = false,
                 }, initial.Token).ConfigureAwait(false);
                 var request = await BoundedJsonFrame.ReadAsync(writer, CommercialAuthorityJson.Default.CommercialAuthorityRequest,
-                    WriterFrameLimit, initial.Token).ConfigureAwait(false);
+                    CommercialAuthorityRequest.WorkstationFrameLimit, initial.Token).ConfigureAwait(false);
                 if (request.Version != CommercialAuthorityRequest.CurrentVersion || request.Domain != enrollment.Domain ||
                     request.Manifest != enrollment.WriterManifest || request.Nonce == Guid.Empty)
                     return;

@@ -43,6 +43,7 @@ internal sealed record CommercialAuthorityRequest(int Version, CommercialAuthori
 {
     internal const int CurrentVersion = 1;
     internal const int FrameLimit = 2 * 1024 * 1024;
+    internal const int WorkstationFrameLimit = 3 * 1024 * 1024;
 }
 
 internal sealed record CommercialAuthorityReply(int Version, CommercialAuthorityOperation Operation, Guid Domain, string Manifest,
