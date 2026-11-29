@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.202)
+Status: draft, continuously revised (v0.12.213)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.213 — request authenticated group sensitivity escalation in Pi, block dependent AIR dispatch until confirmation, and bind protected inference to its session credential (§13.2).
 - v0.12.202 — select Pi request fields from capabilities common to the model’s candidate routes (§13.2).
 - v0.12.201 — add the read-only Pi `/sensitivity` command for the current session’s bound AIR policy group (§13.2).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
@@ -5726,7 +5727,7 @@ earlier request.
 
 **Pi request dialect.** A model with a hosted or unknown candidate uses the standard OpenAI envelope. All candidate offers, including aliases, must agree on optional fields and reasoning efforts. Pi advertises only those shared settings and serializes top-level reasoning effort for qualified OpenAI offers. Qualified local-only offers retain their native template controls and telemetry. Explicit unsupported payload requirements fail before inference. The same provider boundary covers ordinary, retry and auxiliary requests. [Operator capability file](tools/pi-air/README.md#configure-request-fields-for-an-air-route)
 
-**Pi sensitivity reads.** `/sensitivity` displays the confirmed level and revision for the AIR policy group bound to the current Pi session. It reports `unknown` when the binding or confirmation is unavailable. The command accepts no operands, sends no inference and changes no policy. A peer extension can send `air:sensitivity:read:v1` with the current
+**Pi sensitivity reads.** `/sensitivity` displays the confirmed level and revision for the AIR policy group bound to the current Pi session. It reports `unknown` when the binding or confirmation is unavailable. A bare command reads policy. `/sensitivity on`, its `sensitive` alias and the one-way `set_thread_sensitivity` tool use the separate protected group escalation proof. The operation uses the last confirmed revision and retains its operation ID across an ambiguous response. Dependent AIR sends require the matching acknowledgment and fresh sensitive state, or an already-confirmed sensitive group. Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference proof. Failed escalation, unavailable inference authority or a changed protected binding blocks dependent chat, including compaction. A control-only binding blocks inference for the bound session. Pi guards prompts and summaries on another selected provider. Protected ticket monitoring and remote cancellation are unavailable. Human-authorized lowering is outside Pi. [Binding and deployment scope](tools/pi-air/README.md#read-current-session-sensitivity-from-another-extension) A peer extension can send `air:sensitivity:read:v1` with the current
 Pi session ID and a reply callback. AIR loads the saved session's externally authorized
 HTTPS origin, group and enrolled read-proof reference from its private operator binding.
 The scoped `GET /admin/status` request uses that proof and the canonical group header.
