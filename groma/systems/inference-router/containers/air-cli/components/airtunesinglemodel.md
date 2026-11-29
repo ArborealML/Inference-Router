@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/AirTuneSingleModel.cs
-  group: CLI tuning
+  group: Tune workloads and evidence
 description: Qualifies one exact resident recipe under an exclusive one-lane lease.
 ---
 

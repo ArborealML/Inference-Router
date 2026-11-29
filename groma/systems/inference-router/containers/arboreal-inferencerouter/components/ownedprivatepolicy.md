@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/OwnedPrivatePolicy.cs
-  group: Owned private policy
+  group: Request admission and policy
 description: Authorizes inference and visibility under verified owner, group and destination scope.
 ---
 

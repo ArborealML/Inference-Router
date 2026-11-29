@@ -13,6 +13,6 @@ groma:
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/ProtectedSuccessorDaemonAudit.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/ProtectedSuccessorPhysicalPublisher.cs
-  group: Commissioning
+  group: Commissioning and evidence
 description: Checks and durably reserves approved daemon effects before issuing exact requests.
 ---

@@ -8,11 +8,16 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/MayaContextFit.cs
-  group: engine-access
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/RouterCore.NumericContext.cs
+      symbol: RouterCore
+  group: Request admission and policy
 description: Qualifies the original text request against the current enrolled resident.
 ---
 
 Checks the exact DeepSeek text renderer and template, positive output allowance and observed window and slots. The qualified count and byte-bound request must still be current at the inference handoff.
+
+Numeric-floor admission checks the configured renderer, destination and capacity before selecting candidates. The preview excludes managed-host, journal-fenced and metered routes.
 
 ## Relationships
 

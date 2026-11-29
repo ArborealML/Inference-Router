@@ -16,7 +16,7 @@ groma:
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/ServingNativeTerminalSource.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/LinuxServingHostSocketEvidence.cs
-  group: Managed dispatch
+  group: Host execution and recovery
 description: Uses a certified connection to the exact serving generation.
 ---
 

@@ -8,5 +8,6 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/BoundedJsonFrame.cs
+  group: Configuration and transport contracts
 description: Encodes and reads length-prefixed JSON metadata for protected peers.
 ---

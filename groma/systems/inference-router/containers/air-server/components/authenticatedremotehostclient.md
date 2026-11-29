@@ -11,7 +11,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/AuthenticatedRemoteHostClient.cs
       symbol: AuthenticatedRemoteHostClient
-  group: Router writer
+  group: Router API and writer
 description: Carries exact activation, dispatch and reconciliation over mutually authenticated HTTPS.
 ---
 
@@ -22,3 +22,4 @@ Reads enrolled inventory and its host operation budget. It sends the selected op
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
 | [src/Arboreal.InferenceRouter.Server/AuthenticatedRemoteHostClient.cs](../../../../../../src/Arboreal.InferenceRouter.Server/AuthenticatedRemoteHostClient.cs) | [src/Arboreal.InferenceRouter.Server/ManagerTransportServer.cs](../../../../../../src/Arboreal.InferenceRouter.Server/ManagerTransportServer.cs) | Offers exact operations | Pinned mutual TLS |
+| [src/Arboreal.InferenceRouter.Server/AuthenticatedRemoteHostClient.cs](../../../../../../src/Arboreal.InferenceRouter.Server/AuthenticatedRemoteHostClient.cs) | [src/Arboreal.InferenceRouter/Engines/Lifecycle/RemoteManagerProtocol.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/RemoteManagerProtocol.cs) | Builds scoped manager offers | Bounded protocol metadata |
