@@ -1,11 +1,11 @@
 ---
 id: TASK-212
 title: Reserve and settle bounded commercial spend durably
-status: Waiting
+status: Preparing
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
-updated_date: '2026-11-29T05:06:00Z'
+updated_date: '2026-11-29T17:27:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -19,7 +19,7 @@ ordinal: 212000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-A scoped operator readback through the ordinary CLI or monitor wakes the remaining local qualification. Own integrated commercial send safety: one attempt and durable maximum exposure before any possible upstream send; then consume TASK-208's final authorization. Reuse existing transport and scoped admission. No general financial service; existing legacy commercial routes must migrate to this path before hybrid enablement.
+Prepare authenticated commercial status and ticket reads in the CLI and monitor. Own integrated commercial send safety: one attempt and durable maximum exposure before any possible upstream send; then consume TASK-208's final authorization. Reuse existing transport and scoped admission. No general financial service; existing legacy commercial routes must migrate to this path before hybrid enablement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -40,15 +40,17 @@ A scoped operator readback through the ordinary CLI or monitor wakes the remaini
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Compute an integer maximum charge from conservative input, aggregate output including reasoning and choices, cache and tariff bounds. Refuse missing bounds or overflow. Before dequeue, atomically reserve across all canonical budget scopes. Settled charges, unresolved maxima, provisional reservations and the new maximum must fit every limit. Persist the entire reservation vector as one attempt. Confirm its durable publication and writer generation before issuing a one-use capability. Other accounts and private routes can progress during persistence.
+Bound input, output, reasoning, choices, cache and tariffs in integer units. Reject unknown bounds and overflow. Before dequeue, persist one attempt across all budget scopes, counting settled, unresolved and provisional amounts. Confirm its durable publication and writer generation before issuing a one-use capability. Other accounts and private routes can progress during persistence.
 
 At the first application write, verify the exact attempt, request, destination, policy, account reservations, credentials, writer and cancellation together. A crash after durable authorization leaves possible exposure even if no later send record exists. Recovery restores commitments only. Require proven non-send or verified billing settlement before reducing liability. Persist releases before returning headroom. Provider retirement may independently release occupancy. Ambiguity forbids replay. Keep the singleton writer through late I/O and refuse unverified restores.
 
 Exercise the existing dispatcher, protected HTTP writer and scoped read models with controlled accounts. Disable or migrate unclassified and legacy egress before hybrid enablement. Rollback requires external credential or egress fencing. TASK-214/215 own authorized deployment checks.
+
+Use an enrolled, TLS-bound read credential on permitted GET routes. Request bare scoped status. Expose authorized ticket estimates, provider reports, confirmed settlement and outstanding liability separately. On revocation, clear financial data. Exercise CLI and monitor against a local protected listener, including wrong group and redirects.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Durable accounting](https://github.com/ArborealML/Inference-Router/pull/108) passed 170 integrated checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164690178). Review at e172877 added idempotent receipts, independent physical retirement and durable rate holds across aliases. PR 110 exposed scoped totals; monitor and CLI need verified scope transport. Deployment requires singleton and account authority. Protected reasoning returned 400 commercial_charge_unbounded; tool schemas and tool-result history returned 403 policy_capability_unavailable. Funded text succeeded without extra upstream requests.
+[Durable accounting](https://github.com/ArborealML/Inference-Router/pull/108) passed 170 integrated checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164690178). Review at e172877 added idempotent receipts, independent physical retirement and durable rate holds across aliases. PR 110 exposed scoped totals; monitor and CLI need verified scope transport. Deployment requires singleton and account authority. Protected reasoning returned 400 commercial_charge_unbounded; tool schemas and tool-result history returned 403 policy_capability_unavailable. Funded text succeeded without extra upstream requests. The outstanding read transport plan is under independent review.
 <!-- SECTION:NOTES:END -->
