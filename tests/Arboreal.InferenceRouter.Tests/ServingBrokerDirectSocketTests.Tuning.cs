@@ -208,6 +208,7 @@ public sealed partial class ServingBrokerDirectSocketTests
     [InlineData(8_000, "caller-disconnect")]
     [InlineData(8_000, "before-headers")]
     [InlineData(8_000, "before-headers-late-timer")]
+    [InlineData(8_000, "held-admission-publication")]
     [InlineData(8_000, "started-stream-late-timer")]
     [InlineData(8_000, "held-upload")]
     [InlineData(8_000, "late-final-byte")]
@@ -297,12 +298,15 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.True(router.TryFenceTuning(lease, new(group, scope, PrivateDestinationCapability.Chat)));
         Assert.True(journal.RegisterTuning(lease));
         var expectedCutoff = clock.GetUtcNow().AddMilliseconds(cutoffMs);
-        var expireBeforeHeaders = outcome is "before-headers" or "before-headers-late-timer";
+        var holdPublication = outcome == "held-admission-publication";
+        var expireBeforeHeaders = holdPublication || outcome is "before-headers" or "before-headers-late-timer";
+        var releasePublication = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var enqueued = new TaskCompletionSource<RouterTicket>(TaskCreationOptions.RunContinuationsAsynchronously);
         router.BeforeEnqueueEligibilityForTests = ticket =>
         {
             enqueued.TrySetResult(ticket);
-            if (expireBeforeHeaders) clock.AdvanceTo(cutoffMs, fireTimers: outcome == "before-headers");
+            if (expireBeforeHeaders) clock.AdvanceTo(cutoffMs, fireTimers: outcome != "before-headers-late-timer");
+            if (holdPublication) releasePublication.Task.WaitAsync(ct).GetAwaiter().GetResult();
         };
         await app.StartAsync(ct);
 
@@ -355,15 +359,25 @@ public sealed partial class ServingBrokerDirectSocketTests
         using var request = new HttpRequestMessage(HttpMethod.Post, WriterTuningRequest.Path) { Content = new ByteArrayContent(packet.ToArray()) };
         request.Content.Headers.ContentType = new("application/octet-stream");
         using var caller = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, caller.Token);
+        using var response = await SendSampleAsync();
         var ticket = await enqueued.Task.WaitAsync(ct);
         Assert.Equal(expectedCutoff, Assert.Single(journal.Read().Tickets).Deadline);
         if (expireBeforeHeaders)
         {
-            Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
-            using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
-            Assert.Equal("deadline_exceeded", error.RootElement.GetProperty("error").GetProperty("code").GetString());
             var streamFlush = Assert.IsType<TaskCompletionSource<bool>>(ticket.WriterStreamFlush);
+            try
+            {
+                Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
+                using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+                Assert.Equal("deadline_exceeded", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+                if (holdPublication)
+                {
+                    Assert.False(response.Headers.Contains("X-Inference-Ticket"));
+                    Assert.False(ticket.WriterAdmission!.Task.IsCompleted);
+                    Assert.False(streamFlush.Task.IsCompleted);
+                }
+            }
+            finally { releasePublication.TrySetResult(); }
             Assert.False(await streamFlush.Task.WaitAsync(ct));
             Assert.Equal(0, Assert.IsType<HttpStreamDelivery>(ticket.HttpDelivery).ReservedBytes);
         }
@@ -416,6 +430,16 @@ public sealed partial class ServingBrokerDirectSocketTests
         Assert.Equal(1, Volatile.Read(ref claims));
         Assert.Equal(0, service.Effects);
         Assert.Equal(TuningOriginalPhase.Claimed, ledger.ReadTuningOriginal(lease, original)?.Phase);
+
+        async Task<HttpResponseMessage> SendSampleAsync()
+        {
+            try { return await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, caller.Token); }
+            catch
+            {
+                releasePublication.TrySetResult();
+                throw;
+            }
+        }
 
         async Task WaitForTimerAsync(int milliseconds)
         {
