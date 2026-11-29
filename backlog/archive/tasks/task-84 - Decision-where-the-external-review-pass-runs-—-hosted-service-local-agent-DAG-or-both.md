@@ -18,7 +18,7 @@ ordinal: 84000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Your word at 04:02Z: **"CLM is starting to annoy me compared to our dag."** The working contract makes an external review pass mandatory — every plan before code exists, every commit after it lands — and that pass runs on the hosted service, which is what produces the traffic you are reacting to. Attribution from the request log: of seven passes in the last three hours, three were mine (competitor evaluation, plan review, commit review) and four were the clerk seat's design and audit passes, which have already stopped. The contract does not let me stop unilaterally, so the route is your call.
+The owner requested a comparison of the external review runner and the local review workflow. The working contract makes an external review pass mandatory — every plan before code exists, every commit after it lands — and that pass runs on the hosted service, which is what produces the traffic you are reacting to. Attribution from the request log: of seven passes in the last three hours, three were mine (competitor evaluation, plan review, commit review) and four were the clerk seat's design and audit passes, which have already stopped. The contract does not let me stop unilaterally, so the route is your call.
 
 **(A) Keep it, cut the volume.** Mandatory for plans and commits only, no design essays, lower tier for routine commits. You keep a reviewer with no shared context: the two-commit review is what found the stale-window race now sitting on the top correctness row, found independently. Cost: about one notification per landing.
 

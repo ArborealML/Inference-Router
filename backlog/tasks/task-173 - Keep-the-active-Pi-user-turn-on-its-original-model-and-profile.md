@@ -41,5 +41,5 @@ Trace the installed Pi user-message dispatch and follow-up dequeue events. Captu
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The coordinator qualified [PR 80](https://github.com/ArborealML/Inference-Router/pull/80) at 77fa193. Sixteen Pi loopback tests and the catalog check passed. An installed CLM run exposed replacement of the system message; the fix retains the prepared turn across that replacement. The installed Pi session then submitted exactly three tickets in order: Hy4 initial, Hy4 continuation, and the original Qwen follow-up. All three streamed and completed. The compaction hook uses active retention when Pi invokes it; Pi can omit the hook when only the active threshold is crossed.
+The coordinator qualified [PR 80](https://github.com/ArborealML/Inference-Router/pull/80) at 77fa193. Sixteen Pi loopback tests and the catalog check passed. An installed Pi integration run exposed replacement of the system message; the fix retains the prepared turn across that replacement. The installed Pi session then submitted exactly three tickets in order: Hy4 initial, Hy4 continuation, and the original Qwen follow-up. All three streamed and completed. The compaction hook uses active retention when Pi invokes it; Pi can omit the hook when only the active threshold is crossed.
 <!-- SECTION:NOTES:END -->
