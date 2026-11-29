@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.210)
+Status: draft, continuously revised (v0.12.211)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.211 — apply strict commercial provider declaration checks across TOML section casing and reject duplicate sections that differ only in case (§7).
 - v0.12.210 — start the ordinary Linux CLI server as a transient user service and support graceful or forced stop (§11).
 - v0.12.209 — align the Pi launcher’s initial output allowance with the registered model (§13.2).
 - v0.12.207 — stop polling untracked local Docker group members or invalidated launches, clear the watch after a confirmed peer stop, and publish distinct health observations (§5.5).
@@ -3873,6 +3874,8 @@ destinations receive none of these headers. The configured route uses a direct
 connection without automatic redirects, ambient proxies or cookies. Ordinary
 engines must use the built-in forward-only transport. Protected private and
 manager-backed engine declarations reject this option.
+
+TOML validates the commercial provider declaration for every accepted casing of the root section. Multiple root sections that differ only in case are ambiguous and rejected.
 
 Supply up to 32 distinct HTTP field names of at most 128 characters each. Values
 are literal printable ASCII of at most 1,024 characters with no leading or

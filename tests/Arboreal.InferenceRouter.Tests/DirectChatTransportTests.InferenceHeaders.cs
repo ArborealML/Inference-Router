@@ -156,6 +156,19 @@ public sealed partial class DirectChatTransportTests
     }
 
     [Fact]
+    public void CommercialHeaderDeclarationsAreCheckedBeforeCaseInsensitiveTomlBinding()
+    {
+        var text = CommercialHeaders(Declaration(new Uri("http://127.0.0.1:1")), RequiredHeaderTable);
+        var alternate = text.Replace("[commercial_provider.", "[COMMERCIAL_PROVIDER.", StringComparison.Ordinal);
+        var expected = RouterConfigLoader.Load(text).CommercialProviders["fixture"].InferenceHeaders.Stamp;
+        Assert.NotNull(expected);
+        Assert.Equal(expected, RouterConfigLoader.Load(alternate).CommercialProviders["fixture"].InferenceHeaders.Stamp);
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(
+            alternate.Replace("inference_headers =", "INFERENCE_HEADERS =", StringComparison.Ordinal)));
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(alternate + "\n[commercial_provider.other]\n"));
+    }
+
+    [Fact]
     public void OperatorInferenceHeadersAreFrozenAcrossParsingEnrollmentAndReload()
     {
         var origin = new Uri("http://127.0.0.1:1");
