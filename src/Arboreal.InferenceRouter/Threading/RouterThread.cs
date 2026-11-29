@@ -93,6 +93,8 @@ public sealed record RouterRequestOptions
     public string? Profile { get; init; }
     internal string? ThreadTitle { get; init; }
     internal string? TmuxSession { get; init; }
+    /// <summary>An advisory profile for an ordinary cold launch.</summary>
+    public string? PreferredProfile { get; init; }
 }
 
 public enum TicketState : byte { Queued, WaitingForModel, Executing, Completed, Cancelled, Failed }

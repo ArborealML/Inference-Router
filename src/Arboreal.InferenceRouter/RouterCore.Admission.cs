@@ -199,6 +199,8 @@ public sealed partial class RouterCore
         var opts = request.Options;
         var numeric = opts?.NumericContextMinimum is not null;
         var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
+        if (policy is null && !numeric && request.Tuning is null && opts is { Profile: not null, PreferredProfile: not null })
+            throw new RouterRequestException("invalid_profile", "Choose either an exact or a preferred profile.");
         if (numeric) MayaContextFit.ValidateBody(request);
         var promptChars = PromptCharsProbe(request.Body, request.Stream && policy is null && Previews is not null, out var preview);
         var createdAt = _clock.GetUtcNow();
