@@ -27,6 +27,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         new BoundedChannelOptions(128) { SingleReader = true, SingleWriter = true });
     private readonly Channel<CommercialSensitivityCommand> _commands = Channel.CreateBounded<CommercialSensitivityCommand>(
         new BoundedChannelOptions(16) { SingleReader = true, SingleWriter = true });
+    private readonly WorkstationSensitivityMailbox? _workstationCommands;
     private readonly Task _watch;
     private readonly IReadOnlyDictionary<string, DirectChatProvider> _providers;
     private readonly IReadOnlySet<string> _subscriptionAccounts;
@@ -56,6 +57,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         _access = grant.Access;
         Domain = grant.Domain;
         Epoch = grant.Writer;
+        if (workstationIdentity is not null) _workstationCommands = new(Epoch);
         EnrollmentStamp = grant.Enrollment!;
         ProvisionSpend = grant.ProvisionSpend;
         _epochs = ValidateEpochs(grant.Credentials);
@@ -72,6 +74,14 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     internal IAsyncEnumerable<CommercialSpendReceipt> ReadReconciliationAsync(CancellationToken ct) => _receipts.Reader.ReadAllAsync(ct);
     internal IAsyncEnumerable<SubscriptionUpdate> ReadSubscriptionsAsync(CancellationToken ct) => _subscriptions.Reader.ReadAllAsync(ct);
     internal IAsyncEnumerable<CommercialSensitivityCommand> ReadSensitivityAsync(CancellationToken ct) => _commands.Reader.ReadAllAsync(ct);
+
+    internal IAsyncEnumerable<CommercialSensitivityCommand> ReadWorkstationSensitivityAsync(Guid store, string owner, Guid grant, CancellationToken ct)
+    {
+        var commands = _workstationCommands ?? throw Unavailable();
+        commands.BindScope(store, owner, grant);
+        return commands.ReadAllAsync(ct);
+    }
+
     internal ManagerWriterIncarnation? Incarnation => _managed is null ? null : new(_managed.RecoveryEpoch, _managed.Ingress, Domain, Epoch, _manifest);
     internal SignedManagerWriterGrant? ManagerGrant(ManagerAuthorityBinding authority)
     {
@@ -220,13 +230,18 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                 if (update.Subscriptions is { } observations)
                     foreach (var item in observations)
                         if (!_subscriptions.Writer.TryWrite(item)) throw Unavailable();
-                if (update.Sensitivity is { } command && (!update.Current || _managed is null && _workstationIdentity is null ||
-                    command.Domain != Domain || command.Writer != Epoch || command.Manifest != _manifest ||
-                    command.PolicyStore == Guid.Empty || command.Grant == Guid.Empty ||
-                    command.ExpectedRevision <= 0 || !OwnedPrivatePolicy.IsIdentifier(command.Operation) ||
-                    !OwnedPrivatePolicy.IsIdentifier(command.Owner) || !Guid.TryParseExact(command.Group, "N", out var group) ||
-                    command.Group != group.ToString("N") ||
-                    !_commands.Writer.TryWrite(command))) throw Unavailable();
+                if (update.Sensitivity is { } command)
+                {
+                    if (!update.Current || _managed is null && _workstationCommands is null ||
+                        command.Domain != Domain || command.Writer != Epoch || command.Manifest != _manifest ||
+                        command.PolicyStore == Guid.Empty || command.Grant == Guid.Empty ||
+                        command.ExpectedRevision <= 0 || !OwnedPrivatePolicy.IsIdentifier(command.Operation) ||
+                        !OwnedPrivatePolicy.IsIdentifier(command.Owner) || !Guid.TryParseExact(command.Group, "N", out var group) ||
+                        command.Group != group.ToString("N")) throw Unavailable();
+                    if (_workstationCommands is not null)
+                        _workstationCommands.TryDeliver(command); // Valid deferred commands remain pending at the authority.
+                    else if (!_commands.Writer.TryWrite(command)) throw Unavailable();
+                }
                 sequence = update.Sequence;
                 await BoundedJsonFrame.WriteAsync(_lease, new CommercialAuthorityUpdateAck(update.Version, Domain, Epoch, sequence),
                     CommercialAuthorityJson.Default.CommercialAuthorityUpdateAck, CommercialAuthorityRequest.FrameLimit, deadline.Token)
@@ -240,6 +255,7 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
             _receipts.Writer.TryComplete();
             _subscriptions.Writer.TryComplete();
             _commands.Writer.TryComplete();
+            _workstationCommands?.Complete();
         }
     }
 

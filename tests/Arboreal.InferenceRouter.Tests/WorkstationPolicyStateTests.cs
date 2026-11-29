@@ -96,7 +96,24 @@ public sealed class WorkstationPolicyStateTests
             using var state = await WorkstationPolicyState.OpenAsync(durable.FullName, enrollment.Domain,
                 enrollment.HumanLoweringGrant, initialize: true, ct);
             var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var server = new WorkstationPolicyService(enrollment, state).ServeAsync(authorityIdentity, ct, () => ready.SetResult());
+            var firstAttempt = new TaskCompletionSource<CommercialSensitivityCommand>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var refusedAck = new TaskCompletionSource<CommercialSensitivityApplied>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var committedWithoutReply = new TaskCompletionSource<CommercialSensitivityApplied>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var otherCommitted = new TaskCompletionSource<CommercialSensitivityApplied>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var clock = new ReadinessDeadlineTests.ManualClock();
+            var service = new WorkstationPolicyService(enrollment, state, clock)
+            {
+                RefuseAcknowledgmentForTests = applied => applied.Command.Operation == "lower" &&
+                    state.ReadLowerings().Any(row => row.Intent.Group == applied.Command.Group && row.AppliedRevision == applied.Revision) &&
+                    refusedAck.TrySetResult(applied),
+                DropAcknowledgmentReplyForTests = applied =>
+                {
+                    if (applied.Command.Operation == "lower") return committedWithoutReply.TrySetResult(applied);
+                    otherCommitted.TrySetResult(applied);
+                    return false;
+                },
+            };
+            var server = service.ServeAsync(authorityIdentity, ct, () => ready.SetResult());
             try
             {
                 await ready.Task.WaitAsync(ct);
@@ -113,6 +130,7 @@ public sealed class WorkstationPolicyStateTests
                     Assert.Equal(PrivateEngine, Assert.Single(early.Allow ?? []));
                     using var policy = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(directory.FullName, "policy"),
                         authority, authority, initialize: true, ct);
+                    policy.BindWriterFence(() => authority.IsCurrent, authority.TryConsumeWriter);
                     var unbound = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(new(enrollment.Owner,
                         OwnedInferencePermission.Read, newRootIntent: "other-conversation"), null, true, ct));
                     var group = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(early, null, true, ct));
@@ -131,19 +149,98 @@ public sealed class WorkstationPolicyStateTests
                     var intent = new CommercialSensitivityIntent(policy.Identity, enrollment.HumanLoweringGrant, group.Owner, group.Group,
                         "lower", raised.Revision, Sensitive: false);
                     Assert.True(await authority.RequestSensitivityLoweringAsync(intent, ct));
-                    await using var changes = authority.ReadSensitivityAsync(ct).GetAsyncEnumerator(ct);
-                    var approved = changes.MoveNextAsync().AsTask();
-                    Assert.False(approved.IsCompleted);
-                    Assert.True(await state.ApproveLoweringAsync(intent, ct));
-                    Assert.True(await approved);
-                    var command = changes.Current;
-                    Assert.Equal(intent, new CommercialSensitivityIntent(command.PolicyStore, command.Grant, command.Owner, command.Group,
-                        command.Operation, command.ExpectedRevision, command.Sensitive));
-                    Assert.False(await authority.AcknowledgeSensitivityAsync(new(command, raised.Revision + 1, 0), ct));
-                    var applied = await policy.LowerAsync(group, new(command.PolicyStore, command.Owner, command.Group, command.Operation,
-                        command.ExpectedRevision, command.Sensitive, command.Grant), ct);
-                    Assert.True(await authority.AcknowledgeSensitivityAsync(new(command, applied.Revision, applied.PossibleExposures), ct));
-                    Assert.Empty(state.ReadLowerings());
+                    var other = new WorkstationCaller(Guid.NewGuid(), enrollment.Owner,
+                        new(new('5', 64), new('6', 64), new('7', 64), new('8', 64)), WorkstationConversationKind.Legacy);
+                    Assert.True(await state.BindCallerAsync(other, ct));
+                    var otherBootstrap = Assert.IsType<VerifiedInferenceScope>(
+                        await authority.VerifyWorkstationCallerAsync(other.Proofs.Bootstrap, ct));
+                    var otherGroup = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(otherBootstrap, null, true, ct));
+                    await policy.InitializeConfirmedGroupAsync(otherGroup, ct);
+                    Assert.True(await authority.ConfirmWorkstationCallerAsync(other.Session, policy.Identity, otherGroup.Owner, otherGroup.Group,
+                        await policy.ReadConfirmedRootEvidenceAsync(ct), ct));
+                    var otherIntent = intent with
+                    {
+                        Group = otherGroup.Group, Operation = "lower-other", ExpectedRevision = otherGroup.Revision,
+                    };
+                    Assert.True(await authority.RequestSensitivityLoweringAsync(otherIntent, ct));
+
+                    var endpoint = new Uri("http://127.0.0.1:1/v1");
+                    var destination = new PrivateDestinationEnrollment(PrivateEngine, endpoint, "/models", "/props", PrivateDestinationCapability.Chat);
+                    var binding = new WorkstationWriterEnrollment(1, enrollment.Domain, enrollment.Owner, Path.Combine(directory.FullName, "router.toml"),
+                        new('B', 64), peer, enrollment.HumanLoweringGrant, new("127.0.0.1", 8322), destination, "fixture-model");
+                    var config = new RouterConfig
+                    {
+                        OwnedPrivatePolicy = true,
+                        Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal)
+                        {
+                            [PrivateEngine] = new() { Name = PrivateEngine, Kind = EngineKind.OpenAiCompatible, Endpoint = endpoint },
+                        },
+                    };
+                    await using var router = new RouterCore(config, null, null, TimeProvider.System,
+                        ownedPolicy: new OwnedPrivatePolicy(policy, [destination]));
+                    using var writerStop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    int attempts = 0, obsoleteAttempts = 0;
+                    var controls = WorkstationPolicyWriter.ApplyLoweringAsync(binding, policy, router, authority, writerStop.Token, command =>
+                    {
+                        if (command.Operation == "lower-obsolete") Interlocked.Increment(ref obsoleteAttempts);
+                        if (command.Operation == "lower" && Interlocked.Increment(ref attempts) == 1)
+                        {
+                            firstAttempt.SetResult(command);
+                            throw new RouterRequestException("fixture_precommit_failure", "disposable fixture failed before applying");
+                        }
+                    });
+                    try
+                    {
+                        Assert.Contains(new WorkstationLowering(intent, Approved: false), state.ReadLowerings());
+                        Assert.False(firstAttempt.Task.IsCompleted);
+                        Assert.True(await state.ApproveLoweringAsync(intent, ct));
+                        var command = await firstAttempt.Task.WaitAsync(ct);
+                        Assert.Equal(new CommercialSensitivityCommand(enrollment.Domain, authority.Epoch, enrollment.WriterManifest, intent.PolicyStore,
+                            intent.Grant, intent.Owner, intent.Group, intent.Operation, intent.ExpectedRevision, intent.Sensitive), command);
+                        Assert.Contains(new WorkstationLowering(intent, Approved: true), state.ReadLowerings());
+                        Assert.False(await authority.AcknowledgeSensitivityAsync(new(command, raised.Revision + 1, 0), ct));
+                        Assert.False(await authority.AcknowledgeSensitivityAsync(new(command with { Group = otherGroup.Group }, raised.Revision + 1, 0), ct));
+                        Assert.False(await authority.AcknowledgeSensitivityAsync(new(command with { Writer = Guid.NewGuid() }, raised.Revision + 1, 0), ct));
+                        Assert.False(await state.ApproveLoweringAsync(intent with { ExpectedRevision = raised.Revision + 1 }, ct));
+                        var obsolete = intent with { Operation = "lower-obsolete" };
+                        Assert.True(await authority.RequestSensitivityLoweringAsync(obsolete, ct));
+                        Assert.True(await state.ApproveLoweringAsync(obsolete, ct));
+                        Assert.True(await state.ApproveLoweringAsync(otherIntent, ct));
+                        var otherApplied = await otherCommitted.Task.WaitAsync(ct);
+                        Assert.Equal(otherIntent.Operation, otherApplied.Command.Operation);
+                        Assert.Equal(otherIntent.ExpectedRevision + 1, otherApplied.Revision);
+                        Assert.IsType<VerifiedInferenceScope>(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Read, ct));
+                        Assert.Equal(1, Volatile.Read(ref attempts));
+
+                        var nextRetry = enrollment.LeaseMs;
+                        clock.AdvanceTo(nextRetry);
+                        var applied = await refusedAck.Task.WaitAsync(ct);
+                        Assert.Equal(command, applied.Command);
+                        Assert.Equal(raised.Revision + 1, applied.Revision);
+                        Assert.Equal(0, applied.PossibleExposures);
+                        Assert.Contains(new WorkstationLowering(intent, Approved: true, AppliedRevision: applied.Revision), state.ReadLowerings());
+                        // The refused reply and release of the worker slot travel on different paths.
+                        // Supply retry opportunities until the service observes the durable completion.
+                        using var ticks = new PeriodicTimer(TimeSpan.FromMilliseconds(25));
+                        while (!committedWithoutReply.Task.IsCompleted && await ticks.WaitForNextTickAsync(ct))
+                            clock.AdvanceTo(nextRetry += enrollment.LeaseMs);
+                        var lostReply = await committedWithoutReply.Task.WaitAsync(ct);
+                        Assert.Equal(applied, lostReply);
+                        Assert.False(await authority.AcknowledgeSensitivityAsync(lostReply, ct));
+                        Assert.Empty(state.ReadLowerings());
+                        Assert.True(authority.IsCurrent);
+                        Assert.Equal(command.Writer, authority.Epoch);
+                        var final = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(read, group.Group, false, ct));
+                        Assert.False(final.Sensitive);
+                        Assert.Equal(raised.Revision + 1, final.Revision);
+                        Assert.Equal(3, Volatile.Read(ref attempts));
+                        Assert.Equal(0, Volatile.Read(ref obsoleteAttempts));
+                    }
+                    finally
+                    {
+                        await writerStop.CancelAsync();
+                        await controls;
+                    }
                 }
                 finally { await authority.CloseAsync(); }
             }
@@ -279,16 +376,31 @@ public sealed class WorkstationPolicyStateTests
                 applied = await reopened.LowerAsync(prior, approval, ct);
                 Assert.False(applied.CurrentSensitive);
             }
-            using var afterCommit = await WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, initialize: false, ct);
-            Assert.Equal(new WorkstationLowering(intent, Approved: true, AppliedRevision: applied.Revision),
-                Assert.Single(afterCommit.ReadLowerings(), row => row.Approved));
-            using var replayWriter = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(routerPath, afterCommit, afterCommit, cancellationToken: ct);
-            var replayRead = Assert.IsType<VerifiedInferenceScope>(afterCommit.FindCaller(fresh.Proofs.Read)?.Scope(fresh.Proofs.Read, PrivateEngine));
-            var confirmed = Assert.IsType<OwnedPolicyGroup>(await replayWriter.ResolveAsync(replayRead, freshGroup.Group, false, ct));
-            Assert.False(confirmed.Sensitive);
-            Assert.Equal(applied, await replayWriter.LowerAsync(confirmed, approval, ct));
-            Assert.True(await afterCommit.AcknowledgeLoweringAsync(intent, ct));
-            Assert.DoesNotContain(afterCommit.ReadLowerings(), row => row.Approved);
+            OwnedPolicyHead committedHead;
+            using (var afterCommit = await WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, initialize: false, ct))
+            {
+                Assert.Equal(new WorkstationLowering(intent, Approved: true, AppliedRevision: applied.Revision),
+                    Assert.Single(afterCommit.ReadLowerings(), row => row.Approved));
+                using var replayWriter = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(routerPath, afterCommit, afterCommit, cancellationToken: ct);
+                var replayRead = Assert.IsType<VerifiedInferenceScope>(afterCommit.FindCaller(fresh.Proofs.Read)?.Scope(fresh.Proofs.Read, PrivateEngine));
+                var confirmed = Assert.IsType<OwnedPolicyGroup>(await replayWriter.ResolveAsync(replayRead, freshGroup.Group, false, ct));
+                Assert.False(confirmed.Sensitive);
+                Assert.Equal(applied, await replayWriter.LowerAsync(confirmed, approval, ct));
+                Assert.True(await afterCommit.AcknowledgeLoweringAsync(intent, ct));
+                Assert.DoesNotContain(afterCommit.ReadLowerings(), row => row.Approved);
+                committedHead = Assert.IsType<OwnedPolicyHead>(await afterCommit.ReadAsync(intent.PolicyStore, intent.Owner, intent.Group, ct));
+            }
+            using var afterAcknowledgment = await WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, initialize: false, ct);
+            Assert.DoesNotContain(afterAcknowledgment.ReadLowerings(), row => row.Approved);
+            Assert.Equal(committedHead, await afterAcknowledgment.ReadAsync(intent.PolicyStore, intent.Owner, intent.Group, ct));
+            using var afterAcknowledgmentWriter = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(routerPath,
+                afterAcknowledgment, afterAcknowledgment, cancellationToken: ct);
+            var reopenedRead = Assert.IsType<VerifiedInferenceScope>(
+                afterAcknowledgment.FindCaller(fresh.Proofs.Read)?.Scope(fresh.Proofs.Read, PrivateEngine));
+            var reopenedGroup = Assert.IsType<OwnedPolicyGroup>(
+                await afterAcknowledgmentWriter.ResolveAsync(reopenedRead, freshGroup.Group, false, ct));
+            Assert.False(reopenedGroup.Sensitive);
+            Assert.Equal(applied.Revision, reopenedGroup.Revision);
         }
         finally { directory.Delete(recursive: true); }
 
