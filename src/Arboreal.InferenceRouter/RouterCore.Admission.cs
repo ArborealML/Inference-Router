@@ -150,6 +150,7 @@ public sealed partial class RouterCore
         (string Engine, ServingProfile Tier)? largest = null;
         foreach (var engine in generation.Engines.Values)
         {
+            if (engine.MayHaveHostedWindow(model, engine.Capability)) return null;
             if (!engine.DeclaresModel(model)) continue;
 
             // Dispatch uses the ordinal ladder for the resolved ticket model. With no ladder,
@@ -199,8 +200,10 @@ public sealed partial class RouterCore
         var automatic = opts?.AutomaticContextFit == true;
         var numeric = automatic || opts?.NumericContextMinimum is not null;
         var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
+        if (policy is null && !numeric && request.Tuning is null && opts is { Profile: not null, PreferredProfile: not null })
+            throw new RouterRequestException("invalid_profile", "Choose either an exact or a preferred profile.");
         var output = automatic ? MayaContextFit.ReadNativeOutputLimit(request) : numeric ? MayaContextFit.ValidateBody(request) : 0;
-        var promptChars = PromptCharsProbe(request.Body);
+        var promptChars = PromptCharsProbe(request.Body, request.Stream && policy is null && Previews is not null, out var preview);
         var createdAt = _clock.GetUtcNow();
         var timestamp = ReadQueueTimestamp();
         var queueTime = opts?.MaxQueueTime ?? QueuedRequest.DefaultQueueTime;
@@ -243,9 +246,6 @@ public sealed partial class RouterCore
                 (policy is null || AllowsOwnedRoute(policy, engine)) &&
                 engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
             var hopeless = CapabilityScan.DefinitelyHopeless(generation.Capabilities, model);
-            var noFit = !numeric && policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler
-                ? LargestInsufficientConfiguredTier(generation, model, explicitContext)
-                : null;
             BeforeEnqueueCommitForTests?.Invoke();
             QueuedRequest queued;
             bool publishRegistration;
@@ -260,6 +260,11 @@ public sealed partial class RouterCore
                 if (!ReferenceEquals(generation, CurrentGeneration) ||
                     !ReferenceEquals(thread, observedThread) ||
                     !string.Equals(affinity, thread?.ModelAffinity, StringComparison.Ordinal)) continue;
+
+                var hostedFailure = policy is null && !numeric && opts?.Profile is null ?
+                    ReadHostedRouteFailure(generation, model, required, explicitContext > 0, commercialService) : null;
+                var noFit = !numeric && policy is null && !hopeless && hostedFailure is null && explicitContext > 0 &&
+                    _scheduler is PrefixAwareScheduler ? LargestInsufficientConfiguredTier(generation, model, explicitContext) : null;
 
                 if (!profileFits)
                     throw new RouterRequestException("invalid_profile", FormattableString.Invariant(
@@ -279,6 +284,11 @@ public sealed partial class RouterCore
                 var ticket = new RouterTicket(ticketId, diagnosticThreadId, model, createdAt)
                 {
                     IsStateless = threadId is null,
+                    ThreadTitle = policy is null ? opts?.ThreadTitle : null,
+                    TmuxSession = policy is null ? opts?.TmuxSession : null,
+                    RequestedProfile = policy is null ? opts?.Profile : null,
+                    RequestedPreferredProfile = policy is null && !numeric && request.Tuning is null ? opts?.PreferredProfile : null,
+                    ReportedRequestContext = policy is null && required > 0 ? required : null,
                     OwnedPolicy = policy,
                     WriterDeadline = admission?.Deadline,
                     TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,
@@ -318,6 +328,10 @@ public sealed partial class RouterCore
                     IndexRejected(queued, "model_unavailable",
                         $"no engine in this configuration declares or currently reports model '{WireText.Ident(model)}'");
                 }
+                else if (hostedFailure is { } hosted)
+                {
+                    IndexRejected(queued, hosted.Code, hosted.Message);
+                }
                 else if (noFit is { } limit)
                 {
                     IndexRejected(queued, "model_unavailable", FormattableString.Invariant(
@@ -336,6 +350,7 @@ public sealed partial class RouterCore
                             if (_writerJournal is not null) ticket.WriterAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             ticket.ExecCts = new CancellationTokenSource();
                             lock (_ticketGate) _tickets.Add(ticket.Id, ticket);
+                            if (preview is not null) Previews?.Start(ticket, preview);
                         }
                         else
                         {

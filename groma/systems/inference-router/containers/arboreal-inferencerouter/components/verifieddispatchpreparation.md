@@ -12,7 +12,7 @@ groma:
       file: src/Arboreal.InferenceRouter/Scheduling/VerifiedDispatchEnvelope.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/VerifiedDispatchTarget.cs
-  group: Managed dispatch
+  group: Host execution and recovery
 description: Binds the target, body, credentials and offered ticket before certified send.
 ---
 

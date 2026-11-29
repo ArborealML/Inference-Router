@@ -143,6 +143,7 @@ public static partial class ServerApp
         if (ownedComposition is not null)
             app.MapPost("/admin/policy/sensitivity", (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r));
         app.MapGet("/admin/status", (HttpContext ctx, RouterCore r) => HandleStatus(ctx, r));
+        app.MapGet("/admin/thread-previews", (HttpContext ctx, RouterCore r) => HandleThreadPreviews(ctx, r));
         app.MapGet("/admin/events", (HttpContext ctx, RouterCore r) => HandleEvents(ctx, r));
         app.MapPost("/admin/threads", (HttpContext ctx, RouterCore r) => HandleThreads(ctx, r));
         app.MapPost("/admin/switch", (HttpContext ctx, RouterCore r, AdminSwitchOperations operations) =>
@@ -267,7 +268,11 @@ public static partial class ServerApp
                 {
                     Priority = declaredPriority,
                     CacheAffinityHash = owned is null ? affinity : null,
-                    Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx),
+                    ThreadTitle = owned is null ? ReadThreadLabel(ctx, "X-Inference-Thread-Title") : null,
+                    TmuxSession = owned is null ? ReadThreadLabel(ctx, "X-Inference-Tmux-Session") : null,
+                    Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx, "X-Inference-Profile"),
+                    PreferredProfile = owned is null && tuning is null && numericContext is null && !automaticContext
+                        ? ProfileFromHeader(ctx, "X-Inference-Preferred-Profile") : null,
                     RequiredContext = tuning?.RequiredContext ?? RequiredContextFromHeader(ctx),
                     NumericContextMinimum = numericContext,
                     AutomaticContextFit = automaticContext,
@@ -306,9 +311,10 @@ public static partial class ServerApp
             core.CancelTicket(admitted);
         }, (router, ticket));
 
-        // A protected refusal before queue insertion has an ordinary HTTP error even
-        // when SSE was requested. Its ticket index entry cannot acknowledge admission.
-        if (stream && (!protectedRequest || ticket.AcceptedByQueue))
+        // A prequeue hosted configuration refusal and a prequeue protected refusal use JSON.
+        // Entering the streaming relay would immediately commit its first SSE heartbeat.
+        var hostedConfigRefusal = !ticket.AcceptedByQueue && ticket.ErrorCode == "hosted_capacity_unconfigured";
+        if (stream && !hostedConfigRefusal && (!protectedRequest || ticket.AcceptedByQueue))
         {
             await StreamTicketAsync(ctx, ticket, streamClock, router, checkCutoff).ConfigureAwait(false);
         }
@@ -392,9 +398,21 @@ public static partial class ServerApp
             $"X-Inference-Priority '{WireText.Ident(declared)}' is not one of background, low, normal, high, interactive with an optional :sub of 0-{ThreadPriority.MaxSubPriority}."));
     }
 
-    private static string? ProfileFromHeader(HttpContext ctx)
+    private static string? ReadThreadLabel(HttpContext ctx, string name)
     {
-        if (!ctx.Request.Headers.TryGetValue("X-Inference-Profile", out var values)) return null;
+        if (!ctx.Request.Headers.TryGetValue(name, out var values) || values.Count != 1 ||
+            values[0] is not { Length: > 0 and <= 1536 } raw) return null;
+        var label = Uri.UnescapeDataString(raw).Trim();
+        if (label.Length is 0 or > 128) return null;
+        foreach (var rune in label.EnumerateRunes())
+            if (Rune.GetUnicodeCategory(rune) is UnicodeCategory.Control or UnicodeCategory.Format
+                or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator) return null;
+        return label;
+    }
+
+    private static string? ProfileFromHeader(HttpContext ctx, string header)
+    {
+        if (!ctx.Request.Headers.TryGetValue(header, out var values)) return null;
         if (values.Count != 1 || values[0] is not { } name || string.IsNullOrWhiteSpace(name) || name.Contains(',', StringComparison.Ordinal))
             throw new RouterRequestException("invalid_profile", "Send a single named serving profile.");
         return name;
@@ -641,7 +659,7 @@ public static partial class ServerApp
     private static int MapStatus(string code) => code switch
     {
         "invalid_profile" or "invalid_priority" or "invalid_context" or "context_does_not_fit" or "commercial_request_unsupported" or "commercial_provider_bad_request" or "commercial_charge_unbounded" => 400,
-        "policy_revision_conflict" or "policy_transition_pending" => 409,
+        "policy_revision_conflict" or "policy_transition_pending" or "hosted_capacity_unconfigured" => 409,
         "commercial_provider_billing" or "commercial_budget_exhausted" => 402,
         "commercial_provider_model_unavailable" => 404,
         "policy_journal_full" or "policy_journal_quarantined" or "commercial_rate_limited" => 429,
@@ -652,7 +670,7 @@ public static partial class ServerApp
         "deadline_exceeded" => 408,
         "cancelled" => 499,
         RouterCore.WriterAuthorityUnavailable => 503,
-        "switch_failed" or "model_unavailable" or "context_fit_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
+        "switch_failed" or "model_unavailable" or "context_fit_unavailable" or "hosted_context_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,
         "engine_error" or "engine_unreachable" => 502,
@@ -687,9 +705,12 @@ public static partial class ServerApp
                     continue;
                 }
                 var capability = e.Capability;
-                foreach (var model in capability.ModelRoster)
-                    WriteModel(model, e.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
-                        RouterCore.ObservedModelContextWindow(generation, e, capability, model));
+                var roster = capability.ModelRoster;
+                var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                foreach (var model in roster)
+                    WriteModel(model, e.Name, created, RouterCore.ObservedModelContextWindow(generation, e, capability, model));
+                foreach (var model in generation.Settings.Engines[e.Name].Catalog.Keys.Except(roster, StringComparer.OrdinalIgnoreCase))
+                    WriteModel(model, e.Name, created, window: null);
             }
             w.WriteEndArray();
             w.WriteEndObject();
@@ -755,8 +776,17 @@ public static partial class ServerApp
             await AirJson.WriteAsync(ctx.Response, router.GetOwnedStats(group, owned.Scope),
                 AirServerJson.AirServerContext.Default.ScopedRouterStats, ctx.RequestAborted).ConfigureAwait(false);
         else
-            await AirJson.WriteAsync(ctx.Response, router.GetStats(),
+            await AirJson.WriteAsync(ctx.Response, router.GetStats(includeRequests: ctx.Request.Query["requests"] == "1"),
                 AirServerJson.AirServerContext.Default.RouterStats, ctx.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static Task HandleThreadPreviews(HttpContext ctx, RouterCore router)
+    {
+        ctx.Response.Headers.CacheControl = "no-store";
+        if (router.Previews is not { } previews) return OwnedScopeError(ctx);
+        var selected = ctx.Request.Query["ticket"].FirstOrDefault();
+        return AirJson.WriteAsync(ctx.Response, previews.Snapshot(selected),
+            AirServerJson.AirServerContext.Default.ThreadPreviewSnapshot, ctx.RequestAborted);
     }
 
     private static Task HandleEvents(HttpContext ctx, RouterCore router, string? ticketOverride = null)

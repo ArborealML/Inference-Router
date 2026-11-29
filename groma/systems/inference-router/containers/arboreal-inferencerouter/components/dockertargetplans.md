@@ -27,7 +27,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Config/DockerTargetPlans.Toml.cs
       symbol: DockerTargetPlans
-  group: configuration
+  group: Backend interfaces and lifecycle
 description: Compiles exact serving-profile launch plans from validated configuration.
 ---
 

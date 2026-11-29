@@ -26,6 +26,21 @@ public sealed class NativeDaemonObservationTests
         Assert.Equal(2, fixture.Writes.Count);
     }
 
+    [Fact]
+    public async Task ConfirmedPeerStopClearsTheTrackedResident()
+    {
+        await using var fixture = new Fixture(proveHealth: true);
+        Assert.True((await fixture.SwitchAsync("a").WaitAsync(Limit)).IsReady);
+        Assert.Equal(NativeLaunchHealth.Eligible, fixture.Watch.Health);
+
+        fixture.Engine.WithdrawLocalResident(stoppedPeer: true);
+
+        var withdrawn = fixture.Engine.Capability;
+        Assert.False(withdrawn.Healthy);
+        Assert.Null(withdrawn.NativeWatch);
+        Assert.Null(withdrawn.SwitchProof);
+    }
+
     [Theory]
     [InlineData(true, true)]
     [InlineData(true, false)]
@@ -228,7 +243,7 @@ public sealed class NativeDaemonObservationTests
             fixture.Inspect = null;
             await fixture.TickAsync();
             Assert.Same(invalid, fixture.Engine.Capability);
-            Assert.Equal(6, fixture.InspectCount(A));
+            Assert.Equal(5, fixture.InspectCount(A));
             Assert.Equal(2, fixture.Writes.Count);
         }
         finally
@@ -528,10 +543,7 @@ public sealed class NativeDaemonObservationTests
             Engine = new EngineRuntime(_definition, new RouterConfig(), Feed, _app, Provider,
                 dispatchHint: () => Interlocked.Increment(ref _dispatchNudges), hostEnrollment: null, clock: Clock)
                 { ReadinessClockForTests = Clock };
-            Feed.Subscribe(entry =>
-            {
-                if (entry.Kind == "engine.health") _healthRounds.Release();
-            });
+            Engine.AfterHealthRoundForTests = () => _healthRounds.Release();
         }
 
         public async Task TickAsync()

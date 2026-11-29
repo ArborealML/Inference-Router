@@ -8,6 +8,6 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/OwnedPrivateTransport.cs
-  group: Owned private policy
+  group: Request admission and policy
 description: Restricts authorized private traffic to explicitly enrolled destinations.
 ---

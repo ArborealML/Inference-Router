@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Arboreal.InferenceRouter.Lifecycle;
+using Arboreal.InferenceRouter.Server;
 
 namespace Arboreal.InferenceRouter.Tests;
 
@@ -403,9 +404,11 @@ public sealed class ManagedVllmProfileTests
         try
         {
             await fixture.App.FirstRead.Task.WaitAsync(Limit);
+            Assert.Equal(3, WireSnapshot(owner).GetProperty("CompletedSwitchSteps").GetInt32());
             if (firstAnswer != 0) clock.AdvanceTo(firstAnswer);
             var next = await EnqueueAsync(router, "next");
             Assert.Equal(TicketState.Queued, next.State);
+            Assert.False(WireSnapshot(next).TryGetProperty("CompletedSwitchSteps", out _));
             fixture.App.ReleaseRead.TrySetResult();
             if (missing)
             {
@@ -418,6 +421,7 @@ public sealed class ManagedVllmProfileTests
             }
             var failure = await Assert.ThrowsAsync<RouterRequestException>(() => owner.CompletionTask.WaitAsync(Limit));
             Assert.Equal("switch_failed", failure.Code);
+            Assert.False(WireSnapshot(owner).TryGetProperty("CompletedSwitchSteps", out _));
             Assert.Null(router.Engines["strata"].SwitchingToward);
             var reason = Assert.Single(router.Events.Replay(0), item => item.Kind == "engine.switch_failed" && item.Model == Model).Reason;
             Assert.Contains(missing ? "could not verify --max-num-seqs" : "--max-num-seqs: expected=1 observed=2", reason, StringComparison.Ordinal);
@@ -438,6 +442,9 @@ public sealed class ManagedVllmProfileTests
             fixture.App.ReleaseRead.TrySetResult();
             fixture.ReleaseStop.TrySetResult();
         }
+
+        JsonElement WireSnapshot(RouterTicket ticket) => JsonSerializer.SerializeToElement(
+            router.TryGetTicket(ticket.Id)!, AirServerJson.AirServerContext.Default.TicketSnapshot);
     }
 
     private static async Task WaitForTimerCount(ReadinessDeadlineTests.ManualClock clock, int count)

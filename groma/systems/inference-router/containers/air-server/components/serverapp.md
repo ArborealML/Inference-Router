@@ -17,11 +17,15 @@ groma:
       file: src/Arboreal.InferenceRouter.Server/ServerApp.Reload.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/ServerApp.StreamSink.cs
-  group: Router writer
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter.Server/AirServerJson.cs
+  group: Router API and writer
 description: Maps OpenAI-compatible inference, admin, and health routes.
 ---
 
 Parses request metadata and forwards inference to the queue owner. It advertises numeric floor wire support on the catalog, maps errors to the shared lowercase envelope, and delivers ordinary and streaming outcomes. It also exposes applied catalog, ticket, event, switch and configured reload routes.
+
+Native AOT source-generated JSON covers completion responses, admin status, ticket views and event frames.
 
 ## Relationships
 

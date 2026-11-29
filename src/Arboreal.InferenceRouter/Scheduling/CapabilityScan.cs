@@ -75,6 +75,7 @@ public sealed record EngineCapability(
         {
             _modelRoster = ImmutableList.CreateRange(value);
             ModelContextWindows = NoModelContextWindows;
+            MissingHostedWindows = NoHostedModels;
             Serving = default;
             SwitchProof = null;
         }
@@ -91,6 +92,8 @@ public sealed record EngineCapability(
 
     // Each value came from its identified model row in the observation that published this roster.
     internal ImmutableDictionary<string, long> ModelContextWindows { get; init; } = NoModelContextWindows;
+    internal static readonly ImmutableHashSet<string> NoHostedModels = ImmutableHashSet.Create<string>(StringComparer.OrdinalIgnoreCase);
+    internal ImmutableHashSet<string> MissingHostedWindows { get; init; } = NoHostedModels;
 
     internal ServingCapacity Serving { get; init; }
     internal SwitchServingProof? SwitchProof { get; init; }

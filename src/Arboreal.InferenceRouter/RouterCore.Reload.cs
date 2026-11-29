@@ -27,6 +27,7 @@ public sealed partial class RouterCore
         internal IReadOnlyDictionary<string, EngineRuntime> Engines { get; } =
             new ReadOnlyDictionary<string, EngineRuntime>(engines);
         internal ICapabilitySource[] Capabilities { get; } = [.. engines.Values];
+        internal bool HasHostedForwarder { get; } = engines.Values.Any(static engine => engine.IsHostedForwarder);
     }
 
     internal enum NativeTargetResetStatus { Reset, Stale, Closing, Unavailable }

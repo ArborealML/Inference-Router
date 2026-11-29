@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/LocalLifecycleGroup.cs
-  group: Local lifecycle
+  group: Backend interfaces and lifecycle
 description: Coordinates overlapping Docker engines that share one configured resource group.
 ---
 

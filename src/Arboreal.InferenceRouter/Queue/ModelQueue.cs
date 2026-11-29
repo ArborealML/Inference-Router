@@ -9,6 +9,15 @@ public sealed class QueuedRequest
     internal Dictionary<DirectChatProvider, string>? CommercialRefusals { get; set; }
     internal CommercialCapacity.Attempt? CommercialAttempt { get; set; }
     internal bool ReservedSwitch { get; set; }
+    internal bool UsesPreferredProfile { get; set; }
+    internal bool ReservedProfileUse { get; set; }
+    internal ServingProfile? PreferredColdTarget { get; set; }
+    internal bool HasProfileSelection => Request.Options?.Profile is not null || UsesPreferredProfile;
+    internal string? PreferredProfile => Ticket.OwnedPolicy is null && Request.Tuning is null && AutomaticFit is null &&
+        Request.Options?.NumericContextMinimum is null ? Request.Options?.PreferredProfile : null;
+
+    internal bool RequiresExactProfile(ServingProfile? selected) => Request.Options?.Profile is not null ||
+        PreferredColdTarget is not null && PreferredColdTarget == selected;
     internal LocalLifecycleGroup.Lease? LocalLease { get; set; }
     internal AutomaticMayaFit? AutomaticFit { get; init; }
     internal MayaFitEvidence? SelectedFit { get; set; }

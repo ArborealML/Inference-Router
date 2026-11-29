@@ -64,6 +64,8 @@ public sealed class EngineDto
     [JsonPropertyName("endpoint")][TomlPropertyName("endpoint")] public string? Endpoint { get; set; }
     [JsonPropertyName("api_key")][TomlPropertyName("api_key")] public string? ApiKey { get; set; }
     [JsonPropertyName("api_key_file")][TomlPropertyName("api_key_file")] public string? ApiKeyFile { get; set; }
+    [JsonPropertyName("inference_headers")][TomlPropertyName("inference_headers")]
+    public Dictionary<string, string>? InferenceHeaders { get; set; }
     [JsonPropertyName("models_endpoint")][TomlPropertyName("models_endpoint")] public string? ModelsEndpoint { get; set; }
     [JsonPropertyName("models_context_window_path")][TomlPropertyName("models_context_window_path")]
     public string? ModelsContextWindowPath { get; set; }

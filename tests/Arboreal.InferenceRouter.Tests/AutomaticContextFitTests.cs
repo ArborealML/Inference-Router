@@ -40,6 +40,8 @@ public sealed class AutomaticContextFitTests
         Assert.Empty(backend.CountBodies);
         var body = stream ? Chat.Replace("\"stream\":false", "\"stream\":true", StringComparison.Ordinal) : Chat;
         using var request = Request(body, [mode]);
+        // The ordinary advisory header cannot select or reject a route under native fit.
+        request.Headers.Add("X-Inference-Preferred-Profile", "ignored,other");
         using var response = await http.SendAsync(request, ct);
         var wire = await response.Content.ReadAsStringAsync(ct);
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -52,6 +54,7 @@ public sealed class AutomaticContextFitTests
         using var projected = JsonDocument.Parse(send);
         Assert.Equal(Model, projected.RootElement.GetProperty("model").GetString());
         var ticket = Assert.IsType<TicketSnapshot>(router.TryGetTicket(response.Headers.GetValues("X-Inference-Ticket").Single()));
+        Assert.Null(ticket.PreferredProfile);
         Assert.Equal(required, ticket.RequiredContext);
         Assert.Equal(98_304, ticket.AllocatedContext);
         Assert.Equal(1, ticket.PhysicalSlots);

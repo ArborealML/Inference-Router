@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Queue/ModelQueue.cs
-  group: request-routing
+  group: Queue and placement
 description: One bounded queue per model, ordered by thread priority then arrival.
 ---
 

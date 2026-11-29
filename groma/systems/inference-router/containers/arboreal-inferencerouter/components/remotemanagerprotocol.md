@@ -13,7 +13,7 @@ groma:
       symbol: ManagedOperationDeadline
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/ManagerWriterGrant.cs
-  group: Managed dispatch
+  group: Host execution and recovery
 description: Binds each activation or dispatch to its writer, host and exact ticket.
 ---
 

@@ -14,7 +14,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/ManagerWriterGate.cs
       symbol: ManagerWriterGate
-  group: Commissioned host manager
+  group: Host manager execution
 description: Exposes the authenticated manager protocol for one enrolled domain.
 ---
 

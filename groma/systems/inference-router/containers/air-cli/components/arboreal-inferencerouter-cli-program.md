@@ -11,10 +11,15 @@ groma:
       symbol: Program
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/CliOutput.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter.Cli/ShellCompletion.cs
+  group: Serve and observe
 description: Parses options and dispatches AIR subcommands.
 ---
 
 Reads local configuration for serving and offline validation. Client verbs use the selected listener and present human-readable results or the requested JSON output.
+
+Shell completion offers command, engine and model candidates from the applied catalog or offline configuration.
 
 ## Relationships
 

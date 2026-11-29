@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/AirTuneFile.cs
-  group: CLI tuning
+  group: Tune workloads and evidence
 description: Checks file admission and publishes complete measurement artifacts.
 ---
 

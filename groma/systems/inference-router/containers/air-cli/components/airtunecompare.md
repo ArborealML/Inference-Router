@@ -9,7 +9,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/AirTuneCompare.cs
       symbol: AirTuneCompare
-  group: CLI tuning
+  group: Tune workloads and evidence
 description: Compares saved throughput at matching tested concurrency.
 ---
 

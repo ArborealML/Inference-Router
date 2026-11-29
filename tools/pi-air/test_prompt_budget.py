@@ -12,6 +12,35 @@ import unittest
 
 
 class PromptBudgetTest(unittest.TestCase):
+    def test_launcher_output_matches_registered_model_budget(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        source = Path(__file__).resolve().parent
+        cases = [("DeepSeek-example", 262144, 65536), ("other", 262144, 32768),
+                 ("deepseek-small", 8192, 2048), ("other", 40960, 10240), ("other", 1, 1)]
+        script = ('import { outputBudget } from "./catalog.mjs"; '
+                  'console.log(JSON.stringify(JSON.parse(process.argv[1]).map(([id, n]) => outputBudget(n, id))))')
+        extension = subprocess.check_output(["node", "--input-type=module", "-e", script, json.dumps(cases)],
+                                            cwd=source, text=True)
+        self.assertEqual([limit for _, _, limit in cases], json.loads(extension))
+
+        provider = SimpleNamespace(RefuseRedirect=Mock(), read_json=lambda response, _limit: response)
+        with patch.dict(sys.modules, air_provider=provider), tempfile.TemporaryDirectory() as directory:
+            import pi_air_launcher
+            path = Path(directory) / "router.toml"
+            path.write_text('listen = "http://127.0.0.1:8321"')
+            for model, window, limit in cases:
+                with self.subTest(model=model, window=window):
+                    row = {"Id": model, "DefaultProfile": "default", "Aliases": [],
+                           "Profiles": [{"Name": "default", "MaxContext": window}]}
+                    catalog = {"DefaultModel": model, "Engines": [{"Models": [row]}]}
+                    opener = Mock()
+                    opener.open.side_effect = [nullcontext(catalog), nullcontext({"Engines": []})]
+                    with patch("urllib.request.build_opener", return_value=opener):
+                        self.assertEqual((model, window, limit), pi_air_launcher.router_provider(path)[3:6])
+
     def test_running_upgrade_then_oversized_prompt_after_downgrade(self):
         posts = []
         old_entry_markers = []
@@ -45,7 +74,7 @@ class PromptBudgetTest(unittest.TestCase):
 
             def do_POST(self):
                 old_entry_markers.append(self.headers.get("X-Fixture-Old-Entry"))
-                posts.append((self.headers["X-Inference-Profile"], self.headers["X-Inference-Thread"]))
+                posts.append((self.headers["X-Inference-Required-Context"], self.headers["X-Inference-Thread"]))
                 self.rfile.read(int(self.headers["Content-Length"]))
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
@@ -101,21 +130,21 @@ class PromptBudgetTest(unittest.TestCase):
 
                 threading.Thread(target=read, daemon=True).start()
                 try:
-                    prompt("/context short")
+                    prompt("/context 32k")
                     prompt("first")
                     wait(lambda e: e["type"] == "agent_settled")
                     subprocess.run([sys.executable, str(source / "install.py"), str(launcher)], check=True)
                     prompt("/fixture-reload")
-                    prompt("/context long")
+                    prompt("/context 256k")
                     prompt("fits")
                     wait(lambda e: e["type"] == "agent_settled")
-                    prompt("/context short")
+                    prompt("/context 32k")
                     prompt("z" * 150000)
                     failure = wait(lambda e: e["type"] == "message_end" and e["message"]["role"] == "assistant")
                     self.assertEqual("error", failure["message"]["stopReason"])
                     self.assertIn("reserve", failure["message"]["errorMessage"])
                     wait(lambda e: e["type"] == "agent_settled")
-                    self.assertEqual(["short", "long"], [profile for profile, _ in posts])
+                    self.assertEqual(["32768", "262144"], [window for window, _ in posts])
                     self.assertEqual(["yes", None], old_entry_markers)
                     self.assertTrue(posts[0][1])
                     self.assertEqual(posts[0][1], posts[1][1])

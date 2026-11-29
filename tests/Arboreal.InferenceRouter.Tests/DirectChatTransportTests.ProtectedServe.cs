@@ -69,7 +69,7 @@ public sealed partial class DirectChatTransportTests
             owned_private_policy = true
             listen = "{ingress.AbsoluteUri}"
             auto_switch = false
-            """) + "\n" + MeteredDeclaration(publicOrigin) + """
+            """) + "\n" + CommercialHeaders(MeteredDeclaration(publicOrigin), RequiredHeaderTable) + """
 
             [commercial_provider.fixture.limits]
             account_limit = 1
@@ -123,7 +123,7 @@ public sealed partial class DirectChatTransportTests
         }
 
         await SetEpochsAsync(1);
-        await using (var plain = ServingChild.Start(["serve", "--config", configuration]))
+        await using (var plain = ServingChild.Start(["serve", "--foreground", "--config", configuration]))
         {
             Assert.NotEqual(0, await plain.ExitAsync(ct));
             Assert.Empty(handshakes);
@@ -153,6 +153,7 @@ public sealed partial class DirectChatTransportTests
             Assert.Empty(requests);
 
             paidClient.DefaultRequestHeaders.Add("X-Inference-Thread", "fixture-private-thread");
+            paidClient.DefaultRequestHeaders.TryAddWithoutValidation("isoquant-zdr", "caller-value");
             var paidRequest = SendMeteredAsync(paidClient, "public", ct);
             try
             {
@@ -183,6 +184,8 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal(HttpStatusCode.OK, secondAlias.StatusCode);
             Assert.Equal(2, handshakes.Count);
             Assert.Equal(2, requests.Count);
+            Assert.Equal("required", Assert.Single(requests.First().InferenceHeader!));
+            Assert.Empty(requests.Last().InferenceHeader!);
             Assert.All(handshakes, host => Assert.Equal("localhost", host));
             Assert.Equal(["requested", "requested-copy"], requests.Select(static request => ExtractString(request.Body, "model")));
             Assert.Equal(
@@ -368,7 +371,7 @@ public sealed partial class DirectChatTransportTests
             var content = await body.ReadToEndAsync(context.RequestAborted);
             requests.Enqueue(new(context.Request.Path.Value!, context.Request.Headers.Authorization.ToString(), context.Request.ContentType!,
                 context.Request.Headers["X-Inference-Thread"].ToString() + context.Request.Headers["X-Inference-Policy-Group"].ToString(),
-                content));
+                content, context.Request.Headers[PolicyHeader].ToArray()));
             if (content.Contains("controlled redirect", StringComparison.Ordinal))
             {
                 context.Response.StatusCode = StatusCodes.Status307TemporaryRedirect;

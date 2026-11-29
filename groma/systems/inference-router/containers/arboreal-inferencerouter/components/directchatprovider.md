@@ -12,6 +12,6 @@ groma:
       file: src/Arboreal.InferenceRouter/Config/DirectChatProviderDto.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Config/DirectChatLimits.cs
-  group: Commercial routing
+  group: Metered provider admission
 description: Declares provider, model, credential reference and capacity settings.
 ---

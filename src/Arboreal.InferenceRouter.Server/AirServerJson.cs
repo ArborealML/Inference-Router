@@ -11,6 +11,7 @@ namespace Arboreal.InferenceRouter.Server;
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
 internal static partial class AirServerJson
 {
+    [JsonSerializable(typeof(ThreadPreviewSnapshot))]
     [JsonSerializable(typeof(RouterEvent))]
     [JsonSerializable(typeof(RouterStats))]
     [JsonSerializable(typeof(ScopedRouterStats))]

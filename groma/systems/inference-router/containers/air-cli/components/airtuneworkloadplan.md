@@ -13,7 +13,7 @@ groma:
       symbol: AirTuneTextGenerator
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/AirTuneRecord.cs
-  group: CLI tuning
+  group: Tune workloads and evidence
 description: Expands declared tiers into a deterministic offline measurement manifest.
 ---
 

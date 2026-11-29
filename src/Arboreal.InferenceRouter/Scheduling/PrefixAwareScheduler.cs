@@ -38,6 +38,9 @@ public sealed class EngineRuntimeInfo
     internal VerifiedDispatchResident? ManagedResident { get; init; }
     internal IReadOnlyList<ServingProfile>? ManagedColdProfiles { get; init; }
     internal string? DefaultProfile { get; init; }
+    internal bool HostedModelWindows { get; init; }
+    internal string? PreferredProfile { get; init; }
+    internal ServingProfile? PreferredColdTarget { get; init; }
     internal CommercialRouteRank? CommercialRank { get; init; }
     internal RouterCore.RouteWaitEvidence? WaitEvidence { get; init; }
     internal bool TuningBlocked { get; init; }
@@ -79,7 +82,8 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         bool CanSwitchProfile, IReadOnlyList<string> LoadedModels, long ActiveContextWindow,
         IReadOnlyList<ServingProfile> ServingProfiles, EngineRuntime.DispatchObservation Observation, NamedRoute? NamedProfile = null,
         VerifiedDispatchResident? ManagedResident = null, IReadOnlyList<ServingProfile>? ManagedColdProfiles = null,
-        string? DefaultProfile = null);
+        string? DefaultProfile = null, bool HostedModelWindows = false, string? PreferredProfile = null,
+        ServingProfile? PreferredColdTarget = null);
     internal readonly record struct RankedRoute(EngineRuntimeInfo Engine, Target Target, double Score)
     {
         internal SchedulerDecision Decision => new()
@@ -106,7 +110,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             if (!engine.TuningBlocked && DescribeTarget(request, new(engine.Healthy, engine.Switching, engine.CanServeModel, engine.CanLoad,
                 engine.CanSwitchProfile, engine.LoadedModels, engine.ActiveContextWindow, engine.ServingProfiles,
                 engine.DispatchObservation, engine.NamedProfile, engine.ManagedResident, engine.ManagedColdProfiles,
-                engine.DefaultProfile), config) is { } target)
+                engine.DefaultProfile, engine.HostedModelWindows, engine.PreferredProfile, engine.PreferredColdTarget), config) is { } target)
                 routes.Add(new(engine, target, AffinityScore(engine) - BusyScore(engine, request, config)));
         if (request.AutomaticFit is not null)
         {
@@ -117,6 +121,17 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             });
             return routes;
         }
+        if (request.PreferredProfile is not null)
+        {
+            // A known fitting ordinary resident wins over a legacy cold preference, even while its lanes are full.
+            var residentFits = routes.Exists(route => route.Engine.PreferredProfile is not null && !route.Target.SwitchRequired &&
+                route.Engine.ActiveContextWindow >= Math.Max(1L, request.RequiredContextTokens));
+            var hasPreferredCold = !residentFits && routes.Exists(IsPreferredColdRoute);
+            if (residentFits || hasPreferredCold)
+                routes.RemoveAll(route => route.Engine.PreferredProfile is not null && route.Target.SwitchRequired &&
+                    (residentFits || !IsPreferredColdRoute(route)));
+        }
+
         HashSet<(bool Switch, int Preference)>? subscriptionClasses = null;
         foreach (var route in routes)
             if (route.Engine.CommercialRank is { PredictedIncluded: true } rank)
@@ -126,6 +141,9 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         else
             SortSubscriptionRoutes(routes, subscriptionClasses);
         return routes;
+
+        static bool IsPreferredColdRoute(RankedRoute route) => route.Target.SwitchRequired &&
+            route.Engine.PreferredColdTarget is { } preferred && route.Target.Profile == preferred.Name;
 
         static void SortSubscriptionRoutes(List<RankedRoute> routes, HashSet<(bool Switch, int Preference)> classes) =>
             routes.Sort((a, b) => Compare(a, b, classes));
@@ -168,6 +186,11 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             if (!engine.CanLoad) return null;
         }
         var named = request.Request.Options?.Profile;
+        if (named is null && engine.HostedModelWindows)
+            return loaded && engine.ActiveContextWindow >= Math.Max(1L, request.RequiredContextTokens) ? new(false, null) : null;
+        var preferred = engine.PreferredProfile;
+        if (preferred is not null && loaded && engine.ActiveContextWindow >= Math.Max(1L, request.RequiredContextTokens))
+            return new(false, null);
         ServingProfile? target = null;
         if (named is not null)
         {
@@ -175,6 +198,8 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             target = engine.NamedProfile is { } resolved ? resolved.Profile : EngineRuntime.UniqueNamedProfile(engine.ServingProfiles, named);
             if (!FitsRequiredProfile(request, target)) return null;
         }
+        else if (engine.PreferredColdTarget is { } requested && requested.MaxContext >= request.RequiredContextTokens)
+            target = requested;
         else if (request.RequiredContextTokens > 0 && engine.ServingProfiles.Count > 0)
         {
             target = SmallestFittingProfile(engine.ServingProfiles, request.RequiredContextTokens);
@@ -186,7 +211,8 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         var needsEscalation = target is not null && (named is null ? engine.ActiveContextWindow < target.MaxContext
             : !(engine.NamedProfile?.FitsResident ?? engine.Observation.Capability.Serving.Matches(model, target)));
         if (loaded && !needsEscalation) return new(false, named is null ? null : target?.Name);
-        if (!config.AutoSwitch || named is not null && !(engine.CanSwitchProfile && (engine.CanLoad || engine.Observation.Inflight == 0)))
+        if (!config.AutoSwitch || (named is not null || preferred is not null) &&
+            !(engine.CanSwitchProfile && (engine.CanLoad || engine.Observation.Inflight == 0)))
             return null;
         if (named is null && engine.ManagedColdProfiles is { } supported)
         {
