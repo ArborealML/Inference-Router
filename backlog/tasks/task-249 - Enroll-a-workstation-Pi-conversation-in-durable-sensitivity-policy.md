@@ -1,11 +1,11 @@
 ---
 id: TASK-249
 title: Enroll a workstation Pi conversation in durable sensitivity policy
-status: Testing
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T10:40:00Z'
-updated_date: '2026-11-29T18:19:00Z'
+updated_date: '2026-11-29T18:29:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -22,8 +22,8 @@ Ordinary Pi conversations start with sensitivity off. The user's slash command s
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A fresh and a previously unclassified resumed ordinary Pi conversation report off to a peer extension before inference.
-- [ ] #2 Both slash command spellings change sensitivity immediately and preserve it on reload. A protected binding continues to use the router's confirmed state.
-- [ ] #3 The agent tool only raises sensitivity. Sensitive inference stays protected and a failed protected observation cannot turn sensitivity off.
+- [x] #2 Both slash command spellings change sensitivity immediately and preserve it on reload. A protected binding continues to use the router's confirmed state.
+- [x] #3 The agent tool only raises sensitivity. Sensitive inference stays protected and a failed protected observation cannot turn sensitivity off.
 - [x] #4 The installed launcher and the selected conversation expose the confirmed setting to the previously blocked peer extension.
 <!-- AC:END -->
 
@@ -36,5 +36,5 @@ Use the same read and refresh hooks for ordinary and enrolled conversations. Rec
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [implementation and focused checks](https://github.com/ArborealML/Inference-Router/pull/199) cover ordinary session revisions, branch recovery and the distinct enrolled user command. A read-only reopen of the selected conversation confirmed off and fetched the previously blocked peer's authenticated catalog. Its transcript digest stayed identical. An isolated copy verified the installed peer allowed, blocked, then allowed access across reopening. Final qualification covers an unresolved escalation, an ambiguous lowering reply and older enrollment compatibility.
+The [implementation and focused checks](https://github.com/ArborealML/Inference-Router/pull/199) deliver ordinary command defaults, persistence, and enrolled user authority. The final ordering review verified that earlier pending off operations cannot release a later on, an explicit user can accept an independently confirmed off, and peer reads respect the current guard at delivery. The focused Pi cases and the two protected server tests passed. The installed peer allowed, blocked and allowed access across interactive reloads on a copy of the selected conversation. A read-only reopen of the original fetched its authenticated peer catalog and preserved the transcript digest.
 <!-- SECTION:NOTES:END -->
