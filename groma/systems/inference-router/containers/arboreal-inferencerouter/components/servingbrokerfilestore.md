@@ -13,7 +13,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/OperationHeadServingBrokerAnchor.cs
       symbol: OperationHeadServingBrokerAnchor
-  group: Serving authority
+  group: Host execution and recovery
 description: Stores broker snapshots selected by a separately anchored scope, revision and digest.
 ---
 
@@ -22,3 +22,4 @@ description: Stores broker snapshots selected by a separately anchored scope, re
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
 | [src/Arboreal.InferenceRouter/Engines/Lifecycle/OperationHeadServingBrokerAnchor.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/OperationHeadServingBrokerAnchor.cs) | [src/Arboreal.InferenceRouter.OperationHead/Program.cs](../../../../../../src/Arboreal.InferenceRouter.OperationHead/Program.cs) | Anchors committed snapshots | Authenticated Unix socket |
+| [src/Arboreal.InferenceRouter/Engines/Lifecycle/ServingBrokerFileStore.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/ServingBrokerFileStore.cs) | [src/Arboreal.InferenceRouter/Engines/Lifecycle/AnchoredSnapshotFile.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/AnchoredSnapshotFile.cs) | Anchors exact ledger snapshots | Scoped snapshot slots |

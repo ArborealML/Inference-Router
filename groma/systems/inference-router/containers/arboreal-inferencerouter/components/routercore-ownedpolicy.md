@@ -10,7 +10,7 @@ groma:
       file: src/Arboreal.InferenceRouter/RouterCore.OwnedPolicy.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/RouterCore.OwnedPreparation.cs
-  group: Owned private policy
+  group: Request admission and policy
 description: Applies scoped policy before queue publication and checks it again at protected handoff.
 ---
 

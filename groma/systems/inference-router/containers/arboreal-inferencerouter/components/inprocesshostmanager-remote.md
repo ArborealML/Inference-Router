@@ -11,7 +11,7 @@ groma:
       symbol: InProcessHostManager
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/RemoteHostEnrollment.cs
-  group: Managed dispatch
+  group: Queue and placement
 description: Builds route bindings from approved recipes and authenticated manager inventory.
 ---
 

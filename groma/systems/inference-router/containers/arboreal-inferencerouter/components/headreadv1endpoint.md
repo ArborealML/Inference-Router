@@ -14,6 +14,6 @@ groma:
       symbol: HeadReadStore
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/HeadReadV1.cs
-  group: Commissioning
+  group: Commissioning and evidence
 description: Returns authenticated read-only confirmation of the requested commissioning head.
 ---

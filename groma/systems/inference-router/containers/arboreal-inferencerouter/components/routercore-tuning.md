@@ -9,6 +9,12 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/RouterCore.Tuning.cs
       symbol: RouterCore
-  group: Tuning authority
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/TuningBrokerProtocol.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/TuningEvidenceFacts.cs
+  group: Operator and Tune
 description: Excludes ordinary dispatch while a protected Tune operation holds its domain.
 ---
+
+The tuning protocol binds acquisition, counting, generation, settlement and release to the enrolled recipe.

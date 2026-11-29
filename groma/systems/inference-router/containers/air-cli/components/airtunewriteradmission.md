@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Cli/AirTuneWriterAdmission.cs
-  group: CLI tuning
+  group: Tune workloads and evidence
 description: Requests a singleton tuning lease from a directly enrolled writer.
 ---
 

@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/RemoteRouterProgram.cs
-  group: Router writer
+  group: Router API and writer
 description: Runs the public router with approved remote manager placements.
 ---
 

@@ -11,7 +11,7 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/RouterCore.WriterRecovery.cs
       symbol: RouterCore
-  group: Owned private policy
+  group: Request admission and policy
 description: Anchors original ticket outcomes and exact possible effects across writer replacement.
 ---
 

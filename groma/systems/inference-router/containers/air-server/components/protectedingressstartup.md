@@ -21,3 +21,4 @@ The writer hosts direct HTTPS and a distinct pinned peer listener and can use th
 | Source | Target | Description | Technology |
 | --- | --- | --- | --- |
 | [src/Arboreal.InferenceRouter.Server/ServerApp.ProtectedIngress.cs](../../../../../../src/Arboreal.InferenceRouter.Server/ServerApp.ProtectedIngress.cs) | [src/Arboreal.InferenceRouter.Server/ServerApp.cs](../../../../../../src/Arboreal.InferenceRouter.Server/ServerApp.cs) | Admits the relay | ASP.NET Core middleware |
+| [src/Arboreal.InferenceRouter.Server/ProtectedIngressStartup.cs](../../../../../../src/Arboreal.InferenceRouter.Server/ProtectedIngressStartup.cs) | [src/Arboreal.InferenceRouter/WriterRequestJournal.cs](../../../../../../src/Arboreal.InferenceRouter/WriterRequestJournal.cs) | Opens protected ticket recovery | Anchored writer journal |

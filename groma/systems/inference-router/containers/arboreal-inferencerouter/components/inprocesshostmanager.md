@@ -8,7 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.cs
-  group: Managed dispatch
+  group: Host execution and recovery
 description: Binds lifecycle and verified upstream admission to a local enrolled domain.
 ---
 

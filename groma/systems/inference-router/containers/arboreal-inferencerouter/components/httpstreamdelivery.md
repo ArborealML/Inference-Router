@@ -16,7 +16,7 @@ groma:
       file: src/Arboreal.InferenceRouter/SemanticStreamObserver.cs
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/SseBlockBuffer.cs
-  group: request-routing
+  group: Backend interfaces and lifecycle
 description: Relays complete upstream SSE blocks and tracks bounded delivery and terminal state.
 ---
 
