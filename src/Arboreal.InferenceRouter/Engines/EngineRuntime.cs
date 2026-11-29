@@ -2385,13 +2385,14 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     internal bool RequestedProfileReady(QueuedRequest candidate)
     {
         var named = candidate.Request.Options?.Profile;
-        if (named is null && !UsesVllmArgv && _hostEnrollment?.Manager is null) return true;
+        if (!candidate.HasProfileSelection && !UsesVllmArgv && _hostEnrollment?.Manager is null) return true;
         var cap = Capability;
         if (UsesVllmArgv && cap.NativeWatch is not { Health: NativeLaunchHealth.Eligible, ServingProcess: not null })
             return false;
-        var exact = named is null ? null : GetProfile(candidate.Ticket.Model, named);
-        var window = named is null && !UsesVllmArgv ? candidate.ExplicitContextMinimum : candidate.RequiredContextTokens;
-        return (named is null || exact is not null && MatchesNamedResident(candidate.Ticket.Model, exact, cap)) &&
+        var exact = named is null ? candidate.PreferredColdTarget : GetProfile(candidate.Ticket.Model, named);
+        var window = !candidate.HasProfileSelection && !UsesVllmArgv
+            ? candidate.ExplicitContextMinimum : candidate.RequiredContextTokens;
+        return (named is null && exact is null || exact is not null && MatchesNamedResident(candidate.Ticket.Model, exact, cap)) &&
             ReadyIn(cap, candidate.Ticket.Model, window, exact);
     }
 
@@ -2490,6 +2491,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
     }
 
+    internal bool AllowsLegacyPreferredProfile => _hostEnrollment is null && DirectChat is null && !UsesHostedModelWindows;
     internal bool IsHostedForwarder => _hostedForwarder;
     internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;
     internal bool HasDeclaredCatalog => _catalog.Count != 0;

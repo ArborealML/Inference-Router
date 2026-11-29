@@ -682,8 +682,10 @@ public sealed partial class RouterCore : IInferenceRouter
             }
 
             var requiredWindow = EngineRuntime.RequiredWindow(probe.Profile, candidate.ExplicitContextMinimum);
+            var preference = ReadPreferredProfile(candidate, engine);
+            if (preference is not null) requiredWindow = Math.Max(requiredWindow, candidate.RequiredContextTokens);
             var needsCurrentObservation = !UsesExactAdmission(engine) && routes is not null || comparison is not null || requiredWindow > 0 ||
-                selection.Decision.TargetProfile is not null ||
+                selection.Decision.TargetProfile is not null || preference is not null ||
                 (candidate.RequiredContextTokens > 0 && engine.ProfilesForModel(candidate.Ticket.Model).Count > 0);
             EngineRuntime.DispatchObservation? expected = needsCurrentObservation ? observed : null;
             var take = TryAdmit(round, index, selection, engine, expected, requiredWindow, compared, generation,
@@ -975,8 +977,15 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (resourceAware && (!engine.IsDispatchObservationCurrent(observation) || !PredecessorRoutesAreCurrent(predecessorRoutes)))
                     return new(TakeResult.RouteChanged);
 
-                var named = candidate.Request.Options?.Profile is not null;
-                if (named && (expected is not { } current || !engine.TryReserveNamedUse(current)))
+                var preferred = ReadPreferredProfile(candidate, engine);
+                var exact = candidate.Request.Options?.Profile is not null;
+                var named = exact || preferred is not null;
+                var preferredCold = preferred is not null && selection.Decision.SwitchRequired && probe.Profile is { } cold &&
+                    cold.Name == preferred && engine.SupportsNamedProfile(candidate.Ticket.Model, cold) ? cold : null;
+                // A fallback cold launch uses the ordinary switch path, which waits for all named uses.
+                // Its own named reservation starts with the physical forward so it cannot wait on itself.
+                var reserveProfile = exact || preferred is not null && (!selection.Decision.SwitchRequired || preferredCold is not null);
+                if (reserveProfile && (expected is not { } current || !engine.TryReserveNamedUse(current)))
                     return new(TakeResult.RouteChanged);
 
                 if (!ReferenceEquals(candidate.Ticket.LocalDrain, probe.Group)) RetireLocalDrain(candidate.Ticket);
@@ -986,7 +995,7 @@ public sealed partial class RouterCore : IInferenceRouter
                         new OwnerSwitchBudget(_clock, takenAt, generation.Settings.Scheduler.SwitchWaitTimeoutMs), groupRevision!.Value);
                     if (lease is null)
                     {
-                        if (named) engine.ReleaseNamedUse();
+                        if (reserveProfile) engine.ReleaseNamedUse();
                         return new(local.Revision == groupRevision ? TakeResult.Ineligible : TakeResult.RouteChanged);
                     }
                     candidate.LocalLease = lease;
@@ -1013,7 +1022,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 {
                     // These use reservations have never started. Prepared commercial or exact
                     // attempts keep their existing retirement paths in SettleQueueEnd.
-                    if (named) engine.ReleaseNamedUse();
+                    if (reserveProfile) engine.ReleaseNamedUse();
                     candidate.LocalLease?.Release();
                     candidate.LocalLease = null;
                     if (_commercialSpend is null) candidate.CommercialAttempt?.Finish(upstreamRetired: false);
@@ -1022,7 +1031,10 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 RemoveDispatchCandidate(queue, index, candidate);
 
-                var invocation = claim is { } exact ? _admission!.Authorize(exact, engine) : null;
+                candidate.UsesPreferredProfile = preferred is not null;
+                candidate.PreferredColdTarget = preferredCold;
+                candidate.ReservedProfileUse = reserveProfile;
+                var invocation = claim is { } admittedClaim ? _admission!.Authorize(admittedClaim, engine) : null;
                 candidate.ReservedSwitch = selection.Decision.SwitchRequired;
                 if (named || candidate.ReservedSwitch)
                 {
@@ -1384,8 +1396,8 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         candidate.CommercialAttempt?.Finish(upstreamRetired: false);
         if (candidate.CommercialAttempt is not null) RetireCommercialPreparation(candidate.Ticket);
-        var named = candidate.Request.Options?.Profile is not null;
-        if (named) engine.ReleaseNamedUse();
+        var named = candidate.HasProfileSelection;
+        if (candidate.ReservedProfileUse) engine.ReleaseNamedUse();
         if (invocation is null || named || candidate.ReservedSwitch)
         {
             lock (_gate)
@@ -1467,6 +1479,10 @@ public sealed partial class RouterCore : IInferenceRouter
         ProbeRoute(candidate, engine, new PrefixAwareScheduler.Target(decision.SwitchRequired, decision.TargetProfile),
             observation, generation);
 
+    private string? ReadPreferredProfile(QueuedRequest candidate, EngineRuntime engine) =>
+        candidate.PreferredProfile is { } preference && engine.AllowsLegacyPreferredProfile &&
+            _hostManager?.Owns(engine.Name) != true ? preference : null;
+
     // Read only. Each mutation is a separate exact-take or explicit drain-intent commit.
     private RouteProbe ProbeRoute(QueuedRequest candidate, EngineRuntime engine, PrefixAwareScheduler.Target target,
                                   EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation)
@@ -1474,6 +1490,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var profile = engine.GetProfile(candidate.Ticket.Model, target.Profile);
         var group = LocalGroup(engine.Name);
         var named = candidate.Request.Options?.Profile;
+        var preferred = ReadPreferredProfile(candidate, engine);
+        var useProfileGuard = named is not null || preferred is not null;
         var serving = observation.Capability.Serving;
         if (candidate.Request.Options?.NumericContextMinimum is not null && !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy))
             return new(profile, group, new("context_fit_unavailable", engine.Name));
@@ -1487,9 +1505,9 @@ public sealed partial class RouterCore : IInferenceRouter
             return new(profile, group, new("engine_profile_unavailable", engine.Name));
         var uses = _profileUsers.GetValueOrDefault(engine);
         var commissionedSwitch = target.SwitchRequired && _hostManager?.OwnsCommissioned(engine.Name) == true;
-        if (!commissionedSwitch && ((uses.Switching != 0 && (named is not null || uses.Named != 0)) ||
+        if (!commissionedSwitch && ((uses.Switching != 0 && (useProfileGuard || uses.Named != 0)) ||
             ((uses.Named != 0 || engine.HasNamedUse) && target.SwitchRequired) ||
-            (named is not null && target.SwitchRequired && group is null && (observation.Inflight != 0 || engine.InferenceUses != 0))))
+            (useProfileGuard && target.SwitchRequired && group is null && (observation.Inflight != 0 || engine.InferenceUses != 0))))
             return new(profile, group, new("engine_profile_in_use", engine.Name));
         var hosted = named is null && engine.UsesHostedModelWindows;
         if (hosted && (target.SwitchRequired || engine.ReadHostedModelWindow(observation.Capability, candidate.Ticket.Model) <
@@ -1497,6 +1515,7 @@ public sealed partial class RouterCore : IInferenceRouter
             return new(profile, group, new("hosted_context_unavailable", engine.Name));
 
         var requiredWindow = EngineRuntime.RequiredWindow(profile, candidate.ExplicitContextMinimum);
+        if (preferred is not null) requiredWindow = Math.Max(requiredWindow, Math.Max(1, candidate.RequiredContextTokens));
         if (!hosted && !UsesExactAdmission(engine) && requiredWindow > serving.WindowFor(candidate.Ticket.Model) &&
             !WillWaitForModel(generation.Settings, target.SwitchRequired, profile))
             return new(profile, group, new("engine_context_unavailable", engine.Name));
@@ -1580,14 +1599,18 @@ public sealed partial class RouterCore : IInferenceRouter
             else named = new(null, false);
         }
         var hosted = request.Request.Options?.Profile is null && engine.UsesHostedModelWindows;
+        var preferred = ReadPreferredProfile(request, engine);
+        var profiles = engine.ProfilesForModel(model);
+        var coldTarget = preferred is not null && EngineRuntime.UniqueNamedProfile(profiles, preferred) is { } configured &&
+            engine.SupportsNamedProfile(model, configured) ? configured : null;
         return new(capability.Healthy, capability.SwitchingToward is not null, numericEligible && engine.CanServeModel(model, capability),
             group is not null || managed && CanSwitchEngine(engine, model),
-            request.Request.Options?.Profile is not null && CanSwitchEngine(engine, model),
+            (request.Request.Options?.Profile is not null || preferred is not null) && CanSwitchEngine(engine, model),
             (group is null || group.IsResident(engine.Name, model)) && (!managed || resident is not null)
                 ? capability.ModelRoster : [],
             hosted ? engine.ReadHostedModelWindow(capability, model) : capability.Serving.WindowFor(model),
-            engine.ProfilesForModel(model), observation, named, resident,
-            managed ? _hostManager!.SupportedProfiles(engine.Name, model) : null, engine.DefaultServingTier(model), hosted);
+            profiles, observation, named, resident, managed ? _hostManager!.SupportedProfiles(engine.Name, model) : null,
+            engine.DefaultServingTier(model), hosted, preferred, coldTarget);
     }
 
     private bool CanSwitchEngine(EngineRuntime engine, string model) => engine.CanSwitchTo(model) ||
@@ -1647,6 +1670,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 ManagedColdProfiles = fit.ManagedColdProfiles,
                 DefaultProfile = fit.DefaultProfile,
                 HostedModelWindows = fit.HostedModelWindows,
+                PreferredProfile = fit.PreferredProfile,
+                PreferredColdTarget = fit.PreferredColdTarget,
                 CommercialRank = inspectionOnly ? null : DescribeCommercialRank(request, engine),
                 WaitEvidence = wait,
                 TuningBlocked = !tuning.Allowed,
@@ -1717,7 +1742,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     observed = await engine.EnsureLoadedAsync(ticket.Model, targetProfile, switchWait,
                         new SwitchQueueTiming(candidate.EnqueuedAtTimestamp, selectedAt), execCts.Token,
                         explicitContextMinimum: candidate.ExplicitContextMinimum,
-                        exactProfile: candidate.Request.Options?.Profile is not null).ConfigureAwait(false);
+                        exactProfile: candidate.RequiresExactProfile(targetProfile)).ConfigureAwait(false);
                 }
                 var switchResult = observed.Result;
                 AfterModelReadinessForTests?.Invoke(ticket.Id, switchResult.Outcome);
@@ -1803,7 +1828,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     return;
                 }
 
-                if (!engine.TryBeginForward(cts.Token, candidate.Request.Options?.Profile is not null))
+                if (!engine.TryBeginForward(cts.Token, candidate.HasProfileSelection))
                 {
                     Fail(ticket, "cancelled", "cancelled");
                     return;
@@ -1898,7 +1923,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             finally
             {
-                if (ownsForward) engine.EndForward(candidate.Request.Options?.Profile is not null);
+                if (ownsForward) engine.EndForward(candidate.HasProfileSelection);
                 if (!OwnedPolicyEnabled && engine.DirectChat is null) engine.RecordPrefix(candidate.Messages());
             }
         }
@@ -1965,7 +1990,7 @@ public sealed partial class RouterCore : IInferenceRouter
         }
         finally
         {
-            engine.EndForward(candidate.Request.Options?.Profile is not null);
+            engine.EndForward(candidate.HasProfileSelection);
             candidate.LocalLease?.Release();
             if (keepOwnedSlot)
             {
@@ -2039,6 +2064,8 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
                 if (floor is not null) RequireFitTime();
+                if (candidate.UsesPreferredProfile && !engine.RequestedProfileReady(candidate))
+                    throw EngineRuntime.ProfileNoLongerReady();
                 if (candidate.Request.Options?.Profile is null)
                     engine.RequireHostedModelFit(ticket.Model, candidate.RequiredContextTokens);
                 return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);

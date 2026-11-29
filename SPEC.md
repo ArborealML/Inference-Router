@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.202)
+Status: draft, continuously revised (v0.12.208)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.208 — restore ordinary legacy cold-profile preference and fitting-resident waits, retaining newer hosted, protected and numeric-fit dispatch proof (§§6, 7.6).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
@@ -3664,6 +3665,17 @@ including requests selected before their first send. Counted transports check th
 again at submission. Verified transports perform this check after validating the offered request
 and before starting issuer checkout. A changed observation fails the ticket with `switch_failed`.
 The issuer then enforces its existing route and first-write authorization. Without this header, automatic tier selection follows §7.6.
+
+`X-Inference-Preferred-Profile: <name>` is an advisory cold-launch choice for ordinary legacy
+inference. The SDK exposes `RouterRequestOptions.PreferredProfile`. An eligible loaded resident
+with enough measured context takes precedence, including while its lanes are occupied. When a
+cold launch is needed, the scheduler prefers the configured recipe of that name if it fits the
+request. An unavailable or undersized preference falls back to ordinary context-based selection.
+The chosen cold preference requires exact recipe readiness and the normal drain and ownership
+checks. A request that supplies both profile headers returns 400 `invalid_profile` before queuing.
+The preference has no placement effect on hosted model-row dispatch, commissioned managers,
+protected requests, metered providers, Tune or explicit numeric context fit. Pi continues to send
+its token minimum without a named profile for ordinary turns.
 
 For ordinary and streaming completions on a loopback Docker engine with explicit router ownership and a local
 lifecycle group, AIR sets the upstream `X-Inference-Thread` to a 64-character lowercase SHA-256 digest.

@@ -330,6 +330,91 @@ public sealed class LocalLifecycleGroupTests
         }, deadline.Token);
     }
 
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LegacyPreferenceWaitsForAFittingResidentAndSelectsExactColdLanes(bool stream)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        using var backend = new FakeEngineHandler { LoadedModels = ["model"], HoldCompletions = true };
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        backend.AfterHeldCompletionEnteredForTests = () => entered.TrySetResult();
+        var launches = new ConcurrentQueue<string>();
+        var provider = new Provider { OnLaunch = target =>
+        {
+            var profile = target.Profile!;
+            launches.Enqueue(profile.Name);
+            backend.NCtx = profile.MaxContext;
+            backend.TotalSlots = profile.MaxSlots;
+        } };
+        var engine = new EngineDefinition
+        {
+            Name = "engine", Endpoint = new Uri("http://localhost:12000/v1"),
+            Lifecycle = EngineLifecycleKind.Docker, LifecycleOwner = EngineLifecycleOwner.Router, LifecycleGroup = "gpu",
+            Docker = new DockerLifecycleConfig { Image = "fixture", RouterId = "fixture" },
+            Catalog = new Dictionary<string, EngineModelDefinition>
+            {
+                ["model"] = new() { Name = "model", ServingProfiles = [
+                    new() { Name = "small", MaxContext = 8192, MaxSlots = 2 },
+                    new() { Name = "resident", MaxContext = 262_144, MaxSlots = 1 },
+                    new() { Name = "large-1", MaxContext = 1_048_576, MaxSlots = 1 },
+                    new() { Name = "large-4", MaxContext = 1_048_576, MaxSlots = 4 },
+                    new() { Name = "largest", MaxContext = 2_097_152, MaxSlots = 1 }] },
+            },
+        };
+        var config = new RouterConfig { AutoSwitch = true, Engines = new Dictionary<string, EngineDefinition>
+            { ["engine"] = engine }, HttpHandlerFactory = _ => backend };
+        await using var router = new RouterCore(config, scheduler: null, events: null, clock: TimeProvider.System,
+            lifecycleFactory: _ => provider);
+        router.Start();
+        var first = await Submit("first", "resident", 8192);
+        RouterTicket queued;
+        try
+        {
+            await entered.Task.WaitAsync(ct);
+            var admission = new TaskCompletionSource<RouterTicket>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var parked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            router.BeforeEnqueueEligibilityForTests = ticket => admission.TrySetResult(ticket);
+            router.AfterDispatchParkForTests = _ =>
+            {
+                if (admission.Task.IsCompletedSuccessfully &&
+                    router.TryGetTicket(admission.Task.Result.Id)?.QueueWaitReason == "engine_concurrency_limit")
+                    parked.TrySetResult();
+            };
+            queued = await Submit("second", "small", 8192, stream);
+            await parked.Task.WaitAsync(ct);
+            Assert.Equal(queued.Id, (await admission.Task.WaitAsync(ct)).Id);
+            Assert.Equal(TicketState.Queued, queued.State);
+            Assert.Equal("resident", Assert.Single(launches));
+            Assert.DoesNotContain("stop", provider.Calls);
+        }
+        finally { backend.ReleaseGate(); }
+
+        await Task.WhenAll(first.CompletionTask, queued.CompletionTask).WaitAsync(ct);
+        Assert.Equal(TicketState.Completed, queued.State);
+        Assert.Equal(2, backend.CompletionCalls);
+        Assert.Equal("resident", Assert.Single(launches));
+        var large = await Submit("third", "large-4", 1_048_576);
+        await large.CompletionTask.WaitAsync(ct);
+        Assert.Equal(["resident", "large-4"], launches.ToArray());
+        await WaitCapacityAsync(router, 1_048_576, 4, ct);
+        Assert.Equal(3, backend.CompletionCalls);
+        var fallback = await Submit("fourth", "unconfigured", 2_097_152);
+        await fallback.CompletionTask.WaitAsync(ct);
+        Assert.Equal(["resident", "large-4", "largest"], launches.ToArray());
+        Assert.Equal(4, backend.CompletionCalls);
+
+        async Task<RouterTicket> Submit(string thread, string profile, long floor, bool streaming = false) =>
+            await router.EnqueueAsync(thread, new InferenceRequest
+            {
+                Model = "model", Stream = streaming,
+                Body = streaming ? """{"model":"model","stream":true,"prompt":"hello"}"""u8.ToArray()
+                    : """{"model":"model","prompt":"hello"}"""u8.ToArray(),
+                Options = new() { RequiredContext = floor, PreferredProfile = profile },
+            }, ct);
+    }
+
     // ── TASK-189: the resident's measured pair, not its label, decides whether the group reopens ──
 
     [Fact(Timeout = 20_000)]

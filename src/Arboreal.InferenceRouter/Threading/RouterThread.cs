@@ -91,6 +91,8 @@ public sealed record RouterRequestOptions
     internal long? NumericContextMinimum { get; init; }
     /// <summary>The exact configured serving profile requested by this caller.</summary>
     public string? Profile { get; init; }
+    /// <summary>An advisory profile for an ordinary cold launch.</summary>
+    public string? PreferredProfile { get; init; }
 }
 
 public enum TicketState : byte { Queued, WaitingForModel, Executing, Completed, Cancelled, Failed }

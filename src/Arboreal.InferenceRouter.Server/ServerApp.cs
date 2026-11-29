@@ -266,7 +266,9 @@ public static partial class ServerApp
                 {
                     Priority = declaredPriority,
                     CacheAffinityHash = owned is null ? affinity : null,
-                    Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx),
+                    Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx, "X-Inference-Profile"),
+                    PreferredProfile = owned is null && tuning is null && numericContext is null
+                        ? ProfileFromHeader(ctx, "X-Inference-Preferred-Profile") : null,
                     RequiredContext = tuning?.RequiredContext ?? RequiredContextFromHeader(ctx),
                     NumericContextMinimum = numericContext,
                 },
@@ -384,9 +386,9 @@ public static partial class ServerApp
             $"X-Inference-Priority '{WireText.Ident(declared)}' is not one of background, low, normal, high, interactive with an optional :sub of 0-{ThreadPriority.MaxSubPriority}."));
     }
 
-    private static string? ProfileFromHeader(HttpContext ctx)
+    private static string? ProfileFromHeader(HttpContext ctx, string header)
     {
-        if (!ctx.Request.Headers.TryGetValue("X-Inference-Profile", out var values)) return null;
+        if (!ctx.Request.Headers.TryGetValue(header, out var values)) return null;
         if (values.Count != 1 || values[0] is not { } name || string.IsNullOrWhiteSpace(name) || name.Contains(',', StringComparison.Ordinal))
             throw new RouterRequestException("invalid_profile", "Send a single named serving profile.");
         return name;
