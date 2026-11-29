@@ -237,7 +237,7 @@ class SessionCostTest(unittest.TestCase):
         self.assertEqual([{"include_usage": True}] * count, [request[4] for request in router.requests])
 
         with interactive("--continue") as terminal:
-            expect(terminal, b"index.mjs")
+            expect(terminal, f"fixture t{count:08x}-1111".encode())
             os.write(terminal, b"/session\r")
             expect(terminal, b"Total: $0.031")
         self.assertEqual(answers, messages())
