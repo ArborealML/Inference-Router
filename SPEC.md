@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.237)
+Status: draft, continuously revised (v0.12.238)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.238 — reconcile an idle Pi session’s thinking level after catalog capability reload (§13.2).
 
 - v0.12.237 — project bounded provider reasoning and streamed tool calls into the ordinary Threads inspector (§§10, 11, 14).
 
@@ -6281,6 +6283,10 @@ earlier request.
   through that hook.
 
 **Pi request dialect.** A model with a hosted or unknown candidate uses the standard OpenAI envelope. All candidate offers, including aliases, must agree on optional fields and reasoning efforts. Pi advertises only those shared settings and serializes top-level reasoning effort for qualified OpenAI offers. Qualified local-only offers retain their native template controls and telemetry. Explicit unsupported payload requirements fail before inference. The same provider boundary covers ordinary, retry and auxiliary requests. [Operator capability file](tools/pi-air/README.md#configure-request-fields-for-an-air-route)
+
+When Pi reloads a model with different reasoning capabilities, it reconciles the idle session’s
+thinking level with the refreshed model before sending another turn. Explicit unsupported request
+controls still fail before dispatch.
 
 The private Pi writer enrollment accepts the observed Pi streaming envelope with user
 text parts, bounded text reasoning history, matched function call and tool result
