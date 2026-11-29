@@ -131,8 +131,7 @@ public sealed partial class OwnedPolicyStore
                 _ = ReadOutcome(stored, current.Policy, expectedRevision, sensitive: false);
                 return false;
             }
-            if (journal.Fenced) throw new RouterRequestException("policy_transition_pending", "a policy transition is pending");
-            if (current.Policy.Revision != expectedRevision) throw OperationConflict();
+            RequireNewSensitivityOperation(journal, current, expectedRevision, sensitive: false);
             return true;
         }
     }
@@ -166,10 +165,7 @@ public sealed partial class OwnedPolicyStore
             if (!Available || journal.Uncertain) throw GroupUnavailable();
             if (Array.Find(current.Operations, record => record.Operation == operation) is { } stored)
                 return ReadOutcome(stored, current.Policy, expectedRevision, sensitive);
-            if (journal.Fenced) throw new RouterRequestException("policy_transition_pending", "a policy transition is pending");
-            if (current.Policy.Revision != expectedRevision) throw OperationConflict();
-            if (current.Operations.Length >= MaxGroupOperations)
-                throw new RouterRequestException("policy_journal_full", "the policy operation journal is full");
+            RequireNewSensitivityOperation(journal, current, expectedRevision, sensitive);
             journal.Fenced = true;
             var escalating = sensitive && !current.Policy.Sensitive;
             consumed = !escalating ? [] :
@@ -394,6 +390,16 @@ public sealed partial class OwnedPolicyStore
 
     private static RouterRequestException OperationConflict() =>
         new("policy_revision_conflict", "the expected revision or operation does not match");
+
+    private static void RequireNewSensitivityOperation(GroupJournal journal, GroupSnapshot current, long expectedRevision, bool sensitive)
+    {
+        if (journal.Fenced) throw new RouterRequestException("policy_transition_pending", "a policy transition is pending");
+        if (current.Policy.Revision != expectedRevision) throw OperationConflict();
+        if (!sensitive && !current.Policy.Sensitive)
+            throw new RouterRequestException("policy_revision_conflict", "the current policy is already insensitive");
+        if (current.Operations.Length >= MaxGroupOperations)
+            throw new RouterRequestException("policy_journal_full", "the policy operation journal is full");
+    }
 
     private static RouterRequestException GroupUnavailable() =>
         new("policy_group_unavailable", "the authorized policy group is unavailable");

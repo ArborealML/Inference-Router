@@ -285,6 +285,47 @@ public sealed partial class OwnedPrivatePolicyTests
     }
 
     [Fact(Timeout = 25_000)]
+    public async Task NewLoweringIntentsRequireASensitiveGroupAndJournalCapacity()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = time.Token;
+        var roots = new Authority();
+        var groups = new GroupAuthority();
+        var root = new VerifiedInferenceScope("alpha", MutationScope, newRootIntent: "root");
+        using var store = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(StatePath, roots, groups, initialize: true, ct);
+        var fresh = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(root, null, true, ct));
+        var approval = new VerifiedHumanSensitivityApproval(store.Identity, fresh.Owner, fresh.Group, "lower",
+            fresh.Revision, Sensitive: false);
+        Assert.Equal("policy_revision_conflict", Assert.Throws<RouterRequestException>(() =>
+            store.IsNewLoweringIntent(fresh, approval.Operation, approval.ExpectedRevision)).Code);
+        Assert.Equal("policy_revision_conflict", (await Assert.ThrowsAsync<RouterRequestException>(() =>
+            store.LowerAsync(fresh, approval, ct).AsTask())).Code);
+        Assert.Null(groups.ReadConfirmed(fresh.Group));
+
+        var raised = await store.EscalateAsync(fresh, "raise", fresh.Revision, ct);
+        approval = approval with { ExpectedRevision = raised.Revision };
+        Assert.True(store.IsNewLoweringIntent(fresh, approval.Operation, raised.Revision));
+        var lowered = await store.LowerAsync(fresh, approval, ct);
+        Assert.False(store.IsNewLoweringIntent(fresh, approval.Operation, approval.ExpectedRevision));
+        Assert.Equal(lowered, await store.LowerAsync(fresh, approval, ct));
+
+        var full = await store.EscalateAsync(fresh, "raise-again", lowered.Revision, ct);
+        for (var i = 0; i < 125; i++)
+            await store.EscalateAsync(fresh, FormattableString.Invariant($"fill-{i}"), full.Revision, ct);
+        var other = approval with { Operation = "never-started", ExpectedRevision = full.Revision };
+        var before = groups.ReadConfirmed(fresh.Group);
+        Assert.Equal("policy_journal_full", Assert.Throws<RouterRequestException>(() =>
+            store.IsNewLoweringIntent(fresh, other.Operation, other.ExpectedRevision)).Code);
+        Assert.Equal("policy_journal_full", (await Assert.ThrowsAsync<RouterRequestException>(() =>
+            store.LowerAsync(fresh, other, ct).AsTask())).Code);
+        Assert.False(store.IsNewLoweringIntent(fresh, approval.Operation, approval.ExpectedRevision));
+        Assert.Equal(lowered with { CurrentRevision = full.Revision, CurrentSensitive = true },
+            await store.LowerAsync(fresh, approval, ct));
+        Assert.Equal(before, groups.ReadConfirmed(fresh.Group));
+    }
+
+    [Fact(Timeout = 25_000)]
     public async Task LostCommonRootConfirmationClosesAllGroupsUntilRootRecovery()
     {
         if (!OperatingSystem.IsLinux()) return;

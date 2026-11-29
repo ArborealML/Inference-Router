@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.224)
+Status: draft, continuously revised (v0.12.226)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.226 — refuse new sensitivity lowering intents for insensitive groups and exhausted operation journals while preserving exact replay (§§6, 14).
 
 - v0.12.224 — register both Pi sensitivity commands, read a new enrolled root before inference, and submit off requests for separate human approval with confirmed same-store readback (§13.2).
 
@@ -3440,8 +3442,10 @@ and authorization independently of physical send or cancellation settlement.
 An authority-enrolled intent returns `202` with `Operation`, `PolicyStore`, `Group`,
 `ExpectedRevision` and `Sensitive: false`. The reply records intent intake. Clients
 read scoped effective policy for the confirmed level. AIR recognizes exact applied
-operation retries, refuses stale or changed bindings with `409`, and reports an
-unavailable approval capability with `403` or an unreachable authority with `503`.
+operation retries even after the journal fills. New lowering requests require a
+currently sensitive group and an available operation slot. AIR returns `409` for
+an already-insensitive group, stale revision or changed binding, `429` for a full
+journal, `403` for unavailable approval capability and `503` for an unreachable authority.
 Store identities are serialized as dashed UUID strings.
 
 `POST /admin/policy/root` accepts a verified `CreateRoot` scope enrolled for one
@@ -6205,7 +6209,8 @@ actual provider's admission contract.
   and controlled authorities. Verify the store, owner, group, revision and target of
   human approval, and recover a lowered revision after lost confirmation. Replay the
   exact operation after another escalation and read both the original outcome and
-  the current policy.
+  the current policy. Refuse new lowering requests for insensitive groups and full
+  operation journals while preserving exact replay in both cases.
 - **Protected human lowering** (`StockProcessCombinesManagedAndMeteredWriter`):
   exercise protected direct and forwarded listeners with a disposable external
   authority. Bind an enrolled root initially insensitive, raise it, reopen it under a
