@@ -59,7 +59,7 @@ public sealed class LocalLifecycleGroupTests
                 await capture.InferenceEntered.Task.WaitAsync(ct);
                 var waiting = await router.EnqueueOwnedHttpAsync("protected", Request(),
                     new(original, scope, PrivateDestinationCapability.Chat), ct);
-                await WaitForIntentAsync();
+                await WaitForQueuedObservationAsync(waiting);
                 Assert.Single(capture.Inferences);
                 Assert.False(privateAtHandoff.Task.IsCompleted);
                 Assert.False(waiting.CompletionTask.IsCompleted);
@@ -69,6 +69,7 @@ public sealed class LocalLifecycleGroupTests
                 var attempt = await privateAtHandoff.Task.WaitAsync(ct);
                 Assert.True(attempt.HoldsLocalLease());
                 Assert.Same(waiting, attempt.Ticket);
+                Assert.Equal(1, store.ReadEffectivePolicy(original.Key)?.UnresolvedAttempts);
                 Assert.Single(capture.Inferences);
                 var raised = await router.EscalateOwnedSensitivityAsync(original, "raise", original.Revision, ct);
                 releaseHandoff.TrySetResult();
@@ -95,9 +96,9 @@ public sealed class LocalLifecycleGroupTests
                 await store.DisposeAndWaitForWriterAsync().WaitAsync(TimeSpan.FromSeconds(5));
             }
 
-            async Task WaitForIntentAsync()
+            async Task WaitForQueuedObservationAsync(RouterTicket waiting)
             {
-                while (store.ReadEffectivePolicy(original.Key)?.UnresolvedAttempts != 1)
+                while (Volatile.Read(ref waiting.DispatchWait) is null)
                     await Task.Delay(TimeSpan.FromMilliseconds(10), ct);
             }
 
