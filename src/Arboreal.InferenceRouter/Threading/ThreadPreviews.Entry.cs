@@ -168,9 +168,9 @@ internal sealed partial class ThreadPreviews
         internal readonly TextTail Arguments = arguments;
     }
 
-    private sealed class TextTail(Memory<byte> buffer)
+    private sealed class TextTail(Memory<byte> storage)
     {
-        private Memory<byte> _buffer = buffer;
+        private Memory<byte> _buffer = storage;
         private int _end;
         private int _length;
         internal bool Truncated { get; private set; }
