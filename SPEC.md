@@ -5508,11 +5508,16 @@ Funding shows the group ledger. Activity retains the latest 128 events observed 
 Enter follows a ticket in that group. Sequence numbers can skip across groups. Activity is a bounded
 observation window. Host inventory and thread previews are unavailable in this mode.
 
-Group provisional, unresolved and settled amounts are distinct journal totals in microdollars. A ticket
+Group limits, provisional reservations, unresolved exposure and settled amounts are distinct journal
+values in microdollars. Funding also shows whether the writer is current, how many attempts are held
+or quarantined, and how many accounts are uncertain. Each omitted field displays as unknown.
+The enrollment option also accepts `--read-enrollment=FILE`. Changing the Activity selection immediately
+removes the previous selection’s actionable events and ticket detail while the new read is pending. A ticket
 shows the available configured-rate estimate, its rate date, the provider's response charge and its
 source, and the verified journal settlement, reservation maximum and disposition for the named attempt.
 Each amount has its own source. A missing amount displays as unknown (JSON null), including a group
-ledger withheld from an ordinary same-group reader. A recovery record can retain the ticket identity
+ledger withheld from an ordinary same-group reader. That reader can still inspect an exact ticket
+from its group, including its available cost evidence. A recovery record can retain the ticket identity
 after its response observations are unavailable.
 
 The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnect adds a continuity warning because the feed has no instance identifier. A sequence gap or detected reset adds a timeline marker and schedules a fresh status and exact-ticket read. The exclusive cursor makes a non-advancing first event after reconnect evidence of a possible restart even when its payload repeats. The monitor starts a new segment and deduplicates sequences within it. Engine, residency and queue snapshots are immutable. Entering a queue exits ticket follow and compares the same reporting identifier used on the feed. Long model names can share a reporting identifier. Each successful snapshot sorts gauge rows once, and the terminal reads visible cells by index as events arrive. A failed gauge poll retains the last successful snapshot and its age. Ticket lookup failures mark the last known state stale; an explicit 404 replaces it with unknown or expired. Retry delay ranges from 250 ms to five seconds. An idle connected feed has no heartbeat requirement.

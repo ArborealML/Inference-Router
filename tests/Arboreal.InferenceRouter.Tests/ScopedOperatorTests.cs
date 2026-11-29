@@ -52,8 +52,69 @@ public sealed class ScopedOperatorTests
     [InlineData("tickets", "t00000001-0001", "--server", "https://localhost/")]
     [InlineData("top", "--ticket", "../secrets")]
     [InlineData("status", "--read-enrollment", "/second")]
+    [InlineData("status", "--read-enrollment=/second")]
+    [InlineData("status", "--read-enrollment=")]
+    [InlineData("status", "--read-enrollment=relative")]
     public async Task MixedScopeArgumentsAreRefused(params string[] args)
     {
         Assert.Equal(2, await Cli.Program.Main([.. args, "--read-enrollment", "/fixture"]));
     }
+    [Fact]
+    public async Task EqualsFormSelectsScopedReaderAndRejectsOverride()
+    {
+        var file = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Assert.Equal(1, await Cli.Program.Main(["status", "--read-enrollment=" + file]));
+        Assert.Equal(2, await Cli.Program.Main(["status", "--read-enrollment=" + file, "--server", "https://localhost/"]));
+    }
+
+    [Fact]
+    public void FinancialStatusDistinguishesWriterLossQuarantineAndMissingEvidence()
+    {
+        using var status = JsonDocument.Parse("""
+            {"CommercialLiability":{"ProvisionalMicroUsd":0,"LimitMicroUsd":25,"UnresolvedMicroUsd":14,
+             "WriterCurrent":false,"HeldAttempts":0,"UncertainAccounts":1,"QuarantinedAttempts":2}}
+            """);
+        var ledger = ScopedOperator.ReadFunding(status.RootElement);
+        Assert.Equal(new GroupFunding(25, 0, 14, null, false, 0, 1, 2), ledger);
+        var output = ScopedOperator.Display(new(Guid.Empty, "group", ledger, null));
+        Assert.Contains("Writer current no  Held attempts 0", output, StringComparison.Ordinal);
+        Assert.Contains("Quarantined attempts 2", output, StringComparison.Ordinal);
+        Assert.Contains("Settled unknown", output, StringComparison.Ordinal);
+        using var empty = JsonDocument.Parse("""{"CommercialLiability":{}}""");
+        Assert.Equal(new GroupFunding(null, null, null, null, null, null, null, null), ScopedOperator.ReadFunding(empty.RootElement));
+        using var ticket = JsonDocument.Parse(Receipt);
+        using var withheld = JsonDocument.Parse("""{"Policy":{},"Engines":[]}""");
+        var plainReader = new OperatorReadback(Guid.Empty, "group", ScopedOperator.ReadFunding(withheld.RootElement),
+            ScopedOperator.ReadTicket(ticket.RootElement, Ticket));
+        Assert.Null(plainReader.CommercialLiability);
+        Assert.Contains("Writer current unknown", ScopedOperator.Display(plainReader), StringComparison.Ordinal);
+        Assert.Contains("Verified journal settlement 7", ScopedOperator.Display(plainReader), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SelectingDuringRefreshCannotDisplayOrOpenThePreviousActivity()
+    {
+        var view = new ScopedOperator.MonitorView(null);
+        var old = view.Selected;
+        var row = new TopRow("1", "Event", Ticket, "old ticket", Ticket: Ticket);
+        var prior = view.Current with { Events = new(["Ticket"], [row]), Rows = new(null, [], [row]), TicketDetail = row.Detail };
+        view.Publish(old, prior);
+        Assert.Equal(Ticket, view.Current.Events.At(0)?.Ticket);
+        view.Select(null, "selected-model");
+        var selected = view.Selected;
+        Assert.True(view.Current.Filtered);
+        Assert.Null(view.Current.Events.At(0));
+        Assert.Empty(view.Current.Rows.Activity);
+        Assert.Null(view.Current.TicketDetail);
+        view.Publish(old, prior);
+        Assert.Null(view.Current.Events.At(0));
+        view.Select(null, null);
+        view.Publish(old, prior);
+        Assert.Null(view.Current.Events.At(0));
+        view.Revoke();
+        view.Publish(selected, prior);
+        Assert.Null(view.Current.Events.At(0));
+        Assert.Null(view.Current.TicketDetail);
+    }
+
 }

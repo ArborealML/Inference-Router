@@ -9,7 +9,8 @@ using Arboreal.InferenceRouter.Server;
 namespace Arboreal.InferenceRouter.Cli;
 
 internal sealed record OperatorEnrollment(int Version, Uri Origin, string Group, Guid PolicyStore, string LeafSha256, string ReadProofFile);
-internal sealed record GroupFunding(long? ProvisionalMicroUsd, long? UnresolvedMicroUsd, long? SettledMicroUsd);
+internal sealed record GroupFunding(long? LimitMicroUsd, long? ProvisionalMicroUsd, long? UnresolvedMicroUsd, long? SettledMicroUsd,
+    bool? WriterCurrent, long? HeldAttempts, long? UncertainAccounts, long? QuarantinedAttempts);
 internal sealed record OperatorTicket(string Id, string State, string? CostAttempt, long? EstimatedMicroUsd,
     string? EstimateSource, DateTimeOffset? RatesAsOf, decimal? ProviderReportedMicroUsd, string? ReportedSource,
     Guid? LiabilityAttempt, string? Disposition, long? MaximumMicroUsd, long? VerifiedSettlementMicroUsd);
@@ -37,8 +38,14 @@ internal static partial class ScopedOperator
         {
             var arg = args[i];
             if (arg == "--json") continue;
-            if (arg == "--read-enrollment" && file is null && ++i < args.Length && Path.IsPathFullyQualified(args[i]))
-                file = args[i];
+            const string option = "--read-enrollment";
+            if (arg == option || arg.StartsWith(option + "=", StringComparison.Ordinal))
+            {
+                if (arg == option && ++i >= args.Length) return Usage();
+                var value = arg == option ? args[i] : arg[(option.Length + 1)..];
+                if (file is not null || string.IsNullOrEmpty(value) || !Path.IsPathFullyQualified(value)) return Usage();
+                file = value;
+            }
             else if (verb == "top" && arg == "--ticket" && ticket is null && ++i < args.Length)
                 ticket = args[i];
             else if (verb == "tickets" && arg.Length != 0 && arg[0] != '-' && ticket is null)
@@ -123,10 +130,7 @@ internal static partial class ScopedOperator
             if (Field(effective, "PolicyStore") is not { ValueKind: JsonValueKind.String } store ||
                 !store.TryGetGuid(out var id) || id != enrolled.PolicyStore) throw new InvalidDataException();
             if (observe is not null) gauges = status.RootElement.Clone();
-            var ledger = Field(status.RootElement, "CommercialLiability");
-            return ledger.ValueKind == JsonValueKind.Object
-                ? new GroupFunding(Integer(ledger, "ProvisionalMicroUsd"), Integer(ledger, "UnresolvedMicroUsd"), Integer(ledger, "SettledMicroUsd"))
-                : null;
+            return ReadFunding(status.RootElement);
         }
 
         async Task<JsonDocument> GetAsync(string target, int limit)
@@ -139,6 +143,16 @@ internal static partial class ScopedOperator
             var bytes = await reply.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
             return JsonDocument.Parse(bytes, new JsonDocumentOptions { AllowDuplicateProperties = false });
         }
+    }
+
+    internal static GroupFunding? ReadFunding(JsonElement status)
+    {
+        var ledger = Field(status, "CommercialLiability");
+        if (ledger.ValueKind != JsonValueKind.Object) return null;
+        var writer = Field(ledger, "WriterCurrent");
+        return new(Integer(ledger, "LimitMicroUsd"), Integer(ledger, "ProvisionalMicroUsd"), Integer(ledger, "UnresolvedMicroUsd"),
+            Integer(ledger, "SettledMicroUsd"), writer.ValueKind is JsonValueKind.True or JsonValueKind.False ? writer.GetBoolean() : null,
+            Integer(ledger, "HeldAttempts"), Integer(ledger, "UncertainAccounts"), Integer(ledger, "QuarantinedAttempts"));
     }
 
     internal static OperatorTicket ReadTicket(JsonElement data, string ticket)
@@ -181,13 +195,15 @@ internal static partial class ScopedOperator
     private static long? Integer(JsonElement value, string key) =>
         Field(value, key) is { ValueKind: JsonValueKind.Number } field && field.TryGetInt64(out var number) && number >= 0 ? number : null;
 
-    private static string Display(OperatorReadback read)
+    internal static string Display(OperatorReadback read)
     {
         static string Amount<T>(T? value) where T : struct, IFormattable =>
             value?.ToString(null, CultureInfo.InvariantCulture) ?? "unknown";
         var group = read.CommercialLiability;
         var lines = new StringBuilder().AppendLine(CultureInfo.InvariantCulture, $"Policy group {read.Group}  store {read.PolicyStore:D}").Append("Group ledger (micro USD)")
-            .AppendLine().Append(CultureInfo.InvariantCulture, $"  Provisional {Amount(group?.ProvisionalMicroUsd)}  Unresolved {Amount(group?.UnresolvedMicroUsd)}  Settled {Amount(group?.SettledMicroUsd)}");
+            .AppendLine().Append(CultureInfo.InvariantCulture, $"  Limit {Amount(group?.LimitMicroUsd)}  Provisional {Amount(group?.ProvisionalMicroUsd)}  Unresolved {Amount(group?.UnresolvedMicroUsd)}  Settled {Amount(group?.SettledMicroUsd)}")
+            .AppendLine().Append(CultureInfo.InvariantCulture, $"  Writer current {group?.WriterCurrent switch { true => "yes", false => "no", null => "unknown" }}  Held attempts {Amount(group?.HeldAttempts)}")
+            .AppendLine().Append(CultureInfo.InvariantCulture, $"  Uncertain accounts {Amount(group?.UncertainAccounts)}  Quarantined attempts {Amount(group?.QuarantinedAttempts)}");
         if (read.Ticket is { } t)
         {
             lines.AppendLine().AppendLine(CultureInfo.InvariantCulture, $"Ticket {t.Id}  {t.State} (micro USD)")

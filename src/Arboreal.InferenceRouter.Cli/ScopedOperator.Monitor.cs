@@ -8,20 +8,49 @@ namespace Arboreal.InferenceRouter.Cli;
 
 internal static partial class ScopedOperator
 {
+    internal sealed record Selection(string? Ticket, string? Model);
+
+    // The UI and poller access this state under the same monitor lock.
+    internal sealed class MonitorView(string? ticket)
+    {
+        internal Selection Selected { get; private set; } = new(ticket, null);
+        internal TopFrame Current { get; private set; } = Empty("Checking read enrollment");
+
+        internal void Select(string? target, string? model)
+        {
+            Selected = new(target, model);
+            Current = Current with { TicketDetail = null, Events = new(Current.Events.ColumnNames, []),
+                Rows = new(null, Current.Rows.Gauges, []), Filtered = target is not null || model is not null,
+                Scope = "Reading selected group activity…" };
+        }
+
+        internal void Publish(Selection requested, TopFrame next)
+        {
+            if (!ReferenceEquals(Selected, requested)) return;
+            Current = next with { Engines = next.Engines.ReuseIfUnchanged(Current.Engines),
+                Queues = next.Queues.ReuseIfUnchanged(Current.Queues), Events = next.Events.ReuseIfUnchanged(Current.Events),
+                Threads = next.Threads.ReuseIfUnchanged(Current.Threads), Hosts = next.Hosts.ReuseIfUnchanged(Current.Hosts) };
+        }
+
+        internal void Revoke()
+        {
+            Selected = new(null, null);
+            Current = Empty("Scoped operator read unavailable");
+        }
+    }
+
     private static async Task<int> MonitorAsync(string path, Binding binding, string? ticket, CancellationToken ct)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var gate = new Lock();
-        var frame = Empty("Checking read enrollment");
+        var view = new MonitorView(ticket);
         var history = new Queue<RouterEvent>(128);
-        string? selected = ticket, model = null;
-        int selection = 0;
         bool denied = false;
         long cursor = 0;
         var polling = PollAsync();
         try
         {
-            TopScreen.Run(() => { lock (gate) return frame; }, row => Select(row.Ticket, row.Queue), () => Select(null, null),
+            TopScreen.Run(() => { lock (gate) return view.Current; }, row => Select(row.Ticket, row.Queue), () => Select(null, null),
                 ticket is not null, static (_, _) => { }, scoped: true, stopped: () => { lock (gate) return denied || stop.IsCancellationRequested; });
         }
         finally
@@ -35,13 +64,7 @@ internal static partial class ScopedOperator
 
         void Select(string? target, string? queue)
         {
-            lock (gate)
-            {
-                selected = target;
-                model = queue;
-                selection++;
-                frame = frame with { TicketDetail = null, Filtered = target is not null || queue is not null };
-            }
+            lock (gate) view.Select(target, queue);
         }
 
         async Task PollAsync()
@@ -50,27 +73,21 @@ internal static partial class ScopedOperator
             {
                 while (!stop.IsCancellationRequested)
                 {
-                    string? follow, queue;
-                    int version;
-                    lock (gate) { follow = selected; queue = model; version = selection; }
+                    Selection selection;
+                    lock (gate) selection = view.Selected;
                     var batch = new List<RouterEvent>();
-                    var snapshot = await ReadAsync(path, binding, follow, stop.Token, (client, token) =>
+                    var snapshot = await ReadAsync(path, binding, selection.Ticket, stop.Token, (client, token) =>
                         ObserveAsync(client, cursor, batch, token)).ConfigureAwait(false);
                     lock (gate)
                     {
+                        if (!ReferenceEquals(view.Selected, selection)) continue;
                         foreach (var e in batch)
                         {
                             if (history.Count == 128) history.Dequeue();
                             history.Enqueue(e);
                             cursor = e.Seq;
                         }
-                        if (version == selection)
-                        {
-                            var next = Frame(snapshot, history, queue);
-                            frame = next with { Engines = next.Engines.ReuseIfUnchanged(frame.Engines),
-                                Queues = next.Queues.ReuseIfUnchanged(frame.Queues), Events = next.Events.ReuseIfUnchanged(frame.Events),
-                                Threads = next.Threads.ReuseIfUnchanged(frame.Threads), Hosts = next.Hosts.ReuseIfUnchanged(frame.Hosts) };
-                        }
+                        view.Publish(selection, Frame(snapshot, history, selection.Model));
                     }
                     await Task.Delay(TimeSpan.FromSeconds(1), stop.Token).ConfigureAwait(false);
                 }
@@ -81,7 +98,7 @@ internal static partial class ScopedOperator
                 lock (gate)
                 {
                     history.Clear();
-                    frame = Empty("Scoped operator read unavailable");
+                    view.Revoke();
                     denied = true;
                 }
             }

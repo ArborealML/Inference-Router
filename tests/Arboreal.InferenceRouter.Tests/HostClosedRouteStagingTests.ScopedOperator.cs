@@ -19,7 +19,7 @@ public sealed partial class HostClosedRouteStagingTests
         }
         async Task<OperatorReadback> ReadAsync(params string[] args)
         {
-            await using var child = StockChild.Start(binary, ["--json", .. args, "--read-enrollment", path]);
+            await using var child = StockChild.Start(binary, ["--json", .. args, "--read-enrollment=" + path]);
             var line = await child.ReadReadyAsync(ct);
             Assert.Equal(0, await child.WaitForExitAsync(ct));
             return Assert.IsType<OperatorReadback>(JsonSerializer.Deserialize(line, OperatorJson.Default.OperatorReadback));
@@ -29,6 +29,9 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.Equal(store, aggregate.PolicyStore);
         Assert.Equal(group, aggregate.Group);
         Assert.True(aggregate.CommercialLiability?.UnresolvedMicroUsd > 0);
+        Assert.Equal(100L, aggregate.CommercialLiability?.LimitMicroUsd);
+        Assert.True(aggregate.CommercialLiability?.WriterCurrent);
+        Assert.Equal(0L, aggregate.CommercialLiability?.QuarantinedAttempts);
         Assert.Equal(0L, aggregate.CommercialLiability?.SettledMicroUsd);
         await InstallAsync(enrollment, readProof);
         var exact = await ReadAsync("tickets", ticket);
