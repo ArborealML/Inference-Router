@@ -34,7 +34,7 @@ A scoped operator readback through the ordinary CLI or monitor wakes the remaini
 - [x] #8 SPEC §§5–7, 10, 14 pin guarantees and migration; no live provider call required.
 - [x] #9 Race preferred-route liability/cap refusal after ranking; another permitted ready route progresses within the round, or scoped denial results; no duplicate reservation, spin or unauthorized spend.
 - [ ] #10 Require externally established singleton writer and exclusive journal opening where shared; duplicate start refuses and unresolved old-writer authority prevents automatic takeover.
-- [ ] #11 Expose scoped predicted/settled/unresolved liability and attempt disposition through existing status/events and CLI/monitor, without prompts or secret metadata.
+- [ ] #11 Expose scoped estimated cost, provider-reported charges, verified settlement and unresolved liability separately in status and monitoring. A missing or untrusted charge cannot settle an attempt.
 <!-- AC:END -->
 
 ## Implementation Plan

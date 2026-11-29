@@ -40,5 +40,5 @@ Show each window once. Preserve a selected window and restore the numeric capaci
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) landed. A compiled router with a synthetic backend completed one 262144-token-minimum request each at 262144×1, 262144×4 and 1048576×2, with zero selector invocations. The default Pi client still needs the window-only projection and migration. The [automatic path](https://github.com/ArborealML/Inference-Router/pull/144) follows separately.
+The [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) landed. A compiled router with a synthetic backend completed one 262144-token-minimum request each at 262144×1, 262144×4 and 1048576×2, with zero selector invocations. The [window-only Pi extension](https://github.com/ArborealML/Inference-Router/pull/146) landed and was installed. An isolated launcher sent a 262144-token minimum without either profile header. The [automatic path](https://github.com/ArborealML/Inference-Router/pull/144) follows separately.
 <!-- SECTION:NOTES:END -->

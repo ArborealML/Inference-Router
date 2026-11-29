@@ -3,11 +3,11 @@ id: TASK-235
 title: >-
   Make the getting-started guide, model examples and published documentation
   portable
-status: In Progress
+status: Done
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-29T01:18:00Z'
-updated_date: '2026-11-29T01:26:00Z'
+updated_date: '2026-11-29T02:14:00Z'
 labels: []
 milestone: m-9
 dependencies: []
@@ -24,9 +24,9 @@ Write onboarding for a fresh checkout and audit tracked docs and samples for pri
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 README explains the repository’s own setup, forwarding and management paths with working commands and links.
-- [ ] #2 Portable suggested-model examples load through the shipped configuration validator and identify the settings an operator must supply.
-- [ ] #3 The audit removes machine or cluster identities, private paths, credentials and external launcher dependencies from public guidance, with only documented portable placeholders and synthetic fixtures remaining.
+- [x] #1 README explains the repository’s own setup, forwarding and management paths with working commands and links.
+- [x] #2 Portable suggested-model examples load through the shipped configuration validator and identify the settings an operator must supply.
+- [x] #3 The audit removes machine or cluster identities, private paths, credentials and external launcher dependencies from public guidance, with only documented portable placeholders and synthetic fixtures remaining.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -38,5 +38,5 @@ Document a clean checkout with the shipped CLI, a two-model configuration and di
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [portable guide](https://github.com/ArborealML/Inference-Router/pull/142) passed 303 focused tests, nine offline config reads and both example requests. Independent review found a missing local config, a broken incoming anchor and a launcher dependency in the primary Pi instructions. The author is correcting all three.
+The [published guide and model examples](https://github.com/ArborealML/Inference-Router/pull/142) landed. The corrected revision exercised the documented Pi invocation with a fresh isolated session, loaded all nine examples, and passed the link and portable-identifier checks. Independent review identified and corrected the sample port, missing local client config and broken anchor.
 <!-- SECTION:NOTES:END -->
