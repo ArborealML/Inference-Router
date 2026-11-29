@@ -1,10 +1,11 @@
 ---
 id: TASK-240
 title: Attribute upstream commercial costs to the Pi session
-status: Preparing
+status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:00:00Z'
+updated_date: '2026-11-29T04:47:00Z'
 labels: []
 milestone: m-20
 dependencies: []
@@ -15,12 +16,12 @@ ordinal: 239000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Pi session statistics must reflect commercial inference associated with the selected provider and request. Distinguish a reported charge from a calculation at published token rates. Local inference has no hosted charge.
+The protected receipt integration wakes final qualification. Ordinary session accounting and model-specific rates are deployed. Pi session statistics distinguish provider-reported charges from estimates at configured rates.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A priced stream and subsequent tool continuation appear once each in Pi session totals and survive reopen. Private requests sharing the model id do not acquire a commercial charge.
+- [x] #1 A priced stream and subsequent tool continuation appear once each in Pi session totals and survive reopen. Private requests sharing the model id do not acquire a commercial charge.
 - [ ] #2 Configured provider evidence carries currency, units, source and attempt identity. Missing usage, retries, aborts or ambiguous charges cannot silently substitute zero, double count or settle actual spending from estimates.
 <!-- AC:END -->
 
@@ -29,3 +30,9 @@ Pi session statistics must reflect commercial inference associated with the sele
 <!-- SECTION:PLAN:BEGIN -->
 Trace the session statistics entry and provider-selected ticket. Qualify a configurable charge mapping and usage-based estimates with priced fake providers. Use terminal usage, including cached input, and compare two completed requests to the persisted Pi session total.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The [ordinary cost implementation](https://github.com/ArborealML/Inference-Router/pull/161) is installed in the router and Pi. An isolated session reopened with the same $0.031 total across priced, private and unattributed turns. The installed extension and release executable produced estimates of 7,000 and 7,600 microUSD at two model tariffs on identical synthetic input, including 20,000 cached tokens. Both persisted with their source and selected route. The live service started with both tariffs, passed authenticated reload and preserved its full configured catalog. No production charge was incurred to verify the upgrade. Protected direct and forwarded receipt reads have separate native qualification in the [pending protected change](https://github.com/ArborealML/Inference-Router/pull/165).
+<!-- SECTION:NOTES:END -->

@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:00:00Z'
-updated_date: '2026-11-29T03:47:00Z'
+updated_date: '2026-11-29T04:47:00Z'
 labels: []
 milestone: m-15
 dependencies: []
@@ -16,12 +16,12 @@ ordinal: 238000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Verified model discovery and placement in TASK-245 wakes final installation qualification. An installed update replaced independently deployed monitor and routing features with earlier behavior. Recover the prior observable contract on the integration branch and verify the installed executable and server together.
+The shared-model discovery and placement correction in TASK-245 wakes the remaining catalog qualification. The tabbed monitor, service and routing sources are integrated and deployed together.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Engines, Queues, Events and Threads are stable navigable tables. The current thread streams and the engine inspector shows associated title, terminal session and request metadata.
+- [x] #1 Engines, Queues, Events and Threads are stable navigable tables. The current thread streams and the engine inspector shows associated title, terminal session and request metadata.
 - [ ] #2 Cold catalog rows, observed switch progress, health publication, compatible resident preference and installed output budgets preserve the earlier contract alongside scoped and hosted routing.
 - [ ] #3 Source for each recovered behavior lands on main. A single identified native build passes terminal, administrative endpoint, service and hosted routing checks. Scoped administration prevents cross-group preview disclosure.
 <!-- AC:END -->
@@ -35,5 +35,5 @@ Compare the exact previous and new deployment commits. Forward-port each missing
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The monitor is merged in [PR 158](https://github.com/ArborealML/Inference-Router/pull/158). The public build passed 135 focused checks, four-tab terminal navigation, synthetic streaming, and an idle live installation. The final model inventory check found the same missing commercial context window on both binaries. The previous working tabbed service was restored. Final catalog qualification waits for TASK-245.
+The [restored monitor](https://github.com/ArborealML/Inference-Router/pull/158) and [session accounting release](https://github.com/ArborealML/Inference-Router/pull/161) are installed. Before and after the idle cutover, all 14 configured engine catalogs and known context capacities matched. The installed binary passed four-tab navigation, held stream inspection, title and terminal metadata, background serving, graceful and forced stopping, authenticated reload and private cache headers. A two-provider fixture compared five placements on the old and new releases. Both refused the larger shared-name request before dispatch, while exact private and provider-specific requests reached the correct models. TASK-245 carries the open shared-name correction.
 <!-- SECTION:NOTES:END -->
