@@ -16,11 +16,12 @@ internal enum TuningOriginalPhase { Claimed = 1, Accepted, NoUse, Retired }
 
 internal sealed record TuningAcquire(Guid Id, string OwnerSha256, ManagerAuthorityBinding Authority,
     VerifiedDispatchTarget Target, VerifiedInstanceRoute Route, long CredentialEpoch, string CapabilitySha256,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerWriterIncarnation? OriginWriter = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ManagerWriterIncarnation? OriginWriter = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? ManagedOperationTimeoutMs = null)
 {
     internal bool IsValid() => TuningBrokerProtocol.IssuedAt(Id) is not null &&
         OperationHeadProtocol.IsCanonicalDigest(OwnerSha256) &&
-        Authority is { } authority && authority.IsValid() && CredentialEpoch > 0 &&
+        Authority is { } authority && authority.IsValid() && CredentialEpoch > 0 && ManagedOperationTimeoutMs is not <= 0 &&
         OperationHeadProtocol.IsCanonicalDigest(CapabilitySha256) &&
         (OriginWriter is null || OriginWriter.IsValid(authority.Writer)) && Target is { } target &&
         HeadReadScope.IsName(target.Engine) && HeadReadScope.IsName(target.Model) &&
@@ -76,7 +77,7 @@ internal sealed record TuningSampleBinding(Guid Lease, Guid Request)
 }
 
 internal sealed record TuningAuthorizedSample(TuningSampleBinding Binding, VerifiedDispatchTarget Target,
-    VerifiedInstanceRoute Route, long RequiredContext);
+    VerifiedInstanceRoute Route, long RequiredContext, int? ManagedOperationTimeoutMs = null);
 
 internal sealed record TuningOriginal(Guid Request, TuningCountReceipt Count, TuningOriginalPhase Phase,
     string? Ticket = null, Guid? Operation = null, Guid? Use = null);

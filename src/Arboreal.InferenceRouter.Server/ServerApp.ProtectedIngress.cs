@@ -68,9 +68,9 @@ public static partial class ServerApp
         }
 
         OwnedHttpAdmission? admission = null;
-        if (ProtectedIngressProtocol.IsInference(ctx.Request))
+        if (tuningControl || ProtectedIngressProtocol.IsInference(ctx.Request))
         {
-            admission = peer || ingress.Journal is not null ? new OwnedHttpAdmission(peer) : null;
+            admission = new OwnedHttpAdmission(peer);
             ctx.Items[ProtectedInferenceRequest] = admission;
             if (admission is { Forwarded: true } forwardedAdmission)
             {
@@ -98,11 +98,17 @@ public static partial class ServerApp
 
         var allowed = Minimum(remaining.Value, ingress.Deadline);
         if (admission is not null) admission.Deadline = now + allowed;
+        await RunWithinIngressDeadlineAsync(ctx, (context, _) => next(context), allowed, clock).ConfigureAwait(false);
+    }
+
+    private static async Task RunWithinIngressDeadlineAsync(HttpContext ctx, Func<HttpContext, CancellationTokenSource, Task> next,
+        TimeSpan allowed, TimeProvider clock)
+    {
         using var timer = new CancellationTokenSource(allowed, clock);
         var connection = ctx.RequestAborted;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection, timer.Token);
         ctx.RequestAborted = lifetime.Token;
-        try { await next(ctx).ConfigureAwait(false); }
+        try { await next(ctx, timer).ConfigureAwait(false); }
         catch (OperationCanceledException) when (timer.IsCancellationRequested && !connection.IsCancellationRequested)
         {
             ctx.RequestAborted = connection;

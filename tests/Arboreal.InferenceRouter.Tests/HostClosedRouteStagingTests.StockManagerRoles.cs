@@ -110,8 +110,10 @@ public sealed partial class HostClosedRouteStagingTests
         using var secondKey = new StockPeerKey("second-manager");
         using var secondary = new HostClosedRouteStagingTests();
         var writerFence = HostReservation.ProvisionEnrolled(StockPath("router-writer.reservation"), new("fixture-router-writer", 1));
-        var firstRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29191, routerKey.Pin, firstKey);
-        var secondRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29192, routerKey.Pin, secondKey);
+        var firstRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29191, routerKey.Pin, firstKey,
+            ManagedOperationTimeoutMs: 600_000);
+        var secondRole = new StockManagerRole(Guid.NewGuid(), writerFence.Identity, 29192, routerKey.Pin, secondKey,
+            ManagedOperationTimeoutMs: 90_000);
         await WithStockHostAsync(artifacts, alternate: false, firstRole, first =>
             secondary.WithStockHostAsync(artifacts, alternate: true, secondRole, second => ExerciseRolesAsync(first, second), ct), ct);
 
@@ -129,7 +131,8 @@ public sealed partial class HostClosedRouteStagingTests
 
             await using var firstManager = StartManager(first);
             using var firstControl = OpenControl(firstPeer);
-            await WaitForManagerAsync(firstControl, firstManager, first, accepts: true, ct);
+            var firstInventory = await WaitForManagerAsync(firstControl, firstManager, first, accepts: true, ct);
+            Assert.Equal(firstRole.ManagedOperationTimeoutMs, firstInventory.ManagedOperationTimeoutMs);
             var authority = firstPeer.Authority;
             var delayed = new ManagerOffer(authority, RemoteManagerProtocol.OperationFor(authority, 5), 5, "delayed",
                 ManagerOfferKind.Activate, first.B.Target, Route: null, CredentialEpoch: 1, BodyLength: 2,
@@ -178,6 +181,7 @@ public sealed partial class HostClosedRouteStagingTests
             ValidateReceipt(first.ReceiptsA, bodyA, first.Initial, aUse);
             var aOffer = Assert.Single(initialBroker.Record.ManagerOperations!.Records, state => state.Offer.Ticket == ticketA).Offer;
             Assert.True(aOffer.Sequence > delayed.Sequence);
+            RequireFullHostBudget(aOffer, 600_000);
 
             var bodyB = StockBody(first.B, "queued-original", stream: true);
             using var replyB = await PostStockAsync(http, first.B, bodyB, ct);
@@ -201,7 +205,8 @@ public sealed partial class HostClosedRouteStagingTests
             // known to be sealed. Both residents have the same canonical model.
             await using var secondManager = StartManager(second);
             using var secondControl = OpenControl(secondPeer);
-            await WaitForManagerAsync(secondControl, secondManager, second, accepts: true, ct);
+            var secondInventory = await WaitForManagerAsync(secondControl, secondManager, second, accepts: true, ct);
+            Assert.Equal(secondRole.ManagedOperationTimeoutMs, secondInventory.ManagedOperationTimeoutMs);
             var independentBody = StockBody(second.A, "held-original-independent");
             using var independent = await PostStockAsync(http, second.A, independentBody, ct);
             Assert.Equal(HttpStatusCode.OK, independent.StatusCode);
@@ -213,6 +218,7 @@ public sealed partial class HostClosedRouteStagingTests
                 independentBody, second.Initial.Identity);
             var independentOffer = Assert.Single(independentBroker.Record.ManagerOperations!.Records, disposition =>
                 disposition.Offer.Ticket == independentTicket && disposition.Offer.Kind == ManagerOfferKind.Dispatch).Offer;
+            RequireFullHostBudget(independentOffer, 90_000);
             ValidateReceipt(second.ReceiptsA, independentBody, second.Initial, independentUse);
             await File.WriteAllBytesAsync(second.Release, [], ct);
             await WaitAsync(() => second.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(disposition =>
@@ -287,8 +293,13 @@ public sealed partial class HostClosedRouteStagingTests
                 { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Retired, IsSettled: true },
                 "anchored successor delivery and physical retirement", ct, firstManager, router);
             var completed = Assert.IsType<ManagerDisposition>(FindDispatch(splitHead.Record, ticketB));
-            Assert.Equal(ticketB, Assert.Single(splitHead.Record.ManagerOperations!.Records, state =>
-                state.Offer.Kind == ManagerOfferKind.Activate && state.Effect == ManagerEffect.Ready).Offer.Ticket);
+            var activation = Assert.Single(splitHead.Record.ManagerOperations!.Records, state =>
+                state.Offer.Kind == ManagerOfferKind.Activate && state.Effect == ManagerEffect.Ready).Offer;
+            Assert.Equal(ticketB, activation.Ticket);
+            RequireFullHostBudget(activation, 600_000);
+            RequireFullHostBudget(completed.Offer, 600_000);
+            Assert.NotEqual(activation.Operation, completed.Offer.Operation);
+            Assert.True(activation.HostDeadline!.IssuedAt <= completed.Offer.HostDeadline!.IssuedAt);
             Assert.Equal(bUse.ExchangeId, completed.Offer.Operation);
             Assert.Equal(bUse.Invocation?.Id, completed.Offer.Operation);
 
@@ -311,6 +322,9 @@ public sealed partial class HostClosedRouteStagingTests
                 "successor " + Assert.Single(File.ReadAllLines(first.ReceiptsB)),
                 "independent " + Assert.Single(File.ReadAllLines(second.ReceiptsA)),
                 "effects_a=" + string.Join(',', first.Daemon.Effects) + " effects_b=0 disposition=delivered_and_retired replay=0",
+                "activation " + DescribeHostBudget(activation) + " ready=true",
+                "successor_dispatch " + DescribeHostBudget(completed.Offer) + " first_output=true physical_retirement=true",
+                "independent_dispatch " + DescribeHostBudget(independentOffer) + " physical_retirement=true",
             ], ct);
 
             async Task<StockManagerCrashCut> RestartWithUnconfirmedUseAsync()
@@ -365,6 +379,16 @@ public sealed partial class HostClosedRouteStagingTests
         AuthenticatedRemoteHostClient OpenControl(RemoteManagerEndpoint peer) =>
             new(peer.Endpoint, peer.ManagerLeafSha256, peer.Authority, routerKey.Certificate);
     }
+
+    private static void RequireFullHostBudget(ManagerOffer offer, int milliseconds)
+    {
+        var policy = Assert.IsType<ManagedOperationDeadline>(offer.HostDeadline);
+        Assert.Equal(milliseconds, policy.TimeoutMs);
+        Assert.Equal(policy.IssuedAt.AddMilliseconds(milliseconds), offer.Deadline);
+    }
+
+    private static string DescribeHostBudget(ManagerOffer offer) => FormattableString.Invariant(
+        $"operation={offer.Operation:N} issued_at={offer.HostDeadline?.IssuedAt:O} deadline={offer.Deadline:O} host_timeout_ms={offer.HostDeadline?.TimeoutMs}");
 
     private sealed record StockManagerCrashCut(ServingBrokerSnapshot Broker, ManagerDisposition Application,
         ManagerDisposition Activation, string KilledIdentity, StockChild Restarted);
@@ -431,7 +455,7 @@ public sealed partial class HostClosedRouteStagingTests
         return Assert.IsType<ServingBrokerSnapshot>(snapshot);
     }
 
-    private static async Task WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager,
+    private static async Task<ManagerRouteInventory> WaitForManagerAsync(AuthenticatedRemoteHostClient control, StockChild manager,
         StockInstalledHost host, bool accepts, CancellationToken ct)
     {
         while (true)
@@ -446,7 +470,7 @@ public sealed partial class HostClosedRouteStagingTests
                 throw new Xunit.Sdk.XunitException($"The manager exited before authenticated readiness. expected_accepting={accepts} checkpoint={checkpoint} broker={broker}");
             }
             if (await control.ReadInventoryAsync(ct) is { } inventory && inventory.AcceptingOperations == accepts &&
-                (inventory.Route is not null) == accepts) return;
+                (inventory.Route is not null) == accepts) return inventory;
             await Task.Delay(30, ct);
         }
     }

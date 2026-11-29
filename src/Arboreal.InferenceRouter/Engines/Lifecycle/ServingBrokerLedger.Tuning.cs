@@ -18,7 +18,8 @@ internal sealed partial class ServingBrokerLedger
         var prior = ReadTuning(acquire, current?.Record);
         if (prior.Outcome != TuningBrokerOutcome.Refused || current is null) return prior;
         var record = current.Record;
-        if (acquire.Expires <= now || TuningBrokerProtocol.IssuedAt(acquire.Id) > now + TuningBrokerProtocol.ClockSkew ||
+        if (!ManagedOperationDeadline.MatchesTuningPolicy(acquire.ManagedOperationTimeoutMs, ManagedOperationTimeoutMs) ||
+            acquire.Expires <= now || TuningBrokerProtocol.IssuedAt(acquire.Id) > now + TuningBrokerProtocol.ClockSkew ||
             record.IssuerEpoch != issuerEpoch || record.ManagerOperations is not { } operations ||
             operations.Authority != acquire.Authority || !AllowsManagerControl(operations, acquire.OriginWriter, now) ||
             !MatchesOpen(record, acquire.Route) ||
@@ -327,7 +328,8 @@ internal sealed partial class ServingBrokerLedger
     {
         if (offer.Tuning is not { } binding) return record.Tuning?.Current is null;
         return offer.Kind == ManagerOfferKind.Dispatch && record.Tuning?.Current is { Phase: TuningLeasePhase.Held } lease &&
-            lease.Acquire.Id == binding.Lease && lease.Acquire.Expires > now &&
+            lease.Acquire.Id == binding.Lease && lease.Acquire.Expires is { } expires && expires > now &&
+            lease.Acquire.ManagedOperationTimeoutMs == offer.HostDeadline?.TimeoutMs &&
             lease.Acquire.Route == offer.Route && lease.Acquire.Target == offer.Recipe &&
             lease.Acquire.CredentialEpoch == offer.CredentialEpoch && lease.Acquire.Authority == offer.Authority &&
             lease.Acquire.OriginWriter == offer.Authorization?.Writer &&
