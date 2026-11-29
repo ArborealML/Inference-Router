@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.204)
+Status: draft, continuously revised (v0.12.205)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.205 — public model discovery appends cold configured canonical IDs per engine (§6).
 - v0.12.204 — restore the four-page terminal monitor, live ordinary thread previews and optional request metadata. Owned listeners and forwarders exclude unscoped preview capture and inspection (§§6.1, 10–11).
 - v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
@@ -3418,7 +3419,9 @@ OpenAI-compatible (path-for-verbatim):
   at every split of a short fixture and all 64 alignments of a longer fixture.
 - `POST /v1/completions` — same for legacy completions.
 - `GET /v1/models` returns the OpenAI model list envelope with the last reported loaded row for
-  each model and engine, in roster order. Entries retain `id`, `object`, `created`, and `owned_by`.
+  each model and engine, in roster order. Public discovery appends configured canonical IDs absent from
+  that engine's roster (case-insensitive), including before the first successful probe. These rows
+  omit `context_window`. Owned-policy discovery uses the scoped catalog in §5.6. Entries retain `id`, `object`, `created`, and `owned_by`.
   A healthy engine with no switch in flight may also report `context_window` as a positive
   signed 64-bit JSON integer in tokens. It comes from the same observed loaded row and immutable capability snapshot
   as the ID. Queries do not change this contract. Rows with the same ID on different engines each

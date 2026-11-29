@@ -48,9 +48,9 @@ example listener.
 
 ## Discover loaded models
 
-`GET /v1/models` lists each engine’s last accepted roster. With `loaded_requires_status_loaded = true`,
-AIR lists only rows whose `status.value` is `"loaded"` and whose `alias_of` is absent or `null`.
-With the default `false`, AIR lists every upstream row with a string `id`, including aliases and
+`GET /v1/models` lists each engine’s last accepted roster followed by configured canonical model IDs absent from that roster. A cold configured row omits `context_window`. On an owned-policy listener, discovery shows the permitted group catalog (§5.6). With `loaded_requires_status_loaded = true`,
+the observed roster includes only rows whose `status.value` is `"loaded"` and whose `alias_of` is absent or `null`.
+With the default `false`, the observed roster includes every upstream row with a string `id`, including aliases and
 rows without load status. When the previous and new observations both lack verified windows,
 AIR can keep the previous spelling if only letter case changes.
 
