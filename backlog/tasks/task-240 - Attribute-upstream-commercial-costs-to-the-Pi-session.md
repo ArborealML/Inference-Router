@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:00:00Z'
-updated_date: '2026-11-29T04:40:00Z'
+updated_date: '2026-11-29T04:47:00Z'
 labels: []
 milestone: m-20
 dependencies: []
@@ -16,7 +16,7 @@ ordinal: 239000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The protected receipt merge or the shared-model routing fix wakes the next qualification step. Pi session statistics attribute each charge to the selected route and request. They distinguish reported charges from estimates at configured rates.
+The protected receipt integration wakes final qualification. Ordinary session accounting and model-specific rates are deployed. Pi session statistics distinguish provider-reported charges from estimates at configured rates.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -34,5 +34,5 @@ Trace the session statistics entry and provider-selected ticket. Qualify a confi
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [ordinary cost implementation](https://github.com/ArborealML/Inference-Router/pull/161) landed. The installed Pi client matched the reviewed pre-upgrade artifact byte for byte. Its replacement passed a disposable session test that reopened with the same $0.031 total across priced, local and unattributed turns. Against the merged AIR executable, two distinct model tariffs yielded 7,000 and 7,600 microUSD from identical synthetic token counts, including 20,000 cached input tokens. Both estimates persisted with their source and route. The server tariffs passed full configuration validation and await deployment. Protected direct and forwarded receipt reads have separate native qualification in the [pending protected change](https://github.com/ArborealML/Inference-Router/pull/165). No paid inference was used for this qualification.
+The [ordinary cost implementation](https://github.com/ArborealML/Inference-Router/pull/161) is installed in the router and Pi. An isolated session reopened with the same $0.031 total across priced, private and unattributed turns. The installed extension and release executable produced estimates of 7,000 and 7,600 microUSD at two model tariffs on identical synthetic input, including 20,000 cached tokens. Both persisted with their source and selected route. The live service started with both tariffs, passed authenticated reload and preserved its full configured catalog. No production charge was incurred to verify the upgrade. Protected direct and forwarded receipt reads have separate native qualification in the [pending protected change](https://github.com/ArborealML/Inference-Router/pull/165).
 <!-- SECTION:NOTES:END -->
