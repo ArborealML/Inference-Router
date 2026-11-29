@@ -99,17 +99,35 @@ def check(binary):
                 time.sleep(.05)
             raise AssertionError((parts, text))
 
-        def host_detail_window():
+        def styled_lines():
             lines = tmux("capture-pane", "-ept", "monitor").splitlines()
-            labels = ("Engine part-", "Engine readiness", "Reported models", "Router in flight", "Slots ")
-            return [re.sub(r"Slots \d+", "Slots current", line) for line in lines
-                    if any(label in line for label in labels)]
+            style = re.compile(r"\x1b\[[0-9;:]*m")
+            return [(style.sub("", line).strip(" │"), tuple(style.findall(line))) for line in lines]
 
-        def expect_host_poll(after):
+        def host_detail_window():
+            labels = ("Engine part-", "Engine readiness", "Reported models", "Router in flight", "Slots ")
+            return [(re.sub(r"Slots \d+", "Slots current", line), style)
+                    for line, style in styled_lines() if any(label in line for label in labels)]
+
+        def expect_host_start(heading, selection_style):
+            for _ in range(100):
+                lines = styled_lines()
+                if (heading, selection_style) in lines:
+                    return
+                time.sleep(.05)
+            raise AssertionError(("Expected focused first line of host detail", heading, lines))
+
+        def scroll_host_details():
+            key("Tab")
+            tmux("send-keys", "-t", "monitor", *(["Down"] * 30))
+            expect("Engine part-", absent=("Engine zulu",))
+
+        def expect_host_poll(after, *labels):
             for _ in range(100):
                 current = server.status_reads
-                if current > after and f"Slots {current} " in screen():
-                    return current
+                text = screen()
+                if current > after and f"Slots {current} " in text and all(label in text for label in labels):
+                    return current, text
                 time.sleep(.05)
             raise AssertionError("Expected a refreshed host poll at the scrolled detail position.")
 
@@ -160,34 +178,40 @@ def check(binary):
             expect("[Hosts]", "First host", "Second host", "Example provider", "Engine alpha")
             key("Down")
             expect("Enrolled execution host", "Engine zulu", "Manager reachable")
-            key("Tab")
-            tmux("send-keys", "-t", "monitor", *(["Down"] * 30))
-            expect("Engine part-", absent=("Engine zulu",))
+            scroll_host_details()
             detail_before_poll = host_detail_window()
-            assert any("\x1b[" in line for line in detail_before_poll), detail_before_poll
+            selection_styles = [style for _, style in detail_before_poll if style]
+            assert len(selection_styles) == 1, detail_before_poll
+            [selection_style] = selection_styles
             read = server.status_reads
             for _ in range(2):
-                read = expect_host_poll(read)
-                assert host_detail_window() == detail_before_poll, screen()
+                read, text = expect_host_poll(read)
+                window = host_detail_window()
+                assert window == detail_before_poll, (detail_before_poll, window, text)
             server.host_phase = "reordered"
-            text = expect("Engine part-", "Manager link unavailable", "Example provider")
-            assert host_detail_window() == detail_before_poll, text
+            _, text = expect_host_poll(read, "Engine part-", "Manager link unavailable", "Example provider")
+            window = host_detail_window()
+            assert window == detail_before_poll, (detail_before_poll, window, text)
             anchor = [line.strip(" │") for line in text.splitlines() if "Engine part-" in line][-1]
             tmux("resize-window", "-t", "monitor", "-x", "96", "-y", "38")
             expect(anchor)
             key("Escape")
             key("Up")
-            text = expect("Engine alpha")
-            assert "Engine part-" not in text, text
+            expect("Engine alpha", absent=("Engine part-",))
+            key("Tab")
+            expect_host_start("First host  Local machine", selection_style)
+            key("Escape")
             key("Down")
             expect("Engine zulu", "Manager link unavailable")
             server.host_phase = "stale"
             expect("Engine zulu", "Stale status received")
             server.host_phase = "ready"
             expect("Engine zulu", "Manager reachable")
+            scroll_host_details()
             server.host_phase = "removed"
-            text = expect("Configured commercial provider", "Configured models provider-model")
-            assert "Second host" not in text, text
+            expect("Configured commercial provider", "Configured models provider-model", absent=("Second host",))
+            expect_host_start("Example provider  Provider", selection_style)
+            key("Escape")
             server.host_phase = "ready"
             expect("Second host", "Configured commercial provider")
             key("Up")
