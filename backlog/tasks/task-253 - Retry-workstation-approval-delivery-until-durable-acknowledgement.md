@@ -1,11 +1,11 @@
 ---
 id: TASK-253
 title: Retry workstation approval delivery until durable acknowledgement
-status: Testing
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T14:30:00Z'
-updated_date: '2026-11-29T16:44:00Z'
+updated_date: '2026-11-29T17:17:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -19,12 +19,12 @@ ordinal: 252000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The bounded redelivery fix is under qualification. Verify a previously approved change recovers from application failure or a lost acknowledgement while the same writer lease remains active.
+The workstation authority retries an independently approved sensitivity change on the active writer connection until durable acknowledgement.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Inject transient application and acknowledgement failures with a live lease. The approved change settles and acknowledges once without a manual service restart or a second policy revision.
+- [x] #1 Inject transient application and acknowledgement failures with a live lease. The approved change settles and acknowledges once without a manual service restart or a second policy revision.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -36,5 +36,5 @@ Preserve the independent human approval and exact store, group, operation and ex
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [candidate](https://github.com/ArborealML/Inference-Router/pull/194) retries by group and coalesces queued and running operations. Six focused checks passed on the Release build, including failed application, lost acknowledgement before and after deletion, exact reopen and pressure across 4,096 groups. All six passed again after a clean-source Release build at 29e9bea with Hosts integrated. Independent commit review and hosted checks are underway. The authorized workstation changeover retains its pinned version.
+The [merged recovery implementation](https://github.com/ArborealML/Inference-Router/pull/194) passed seven focused Release cases, including transient application failure, failed acknowledgement, committed acknowledgement with lost reply, reopen and scope mismatch. The transport test applies policies to two groups. Mailbox pressure covered 4,096 queued or running groups. Independent review accepted the final retry and fencing semantics and the hand-merged specification. Full regression, Native AOT and stock executable qualification passed. Actual conversation enrollment and live readback remain tracked separately.
 <!-- SECTION:NOTES:END -->

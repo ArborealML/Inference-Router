@@ -1,11 +1,11 @@
 ---
 id: TASK-252
 title: Retain approved workstation operation history across journal advances
-status: Preparing
+status: Testing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T14:29:00Z'
-updated_date: '2026-11-29T16:38:00Z'
+updated_date: '2026-11-29T17:06:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -16,7 +16,7 @@ ordinal: 251000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The independent authority verifies transitions to insensitive policy. Strengthen the operation history check on advances that leave the effective policy unchanged. The retained record supports exact replay after a restart.
+The independently confirmed history and offline anchoring candidate is under qualification. Verify exact replay and previous enrollment recovery.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -27,11 +27,13 @@ The independent authority verifies transitions to insensitive policy. Strengthen
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Bind the bounded ordered operation history to each confirmed workstation group head. Verify empty initial history, preserve the prior prefix and validate a legitimate append against the effective transition and human approval. Qualify unchanged-policy journal updates, replay after reopening, and migration using authenticated predecessor evidence.
+Persist a versioned bounded count and fingerprint with the independently confirmed group head. Check the full previous ordered prefix on every advance. Preserve bookkeeping updates, exact replay and permitted same-state escalation. Require an exact approved intent for each new lowering. Anchor an old enrollment only from bytes matching its already confirmed head, under exclusive maintenance. Test restart, competing updates, history pressure and both journal file locations.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The evidence reader currently exposes only the last operation to the independent authority. Design review is underway for bounded history comparison and safe handling of prior enrollments. Implementation follows the approval-redelivery work.
+Independent review confirmed the evidence reader returns only the tail. A new group requires zero operations, while unchanged policy may legitimately append a same-state escalation. A legacy anchor can use the exact confirmed predecessor digest even if its bytes still occupy the proposed file. Reconstructed or missing history cannot establish that anchor.
+
+The [implementation](https://github.com/ArborealML/Inference-Router/pull/195) passed ten focused Release cases, including an actual lost commit reply, exact predecessor recovery, stale history, capacity and approved lowering. Native release integration and independent commit review are pending.
 <!-- SECTION:NOTES:END -->
