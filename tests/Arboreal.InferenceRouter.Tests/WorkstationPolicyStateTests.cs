@@ -46,7 +46,7 @@ public sealed class WorkstationPolicyStateTests
                     Assert.Null(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Read, ct));
                     var early = Assert.IsType<VerifiedInferenceScope>(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Bootstrap, ct));
                     Assert.True(early.Permits(OwnedInferencePermission.CreateRoot));
-                    Assert.Equal([PrivateEngine], early.Allow);
+                    Assert.Equal(PrivateEngine, Assert.Single(early.Allow ?? []));
                     using var policy = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(directory.FullName, "policy"),
                         authority, authority, initialize: true, ct);
                     var group = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(early, null, true, ct));
@@ -54,7 +54,7 @@ public sealed class WorkstationPolicyStateTests
                     var read = Assert.IsType<VerifiedInferenceScope>(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Read, ct));
                     Assert.Equal(group.Group, read.ExistingGroup);
                     Assert.False(read.Permits(OwnedInferencePermission.EscalateSensitivity));
-                    Assert.Equal([PrivateEngine], read.Allow);
+                    Assert.Equal(PrivateEngine, Assert.Single(read.Allow ?? []));
                     var raised = await policy.EscalateAsync(group, "raise", group.Revision, ct);
                     var intent = new CommercialSensitivityIntent(policy.Identity, enrollment.HumanLoweringGrant, group.Owner, group.Group,
                         "lower", raised.Revision, Sensitive: false);
@@ -122,8 +122,8 @@ public sealed class WorkstationPolicyStateTests
                 legacyGroup = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(legacyLauncher, null, true, ct));
                 Assert.False(freshGroup.Sensitive);
                 Assert.True(legacyGroup.Sensitive);
-                Assert.Equal([PrivateEngine], freshGroup.Allow);
-                Assert.Equal([PrivateEngine], legacyGroup.Allow);
+                Assert.Equal(PrivateEngine, Assert.Single(freshGroup.Allow ?? []));
+                Assert.Equal(PrivateEngine, Assert.Single(legacyGroup.Allow ?? []));
                 Assert.NotEqual(freshGroup.Group, legacyGroup.Group);
                 Assert.True(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, ct));
                 Assert.True(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, legacyGroup.Group, ct));
@@ -172,7 +172,7 @@ public sealed class WorkstationPolicyStateTests
                 var scope = Assert.IsType<VerifiedInferenceScope>(authority.FindCaller(proof)?.Scope(proof, PrivateEngine));
                 Assert.Equal(group.Group, scope.ExistingGroup);
                 Assert.Equal(permission, scope.Permissions);
-                Assert.Equal([PrivateEngine], scope.Allow);
+                Assert.Equal(PrivateEngine, Assert.Single(scope.Allow ?? []));
             }
         }
     }
