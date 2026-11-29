@@ -192,6 +192,17 @@ public sealed partial class WorkstationPolicyStateTests
             string destination = Path.Combine(staging.FullName, "policy." + group.Group);
             var extension = proposed ? ".proposed" : ".confirmed";
             var exact = await File.ReadAllBytesAsync(groupPath + extension, ct);
+            if (!proposed)
+            {
+                var confirmed = destination + ".confirmed";
+                File.CreateSymbolicLink(confirmed, groupPath + extension);
+                Assert.Null(ReadStaged(group.Group, candidate: false));
+                File.Delete(confirmed);
+                await WriteStagedAsync(confirmed, exact);
+                File.SetUnixFileMode(confirmed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead);
+                Assert.Null(ReadStaged(group.Group, candidate: false));
+                File.Delete(confirmed);
+            }
             await Assert.ThrowsAsync<OwnedPolicyAuthorityUnavailableException>(() =>
                 WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, initialize: false, ct));
             await Assert.ThrowsAsync<OwnedPolicyAuthorityUnavailableException>(() =>
@@ -235,10 +246,129 @@ public sealed partial class WorkstationPolicyStateTests
         finally { directory.Delete(recursive: true); }
     }
 
-    private static async Task<(OwnedPolicyGroup, VerifiedInferenceScope)> ConfirmHistoryGroupAsync(WorkstationPolicyState authority,
-        OwnedPolicyStore store, WorkstationConversationKind kind, CancellationToken ct)
+    [Fact(Timeout = 20000)]
+    public async Task InterruptedTwoGroupHistoryMaintenanceFailsAndCanResume()
     {
-        var caller = new WorkstationCaller(Guid.NewGuid(), "owner", new(new('1', 64), new('2', 64), new('3', 64), new('4', 64)), kind);
+        if (!OperatingSystem.IsLinux() || !OperationHeadLinux.Supported) return;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var interrupt = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var ct = timeout.Token;
+        var directory = Directory.CreateTempSubdirectory("air-ws-interrupt-");
+        try
+        {
+            var staging = Directory.CreateDirectory(Path.Combine(directory.FullName, "preimages"),
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            var path = Path.Combine(directory.FullName, "policy");
+            var domain = Guid.NewGuid();
+            var grant = Guid.NewGuid();
+            using (var authority = await WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, initialize: true, ct))
+            using (var store = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(path, authority, authority, initialize: true, ct))
+            {
+                var (first, _) = await ConfirmHistoryGroupAsync(authority, store, WorkstationConversationKind.Fresh, ct);
+                var (second, _) = await ConfirmHistoryGroupAsync(authority, store, WorkstationConversationKind.Legacy, ct, proofStart: 5);
+                await store.EscalateAsync(first, "raise", first.Revision, ct);
+                await store.EscalateAsync(second, "reaffirm", second.Revision, ct);
+            }
+            var files = Directory.GetFiles(directory.FullName, "group-*.json");
+            Assert.Equal(2, files.Length);
+            var json = WorkstationPolicyStateJson.Default.WorkstationGroupState;
+            foreach (var file in files)
+            {
+                var group = Assert.IsType<WorkstationGroupState>(JsonSerializer.Deserialize(await File.ReadAllBytesAsync(file, ct), json));
+                await File.WriteAllBytesAsync(file, JsonSerializer.SerializeToUtf8Bytes(group with { History = null }, json), ct);
+                var name = "policy." + group.Group + ".confirmed";
+                var copy = Path.Combine(staging.FullName, name);
+                File.Copy(Path.Combine(directory.FullName, name), copy);
+                File.SetUnixFileMode(copy, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            }
+
+            string[] args = ["--workstation-policy-authority", directory.FullName, "--anchor-history", staging.FullName];
+            int reads = 0;
+            bool stopHalfway = true;
+            Assert.Equal(1, await ServerApp.TryRunWorkstationPolicyAsync(args, AnchorAsync, interrupt.Token));
+            Assert.Equal(2, reads);
+            var partial = await ReadGroupsAsync();
+            var completed = Assert.Single(partial, static group => group.History is not null);
+            Assert.Single(partial, static group => group.History is null);
+            await Assert.ThrowsAsync<OwnedPolicyAuthorityUnavailableException>(() =>
+                WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, initialize: false, ct));
+
+            File.Delete(Path.Combine(staging.FullName, "policy." + completed.Group + ".confirmed"));
+            stopHalfway = false;
+            reads = 0;
+            Assert.Equal(0, await ServerApp.TryRunWorkstationPolicyAsync(args, AnchorAsync, ct));
+            Assert.Equal(1, reads);
+            var final = await ReadGroupsAsync();
+            Assert.All(final, static group => Assert.NotNull(group.History));
+            Assert.Equal(completed.History, Assert.Single(final, group => group.Group == completed.Group).History);
+            using var serving = await WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, initialize: false, ct);
+            foreach (var group in final)
+                Assert.Equal(group.Head, await serving.ReadAsync(group.Store, group.Owner, group.Group, ct));
+
+            async Task<int> AnchorAsync(string authorityDirectory, string preimageDirectory, CancellationToken cancellationToken)
+            {
+                using var anchored = await WorkstationPolicyState.OpenAsync(authorityDirectory, domain, grant, initialize: false,
+                    cancellationToken, ReadStaged);
+                return 0;
+
+                byte[]? ReadStaged(string group, bool proposed)
+                {
+                    if (++reads == 2 && stopHalfway) interrupt.Cancel();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return OperatingSystem.IsLinux() ? WorkstationPolicyService.ReadLegacyPreimage(preimageDirectory, group, proposed) : null;
+                }
+            }
+
+            async Task<WorkstationGroupState[]> ReadGroupsAsync()
+            {
+                var groups = new WorkstationGroupState[files.Length];
+                for (int index = 0; index < files.Length; ++index)
+                    groups[index] = Assert.IsType<WorkstationGroupState>(JsonSerializer.Deserialize(
+                        await File.ReadAllBytesAsync(files[index], ct), json));
+                return groups;
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task WorkstationHistoryMaintenanceParserRequiresAnExactAuthorityInvocation()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Path.Combine(Path.GetTempPath(), "fixture-authority");
+        var preimages = Path.Combine(Path.GetTempPath(), "fixture-preimages");
+        const string authority = "--workstation-policy-authority";
+        const string anchor = "--anchor-history";
+        string[][] malformed =
+        [
+            [authority, directory, anchor],
+            [authority, directory, anchor, ""],
+            [authority, directory, anchor, "relative"],
+            [authority, directory, anchor, preimages, "--initialize"],
+            [authority, directory, "--initialize", preimages],
+            ["--workstation-policy-writer", directory, anchor, preimages],
+        ];
+        foreach (var args in malformed)
+            Assert.Equal(2, await ServerApp.TryRunWorkstationPolicyAsync(args, AnchorAsync, CancellationToken.None));
+        Assert.Equal(0, await ServerApp.TryRunWorkstationPolicyAsync([authority, directory, anchor, preimages],
+            AnchorAsync, CancellationToken.None));
+
+        Task<int> AnchorAsync(string parsedAuthority, string parsedPreimages, CancellationToken cancellationToken)
+        {
+            Assert.Equal(directory, parsedAuthority);
+            Assert.Equal(preimages, parsedPreimages);
+            Assert.False(cancellationToken.IsCancellationRequested);
+            return Task.FromResult(0);
+        }
+    }
+
+    private static async Task<(OwnedPolicyGroup, VerifiedInferenceScope)> ConfirmHistoryGroupAsync(WorkstationPolicyState authority,
+        OwnedPolicyStore store, WorkstationConversationKind kind, CancellationToken ct, int proofStart = 1)
+    {
+        const string digits = "0123456789ABCDEF";
+        var proofs = new WorkstationProofs(new(digits[proofStart], 64), new(digits[proofStart + 1], 64),
+            new(digits[proofStart + 2], 64), new(digits[proofStart + 3], 64));
+        var caller = new WorkstationCaller(Guid.NewGuid(), "owner", proofs, kind);
         Assert.True(await authority.BindCallerAsync(caller, ct));
         var bootstrap = Assert.IsType<VerifiedInferenceScope>(caller.Scope(caller.Proofs.Bootstrap, PrivateEngine));
         var group = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(bootstrap, null, true, ct));

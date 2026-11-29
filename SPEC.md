@@ -5356,22 +5356,34 @@ The installer owns socket startup and boot ordering. The Unix socket path is
 at most 107 UTF-8 bytes.
 
 An authority upgraded from an enrollment without history anchors refuses
-normal startup until every persisted group has an anchor. For offline
-maintenance, stop the workstation writer and authority and let the existing
-writer lease expire. Copy the writer's matching `policy.<group>.confirmed`
-or `policy.<group>.proposed` bytes to a separate root-owned mode `0700`
-directory. Preserve the names and use mode `0600` regular files with one link.
-Run `air serve --workstation-policy-authority DIRECTORY --anchor-history PREIMAGE_DIRECTORY`
-as root. This command holds the existing exclusive authority lock and starts
-no listener. It checks the already recorded head digest and the scoped
-history before atomically adding the anchor for each group. It accepts the
-matching proposed bytes when the confirmed file is absent or differs from
-the recorded head. Already anchored groups need no copy, and maintenance
-can be repeated after a partial run. If neither file matches, recover the
-exact accepted bytes before serving. An old accepted history can establish the
-baseline for future comparisons. It cannot establish that earlier operations
-had independent human approval. Upgrade the writer and authority together,
-since an older authority cannot read the new persisted schema.
+normal startup until every persisted group has an anchor. Upgrade the writer
+and authority together because an older authority cannot read the new schema.
+
+1. Identify the deployed services by their `--workstation-policy-writer`
+   and `--workstation-policy-authority` startup arguments. Stop the writer
+   service first and then the authority. In each service's systemd scope, run
+   `systemctl show UNIT -p ActiveState -p SubState -p MainPID` and verify
+   `ActiveState=inactive`, `SubState=dead` and `MainPID=0`. Use
+   `systemctl --user` for a user unit. From the time both roles are confirmed
+   stopped, wait at least the full `LeaseMs` interval in the authority enrollment.
+   Keep both services stopped through maintenance.
+2. Copy the writer's matching `policy.<group>.confirmed` or
+   `policy.<group>.proposed` bytes into a separate root-owned mode `0700`
+   directory. Preserve names and use mode `0600` regular files with one link.
+   At least one copy per unanchored group must match the recorded head.
+3. Run `air serve --workstation-policy-authority DIRECTORY --anchor-history PREIMAGE_DIRECTORY`
+   as root. The command uses the exclusive authority lock, starts no listener
+   and checks the recorded head digest and scoped history before adding each
+   anchor atomically. Exit status zero signals that all persisted groups are
+   anchored. An interrupted run exits unsuccessfully. It can be repeated
+   without copying already anchored groups. If neither file matches, recover
+   the exact accepted bytes before serving.
+4. After a successful run, start the upgraded authority in its enrolled
+   service role. Wait for the enrolled Unix socket to listen, then start the
+   upgraded writer.
+
+An accepted legacy snapshot establishes the baseline for future comparisons.
+Maintenance cannot establish independent human approval for past operations.
 
 `air serve --workstation-policy-control RUNTIME_DIRECTORY ACTION` and the
 authority confirm the OS root identity of their socket peer. The command exposes
@@ -6604,6 +6616,9 @@ actual provider's admission contract.
   Test 128 records, competing bookkeeping advances, and retirement at capacity.
   Refuse missing or changed legacy bytes and anchor matching confirmed or
   proposed bytes. Reopen both stores before acknowledging the committed lowering.
+  Interrupt two-group maintenance after the first anchor. Verify nonzero exit,
+  normal startup refusal, and successful retry. Check the maintenance command's
+  argument validation.
 - **Workstation approval delivery** is covered by `WorkstationApprovalDeliveryTests`.
   Rotate due approvals across groups, keep the exact selection until completion,
   and fill and drain the 4,096-slot mailbox. Check deferral for queued and

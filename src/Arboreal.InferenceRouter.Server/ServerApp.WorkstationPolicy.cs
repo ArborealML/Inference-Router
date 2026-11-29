@@ -44,19 +44,25 @@ public static partial class ServerApp
             deadline, clock).ConfigureAwait(false);
     }
 
-    public static async Task<int?> TryRunWorkstationPolicyAsync(string[] args)
+    public static Task<int?> TryRunWorkstationPolicyAsync(string[] args) =>
+        TryRunWorkstationPolicyAsync(args, null, CancellationToken.None);
+
+    internal static async Task<int?> TryRunWorkstationPolicyAsync(string[] args,
+        Func<string, string, CancellationToken, Task<int>>? anchorHistoryForTests, CancellationToken cancellationToken)
     {
         if (!Array.Exists(args, IsWorkstationPolicyOption)) return null;
+        var preimageDirectory = args is [WorkstationAuthorityOption, _, "--anchor-history", var preimages] ? preimages : null;
         if (!OperatingSystem.IsLinux() || args is not [_, { Length: > 0 } directory, ..] ||
             !ProtectedIngressStartup.IsCanonicalPath(directory) || args is not
             ([WorkstationAuthorityOption or WorkstationWriterOption, _] or
              [WorkstationAuthorityOption or WorkstationWriterOption, _, "--initialize"] or
-             [WorkstationAuthorityOption, _, "--anchor-history", { Length: > 0 }] or [WorkstationControlOption, _, ..]))
+             [WorkstationAuthorityOption, _, "--anchor-history", { Length: > 0 }] or [WorkstationControlOption, _, ..]) ||
+            preimageDirectory is not null && !ProtectedIngressStartup.IsCanonicalPath(preimageDirectory))
         {
             Console.Error.WriteLine("Usage on Linux x64: serve --workstation-policy-authority DIRECTORY [--initialize | --anchor-history PREIMAGE_DIRECTORY], serve --workstation-policy-writer DIRECTORY [--initialize], or serve --workstation-policy-control RUNTIME_DIRECTORY ACTION.");
             return 2;
         }
-        using var stop = new CancellationTokenSource();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
         using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
         try
@@ -65,11 +71,17 @@ public static partial class ServerApp
             {
                 WorkstationControlOption => await RunWorkstationControlAsync(directory, args[2..], stop.Token).ConfigureAwait(false),
                 WorkstationWriterOption => await WorkstationPolicyWriter.RunAsync(directory, args.Length == 3, stop.Token).ConfigureAwait(false),
-                _ => await WorkstationPolicyService.RunAsync(directory, args.Length == 3, stop.Token,
-                    preimageDirectory: args.Length == 4 ? args[3] : null).ConfigureAwait(false),
+                WorkstationAuthorityOption when preimageDirectory is not null && anchorHistoryForTests is not null =>
+                    await anchorHistoryForTests(directory, preimageDirectory, stop.Token).ConfigureAwait(false),
+                _ => await WorkstationPolicyService.RunAsync(directory, args.Length == 3, stop.Token, preimageDirectory).ConfigureAwait(false),
             };
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        {
+            if (preimageDirectory is null) return 0;
+            Console.Error.WriteLine("Workstation history maintenance was interrupted. Run it again before starting the services.");
+            return 1;
+        }
         catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
         {
             Console.Error.WriteLine("The workstation policy authority could not complete the protected operation.");
