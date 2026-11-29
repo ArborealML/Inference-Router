@@ -64,7 +64,7 @@ internal sealed partial class WorkstationPolicyStateJson : JsonSerializerContext
 internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwnedPolicyGroupEvidenceAuthority, IDisposable
 {
     private const int MaxCallers = 4096;
-    private const int MaxGroups = 4096;
+    internal const int MaxGroups = 4096;
     private const int MaxLowerings = 8;
     private const int MaxFileBytes = 2 * 1024 * 1024;
     private const string GroupPrefix = "group-";
@@ -310,9 +310,34 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
 
     internal IEnumerable<WorkstationLowering> ReadLowerings() =>
         _groups.Values.SelectMany(cell => cell.Confirmed() is { } group
-            ? group.Lowerings.Where(row => row.AppliedRevision is not null || group.Effective is { Sensitive: true } current &&
-                current.Revision == row.Intent.ExpectedRevision)
+            ? group.Lowerings.Where(row => IsDeliveryEligible(group, row))
             : []);
+
+    internal IEnumerable<(PolicyGroupKey Group, CommercialSensitivityIntent? Intent)> ReadApprovedForDelivery(
+        Func<PolicyGroupKey, CommercialSensitivityIntent?> selected)
+    {
+        foreach (var (key, cell) in _groups)
+        {
+            CommercialSensitivityIntent? next = null;
+            if (cell.Confirmed() is { } group)
+            {
+                var preferred = selected(key);
+                foreach (var row in group.Lowerings)
+                {
+                    if (!row.Approved || !IsDeliveryEligible(group, row)) continue;
+                    next ??= row.Intent;
+                    if (row.Intent != preferred) continue;
+                    next = row.Intent;
+                    break;
+                }
+            }
+            yield return (key, next);
+        }
+    }
+
+    private static bool IsDeliveryEligible(WorkstationGroupState group, WorkstationLowering row) =>
+        row.AppliedRevision is not null || group.Effective is { Sensitive: true } current &&
+        current.Revision == row.Intent.ExpectedRevision;
 
     private enum WorkstationLoweringAction { Request, Approve, Acknowledge }
 

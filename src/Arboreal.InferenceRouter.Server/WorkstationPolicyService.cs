@@ -45,12 +45,16 @@ internal sealed record WorkstationPolicyAdminReply(WorkstationPolicyAdminOperati
 internal sealed partial class WorkstationPolicyServiceJson : JsonSerializerContext;
 
 [SupportedOSPlatform("linux")]
-internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrollment, WorkstationPolicyState state)
+internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrollment, WorkstationPolicyState state,
+    TimeProvider? retryClock = null)
 {
     internal const string SocketName = "policy-authority.sock";
     internal const int FrameLimit = 64 * 1024;
     private static WorkstationPolicyServiceJson Json => WorkstationPolicyServiceJson.Default;
     private readonly object _leaseGate = new();
+    private readonly TimeProvider _retryClock = retryClock ?? TimeProvider.System;
+    internal Func<CommercialSensitivityApplied, bool>? RefuseAcknowledgmentForTests { get; init; }
+    internal Func<CommercialSensitivityApplied, bool>? DropAcknowledgmentReplyForTests { get; init; }
     private Lease? _active;
     private long? _closedAt;
     private int _inFlight;
@@ -206,14 +210,13 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                     Enrollment = enrollment.WriterManifest, Credentials = [],
                 }, replyDeadline.Token).ConfigureAwait(false);
             if (lease is null) return;
-            var sent = new HashSet<CommercialSensitivityIntent>();
+            var replay = new WorkstationApprovalReplay(_retryClock, TimeSpan.FromMilliseconds(enrollment.LeaseMs));
+            Func<PolicyGroupKey, CommercialSensitivityIntent?> selected = replay.Selected;
             long sequence = 0;
             while (!ct.IsCancellationRequested)
             {
                 using var heartbeat = Deadline(ct);
-                var approved = state.ReadLowerings().Where(item => item.Approved).Select(item => item.Intent).ToArray();
-                sent.IntersectWith(approved);
-                var approval = approved.FirstOrDefault(sent.Add);
+                var approval = replay.Next(state.ReadApprovedForDelivery(selected));
                 var command = approval is null ? null : new CommercialSensitivityCommand(enrollment.Domain, lease.Writer,
                     enrollment.WriterManifest, approval.PolicyStore, approval.Grant, approval.Owner, approval.Group,
                     approval.Operation, approval.ExpectedRevision, approval.Sensitive);
@@ -258,9 +261,12 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                 CommercialAuthorityOperation.RequestSensitivityLowering when request.SensitivityIntent is { } intent && IsEnrolled(intent) =>
                     reply with { Accepted = await state.RecordLoweringAsync(intent, ct).ConfigureAwait(false) },
                 CommercialAuthorityOperation.AcknowledgeSensitivity when request.Sensitivity is { } applied =>
-                    reply with { Accepted = await AcknowledgeAsync(request, applied, ct).ConfigureAwait(false) },
+                    reply with { Accepted = RefuseAcknowledgmentForTests?.Invoke(applied) != true &&
+                        await AcknowledgeAsync(request, applied, ct).ConfigureAwait(false) },
                 _ => reply,
             };
+            if (result.Accepted && request.Operation == CommercialAuthorityOperation.AcknowledgeSensitivity &&
+                request.Sensitivity is { } committed && DropAcknowledgmentReplyForTests?.Invoke(committed) == true) return;
             await WriteWriterReplyAsync(connection, result, ct).ConfigureAwait(false);
         }
         finally

@@ -112,23 +112,27 @@ internal static class WorkstationPolicyWriter
     };
 
     internal static async Task ApplyLoweringAsync(WorkstationWriterEnrollment enrollment, OwnedPolicyStore store, RouterCore router,
-        CommercialAuthorityClient authority, CancellationToken ct)
+        CommercialAuthorityClient authority, CancellationToken ct, Action<CommercialSensitivityCommand>? beforeApplyForTests = null)
     {
         try
         {
-            await foreach (var command in authority.ReadSensitivityAsync(ct).ConfigureAwait(false))
+            await foreach (var command in authority.ReadWorkstationSensitivityAsync(store.Identity, enrollment.Owner,
+                enrollment.HumanLoweringGrant, ct).ConfigureAwait(false))
             {
-                if (command.Sensitive || command.PolicyStore != store.Identity || command.Owner != enrollment.Owner ||
-                    command.Grant != enrollment.HumanLoweringGrant) continue;
+                ct.ThrowIfCancellationRequested();
+                if (!authority.IsCurrent) continue;
+                using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                attempt.CancelAfter(TimeSpan.FromMilliseconds(4 * enrollment.Authority.TimeoutMs));
                 try
                 {
                     var scope = new VerifiedInferenceScope(command.Owner, OwnedInferencePermission.EscalateSensitivity,
                         existingGroup: command.Group, allow: [enrollment.Destination.Engine]);
                     var group = await router.ResolveOwnedPolicyAsync(scope, command.Group, OwnedInferencePermission.EscalateSensitivity,
-                        false, ct).ConfigureAwait(false);
+                        false, attempt.Token).ConfigureAwait(false);
+                    beforeApplyForTests?.Invoke(command);
                     var result = await router.LowerOwnedSensitivityAsync(group, new(command.PolicyStore, command.Owner, command.Group,
-                        command.Operation, command.ExpectedRevision, command.Sensitive, command.Grant), ct).ConfigureAwait(false);
-                    _ = await authority.AcknowledgeSensitivityAsync(new(command, result.Revision, result.PossibleExposures), ct)
+                        command.Operation, command.ExpectedRevision, command.Sensitive, command.Grant), attempt.Token).ConfigureAwait(false);
+                    _ = await authority.AcknowledgeSensitivityAsync(new(command, result.Revision, result.PossibleExposures), attempt.Token)
                         .ConfigureAwait(false);
                 }
                 catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))

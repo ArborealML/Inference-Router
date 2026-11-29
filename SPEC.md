@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.240)
+Status: draft, continuously revised (v0.12.241)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.241 — retry durable workstation sensitivity approvals on the active writer lease (§§5.6.2, 14).
 
 - v0.12.240 — explicitly enroll exact engine and model placements for a shared request selector, with per-variant fit, correlated dispatch, scoped discovery and withdrawal of unavailable Pi picker rows (§§5.5, 5.7, 6, 7, 13.2).
 
@@ -3145,8 +3147,27 @@ conversation identifier supplies no launcher authority.
 
 The writer records a lowering intent without the approval bit. A separate OS
 control request can approve only the exact recorded store, owner, group, grant,
-operation, revision and false target. The authority retains approved intents
-until applied acknowledgment and redelivers them after a new writer lease.
+operation, revision and false target. The authority delivers approved intents
+on the active writer lease and resumes delivery after a new lease. One due
+approval can use each existing heartbeat. The scheduler rotates across groups
+and holds one exact eligible selection per group, with a full lease interval
+between its delivery attempts. A writer admits one queued or running command
+per group, up to the authority's existing 4,096 group bound. It binds the
+store, owner and lowering grant before admitting commands. A valid command
+can wait for that binding or defer behind an occupied group slot while the
+heartbeat stays current. An update that conflicts with the bound scope fences
+the workstation writer and signals authority loss. Each attempt requests
+cooperative cancellation after four enrolled peer timeouts. The writer waits
+for that attempt to exit before taking another. A publication with uncertain
+durability still requires recovery.
+
+A heartbeat acknowledges the frame. Completion requires deletion of the
+exact approval from durable authority state after a validated application
+acknowledgment. A missing or refused application acknowledgment leaves the
+operation eligible for redelivery. An acknowledgment committed before reply
+loss ends delivery even when the writer never receives that reply. Exact
+replay returns the already committed outcome without changing policy revision.
+A stale unapplied approval is ineligible.
 The workstation writer submits exact group snapshot evidence with each head
 advance. The authority records the confirmed policy revision and level under
 the same group lock that decides approval. A change from sensitive to
@@ -6610,8 +6631,18 @@ actual provider's admission contract.
   writer certificate and verify that a recorded intent produces an application
   command only after separate approval. Reject an incorrect initial
   classification, unapproved group advancement, a mismatched operation or grant,
-  and acknowledgment before an approved lowering commits. Recover and replay the
-  committed lowering before acknowledging the same operation.
+  and acknowledgment before an approved lowering commits. Keep the same writer lease
+  across a pre-commit failure, a refused acknowledgment, and a lost reply after
+  acknowledgment commits. Apply and acknowledge approved changes across two
+  groups, including progress in one while the failed group waits. Recover and
+  replay the committed lowering, then reopen after acknowledgment.
+- **Workstation approval delivery** is covered by `WorkstationApprovalDeliveryTests`.
+  Rotate due approvals across groups, keep the exact selection until completion,
+  and fill and drain the 4,096-slot mailbox. Check deferral for queued and
+  running entries and refuse a stale writer identifier at mailbox admission.
+  Exercise the workstation watcher over a disposable TLS connection. Verify
+  heartbeat acknowledgment before scope binding and during coalescing, and
+  authority loss for a delivery that mismatches the bound grant.
 - **Workstation shared admission** (`LocalLifecycleGroupTests`): hold a physical
   slot with an ordinary request and prepare a protected request to the same
   engine. Pass the existing resident lease to the final protected handoff and
