@@ -1,11 +1,11 @@
 ---
 id: TASK-215
-title: "Qualify subscription routing and enforced spending disposition"
+title: Qualify subscription routing and enforced spending disposition
 status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-29T04:52:00Z'
 labels: []
 milestone: m-21
 dependencies:
@@ -38,3 +38,9 @@ Qualify DeepRelay weighted allowance, actual billing disposition and fallback fo
 <!-- SECTION:PLAN:BEGIN -->
 Use read-only account evidence where separately authorized, then controlled calls only within verified applicable principal/root scope and affirmative account permission (TASK-217/218). A fixed-root subscription run covers subscription behavior. Qualify installed human sensitivity controls separately under decision-85. Fixture-only or declined approval leaves live release parked. No automatic top-up or account changes. Defer unsupported enforcement instead of fabricating a guarantee.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The deployed [native executable](https://github.com/ArborealML/Inference-Router/pull/161) passed ProtectedServeChecksSubscriptionAndMoneyAtTheShippedHttpsWrite in an isolated Linux network. A held account permitted independent private completion. The included request and explicitly permitted overflow produced two writes. A later restriction at TLS setup prevented a third write, and the journal recorded NeverSent. The authority, periods and account were disposable.
+<!-- SECTION:NOTES:END -->
