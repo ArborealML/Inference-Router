@@ -15,7 +15,7 @@ groma:
 description: Builds route bindings from approved recipes and authenticated manager inventory.
 ---
 
-The same scheduling owner delegates effects to the assigned manager. Activation readiness is followed by a fresh route observation and a separate exact dispatch decision.
+The scheduling owner delegates effects to the assigned manager. When the selected recipe needs activation, ready is followed by a fresh route observation and eligibility check. An eligible resident receives its own exact dispatch offer.
 
 ## Relationships
 

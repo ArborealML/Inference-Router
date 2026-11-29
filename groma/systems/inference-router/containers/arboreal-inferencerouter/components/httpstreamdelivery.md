@@ -20,4 +20,4 @@ groma:
 description: Relays complete upstream SSE blocks and tracks bounded delivery and terminal state.
 ---
 
-Associates stream credit, cancellation and cleanup with the ticket and holds physical use until upstream cleanup finishes.
+Owns bounded SSE buffering, downstream byte credit and flush cleanup for a streaming ticket. On managed routes, physical retirement follows conclusive host evidence through the instance-bound transport.

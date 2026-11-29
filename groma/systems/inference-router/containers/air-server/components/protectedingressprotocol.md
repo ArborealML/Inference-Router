@@ -9,10 +9,10 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/ProtectedIngressProtocol.cs
   group: Protected ingress
-description: Forwards whitelisted traffic and verifies the writer's admission disposition.
+description: Forwards whitelisted traffic and verifies inference admission responses.
 ---
 
-Carries the original deadline and enrolled peer identities over mutual TLS. It bounds both copies and requires the writer's matching original ticket or explicit pre-admission refusal before it commits the response.
+Carries the original deadline and enrolled peer identities over mutual TLS and bounds both copies. For inference, the relay requires the writer's matching ticket acknowledgment or explicit pre-admission refusal before it commits the response. Scoped reads and cancellation use the writer's existing handlers.
 
 ## Relationships
 

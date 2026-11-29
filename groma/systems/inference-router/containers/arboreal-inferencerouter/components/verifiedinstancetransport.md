@@ -20,7 +20,7 @@ groma:
 description: Uses a certified connection to the exact serving generation.
 ---
 
-The current authority controls the first write and tracks response and native retirement separately. The manager path keeps these proofs at the physical host.
+The current authority controls the first write to the exact serving generation. On managed routes, conclusive host proof settles physical use independently of response relay and downstream flush.
 
 ## Relationships
 

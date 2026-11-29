@@ -15,7 +15,7 @@ groma:
 description: Owns physical admission and dispatch for the commissioned host.
 ---
 
-Checks exact offers against the approved recipe and anchored broker. It controls the first backend write and observes physical retirement separately from HTTP relay and downstream acknowledgment. It handles accepted work for its local domain while pending tickets remain with the router writer.
+Checks exact offers against the approved recipe and anchored broker. It controls the first backend write and settles physical use against the verified transport terminal result. Physical use stays counted until conclusive host evidence settles it. The original pending ticket remains with the router writer.
 
 ## Relationships
 
