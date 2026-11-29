@@ -141,9 +141,10 @@ public sealed partial class RouterCore
 
     internal static PrivateDestinationCapability CheckOwnedWorkload(JsonElement root, bool chat)
     {
-        // Only the text completion dialects are qualified by this composition. An input which
-        // would change paths or give the backend tool/media work is refused at ingress.
+        // Plain requests retain their existing admission. Expanded Pi text requests
+        // require independent destination enrollment and cannot select a commercial route.
         if (root.ValueKind != JsonValueKind.Object) throw WorkloadRefused();
+        var piFields = false;
         foreach (var property in root.EnumerateObject())
         {
             var value = property.Value;
@@ -160,26 +161,34 @@ public sealed partial class RouterCore
             };
             if (allowed) continue;
             if (chat && property.Name == "messages" || !chat && property.Name == "prompt") continue;
+            if (chat && PrivatePiTextChat.IsDialectField(property.Name))
+            {
+                piFields = true;
+                continue;
+            }
             throw WorkloadRefused();
         }
         if (chat)
         {
             if (!root.TryGetProperty("messages", out var messages) || messages.ValueKind != JsonValueKind.Array ||
                 messages.GetArrayLength() == 0) throw WorkloadRefused();
-            foreach (var message in messages.EnumerateArray())
-            {
-                if (message.ValueKind != JsonValueKind.Object || !message.TryGetProperty("content", out var content) ||
-                    content.ValueKind != JsonValueKind.String || !message.TryGetProperty("role", out var role) ||
-                    role.ValueKind != JsonValueKind.String || role.GetString() is not ("system" or "user" or "assistant") ||
-                    !message.EnumerateObject().All(static property => property.Name is "content" or "role")) throw WorkloadRefused();
-            }
-            return PrivateDestinationCapability.Chat;
+            if (!piFields && messages.EnumerateArray().All(IsPlainChatMessage))
+                return PrivateDestinationCapability.Chat;
+            if (PrivatePiTextChat.IsSupported(root, messages))
+                return PrivateDestinationCapability.Chat | PrivateDestinationCapability.PiTextChat;
+            throw WorkloadRefused();
         }
         if (!root.TryGetProperty("prompt", out var prompt) || prompt.ValueKind != JsonValueKind.String) throw WorkloadRefused();
         return PrivateDestinationCapability.Text;
 
         static RouterRequestException WorkloadRefused() => new("policy_capability_unavailable", "the request is outside the qualified private text dialect");
     }
+
+    private static bool IsPlainChatMessage(JsonElement message) =>
+        message.ValueKind == JsonValueKind.Object && message.TryGetProperty("content", out var content) &&
+        content.ValueKind == JsonValueKind.String && message.TryGetProperty("role", out var role) &&
+        role.ValueKind == JsonValueKind.String && role.GetString() is "system" or "user" or "assistant" &&
+        message.EnumerateObject().All(static property => property.Name is "content" or "role");
 }
 
 internal sealed record ScopedPolicyStatus(long Revision, bool Sensitive,

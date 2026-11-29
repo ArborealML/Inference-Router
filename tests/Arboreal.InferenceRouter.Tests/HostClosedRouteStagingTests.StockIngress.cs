@@ -350,13 +350,16 @@ public sealed partial class HostClosedRouteStagingTests
             Encoding.UTF8.GetBytes($$"""{"model":"{{model}}","messages":[{"role":"user","content":"{{input}}"}]}"""));
 
     private static async Task<HttpResponseMessage> IngressSendAsync(HttpClient http, HttpMethod method, string path,
-        IngressCaller caller, CancellationToken ct, byte[]? body = null, string? profile = null, string? thread = null)
+        IngressCaller caller, CancellationToken ct, byte[]? body = null, string? profile = null, string? thread = null,
+        long? requiredContext = null)
     {
         using var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", caller.Proof);
         if (caller.Group.Length != 0) request.Headers.Add(ProtectedIngressProtocol.Group, caller.Group);
         if (profile is not null) request.Headers.Add("X-Inference-Profile", profile);
         if (thread is not null) request.Headers.Add("X-Inference-Thread", thread);
+        if (requiredContext is { } minimum)
+            request.Headers.Add("X-Inference-Required-Context", minimum.ToString(System.Globalization.CultureInfo.InvariantCulture));
         if (body is not null)
         {
             request.Content = new ByteArrayContent(body);

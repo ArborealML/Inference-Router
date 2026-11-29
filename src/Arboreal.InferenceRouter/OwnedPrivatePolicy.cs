@@ -31,6 +31,7 @@ public enum PrivateDestinationCapability
     Count = 8,
     Tokenize = 16,
     ThreadCache = 32,
+    PiTextChat = 64,
 }
 
 public sealed record PrivateDestinationEnrollment(string Engine, Uri Endpoint, string ModelsPath, string ServingProbePath,
@@ -116,13 +117,16 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
                 engine.Kind != EngineKind.OpenAiCompatible || engine.ResolveLifecycleOwner() != EngineLifecycleOwner.External ||
                 engine.LifecycleGroup is not null ||
                 !IsPrivateLiteral(endpoint) || endpoint != enrollment.Endpoint ||
-                fixedRemote is not null && (!fixedRemote.OwnsRemote(name) || enrollment.Capabilities != PrivateDestinationCapability.Chat) ||
+                fixedRemote is not null && (!fixedRemote.OwnsRemote(name) ||
+                    (enrollment.Capabilities & ~PrivateDestinationCapability.PiTextChat) != PrivateDestinationCapability.Chat) ||
                 engine.ModelsEndpoint != enrollment.ModelsPath || EngineRuntime.ServingProbePath(engine) != enrollment.ServingProbePath ||
                 !IsProbePath(engine.ModelsEndpoint) || !IsProbePath(enrollment.ServingProbePath) ||
                 engine.Catalog.Count > 128 || engine.Catalog.Values.Any(static model => model.Name.Length > 128 ||
                     model.Aliases.Length > 16 || model.Aliases.Any(static alias => alias.Length > 128) ||
                     model.ServingProfiles.Count > 16 || model.ServingProfiles.Any(static profile => profile.Name.Length > 96)) ||
-                (enrollment.Capabilities & (PrivateDestinationCapability.Chat | PrivateDestinationCapability.Text)) == PrivateDestinationCapability.None)
+                (enrollment.Capabilities & (PrivateDestinationCapability.Chat | PrivateDestinationCapability.Text)) == PrivateDestinationCapability.None ||
+                (enrollment.Capabilities & PrivateDestinationCapability.PiTextChat) != PrivateDestinationCapability.None &&
+                    (enrollment.Capabilities & PrivateDestinationCapability.Chat) == PrivateDestinationCapability.None)
                 throw new RouterConfigException("An owned private engine has no matching qualified destination enrollment.");
         }
     }

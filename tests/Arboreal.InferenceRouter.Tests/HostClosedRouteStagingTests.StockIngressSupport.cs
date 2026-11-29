@@ -258,7 +258,7 @@ public sealed partial class HostClosedRouteStagingTests
         internal TaskCompletionSource SlowResponseBlocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource SlowResponseCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal IngressFixtureBackend(string model)
+        internal IngressFixtureBackend(string model, Func<HttpContext, JsonElement, Task>? respond = null)
         {
             var builder = WebApplication.CreateSlimBuilder(["--urls=http://127.0.0.1:0"]);
             _app = builder.Build();
@@ -271,6 +271,11 @@ public sealed partial class HostClosedRouteStagingTests
                 using var request = await JsonDocument.ParseAsync(ctx.Request.Body, cancellationToken: ctx.RequestAborted);
                 var input = request.RootElement.GetProperty("messages")[0].GetProperty("content").GetString();
                 Interlocked.Increment(ref _posts);
+                if (respond is not null)
+                {
+                    await respond(ctx, request.RootElement);
+                    return;
+                }
                 if (input == "hold")
                 {
                     Held.TrySetResult();

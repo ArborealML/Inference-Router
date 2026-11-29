@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.226)
+Status: draft, continuously revised (v0.12.229)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.229 — admit the bounded Pi text and function-history dialect through independently enrolled private destinations (§§5.6, 12.1.1, 13.2).
 
 - v0.12.226 — refuse new sensitivity lowering intents for insensitive groups and exhausted operation journals while preserving exact replay (§§6, 14).
 
@@ -2963,8 +2965,23 @@ managed or delegated lifecycle providers and unenrolled auxiliary paths are refu
 before they can send. Startup and reload validate the enabled topology before probes.
 Reload also refuses a change to owned mode. Rollback to an earlier binary requires
 deployment controls that preserve the authority boundary. Private text chat and text
-completion, including streaming forms, are qualified. Tools and media prompts receive
-`policy_capability_unavailable`. The destination predicate intersects capability,
+completion, including streaming forms, are qualified. A destination independently
+enrolled for `Chat | PiTextChat` also accepts the bounded streaming Pi request
+dialect. A request using its added fields or message shapes requires both capabilities.
+Its messages carry text and matched function call and result history. The writer checks
+bounded schemas and JSON-object function arguments. The extended envelope requires a
+model, `stream: true` and a positive integer `max_tokens` up to 1,048,576. It permits
+4,096 messages, 256 text parts per user message, 64 tool definitions per request and
+64 calls per assistant message. Each function schema has at most 12 levels and 128 members per property or
+value list. Encoded argument strings are capped at 256 KiB and parse as JSON objects
+with depth at most 32. Tool identifiers are unique within the history. External schemas,
+media, extra request fields and unsupported controls
+receive `policy_capability_unavailable`. The writer forwards tool content for rendering.
+Pi owns any tool execution. A valid extended request without an enrolled eligible route
+receives `policy_route_denied` before queue insertion. Pure text requests retain their
+previous classification. An independently verified private Pi inference scope restricts
+plain and extended requests to its exact private destination and grants no commercial
+permissions. The destination predicate intersects capability,
 independent trust, durable allow/deny and verified request-scope restrictions. Deny
 wins and an explicit empty allow permits no destination. Engine errors are reported
 through bounded router codes and text. Owned SSE uses the HTTP relay's byte credits
@@ -5773,8 +5790,9 @@ Version 1 writer bootstrap names `WriterFence`, `Direct`, `Forwarded`, `Forwarde
 policy snapshot directory. The writer confirms the exact preprovisioned, immutable groups at
 startup. Nonempty `Managers` uses the same bindings as the standalone router and the separate
 `router-certificate.pem` and `router-key.pem`. A nonempty manager list requires one manager placement
-for every configured engine. Each managed private destination has explicit private chat enrollment
-and exact verified manager recipes. An empty manager list selects owned, forward-only loopback
+for every configured engine. Each managed private destination has explicit `Chat` enrollment
+and exact verified manager recipes. The bounded Pi text dialect requires the additional
+`PiTextChat` capability. An empty manager list selects owned, forward-only loopback
 destinations. Local lifecycle and mutable policy
 groups require their own qualified compositions. The writer sends managed traffic through the
 authenticated manager and its existing first-write and physical-retirement checks.
@@ -6078,6 +6096,13 @@ earlier request.
   through that hook.
 
 **Pi request dialect.** A model with a hosted or unknown candidate uses the standard OpenAI envelope. All candidate offers, including aliases, must agree on optional fields and reasoning efforts. Pi advertises only those shared settings and serializes top-level reasoning effort for qualified OpenAI offers. Qualified local-only offers retain their native template controls and telemetry. Explicit unsupported payload requirements fail before inference. The same provider boundary covers ordinary, retry and auxiliary requests. [Operator capability file](tools/pi-air/README.md#configure-request-fields-for-an-air-route)
+
+The private Pi writer enrollment accepts the observed Pi streaming envelope with user
+text parts, bounded text reasoning history, matched function call and tool result
+records, local thinking options and progress/timing flags. The inference credential
+binds ordinary prompts, tool continuations and compaction to the enrolled private route.
+An explicit ordinary context choice carries its token minimum. The separate exact
+numeric context floor requires a qualified fit path and is unavailable for this dialect.
 
 **Pi sensitivity commands.** Pi handles `/sensitive` and `/sensitivity` as commands before inference.
 A bare command reads the confirmed level and revision for the AIR policy group bound to the current Pi session.
