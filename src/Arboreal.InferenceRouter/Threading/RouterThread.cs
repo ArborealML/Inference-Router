@@ -130,6 +130,7 @@ public sealed class RouterTicket
     internal string? ThreadTitle { get; init; }
     internal string? TmuxSession { get; init; }
     internal string? RequestedProfile { get; init; }
+    internal string? RequestedPreferredProfile { get; init; }
     internal long? ReportedRequestContext { get; init; }
     internal volatile string? DispatchedProfile;
     internal OwnedTicketPolicy? OwnedPolicy { get; init; }

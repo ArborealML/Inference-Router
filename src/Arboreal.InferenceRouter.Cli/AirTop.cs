@@ -167,7 +167,8 @@ internal sealed class AirTop(RouterMonitor monitor)
     private static string RequestDetail(TicketSnapshot ticket)
     {
         var phase = ticket.Engine is null ? "Queued (unassigned)" : Text(ticket.State);
-        var profile = ticket.ExactProfile is { } exact ? "exact " + Text(exact) : "automatic";
+        var profile = ticket.ExactProfile is { } exact ? "exact " + Text(exact)
+            : ticket.PreferredProfile is { } preferred ? "preferred " + Text(preferred) : "automatic";
         return $"\n{Text(ticket.Id)}  {phase}  {Text(ticket.Model)}  {profile}  required {Count(ticket.RequiredContext ?? 0)}" +
             $"  dispatched {Text(ticket.DispatchedProfile)}\n  Thread {Text(ticket.ThreadId)}  Title {Text(ticket.ThreadTitle)}  tmux {Text(ticket.TmuxSession)}";
     }

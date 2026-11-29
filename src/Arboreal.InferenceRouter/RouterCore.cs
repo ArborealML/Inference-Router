@@ -348,6 +348,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 ThreadTitle = t.ThreadTitle,
                 TmuxSession = t.TmuxSession,
                 ExactProfile = t.RequestedProfile,
+                PreferredProfile = t.RequestedPreferredProfile,
                 DispatchedProfile = t.DispatchedProfile,
                 RequiredContext = numericFit?.Required ?? t.ReportedRequestContext,
                 AllocatedContext = numericFit?.Window,
@@ -2827,6 +2828,8 @@ public sealed record TicketSnapshot
     public string? TmuxSession { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExactProfile { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PreferredProfile { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DispatchedProfile { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

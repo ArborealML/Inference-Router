@@ -36,13 +36,23 @@ public sealed partial class OwnedPrivatePolicyTests
         using var http = ClientAt(app, direct);
         const string inference = "/v1/chat/completions";
         using var first = await Send(http, HttpMethod.Post, inference, "alpha", null, "alpha-thread", Stream, ct,
-            setup: request => request.Headers.Add("X-Inference-Thread-Title", "nonpublic-title"));
+            setup: request =>
+            {
+                request.Headers.Add("X-Inference-Thread-Title", "nonpublic-title");
+                request.Headers.Add("X-Inference-Preferred-Profile", "nonpublic-profile");
+            });
         using var peer = await Send(http, HttpMethod.Post, inference, "beta", null, "beta-thread", Stream, ct);
         first.EnsureSuccessStatusCode();
         peer.EnsureSuccessStatusCode();
         Assert.Contains("scoped secret", await first.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
         var ticket = Assert.Single(first.Headers.GetValues("X-Inference-Ticket"));
         Assert.Null(app.Services.GetRequiredService<RouterCore>().Previews);
+        var group = Assert.Single(first.Headers.GetValues(GroupHeader));
+        verifier.Scopes["alpha-existing"] = new("alpha", permissions, existingGroup: group);
+        using var read = await Send(http, HttpMethod.Get, "/admin/tickets/" + ticket, "alpha-existing", group, null, null, ct);
+        read.EnsureSuccessStatusCode();
+        using var snapshot = JsonDocument.Parse(await read.Content.ReadAsStringAsync(ct));
+        Assert.False(snapshot.RootElement.TryGetProperty("PreferredProfile", out _));
         foreach (var credential in new[] { "alpha", "beta" })
         {
             using var denied = await Send(http, HttpMethod.Get, "/admin/thread-previews?ticket=" + ticket,

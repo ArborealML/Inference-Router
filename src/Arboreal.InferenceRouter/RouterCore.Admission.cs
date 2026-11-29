@@ -278,6 +278,7 @@ public sealed partial class RouterCore
                     ThreadTitle = policy is null ? opts?.ThreadTitle : null,
                     TmuxSession = policy is null ? opts?.TmuxSession : null,
                     RequestedProfile = policy is null ? opts?.Profile : null,
+                    RequestedPreferredProfile = policy is null && !numeric && request.Tuning is null ? opts?.PreferredProfile : null,
                     ReportedRequestContext = policy is null && required > 0 ? required : null,
                     OwnedPolicy = policy,
                     WriterDeadline = admission?.Deadline,

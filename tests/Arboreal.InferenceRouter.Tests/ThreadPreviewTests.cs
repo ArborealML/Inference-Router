@@ -58,6 +58,7 @@ public partial class StreamRelayTests
         request.Headers.Add("X-Inference-Thread", "label-thread");
         request.Headers.Add("X-Inference-Thread-Title", "title%20value");
         request.Headers.Add("X-Inference-Tmux-Session", "bad%1Bvalue");
+        request.Headers.Add("X-Inference-Preferred-Profile", "advisory");
         try
         {
             await pipe.Writer.WriteAsync("data: {}\n\n"u8.ToArray(), ct);
@@ -71,9 +72,12 @@ public partial class StreamRelayTests
             Assert.Equal(id, active.GetProperty("Id").GetString());
             Assert.Equal("title value", active.GetProperty("ThreadTitle").GetString());
             Assert.False(active.TryGetProperty("TmuxSession", out _));
+            Assert.Equal("advisory", active.GetProperty("PreferredProfile").GetString());
+            Assert.False(active.TryGetProperty("ExactProfile", out _));
             Assert.True(active.GetProperty("RequiredContext").GetInt64() > 0);
             using var direct = JsonDocument.Parse(await client.GetStringAsync("/admin/tickets/" + id, ct));
             Assert.Equal("title value", direct.RootElement.GetProperty("ThreadTitle").GetString());
+            Assert.Equal("advisory", direct.RootElement.GetProperty("PreferredProfile").GetString());
             using var preview = JsonDocument.Parse(await client.GetStringAsync("/admin/thread-previews?ticket=" + id, ct));
             Assert.Equal("title value", Assert.Single(preview.RootElement.GetProperty("Threads").EnumerateArray()).GetProperty("Title").GetString());
             await pipe.Writer.WriteAsync(Done, ct);

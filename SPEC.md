@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.212)
+Status: draft, continuously revised (v0.12.214)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.214 — restore the ordinary advisory preferred-profile request label in the ticket, engine inspection and terminal monitor (§10).
 - v0.12.212 — select Pi request fields from capabilities common to the model’s candidate routes (§13.2).
 - v0.12.211 — apply strict commercial provider declaration checks across TOML section casing and reject duplicate sections that differ only in case (§7).
 - v0.12.210 — start the ordinary Linux CLI server as a transient user service and support graceful or forced stop (§11).
@@ -4897,8 +4898,9 @@ with access to the ordinary admin listener should inspect it.
 
 On the ordinary listener, `GET /admin/status?requests=1` adds current assigned requests
 and eligible unassigned queue entries to engine rows. Per-ticket and opt-in status records
-carry bounded title/tmux labels, requested exact profile, dispatched profile when observed
-and the requested context. Display labels are accepted as one percent-encoded value of
+carry bounded title/tmux labels, requested exact profile or ordinary advisory `PreferredProfile`,
+dispatched profile when observed and the requested context. The advisory label records what
+the caller requested. Display labels are accepted as one percent-encoded value of
 up to 1,536 characters and decoded to at most 128 characters without control or format
 characters. They do not affect routing. Owned listeners retain their existing scoped
 status and ticket views. Owned inference does not capture thread previews or ordinary
