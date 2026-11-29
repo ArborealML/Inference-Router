@@ -1,10 +1,11 @@
 ---
 id: TASK-239
 title: Restore the deployed monitor and qualify release parity
-status: Testing
+status: Blocked
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:00:00Z'
+updated_date: '2026-11-29T03:47:00Z'
 labels: []
 milestone: m-15
 dependencies: []
@@ -15,7 +16,7 @@ ordinal: 238000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-An installed update replaced independently deployed monitor and routing features with earlier behavior. Recover the prior observable contract on the integration branch and verify the installed executable and server together.
+Claire must choose which destination owns the conflicting public model spelling in TASK-245 before the final installation check can pass. An installed update replaced independently deployed monitor and routing features with earlier behavior. Recover the prior observable contract on the integration branch and verify the installed executable and server together.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -34,5 +35,5 @@ Compare the exact previous and new deployment commits. Forward-port each missing
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [combined source](https://github.com/ArborealML/Inference-Router/pull/158) restores the four-tab monitor and the routing features lost from the installed binary. A native monitor build passed actual tab navigation and a held synthetic reply with one upstream POST. The installed executable and running service matched after an idle restart; the preview endpoint and engine request records returned successfully. The combined source passed 171 selected tests. Final qualification includes original preferred-profile visibility before installation of the public build.
+The monitor is merged in [PR 158](https://github.com/ArborealML/Inference-Router/pull/158). The public build passed 135 focused checks, four-tab terminal navigation, synthetic streaming, and an idle live installation. The final model inventory check found the same missing commercial context window on both binaries. The previous working tabbed service was restored. Final catalog qualification waits for TASK-245.
 <!-- SECTION:NOTES:END -->
