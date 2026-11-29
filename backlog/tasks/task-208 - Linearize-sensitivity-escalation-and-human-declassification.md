@@ -1,11 +1,11 @@
 ---
 id: TASK-208
 title: Linearize sensitivity escalation and human declassification
-status: Blocked
+status: Testing
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T14:18:17Z'
+updated_date: '2026-11-29T10:37:00Z'
 labels: []
 milestone: m-19
 dependencies:
@@ -17,7 +17,7 @@ ordinal: 208000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The owner’s source assignment in TASK-246 is needed to resume implementation. Implement durable autonomous escalation and privileged revision-bound de-escalation plus the final send-authorization ordering. AIR verifies a scoped privilege; the external human control/sandbox layer establishes and protects it. Do not implement human authentication or sandboxing.
+Implement durable escalation and revision-bound human lowering on the protected listener. A scoped caller can propose lowering. Only the independent authority can approve it. Keep the final send authorization ordered against policy changes. Production enrollment is tracked separately in TASK-217.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -47,4 +47,6 @@ For lowering, connect the user command to the independent human control path and
 
 <!-- SECTION:NOTES:BEGIN -->
 [Private escalation and send authorization](https://github.com/ArborealML/Inference-Router/pull/102) shipped with scoped cancellation and quarantine for ambiguous intents. A second group can use the same single-slot engine while the first group awaits journal writes. The writer lease survives intent retirement, and shutdown fences queued root creators. [Main CI](https://github.com/ArborealML/Inference-Router/actions/runs/46153306572) passed. Independent human lowering, commercial authorization and deployment qualification remain open.
+
+The [protected sensitivity candidate](https://github.com/ArborealML/Inference-Router/pull/177) passed all 223 focused Release cases, including two authority fixtures rerun on their normal temporary path. Stock-process CI and independent review are pending. Production requires an enrolled authority.
 <!-- SECTION:NOTES:END -->

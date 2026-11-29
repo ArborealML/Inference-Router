@@ -1,11 +1,11 @@
 ---
 id: TASK-209
 title: Integrate owned sensitivity and restrictions into Pi
-status: In Progress
+status: Testing
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-27'
-updated_date: '2026-11-29T00:29:00Z'
+updated_date: '2026-11-29T10:37:00Z'
 labels: []
 milestone: m-19
 dependencies:
@@ -41,10 +41,14 @@ Implement session sensitivity changes on the installed authenticated inference p
 
 <!-- SECTION:PLAN:BEGIN -->
 Support a user command and agent tool that raise sensitivity through the authenticated group and wait for its confirmed revision. A genuinely new authorized root defaults insensitive. Refuse an unbound request explicitly. Block dependent commercial, ordinary and auxiliary sends on failed escalation. Enforce inherited policy for continuations, compaction and forks, including after reload. Keep lowering disabled without separately verified human authority. Exercise the installed package in a fresh Pi session against private and commercial capture endpoints. Verify visible state and the peer-extension read against actual request routing.
+
+Register both slash spellings locally. Read current group state before off. Confirm already-insensitive groups immediately. For a sensitive group, retain its policy while an independently approved change is pending and require a newer authenticated group revision before releasing its send guard.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 The [read-only Pi extension query](https://github.com/ArborealML/Inference-Router/pull/137) merged at 71bec40 after [all hosted checks](https://github.com/ArborealML/Inference-Router/actions/runs/46205389355) passed. Independent review prompted a fix that orders overlapping queries across a policy change. Isolated Pi RPC verified both extension load orders, session changes and invalidation. A separate additive build of the installed extension passed the same RPC fixture and retained every preexisting byte outside the reader addition. The installed reader supports extension queries. The installed [command](https://github.com/ArborealML/Inference-Router/pull/150) ran in fresh stock and launcher sessions. The [request capability correction](https://github.com/ArborealML/Inference-Router/pull/152) passed a live hosted stream selected through Pi. Full policy rollout requires scoped inference, installed parity and near-window isolation.
+
+The [user controls candidate](https://github.com/ArborealML/Inference-Router/pull/177) passed three isolated Pi RPC sensitivity tests and the existing accounting regression after integration. The deployed peer extension guard in an isolated Pi run followed confirmed off, on, pending and approved off with zero inference requests. Fresh root and exact late binding for a resumed session are qualified on loopback. Installed verification awaits production enrollment.
 <!-- SECTION:NOTES:END -->
