@@ -47,7 +47,8 @@ internal sealed record WorkstationCaller(Guid Session, string Owner, Workstation
 internal sealed record WorkstationRootState(Guid Domain, OwnedPolicyHead? Head);
 internal sealed record WorkstationCallerState(Guid Domain, WorkstationCaller[] Callers);
 internal sealed record WorkstationGroupState(Guid Domain, Guid Store, string Owner, string Group, OwnedPolicyHead? Head,
-    WorkstationLowering[] Lowerings, OwnedConfirmedGroupPolicy? Effective = null, Guid InitialSession = default);
+    WorkstationLowering[] Lowerings, OwnedConfirmedGroupPolicy? Effective = null, Guid InitialSession = default,
+    long InitialPolicyRevision = 0);
 internal sealed record WorkstationLowering(CommercialSensitivityIntent Intent, bool Approved,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? AppliedRevision = null);
 
@@ -136,7 +137,8 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                 if (group.Domain != domain || root.Head is not { } head || head.Store != group.Store || !ValidGroup(key) ||
                     GroupPath(directory, key) != path || group.Head is not { } groupHead || !ValidHead(groupHead) ||
                     groupHead.Store != group.Store || group.Effective is not { Revision: > 0 } || group.Lowerings is not { Length: <= MaxLowerings } ||
-                    group.InitialSession == Guid.Empty ||
+                    group.InitialSession == Guid.Empty || group.InitialPolicyRevision <= 0 ||
+                    group.InitialPolicyRevision > group.Effective.Revision || group.InitialPolicyRevision > head.Revision ||
                     !callers.Callers.Any(caller => caller.Session == group.InitialSession && caller.Owner == group.Owner) ||
                     group.Lowerings.Any(item => item is null || item.Intent is not { } intent || !ValidIntent(intent, group, loweringGrant) ||
                         item.AppliedRevision is { } applied &&
@@ -197,13 +199,14 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                 var current = _callers.Read();
                 var caller = Array.Find(current.Callers, row => row.Session == session && row.Owner == owner);
                 if (caller is null || current.Callers.Any(row => row.Group == group && row.Session != session)) return false;
-                var sensitive = caller.Kind == WorkstationConversationKind.Legacy;
-                if (!OwnedPolicyStore.ProvesRoot(rootEvidence, root, owner, session.ToString("N"), group, privateEngine, sensitive))
+                if (_groups.GetValueOrDefault(key)?.Read() is not
+                    { InitialSession: var initial, InitialPolicyRevision: var initialRevision, Effective: { } policy } || initial != session)
+                    return false;
+                var initialPolicy = new OwnedConfirmedGroupPolicy(initialRevision, caller.Kind == WorkstationConversationKind.Legacy);
+                if (!OwnedPolicyStore.ProvesRoot(rootEvidence, root, owner, session.ToString("N"), group, privateEngine, initialPolicy))
                     return false;
                 if (caller.Group is not null) return caller.Group == group;
-                if (_groups.GetValueOrDefault(key)?.Read() is not { InitialSession: var initial, Effective: { } policy } ||
-                    initial != session || policy != new OwnedConfirmedGroupPolicy(1, sensitive))
-                    return false;
+                if (policy != initialPolicy) return false;
                 var next = current with
                 {
                     Callers = [.. current.Callers.Select(row => row == caller ? row with { Group = group, RootProofRevision = root.Revision } : row)],
@@ -265,12 +268,14 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
             if (current.Head != previous || current.Effective is not null && current.InitialSession != session) return false;
             var effective = commit.Policy;
             var lowerings = current.Lowerings;
+            var initialRevision = current.InitialPolicyRevision;
             if (current.Effective is not { } prior)
             {
                 if (Array.Find(_callers.Read().Callers, row => row.Session == session && row.Owner == owner) is not { } caller ||
-                    caller.Group is not null || effective.Revision != 1 ||
+                    caller.Group is not null || _root.Read().Head is not { } root || effective.Revision > root.Revision ||
                     effective.Sensitive != (caller.Kind == WorkstationConversationKind.Legacy) || commit.LastMutation is not null)
                     return false;
+                initialRevision = effective.Revision;
             }
             else if (effective != prior)
             {
@@ -287,8 +292,8 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                     lowerings = [.. lowerings.Select(row => row == approval ? row with { AppliedRevision = effective.Revision } : row)];
                 }
             }
-            await cell.CommitAsync(current with { Head = proposed, Effective = effective, Lowerings = lowerings, InitialSession = session },
-                Json.WorkstationGroupState, ct).ConfigureAwait(false);
+            await cell.CommitAsync(current with { Head = proposed, Effective = effective, Lowerings = lowerings,
+                InitialSession = session, InitialPolicyRevision = initialRevision }, Json.WorkstationGroupState, ct).ConfigureAwait(false);
             return true;
         }
         finally { cell.Writer.Release(); }

@@ -3142,9 +3142,9 @@ approved intent and the anchored predecessor policy revision before it commits
 the new head and application receipt together. Acknowledgment requires that
 durable application receipt. Changes to the attempt journal can advance its
 sequence while leaving the policy revision eligible for approval.
-Initial group publication requires revision one and the enrolled fresh or
-legacy sensitivity. Caller activation requires both the digest-verified root
-association and that confirmed initial group policy.
+Initial group publication requires the enrolled fresh or legacy sensitivity.
+Caller activation requires both the digest-verified root association and its
+matching confirmed initial group policy revision.
 Protected launcher and human authentication belong to the installation. The
 ordinary router, Pi and its tools receive only their scoped operations.
 

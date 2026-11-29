@@ -174,8 +174,9 @@ public sealed class WorkstationPolicyStateTests
             var domain = Guid.NewGuid();
             var grant = Guid.NewGuid();
             var routerPath = Path.Combine(directory.FullName, "router-policy");
-            var fresh = Caller('0', WorkstationConversationKind.Fresh);
-            var legacy = Caller('4', WorkstationConversationKind.Legacy);
+            var fresh = Caller(0, WorkstationConversationKind.Fresh);
+            var legacy = Caller(4, WorkstationConversationKind.Legacy);
+            var more = new[] { Caller(8, WorkstationConversationKind.Fresh), Caller(12, WorkstationConversationKind.Legacy) };
             OwnedPolicyGroup freshGroup;
             OwnedPolicyGroup legacyGroup;
             CommercialSensitivityIntent intent;
@@ -184,6 +185,7 @@ public sealed class WorkstationPolicyStateTests
                 await Assert.ThrowsAnyAsync<IOException>(() => WorkstationPolicyState.OpenAsync(directory.FullName, domain, grant, false, ct));
                 Assert.True(await authority.BindCallerAsync(fresh, ct));
                 Assert.True(await authority.BindCallerAsync(legacy, ct));
+                foreach (var caller in more) Assert.True(await authority.BindCallerAsync(caller, ct));
                 Assert.True(await authority.BindCallerAsync(legacy, ct));
                 Assert.False(await authority.BindCallerAsync(legacy with { Kind = WorkstationConversationKind.Fresh }, ct));
                 Assert.False(await authority.BindCallerAsync(legacy with { Session = Guid.NewGuid() }, ct));
@@ -199,6 +201,20 @@ public sealed class WorkstationPolicyStateTests
                 Assert.Equal(PrivateEngine, Assert.Single(freshGroup.Allow ?? []));
                 Assert.Equal(PrivateEngine, Assert.Single(legacyGroup.Allow ?? []));
                 Assert.NotEqual(freshGroup.Group, legacyGroup.Group);
+                Assert.True(freshGroup.Revision > 1);
+                Assert.Equal(freshGroup.Revision + 1, legacyGroup.Revision);
+                var lastRootRevision = legacyGroup.Revision;
+                foreach (var caller in more)
+                {
+                    var scope = Assert.IsType<VerifiedInferenceScope>(caller.Scope(caller.Proofs.Bootstrap, PrivateEngine));
+                    var root = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(scope, null, true, ct));
+                    Assert.Equal(++lastRootRevision, root.Revision);
+                    Assert.Equal(caller.Kind == WorkstationConversationKind.Legacy, root.Sensitive);
+                    await policy.InitializeConfirmedGroupAsync(root, ct);
+                    Assert.True(await authority.ConfirmCallerAsync(caller.Session, policy.Identity, caller.Owner, root.Group, PrivateEngine,
+                        await policy.ReadConfirmedRootEvidenceAsync(ct), ct));
+                    VerifyRoles(authority, caller, root);
+                }
                 var evidence = await policy.ReadConfirmedRootEvidenceAsync(ct);
                 Assert.False(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, freshGroup.Group, PrivateEngine, evidence, ct));
                 Assert.False(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, PrivateEngine, [], ct));
@@ -276,8 +292,12 @@ public sealed class WorkstationPolicyStateTests
         }
         finally { directory.Delete(recursive: true); }
 
-        static WorkstationCaller Caller(char start, WorkstationConversationKind kind) => new(Guid.NewGuid(), "owner",
-            new(new(start, 64), new((char)(start + 1), 64), new((char)(start + 2), 64), new((char)(start + 3), 64)), kind);
+        static WorkstationCaller Caller(int start, WorkstationConversationKind kind)
+        {
+            const string digits = "0123456789ABCDEF";
+            return new(Guid.NewGuid(), "owner",
+                new(new(digits[start], 64), new(digits[start + 1], 64), new(digits[start + 2], 64), new(digits[start + 3], 64)), kind);
+        }
 
         static void VerifyRoles(WorkstationPolicyState authority, WorkstationCaller caller, OwnedPolicyGroup group)
         {
