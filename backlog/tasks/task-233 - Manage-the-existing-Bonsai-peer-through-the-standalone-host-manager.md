@@ -1,14 +1,15 @@
 ---
 id: TASK-233
 title: Manage the existing Bonsai peer through the standalone host manager
-status: In Progress
+status: Waiting
 assignee:
-  - '@gpt-6.2-sol-lifecycle'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T16:27:00Z'
+updated_date: '2026-11-29T17:06:00Z'
 labels: []
 milestone: m-6
-dependencies: []
+dependencies:
+  - TASK-254
 priority: high
 ordinal: 232000
 ---
@@ -16,7 +17,7 @@ ordinal: 232000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The primary router can already stream from the peer’s running Bonsai through a private transport. Qualify the same measured HIP llama-server with the standalone manager, keeping the operator’s current resident available until a replacement and rollback are ready.
+Wait for TASK-254 to qualify an independently authorized worker at the Docker create-to-start boundary. The primary router can already stream from the peer’s current private service. Physical acceptance requires the standalone manager to own the same measured worker and preserve safe rollback.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -35,13 +36,9 @@ Use the existing socket identity, task registration and terminal receipt from th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [Bonsai adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed CPU buffered, streaming, cancellation and terminal-order checks. Its HIP image passed non-root loader checks on the peer. The stock projector reproduced both reviewed launch plans, including image, arguments, devices and mounts. The ordinary router and incumbent backend reported 65,536 tokens in one slot.
+The [Bonsai adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed CPU buffered, streaming, cancellation and terminal-order checks. The peer’s non-root HIP image and projected recipe match; the running service reports 65,536 tokens in one slot. The installed initial authorization instead requires 8,192. A separate 64k successor passed isolated authenticated reader tests, but its digest was correctly refused by the live pristine reader. The original authorization was rechecked and the manager remained idle.
 
-Only the 8,192-token catalog matches the installed initial floor. A separate 64k successor preserved predecessor bytes. The stock reader accepted it on isolated authenticated sockets and refused mixed records/floors or swapped certificates. The live held-reader accepted the original pristine digest before and after refusing the exact successor digest. The manager reported no operation.
+The incumbent’s executable and three mapped libraries matched their expected inodes and digests. Its PID, launch stamp, image, entrypoint and mounted weights remained intact. Physical rollback and a manager-owned ordinary request remain open.
 
-The stock kernel guard refused the real slice because the keeper has additional effective filters. A disposable CPU-only Docker test reproduced different filter sets for the governing slice, keeper and container. Even after three seconds of stable parent IDs, they changed across launch. Systemd cleanup also replaced the original slice’s IDs. All disposable resources were removed. The reviewed next layout requires an isolated control plane.
-
-The live incumbent retained the same PID and launch stamp. Verified its executable and three mapped libraries by inode and digest, its retained container and image, and the candidate’s exact entrypoint, non-root identity and shared weights inode. A physical stop/restore and manager-owned request remain open.
-
-Independent review confirmed the current refusal. The next layout trial needs an isolated control plane, a supervisor-owned delegated subtree and explicit verification of worker chains throughout a real launch. Preserve the already commissioned initial plan. The peer’s current daemon uses the systemd driver. A disposable unprivileged emulator confirmed KVM availability without a host package install. Guest launch, the isolated daemon and physical acceptance are outstanding.
+On the peer, stock Docker with the systemd driver changed the governing slice’s program IDs and attached additional child filters. A disposable signed Linux guest isolated the next trial. With the same Docker version, cgroupfs and a delegated service, the parent and keeper had identical device and network filter IDs before launch, while the test container ran and after stop. The nonprivileged worker inherited them and added one device filter. The existing guard correctly refuses it. Independent review is evaluating exact member-specific enrollment and custody across launch. The guest used no GPU and did not change the peer daemon.
 <!-- SECTION:NOTES:END -->

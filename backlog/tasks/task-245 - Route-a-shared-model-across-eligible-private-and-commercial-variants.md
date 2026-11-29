@@ -1,11 +1,11 @@
 ---
 id: TASK-245
 title: Route a shared model across eligible private and commercial variants
-status: In Progress
+status: Done
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T16:32:00Z'
+updated_date: '2026-11-29T17:07:00Z'
 labels: []
 dependencies:
   - TASK-240
@@ -17,14 +17,14 @@ ordinal: 244000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The shared selector retains all configured candidates through placement. The implementer is correcting picker invalidation, resident fit and queued placement reporting identified during review.
+A shared selector considers its configured exact model placements within one admitted generation. Exact model requests retain their own identity. Authorized capacity, privacy and budget govern commercial routing.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A quant-qualified request preserves that variant. A shared request considers configured equivalent placements and delivers the original request once, with the correct model ID on the selected backend.
-- [ ] #2 Sensitive requests stay private. Enrolled nonsensitive requests use eligible capacity within the authorized budget. Missing permission, equivalence or budget prevents paid egress.
-- [ ] #3 Both engine orders produce the same candidates. Discovery preserves each variant and its observed window without attributing a different placement’s capacity to it.
+- [x] #1 A quant-qualified request preserves that variant. A shared request considers configured equivalent placements and delivers the original request once, with the correct model ID on the selected backend.
+- [x] #2 Sensitive requests stay private. Enrolled nonsensitive requests use eligible capacity within the authorized budget. Missing permission, equivalence or budget prevents paid egress.
+- [x] #3 Both engine orders produce the same candidates. Discovery preserves each variant and its observed window without attributing a different placement’s capacity to it.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -36,7 +36,5 @@ Carry one admitted generation and its concrete route/model candidates through th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-A declared logical selector formerly returned 400 with local-first order and 503 with reversed and renamed routes after both exact controls passed. The [shared-model candidate](https://github.com/ArborealML/Inference-Router/pull/192) passed 26 focused Release cases, including protected refusal, funded routing, recovery identity, reload and numeric context checks. Native AOT published without warnings. The Node catalog suite and two isolated Pi cases passed. The real configured private and hosted model spellings passed an offline declaration check. Live provider traffic was outside this qualification.
-
-Four conflict-focused checks passed on the combined candidate. Independent review accepted the reload merge and identified corrections for a revoked picker scope, warm concrete-model fit, legacy scheduler selection and queued status. The implementer is correcting these before integration.
+The [merged implementation and acceptance tests](https://github.com/ArborealML/Inference-Router/pull/192) passed 26 placement and recovery cases and, after review corrections, 28 focused Release cases and stock Pi picker checks. The initial hosted run exposed 12 ordinary catalog regressions; the replacement full Linux suite, Native AOT and stock process qualification passed. Review corrections cover warm concrete fit, unique scheduler choice, queued status and withdrawn scoped catalog metadata, including malformed successful responses. Ordinary discovery preserves the documented conservative alias collision projection. Controlled private and commercial fixtures verify refusal before paid egress and one original request on an eligible placement. The site configuration was validated offline.
 <!-- SECTION:NOTES:END -->
