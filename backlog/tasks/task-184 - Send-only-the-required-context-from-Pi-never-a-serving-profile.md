@@ -1,11 +1,11 @@
 ---
 id: TASK-184
 title: Send only the required context from Pi; never a serving profile
-status: Waiting
+status: Testing
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-28T23:38:00Z'
+updated_date: '2026-11-29T00:14:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -17,9 +17,7 @@ ordinal: 176000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Wake when TASK-183 lands additive numeric ingress.
-
-Pi separates conversation/compaction ceiling, intentional hard floor and actual per-request fit. Remove Pi's bundled physical-profile selection without changing old third-party wire semantics; policy-aware catalog/compaction belongs to TASK-209.
+The first Pi delivery is exercising numeric context against the candidate AIR ingress. Router support must land before the client can ship. Pi separates its conversation and compaction ceiling, an intentional per-request minimum and actual request fit. AIR owns physical parallelism. Preserve legacy wire semantics for existing clients.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -41,7 +39,5 @@ Reuse catalog/session controls and existing tracked extension; use current/priva
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Old plan sent the selected window on every call, defeating dynamic allocation. Installed migration remains unqualified.
-
-First Pi extension delivery priority. A user selects a conversation window independently of lane count. AIR owns physical parallelism. The client needs numeric ingress; adaptive concurrency tuning can follow.
+Loopback Pi exercises a 1M conversation ceiling without sending a 1M floor, and a separately selected 64K minimum. An unavailable numeric capability prevents attempting that floor. The installed extension still sends the selected window as a minimum. Validate both outbound paths, final request bytes and installed safety before rollout. Full adaptive parallelism can follow the initial context separation.
 <!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-209
 title: Integrate owned sensitivity and restrictions into Pi
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-lifecycle'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T23:53:00Z'
+updated_date: '2026-11-29T00:14:00Z'
 labels: []
 milestone: m-19
 dependencies:
@@ -52,5 +52,5 @@ Exercise real Pi RPC against private and commercial capture servers, including r
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Second Pi priority. Implement the independent read-only extension query first. Use the existing, externally bound group and read permission against scoped protected status. Return only confirmed Policy.Effective sensitivity and revision. Missing authority, a different session, unconfirmed state or a late reply yields unknown. An isolated Pi 1.3 RPC probe exercised both extension load orders and session changes. Full policy rollout retains its existing dependencies, including installed parity and near-window isolation.
+The [read-only Pi extension query](https://github.com/ArborealML/Inference-Router/pull/137) passed isolated Pi RPC in both load orders at ae5a1a7. Independent review identified overlapping queries that could publish an older policy after a newer read. The correction orders those replies and starts a fresh authenticated read for waiting callers. The regression holds a policy change across two queries and retires a session with both pending. Three router policy tests also passed. Hosted checks and installation remain separate. Full policy rollout still requires scoped inference, installed parity and near-window isolation.
 <!-- SECTION:NOTES:END -->
