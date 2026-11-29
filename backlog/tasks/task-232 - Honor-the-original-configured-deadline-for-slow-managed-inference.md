@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-28T22:21:00Z'
-updated_date: '2026-11-29T00:47:00Z'
+updated_date: '2026-11-29T01:27:00Z'
 labels: []
 milestone: m-18
 dependencies: []
@@ -39,4 +39,6 @@ Preserve the original ingress cutoff in Tune and bind the selected host policy i
 
 <!-- SECTION:NOTES:BEGIN -->
 The [per-host configuration](https://github.com/ArborealML/Inference-Router/pull/135) merged at 167e970 after [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46206726340). The prior [main failure](https://github.com/ArborealML/Inference-Router/actions/runs/46206574804) at 71bec40 observed an extra readiness poll at expiry. The merged correction bounds upload and delivery by the lease and releases each byte once. The independent review and 118 focused Release cases covered the held-publication cutoff. Record original peer operation timing and terminal evidence through TASK-124.
+
+The [stacked failure](https://github.com/ArborealML/Inference-Router/actions/runs/46208586040) reproduced the same extra poll. The [corrected stacked build](https://github.com/ArborealML/Inference-Router/actions/runs/46209868739) passed.
 <!-- SECTION:NOTES:END -->

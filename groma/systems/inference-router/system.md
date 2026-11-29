@@ -1,10 +1,20 @@
 ---
 type: C4 System
-title: Inference Router
+title: Arboreal Inference Router
 status: stable
 groma:
   id: inference-router
-description: One OpenAI-compatible front door in front of several local inference engines.
+description: Routes OpenAI-compatible inference to configured backends.
 ---
 
-The router accepts OpenAI-compatible requests, keeps one queue per model, picks the engine most likely to reuse its prompt cache (prefix affinity within a serving profile's capacity), relays the answer including streamed token deltas, and exposes an admin surface for state, tickets, events and model switches. It owns no weights: engines are declared in TOML and model loading happens through operator lifecycle commands. Everything ships Native AOT, so JSON and TOML go through source-generated contexts and the request path stays allocation-light. The library is embedded in both executables: the `air` command line and the standalone server.
+**Router and writer.** Owns the original ticket through admission, queueing, placement and reply. Protected ingress can relay scoped requests. See the **Router API and writer** group on the [AIR server](containers/air-server/container.md) map.
+
+**Per-host manager.** Owns physical lifecycle and exact backend admission on one enrolled host. Combined serving puts both owners in one process. See **Host manager execution** or follow [per-host dispatch](../../flows/dispatch-through-a-per-host-manager.md).
+
+**Backends and providers.** Inference runs on external or managed engines. Docker and delegated selectors handle local switches. Commercial routes use distinct provider enrollment.
+
+- **Request admission and policy** and **Queue and placement** in the [shared router library](containers/arboreal-inferencerouter/container.md) explain what can run and where it goes.
+- **Host execution and recovery** in the library and the [observer](containers/air-successor-observer/container.md) and [head service](containers/air-operation-head/container.md) explain physical effects, evidence and recovery.
+- [AIR command line](containers/air-cli/container.md) covers configuration, monitoring and Tune. [Pi extension](../../externals/pi-extension.md) covers client-side context selection and scoped sensitivity reads.
+
+AIR’s .NET processes use Native AOT and source-generated JSON and TOML. [Architecture and serving contracts](../../../SPEC.md#4-architecture)

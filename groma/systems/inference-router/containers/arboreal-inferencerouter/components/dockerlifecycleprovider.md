@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: DockerLifecycleProvider
+title: Native Docker lifecycle provider
 status: stable
 groma:
   id: dockerlifecycleprovider
@@ -9,7 +9,33 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.cs
       symbol: DockerLifecycleProvider
-description: 'The native lifecycle provider: the router drives the Docker Engine API itself.'
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.Adoption.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.Diagnostics.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.LocalRecovery.cs
+      symbol: DockerLifecycleProvider
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.Observation.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerOutputReader.cs
+      symbol: DockerOutputReader
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/VllmProcessReader.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerDto.cs
+  group: Backend interfaces and lifecycle
+description: Observes and mutates only eligible engine containers on the configured daemon.
 ---
 
-Raw Engine HTTP over the unix socket or TCP with a pinned API version and per-call deadlines. Containers it starts carry `arboreal.router`, `arboreal.engine` and `arboreal.model`; the daemon's label filter is treated as an optimisation and labels are re-checked locally, so a foreign container is never ours to stop. The image must already be on the host — it never pulls — and a daemon that is unreachable, refuses the router, or goes quiet produces one actionable message and no attempt to escalate.
+Uses the pinned Engine API with bounded calls. It verifies exact ownership and launch settings for adoption, readiness, diagnostics and selective recovery. It uses images already present on the daemon.
+
+The provider sends and reads explicit, casing-pinned Docker wire DTOs through a source-generated JSON context.
+
+## Relationships
+
+| Source | Target | Description | Technology |
+| --- | --- | --- | --- |
+| [src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.cs) | [docker-engine](../../../../../externals/docker-engine.md) | Manages eligible containers | Docker Engine API |
+| [src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/DockerLifecycleProvider.cs) | [src/Arboreal.InferenceRouter/Config/DockerTargetPlans.cs](../../../../../../src/Arboreal.InferenceRouter/Config/DockerTargetPlans.cs) | Expands exact launch arguments | Target template expansion |

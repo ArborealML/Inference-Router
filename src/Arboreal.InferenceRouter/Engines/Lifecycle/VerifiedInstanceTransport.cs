@@ -122,7 +122,7 @@ internal sealed class VerifiedInstanceGrant(
 
 /// <summary>Serializes one invocation over a handed-off channel. This has no public address connector.</summary>
 internal sealed class VerifiedInstanceTransport(
-    VerifiedInstanceInvocation expected, IVerifiedInstanceStreamIssuer issuer)
+    VerifiedInstanceInvocation expected, IVerifiedInstanceStreamIssuer issuer, ForcedInferenceHeaders? inferenceHeaders = null)
 {
     private int _started;
 
@@ -237,7 +237,7 @@ internal sealed class VerifiedInstanceTransport(
         }
     }
 
-    private static async Task UseChannelAsync(
+    private async Task UseChannelAsync(
         FirstWriteStream stream, Uri logical, ReadOnlyMemory<byte> body, string? authorization,
         VerifiedTransportOperation operation, ReadOnlyMemory<byte> frame, CancellationToken ct)
     {
@@ -255,6 +255,7 @@ internal sealed class VerifiedInstanceTransport(
         if (authorization is not null)
             request.Headers.TryAddWithoutValidation("Authorization", authorization);
         request.Content.Headers.TryAddWithoutValidation("Content-Type", frame.IsEmpty ? "application/json" : "application/octet-stream");
+        inferenceHeaders?.Apply(request.Headers);
         using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,

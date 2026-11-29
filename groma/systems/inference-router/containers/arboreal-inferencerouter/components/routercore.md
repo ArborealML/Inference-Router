@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: RouterCore
+title: Ticket and dispatch owner
 status: stable
 groma:
   id: routercore
@@ -8,11 +8,26 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/RouterCore.cs
-  group: request-routing
-description: 'Request coordinator: admission, routing, queues, engine registry.'
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Scheduling/DispatchWake.cs
+      symbol: DispatchWake
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Scheduling/ExactTicketAdmission.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/RouterCore.Admission.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/RouterCore.DispatchDiagnostics.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/RouterCore.Reload.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Scheduling/CapabilityScan.cs
+  group: Queue and placement
+description: Owns admission, per-model queues, dispatch, and ticket outcomes.
 ---
 
-Resolves the model route and thread identity for a call, admits or rejects against per-model queue caps and engine slots, hands tickets to the per-model queue, asks the scheduler which engine should take the next ticket, and drives the exchange through EngineRuntime. It also serialises model switches (drain, lifecycle command, resume), registers threads and changes their priority, and appends to the event ring that /admin/events tails.
+Resolves model and thread identity, applies queue limits and routes eligible requests using current evidence. Selection can reuse a fitting resident, start a local switch, or offer activation and then dispatch to an enrolled manager. The writer owns the original ticket, including for forwarded callers. Dispatch also tracks which resource is held until cleanup finishes.
+
+Admission rejects an impossible model only on stable, conclusive capability evidence. The scan takes one immutable snapshot per engine, retries once if observations change, and lets uncertainty or an in-flight switch wait. A conclusive refusal still requires ownership of the ticket.
 
 ## Relationships
 
@@ -25,4 +40,7 @@ Resolves the model route and thread identity for a call, admits or rejects again
 | [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [src/Arboreal.InferenceRouter/Threading/RouterThread.cs](../../../../../../src/Arboreal.InferenceRouter/Threading/RouterThread.cs) | Tracks conversations | in-process call |
 | [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [src/Arboreal.InferenceRouter/Config/RouterConfig.cs](../../../../../../src/Arboreal.InferenceRouter/Config/RouterConfig.cs) | Reads startup config | in-process call |
 | [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [src/Arboreal.InferenceRouter/Config/RouterConfigLoader.cs](../../../../../../src/Arboreal.InferenceRouter/Config/RouterConfigLoader.cs) | Config built by this loader | startup composition |
-| [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [model-loader](../../../../../externals/model-loader.md) | Requests a model load | via the engine runtime |
+| [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.Remote.cs](../../../../../../src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.Remote.cs) | Consults enrolled placement | In-process call |
+| [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [src/Arboreal.InferenceRouter/Engines/MayaContextFit.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/MayaContextFit.cs) | Proves rendered fit | In-process call |
+| [src/Arboreal.InferenceRouter/RouterCore.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.cs) | [model-loader](../../../../../externals/model-loader.md) | Selects delegated targets | Via the engine runtime |
+| [src/Arboreal.InferenceRouter/RouterCore.Admission.cs](../../../../../../src/Arboreal.InferenceRouter/RouterCore.Admission.cs) | [src/Arboreal.InferenceRouter/Threading/HttpStreamDelivery.cs](../../../../../../src/Arboreal.InferenceRouter/Threading/HttpStreamDelivery.cs) | Creates bounded stream delivery | In-process delivery |

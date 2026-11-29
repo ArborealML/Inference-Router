@@ -3,7 +3,9 @@ type: Groma Project
 title: Arboreal Inference Router
 groma:
   profile: architecture
-description: A Native-AOT inference router that puts one OpenAI-compatible front door in front of several local engines.
+description: OpenAI-compatible inference from configured backends.
 ---
 
-Library, server and `air` command line. Routing decisions combine per-model queues, thread priority, serving-profile capacity and prompt-prefix affinity so a conversation keeps hitting the engine whose KV cache already holds its context. Engines are declared in TOML; model loading happens through operator lifecycle commands.
+AIR accepts inference for external, locally managed or enrolled per-host backends. The router owns each ticket. The host manager owns physical execution on its enrolled host. Operators configure the services and use admin and Tune tools, and the in-repository Pi extension uses AIR as an inference client.
+
+Start with [the system overview](systems/inference-router/system.md). Follow [a chat completion](flows/route-a-chat-completion.md) or [per-host dispatch](flows/dispatch-through-a-per-host-manager.md) for execution details.

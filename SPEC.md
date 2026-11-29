@@ -1,12 +1,15 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.197)
-Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
-Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
-`~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
+Status: draft, continuously revised (v0.12.203)
+Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
+Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
+relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
+- v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
+- v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
 - v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
@@ -3678,6 +3681,16 @@ carries its ticket id back on the response as `X-Inference-Ticket`, which is how
 `GET|DELETE /admin/tickets/{id}` (watch / cancel) without scraping the event stream. Body-only
 callers use request-scoped admission and the configured default priority.
 
+An ordinary hosted request can carry the older `X-Inference-Preferred-Profile` advisory
+alongside its context minimum. The advisory carries no admission, recipe or slot claim.
+Hosted context fit uses the actual target model row and the configured endpoint concurrency
+bound (§7.6). A request exceeding its advertised window returns `context_does_not_fit`. An unusable
+hosted capacity configuration returns `hosted_capacity_unconfigured` with the affected model
+and relevant configuration fields. Buffered responses use HTTP 400 and 409 respectively.
+A streaming request refused before queue insertion receives the same HTTP 409 as a
+buffered request. An admitted SSE stream receives the error code in its final frame. A fitting row withdrawn before send returns `hosted_context_unavailable` without a
+provider POST. Provider failures and exhausted ordinary queue deadlines retain their own codes.
+
 `X-Inference-Context: <tokens>` independently opts into exact numeric context fit. Supply one
 positive ASCII decimal integer within the signed 64-bit range, without a sign, whitespace or
 leading zeros. A present named profile or legacy context header conflicts with this mode. A
@@ -3833,6 +3846,32 @@ same policy applies when every eligible engine is unhealthy and when a healthy f
 engine leaves a declared model unloaded with `auto_switch = false`. The timer gives callers a
 finite outcome when no eligible engine can ever wake the dispatcher. Ordinary chat and legacy
 completion requests use this default. The SDK may supply its own `MaxQueueTime` (§5.5).
+
+**Outbound inference headers.** Set `inference_headers` under `[engine.<name>]`
+for an ordinary endpoint declared with `lifecycle_owner = "external"` or
+`remote = true`, or under `[commercial_provider.<name>]` for a direct chat route.
+JSON uses the same field with an object of string values. For an endpoint that
+requires a zero-retention marker, an example is
+`inference_headers = { "Isoquant-ZDR" = "required" }`.
+
+AIR sends each configured header once on every buffered and streaming generation
+request to that destination. Client-supplied values have no effect, including when
+the name uses different casing. Discovery, health, admin, count and other
+destinations receive none of these headers. The configured route uses a direct
+connection without automatic redirects, ambient proxies or cookies. Ordinary
+engines must use the built-in forward-only transport. Protected private and
+manager-backed engine declarations reject this option.
+
+Supply up to 32 distinct HTTP field names of at most 128 characters each. Values
+are literal printable ASCII of at most 1,024 characters with no leading or
+trailing spaces. AIR rejects case-insensitive duplicates, control characters,
+credential fields and recognized authorization values, routing and hop-by-hop
+fields, content headers, and AIR internal fields. Keep credentials in the
+existing credential configuration or authority. Changes to a header declaration
+on an existing route require restart. For a protected commercial route, the
+configuration hash and commercial enrollment stamp bind the declaration. A change
+requires a matching protected enrollment, including its existing durable spend
+and accounting requirements. The projected body and its digest are unchanged.
 
 **Direct chat providers.** Use `[commercial_provider.<name>]` in TOML or the
 `commercial_provider` object in JSON. The only protocol is `openai-chat-completions`.
@@ -4015,6 +4054,30 @@ An engine can set `models_context_window_path` in TOML or JSON when its models e
 the effective serving context as a positive signed 64-bit integer in each individual loaded row.
 The dotted object path is relative to that row. Leave it unset when the backend exposes an
 architecture limit, an engine-wide gauge, or a value whose serving meaning is unverified.
+
+For a forward-only engine explicitly declared with `lifecycle_owner = "external"` or
+`remote = true`, combine this selector with a positive `capabilities.max_slots` for
+ordinary model-row dispatch. Alternatively, when every catalog model has explicit positive
+`serving[].max_slots` values, AIR uses the smallest declared value across those models and
+tiers as the endpoint cap. Models outside that catalog require an explicit endpoint cap.
+A selector without a cap remains valid at load and reload and publishes discovery only.
+Legacy inference can continue to use a fitting name-bound serving gauge. Inference that
+requires a model-row window returns a typed configuration error if the cap is absent and
+no usable alternative exists. Explicit nonpositive endpoint caps are rejected at load and
+reload. The endpoint cap is constrained by the scheduler cap and any smaller reported slot
+limit. This cap is an admission bound shared by models on that endpoint.
+
+For example, when the provider's canonical loaded rows establish `max_model_len` as the
+effective serving window:
+
+```toml
+[engine.hosted]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:8080/v1"
+lifecycle_owner = "external"
+models_context_window_path = "max_model_len"
+capabilities = { max_slots = 2 }
+```
 
 This managed example uses one engine definition and two model instances that take turns serving
 at the same endpoint. Supply an image already present on the Docker host whose entrypoint accepts
@@ -4256,6 +4319,24 @@ against the endpoint path, so mounting an engine at `…/v1` reaches `/v1/chat/c
 this rule the base path was dropped and every such engine answered 404 (§14 revision v0.9).
 
 ### 7.6 Serving profiles and context-window escalation
+
+An ordinary hosted request uses the canonical model's positive window from its current
+healthy discovery snapshot. Different models on the same endpoint can have different windows.
+AIR checks that window during selection and again when handing the request to HTTP transport.
+The ordinary context minimum and provider capacity do not certify a physical recipe. An exact
+named-profile request still requires the existing named-profile evidence. Managed local
+admission, exact numeric fit and enrolled commercial admission retain their existing proofs
+and limits.
+
+A provider outage, missing active model row, ambiguous row, or occupied endpoint can leave
+the ticket queued. A fresh model-window publication or released slot wakes the dispatcher.
+A complete, unambiguous observation of a loaded target row without the required positive
+field establishes a capacity configuration error when no alternative can serve.
+A forward-only engine with multiple active models needs a per-model row selector for explicit
+context minimums. A legacy forwarder without that selector can still serve ordinary requests
+or use its current model-bound health gauge. A fitting alternative can serve immediately, and
+a full or temporarily unobserved alternative remains eligible to wake. An unobserved
+endpoint with an explicit endpoint concurrency cap may discover models outside its catalog.
 
 GPU memory per slot scales with `n_ctx`, so an engine that always serves the maximum window
 costs concurrency. A model's **serving profiles** define its context tiers and slot counts.
@@ -5639,18 +5720,23 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
 
 ### 13.2 Design (research-pass disposition)
 
-With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, Pi's `/context` command chooses a
-conversation ceiling in tokens and deduplicates equal windows across serving tiers.
-The ceiling controls local compaction and output budgeting. `/context floor <tokens>`
-persists an independent hard floor for that branch and model. `/context floor off`
-returns to ordinary AIR routing. Discovery preserves existing profile selection and its
-legacy wire behavior. Switching to numeric controls requires a manual context choice.
-A recognized legacy profile can supply the initial local ceiling for that choice.
-Reopening an explicit floor with the preview disabled refuses requests for that model
-until the caller clears the floor or enables the preview. A saved preview ceiling
-without an explicit floor leaves legacy routing in effect while the preview is disabled.
+Pi's `/context` command lists each token window once. An ordinary explicit selection sets Pi's
+local ceiling for transcript, compaction and output budgeting and sends its value as
+`X-Inference-Required-Context`. `/context default` uses the catalog or observed window for
+the local ceiling and sends no context header. Saved named choices restore their configured
+token count and retain that count if the old tier is later removed or renamed.
+Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
+can serve the request regardless of which configured profile supplied the selected window.
 
-Pi captures the model, ceiling, explicit floor, output cap and priority at a turn's
+With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can
+set a local-only ceiling. `/context floor <tokens>` persists an independent hard floor for that
+branch and model, and `/context floor off` restores ordinary routing. Discovery preserves an
+existing ordinary minimum until the user makes a preview choice. A saved explicit floor
+refuses inference with the preview disabled until the caller clears the floor or enables the
+preview again. With the preview disabled, a saved preview ceiling alone leaves the ordinary
+selection in effect.
+
+Pi captures the model, ceiling, applicable minimum or floor, output cap and priority at a turn's
 start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
 is retained, and a different session does not inherit the active session’s choice.
 Routine completions, direct registry calls and summaries use the same final
@@ -5684,24 +5770,21 @@ earlier request.
   `X-Inference-Request`, and `X-Inference-Ticket` once ready.
 - **AIR selection within a Pi turn**: Pi dispatches the initial prompt and each delivered
   queued user message through `message_start` with role `user`. The extension captures the
-  selected AIR model, resolved profile, context budget and default output limit at that
-  event. Every assistant request for that turn, including tool continuations and Pi retries,
-  uses that capture. An explicit smaller request output cap applies to both the fit check
-  and the provider request.
-  Selecting another AIR model or context profile and queueing a message update local Pi state.
-  Busy profile changes defer the transcript fit check to the next turn's actual request.
-  The queued message takes the selection in effect when Pi delivers it. The extension clears
-  the capture on settlement or session or branch change. A catalog change that invalidates
-  the capture fails the request. When the catalog supplies no single default profile,
-  Pi reports the ambiguity and sends the captured context minimum using AIR's automatic
-  tier selection. The ticket snapshot identifies the assigned engine. It carries no
-  request-specific profile.
+  selected AIR model, context budget, optional context requirement and default output limit at
+  that event. Every assistant request for that turn, including tool continuations and Pi retries,
+  uses that capture. An explicit smaller request output cap applies to both the fit check and the
+  provider request. Selecting a different AIR model or context window and queueing a message
+  update local Pi state. While Pi is busy, context changes defer the transcript fit check to the
+  next turn's actual request. The queued message takes the selection in effect when Pi delivers
+  it. Pi clears the capture on settlement or session or branch change. Pi validates an ordinary minimum against configured windows and each
+  healthy catalog-visible resident for that model. If none fits, Pi refuses before sending.
+  The ticket snapshot identifies the assigned engine.
 - The Pi extension associates the known canonical model IDs with distinct named efforts. Qwen and Swift offer off/low/medium/xhigh, DeepSeek and GLM off/low/high/max, MiniMax off/low/medium/high/xhigh/max, and Hy4 off/high. Other IDs use Pi defaults.
 - The AIR footer shows request state and the foreground inference stream’s backend-reported prompt and generation speeds in tokens per second. The AIR footer places speed statistics before phase and model. Pi labels observed prompt reading, reasoning output, answer output, tool-call preparation and local tool execution. For a model with mixed backend families Pi omits family-specific instrumentation flags. Late prefill counters cannot return the display to Reading Context after output begins. Local request abort suppresses a fallback failure notification. Only the Reading Context phase displays completion, to one decimal place. Prompt completion uses processed tokens including cache divided by total prompt tokens. Prefill speed excludes cached tokens and uses the engine prompt clock. Decode uses engine timings or streamed token-count deltas. When a stream supplies text alone, Pi estimates decode speed from output arriving after the first delta (four characters per token), marked with a tilde. A missing measurement displays a dash. Measurements reset on the next foreground request or branch change. The ticket ID remains available through `/air-status`.
 - The Qwen 27B model (`qwen-3.8-27b`) offers `off`, `low`, `medium` and `xhigh` in Pi. Pi maps an unavailable `minimal` to `low` and `high` to `xhigh`. Switching back to a model whose highest level is `high` maps `xhigh` to `high` under Pi’s normal model-selection rules.
 - **Pi request ownership**: The turn capture requires a matching Pi session ID, the active
   agent signal, the transcript prepared for that agent request, and the request headers prepared by Pi's SDK hook. AIR recognizes the
-  header object and a message from the prepared turn in memory, including when CLM replaces the system message. A direct registry call with the
+  header object and a message from the prepared turn in memory, including when the caller replaces the system message. A direct registry call with the
   same ID and signal sends the supplied model and session profile on that thread. The
   direct caller owns cancellation, and the call stays outside the agent footer and
   ticket commands. Children loading AIR capture their own selections. A child inheriting

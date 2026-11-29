@@ -40,5 +40,5 @@ Retain a single resident model and four host lanes. TASK-25/64 fence new admissi
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Accepted failure policy](https://github.com/ArborealML/Inference-Router/blob/main/backlog/decisions/decision-62%20-%20Quarantine-a-failed-switch-target-and-recover-other-models-under-fresh-proof.md) The reviewed design answers AC #5; TASK-26 and TASK-114 carry the implementation and negative controls. The review ruled out a cooled same-target retry. A committed stream uses its in-band error contract and an earlier ticket terminal stands. A deadline bounds the wait, while an unbounded stream prevents promising a fixed service time. TASK-112 gates the real pi-clm swap and TASK-113 follows it.
+[Accepted failure policy](https://github.com/ArborealML/Inference-Router/blob/main/backlog/decisions/decision-62%20-%20Quarantine-a-failed-switch-target-and-recover-other-models-under-fresh-proof.md) The reviewed design answers AC #5; TASK-26 and TASK-114 carry the implementation and negative controls. The review ruled out a cooled same-target retry. A committed stream uses its in-band error contract and an earlier ticket terminal stands. A deadline bounds the wait, while an unbounded stream prevents promising a fixed service time. TASK-112 gates the real Pi swap and TASK-113 follows it.
 <!-- SECTION:NOTES:END -->

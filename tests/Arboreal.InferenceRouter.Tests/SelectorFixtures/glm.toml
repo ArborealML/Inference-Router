@@ -24,7 +24,7 @@ memory_bytes = 57982058496
 memory_swap_bytes = 60129542144
 bind_mounts = [
   { source = "/fixture/install/prepared/maya-1.1.66", target = "/work", read_only = true },
-  { source = "/fixture/install/hosts/defiant/maya-qualification", target = "/qualification", read_only = true },
+  { source = "/fixture/install/hosts/example-host/maya-qualification", target = "/qualification", read_only = true },
   { source = "/fixture/install/run-fixture/maya-token", target = "/fixture-token", read_only = true },
   { source = "/fixture/install/glm_selector.py", target = "/selector.py", read_only = true },
   { source = "/fixture/install/prepared/serve-candidate.py", target = "/policy/serve_candidate.py", read_only = true },

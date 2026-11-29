@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: RouterConfigLoader
+title: Configuration compiler
 status: stable
 groma:
   id: routerconfigloader
@@ -9,11 +9,19 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Config/RouterConfigLoader.cs
       symbol: RouterConfigLoader
-  group: configuration
-description: TOML to RouterConfig, with validation.
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Config/ConfigDto.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Config/RouterConfig.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Config/ReloadConfiguration.cs
+  group: Configuration and transport contracts
+description: Compiles TOML into validated router, engine and policy settings.
 ---
 
-Reads a config file (or ARBOREAL_ROUTER_CONFIG), deserialises it into the DTO graph, validates and compiles it into RouterConfig, and reports failures with the offending key. `air config` runs this without binding sockets or executing lifecycle commands.
+Reads an explicit or default path through source-generated binding. Both startup and supported reload use validation. The config command runs it offline.
+
+Source-generated TOML binds only declared DTO properties and compiles them into the validated, immutable domain model. Each published generation includes engine definitions, serving recipes, probes, defaults and scheduler limits. Accepted work keeps its captured generation. An authenticated reload validates catalog and configuration compatibility before publishing a next generation.
 
 ## Relationships
 

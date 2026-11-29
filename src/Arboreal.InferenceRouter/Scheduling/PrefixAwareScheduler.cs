@@ -38,6 +38,7 @@ public sealed class EngineRuntimeInfo
     internal VerifiedDispatchResident? ManagedResident { get; init; }
     internal IReadOnlyList<ServingProfile>? ManagedColdProfiles { get; init; }
     internal string? DefaultProfile { get; init; }
+    internal bool HostedModelWindows { get; init; }
     internal CommercialRouteRank? CommercialRank { get; init; }
     internal RouterCore.RouteWaitEvidence? WaitEvidence { get; init; }
     internal bool TuningBlocked { get; init; }
@@ -79,7 +80,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         bool CanSwitchProfile, IReadOnlyList<string> LoadedModels, long ActiveContextWindow,
         IReadOnlyList<ServingProfile> ServingProfiles, EngineRuntime.DispatchObservation Observation, NamedRoute? NamedProfile = null,
         VerifiedDispatchResident? ManagedResident = null, IReadOnlyList<ServingProfile>? ManagedColdProfiles = null,
-        string? DefaultProfile = null);
+        string? DefaultProfile = null, bool HostedModelWindows = false);
     internal readonly record struct RankedRoute(EngineRuntimeInfo Engine, Target Target, double Score)
     {
         internal SchedulerDecision Decision => new()
@@ -106,7 +107,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             if (!engine.TuningBlocked && DescribeTarget(request, new(engine.Healthy, engine.Switching, engine.CanServeModel, engine.CanLoad,
                 engine.CanSwitchProfile, engine.LoadedModels, engine.ActiveContextWindow, engine.ServingProfiles,
                 engine.DispatchObservation, engine.NamedProfile, engine.ManagedResident, engine.ManagedColdProfiles,
-                engine.DefaultProfile), config) is { } target)
+                engine.DefaultProfile, engine.HostedModelWindows), config) is { } target)
                 routes.Add(new(engine, target, AffinityScore(engine) - BusyScore(engine, request, config)));
         HashSet<(bool Switch, int Preference)>? subscriptionClasses = null;
         foreach (var route in routes)
@@ -158,6 +159,8 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             if (!engine.CanLoad) return null;
         }
         var named = request.Request.Options?.Profile;
+        if (named is null && engine.HostedModelWindows)
+            return loaded && engine.ActiveContextWindow >= Math.Max(1L, request.RequiredContextTokens) ? new(false, null) : null;
         ServingProfile? target = null;
         if (named is not null)
         {

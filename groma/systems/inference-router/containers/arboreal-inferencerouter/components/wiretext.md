@@ -8,6 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/WireText.cs
+  group: Configuration and transport contracts
 description: Holds the budgets that bound what the router says, and the closed set of refusal categories a caller may be told.
 ---
 

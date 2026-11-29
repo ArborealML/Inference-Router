@@ -67,9 +67,20 @@ export function contextFits(ctx, target, current, estimate, modelId) {
     return requestFits(target, usage, outputBudget(target, modelId));
 }
 
+function observedModelWindows(model, engines) {
+    return engines.filter(e => model.engines.has(e.Engine) && e.Healthy && e.LoadedModels.includes(model.id))
+        .map(e => e.ActiveContextWindow);
+}
+
 export function observedWindow(model, engines) {
-    const windows = engines.filter(e => e.Healthy && e.LoadedModels.includes(model.id)).map(e => e.ActiveContextWindow);
+    const windows = observedModelWindows(model, engines);
     return windows.length && windows.every(positive) ? Math.min(...windows) : 0;
+}
+
+export function hasFittingWindow(model, engines, minimum) {
+    for (const offers of model.profiles.values())
+        if (offers.some(offer => offer.window >= minimum)) return true;
+    return observedModelWindows(model, engines).some(window => positive(window) && window >= minimum);
 }
 
 // Null hides a level in Pi's picker. Keep only distinct named efforts the serving template honors.

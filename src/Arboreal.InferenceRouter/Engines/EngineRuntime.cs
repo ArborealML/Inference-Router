@@ -32,6 +32,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     private readonly LifecycleBinding? _lifecycleBinding;
     private readonly EngineLifecycleCoordinator? _lifecycle;
     private readonly int _maxInflight;
+    private readonly bool _hostedForwarder;
+    private readonly bool _hostedEndpointCap;
+    private readonly int? _hostedParallelism;
 
     /// <summary>The one place health, reported models and the switch marker live. Written only by Publish*,
     /// which publish a whole snapshot through a CAS loop, so a reader never gets a state no writer ever
@@ -222,6 +225,15 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                 ownsProvider: lifecycle is null);
         }
         _maxInflight = Math.Max(1, config.Scheduler.MaxInflightPerEngine);
+        _hostedForwarder = !ownedPrivateTransport && directChat is null && hostEnrollment is null &&
+            _lifecycleBinding is null && def.ExplicitForwardOnly;
+        if (def.InferenceHeaders.Enabled && (!_hostedForwarder || handler is not null || def.Endpoint.UserInfo.Length != 0))
+            throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}.inference_headers requires the built-in ordinary forward-only transport.");
+        if (_hostedForwarder && def.ConfiguredHostedParallelism is > 0 and var parallelism)
+        {
+            _hostedParallelism = parallelism;
+            _hostedEndpointCap = def.Capabilities.DeclaredMaxSlots is > 0;
+        }
         _trie = new PrefixTrie(config.Scheduler.PrefixTrieMaxNodes);
         _apiKey = directChat is null ? ResolveApiKey(def) : null;
         SendsThreadCacheHint = hostEnrollment?.Manager is null && localManaged && def.LifecycleGroup is not null && def.HasExplicitRouterLifecycle &&
@@ -237,9 +249,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             var directHandler = new HttpClientHandler
             {
                 AutomaticDecompression = System.Net.DecompressionMethods.None,
-                AllowAutoRedirect = !SendsThreadCacheHint && !ownedPrivateTransport,
-                UseProxy = !SendsThreadCacheHint && !ownedPrivateTransport,
-                UseCookies = !ownedPrivateTransport,
+                AllowAutoRedirect = !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
+                UseProxy = !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
+                UseCookies = !def.InferenceHeaders.Enabled && !ownedPrivateTransport,
             };
             _ownedHandler = ownedPolicy is { Store.UsesGroupJournals: true }
                 ? new OwnedPrivateTransport(ownedPolicy, this, Combine(def.Endpoint, def.ModelsEndpoint),
@@ -421,6 +433,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         Healthy = false,
         HealthFromClaim = false,
         ModelContextWindows = EngineCapability.NoModelContextWindows,
+        MissingHostedWindows = EngineCapability.NoHostedModels,
         Serving = default,
         SwitchProof = null,
         NativeWatch = UnknownNativeWatch(current.NativeWatch),
@@ -511,7 +524,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         EngineCapability current, ModelsObservation observation, ServingCapacity serving)
     {
         var (sameRoster, sameWindows) = CompareModelsObservation(current, observation);
-        if (current.Healthy && sameRoster && sameWindows && current.Serving == serving) return current;
+        var missing = observation.MissingHostedWindows ?? EngineCapability.NoHostedModels;
+        var sameMissing = current.MissingHostedWindows.SetEquals(missing);
+        if (current.Healthy && sameRoster && sameWindows && sameMissing && current.Serving == serving) return current;
         var compatibleProof = current.Healthy && sameRoster &&
             current.Serving.ContextWindow == serving.ContextWindow &&
             string.Equals(current.Serving.Model, serving.Model, StringComparison.OrdinalIgnoreCase) &&
@@ -522,6 +537,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             Healthy = true,
             ModelRoster = sameRoster ? current.ModelRoster : observation.LoadedModels,
             ModelContextWindows = sameWindows ? current.ModelContextWindows : observation.ContextWindows,
+            MissingHostedWindows = sameMissing ? current.MissingHostedWindows : missing,
             Serving = serving,
             HealthFromClaim = false,
             SwitchProof = compatibleProof ? current.SwitchProof : null,
@@ -764,6 +780,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// the base path is not silently dropped (see <see cref="Combine"/>).</summary>
     internal Uri CompletionUri(string suffix) => Combine(_def.Endpoint, suffix);
 
+    internal void ApplyInferenceHeaders(HttpRequestMessage request) => _def.InferenceHeaders.Apply(request.Headers);
+
     internal static string ServingProbePath(EngineDefinition definition) => definition.Health?.Path ?? "/props";
 
     /// <summary>Compose a configured path against the engine endpoint.
@@ -790,7 +808,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     }
 
     private readonly record struct ModelsObservation(
-        ImmutableList<string> LoadedModels, ImmutableDictionary<string, long> ContextWindows, string? ServingModel = null);
+        ImmutableList<string> LoadedModels, ImmutableDictionary<string, long> ContextWindows, string? ServingModel = null,
+        ImmutableHashSet<string>? MissingHostedWindows = null);
 
     private readonly record struct ServingProbe(bool Satisfied, long Window, int Slots, bool Answered = false);
 
@@ -806,6 +825,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         var contextPath = _def.ModelsContextWindowPath;
         var windows = contextPath is null ? null : EngineCapability.NoModelContextWindows.ToBuilder();
         var seenIds = contextPath is null ? null : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var missing = UsesHostedModelWindows ? EngineCapability.NoHostedModels.ToBuilder() : null;
         string? servingModel = null;
         var rows = 0;
         if (doc.RootElement.ValueKind == JsonValueKind.Object &&
@@ -819,7 +839,11 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                 rows++;
                 // Filtered rows still contribute evidence that an ID is ambiguous.
                 var duplicate = seenIds?.Add(model) == false;
-                if (duplicate) windows!.Remove(model);
+                if (duplicate)
+                {
+                    windows!.Remove(model);
+                    missing?.Remove(model);
+                }
                 var alias = m.TryGetProperty("alias_of", out var aliasOf) && aliasOf.ValueKind != JsonValueKind.Null;
                 var hasStatus = m.TryGetProperty("status", out var status);
                 var loaded = status.ValueKind == JsonValueKind.Object &&
@@ -829,19 +853,21 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
                 list.Add(model);
                 if (rows == 1 && !alias && (!hasStatus || loaded)) servingModel = model;
-                if (duplicate || windows is null || contextPath is null) continue;
-                if (!alias && (!hasStatus || loaded) && !string.IsNullOrWhiteSpace(model) &&
-                    ProbeExpect.TryResolvePath(m, contextPath, out var value) &&
+                if (duplicate || windows is null || contextPath is null || alias ||
+                    (hasStatus && !loaded) || string.IsNullOrWhiteSpace(model)) continue;
+                if (ProbeExpect.TryResolvePath(m, contextPath, out var value) &&
                     value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out var tokens) && tokens > 0)
                     windows.Add(model, tokens);
+                else
+                    missing?.Add(model);
             }
         }
         // A duplicate property can conceal another model or context. Retain the roster for
         // timing the opted-in verification window, but withhold the model-bound capacity.
-        if (UsesVllmArgv && HasAmbiguousProfileJson(doc.RootElement))
+        if ((UsesVllmArgv || UsesHostedModelWindows) && HasAmbiguousProfileJson(doc.RootElement))
             return new(list.ToImmutable(), EngineCapability.NoModelContextWindows);
         return new(list.ToImmutable(), windows?.ToImmutable() ?? EngineCapability.NoModelContextWindows,
-            rows == 1 ? servingModel : null);
+            rows == 1 ? servingModel : null, missing?.ToImmutable());
     }
 
     private async Task<ServingProbe> ReadServingProbeAsync(CancellationToken ct,
@@ -2468,6 +2494,64 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
     }
 
+    internal bool IsHostedForwarder => _hostedForwarder;
+    internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;
+    internal bool HasDeclaredCatalog => _catalog.Count != 0;
+    internal bool MayHaveHostedWindow(string model, EngineCapability cap) => UsesHostedModelWindows &&
+        (DeclaresModel(model) || _hostedEndpointCap && (!cap.Healthy || cap.ModelRoster.Contains(model, StringComparer.OrdinalIgnoreCase)));
+    internal long ReadHostedModelWindow(EngineCapability cap, string model) =>
+        _hostedParallelism is not null && cap.Healthy && cap.SwitchingToward is null && (_hostedEndpointCap || DeclaresModel(model))
+            ? cap.ModelContextWindows.GetValueOrDefault(model) : 0;
+
+    internal RouterRequestException? ReadHostedCapacityFailure(EngineCapability cap, string model, long required, bool explicitMinimum)
+    {
+        if (!_hostedForwarder) return null;
+        if (!UsesHostedModelWindows)
+        {
+            var legacyWindow = cap.Serving.WindowFor(model);
+            if (!cap.Healthy || !cap.ModelRoster.Contains(model, StringComparer.OrdinalIgnoreCase) ||
+                legacyWindow >= Math.Max(1, required)) return null;
+
+            const string context = "the model context window (models_context_window_path)";
+            const string parallelism = "positive maximum parallelism (capabilities.max_slots or serving.max_slots)";
+            if (_def.ModelsContextWindowPath is not null)
+            {
+                if (!explicitMinimum && ProfilesForModel(model).Count == 0) return null;
+                return MissingHostedCapacity(model, parallelism);
+            }
+
+            if (!explicitMinimum || legacyWindow > 0 || _def.Health is not null && cap.ModelRoster.Count <= 1)
+                return null;
+            return MissingHostedCapacity(model, _hostedParallelism is null ? $"{context} and {parallelism}" : context);
+        }
+
+        if (!_hostedEndpointCap && !DeclaresModel(model))
+            return new RouterRequestException("hosted_capacity_unconfigured",
+                $"Hosted engine {WireText.Ident(Name)} requires positive maximum parallelism (capabilities.max_slots) to route model {WireText.Ident(model)} outside its configured catalog.");
+
+        if (cap.Healthy && cap.MissingHostedWindows.Contains(model))
+            return new RouterRequestException("hosted_capacity_unconfigured",
+                $"Hosted engine {WireText.Ident(Name)} has no positive context window for model {WireText.Ident(model)}. Check models_context_window_path against the provider's model row.");
+
+        if (ReadHostedModelWindow(cap, model) is > 0 and var window && window < required)
+            return new RouterRequestException("context_does_not_fit", FormattableString.Invariant(
+                $"Hosted engine {WireText.Ident(Name)} reports {window} tokens for model {WireText.Ident(model)}. This request needs {required}."));
+        return null;
+    }
+
+    private RouterRequestException MissingHostedCapacity(string model, string fields) =>
+        new("hosted_capacity_unconfigured",
+            $"Hosted engine {WireText.Ident(Name)} cannot route model {WireText.Ident(model)}. Configure {fields}.");
+
+    internal void RequireHostedModelFit(string model, long required)
+    {
+        if (!UsesHostedModelWindows) return;
+        var cap = Capability;
+        if (ReadHostedModelWindow(cap, model) < Math.Max(1, required))
+            throw new RouterRequestException("hosted_context_unavailable",
+                $"Hosted engine {WireText.Ident(Name)} no longer confirms a fitting window for model {WireText.Ident(model)}.");
+    }
+
     public bool HasCapacity => Inflight < EffectiveSlotLimit(Capability);
 
     internal readonly record struct DispatchObservation(
@@ -2493,8 +2577,12 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// <summary>Admission ceiling: the tighter of the configured max_inflight_per_engine and the
     /// slots the engine currently advertises (profile switches change the advertised count).
     /// Unknown advertised slots → configured ceiling alone.</summary>
-    private int EffectiveSlotLimit(EngineCapability cap) => cap.Serving.TotalSlots > 0
-        ? Math.Max(1, Math.Min(_maxInflight, cap.Serving.TotalSlots)) : _maxInflight;
+    private int EffectiveSlotLimit(EngineCapability cap)
+    {
+        var ceiling = UsesHostedModelWindows && _hostedParallelism is { } parallelism
+            ? Math.Min(_maxInflight, parallelism) : _maxInflight;
+        return cap.Serving.TotalSlots > 0 ? Math.Min(ceiling, cap.Serving.TotalSlots) : ceiling;
+    }
 
     public HttpClient Http => !_ownedPrivateTransport ? InferenceHttp :
         throw new InvalidOperationException("Owned private transport requires scoped router admission.");

@@ -8,6 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Events/RouterEvent.cs
+  group: Operator and Tune
 description: Event record plus the bounded in-memory ring.
 ---
 
