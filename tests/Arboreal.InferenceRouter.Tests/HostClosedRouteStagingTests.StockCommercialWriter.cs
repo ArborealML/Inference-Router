@@ -86,8 +86,13 @@ public sealed partial class HostClosedRouteStagingTests
                     config.CommercialProviders.Values, enrolledHttps: true).Stamp;
             }
             var grant = new CommercialSensitivityGrant(Guid.NewGuid(), group.Owner, group.Group);
+            const string freshIntent = "fresh-root";
+            var newRoot = Caller(OwnedInferencePermission.CreateRoot | OwnedInferencePermission.Read |
+                OwnedInferencePermission.EscalateSensitivity, freshIntent);
+            var human = new CommercialSensitivityGrant(Guid.NewGuid(), group.Owner, Group: null,
+                HumanLowering: true, NewRootIntent: freshIntent);
             var settings = new CommercialManagedIngress(new(writerFence, new("127.0.0.1", ports[1]), new("127.0.0.1", ports[2]),
-                forwarderFence.Identity, forwarderKey.Pin, 40_000, 100, [peer], recovery), writerKey.Pin, routerKey.Pin, [grant]);
+                forwarderFence.Identity, forwarderKey.Pin, 40_000, 100, [peer], recovery), writerKey.Pin, routerKey.Pin, [grant, human]);
             await WritePrivateAsync(root, "router.toml", Encoding.UTF8.GetBytes(configText), 0, ct);
             await WriteKeyAsync("writer", writerKey);
             await WriteKeyAsync("router", routerKey);
@@ -105,6 +110,21 @@ public sealed partial class HostClosedRouteStagingTests
             var oldSigned = Assert.Single(Assert.IsType<SignedManagerWriterGrant[]>(authority.LatestManagerGrants));
             Assert.Equal((group.Revision, false, "confirmed"), await ReadSensitivityAsync(direct));
             Assert.Equal((group.Revision, false, "confirmed"), await ReadSensitivityAsync(forwarded));
+            using (var forbidden = await IngressSendAsync(forwarded, HttpMethod.Post, "/admin/policy/root", readOnly with { Group = "" }, ct))
+                Assert.Equal(HttpStatusCode.Forbidden, forbidden.StatusCode);
+            var fresh = await BindRootAsync(forwarded);
+            Assert.NotEqual(group.Group, fresh.Group);
+            Assert.False(fresh.Sensitive);
+            Assert.Equal("confirmed", fresh.AdmissionState);
+            Assert.Equal(fresh, await BindRootAsync(direct));
+            var resumed = newRoot with { Group = fresh.Group };
+            Assert.Equal((fresh.Revision, false, "confirmed"), await ReadSensitivityAsync(direct, resumed));
+            using (var wrongRoot = await IngressSendAsync(direct, HttpMethod.Get, "/admin/status", resumed with { Group = group.Group }, ct))
+                Assert.Equal(HttpStatusCode.Forbidden, wrongRoot.StatusCode);
+            using (var raise = await IngressSendAsync(forwarded, HttpMethod.Post, "/admin/policy/sensitivity", resumed, ct,
+                Mutation("fresh-raise", fresh.Revision, sensitive: true)))
+                Assert.Equal(HttpStatusCode.OK, raise.StatusCode);
+            Assert.Equal((fresh.Revision + 1, true, "confirmed"), await ReadSensitivityAsync(direct, resumed));
             foreach (var ingress in new[] { direct, forwarded })
             {
                 using var wrongGroup = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/status", readOnly with { Group = unrelatedGroup }, ct);
@@ -245,6 +265,8 @@ public sealed partial class HostClosedRouteStagingTests
             await using var renewed = StockChild.Start(binary, "serve", "--ingress-forwarder", renewedRoot);
             using var renewedIngress = IngressClient(forwarderKey.Pin, ports[4]);
             await WaitForRouterAsync(renewedIngress, renewed, ct);
+            Assert.Equal(fresh with { Revision = fresh.Revision + 1, Sensitive = true }, await BindRootAsync(direct));
+            Assert.Equal((fresh.Revision + 1, true, "confirmed"), await ReadSensitivityAsync(renewedIngress, resumed));
             var current = Assert.Single(Assert.IsType<SignedManagerWriterGrant[]>(authority.LatestManagerGrants)).Grant.Incarnation;
             var rebased = await ReadStockBrokerAsync(host, record => record.ManagerOperations?.WriterGrant?.Incarnation == current,
                 "new durable manager delegation", ct, replacement, manager);
@@ -297,6 +319,7 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Single(provider.Requests);
 
             var sentinel = await QualifySensitivityAsync(replacement, manager);
+            await QualifyHumanLoweringAsync();
             var evidence = await ReadIngressEventsAsync(direct, caller, sentinel, ct);
             RequireIngressTicket(evidence, firstId, "request.completed", 1);
             RequireIngressTicket(evidence, secondId, "request.completed", 1);
@@ -386,13 +409,74 @@ public sealed partial class HostClosedRouteStagingTests
                 return successorTicket;
             }
 
-            async Task<(long Revision, bool Sensitive, string? AdmissionState)> ReadSensitivityAsync(HttpClient ingress)
+            async Task QualifyHumanLoweringAsync()
             {
-                using var reply = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/status", readOnly, ct);
+                var revision = fresh.Revision + 1;
+                var intentBody = Mutation("fresh-lower", revision, sensitive: false);
+                const string intentPath = "/admin/policy/sensitivity/intent";
+                using (var forged = await IngressSendAsync(renewedIngress, HttpMethod.Post, "/admin/policy/sensitivity", resumed, ct, intentBody))
+                    Assert.Equal(HttpStatusCode.Forbidden, forged.StatusCode);
+                using (var readCannotSubmit = await IngressSendAsync(renewedIngress, HttpMethod.Post, intentPath, readOnly, ct, intentBody))
+                    Assert.Equal(HttpStatusCode.Forbidden, readCannotSubmit.StatusCode);
+                using (var stale = await IngressSendAsync(direct, HttpMethod.Post, intentPath, resumed, ct,
+                    Mutation("already-stale", revision - 1, sensitive: false)))
+                    Assert.Equal(HttpStatusCode.Conflict, stale.StatusCode);
+                Assert.Empty(authority.LoweringIntents);
+                foreach (var ingress in new[] { direct, renewedIngress })
+                {
+                    using var requestIntent = await IngressSendAsync(ingress, HttpMethod.Post, intentPath, resumed, ct, intentBody);
+                    Assert.Equal(HttpStatusCode.Accepted, requestIntent.StatusCode);
+                    var outcome = JsonSerializer.Deserialize(await requestIntent.Content.ReadAsByteArrayAsync(ct),
+                        AirServerJson.AirServerContext.Default.OwnedLoweringIntent);
+                    Assert.Equal(new OwnedLoweringIntent("fresh-lower", storeId, fresh.Group, revision, Sensitive: false), outcome);
+                }
+                var approved = Assert.Single(authority.LoweringIntents);
+                Assert.Equal(new(storeId, human.Id, callerOwner, fresh.Group, "fresh-lower", revision, Sensitive: false), approved);
+                Assert.Equal((revision, true, "confirmed"), await ReadSensitivityAsync(direct, resumed));
+                Assert.False(authority.LoweringApplied.Task.IsCompleted);
+
+                authority.SendSensitivity(storeId, grant, "wrong-privilege", group.Revision + 1, sensitive: false);
+                authority.SendSensitivity(storeId, human, "wrong-group", group.Revision + 1, sensitive: false, group.Group);
+                authority.SendSensitivity(storeId, human, "wrong-revision", revision - 1, sensitive: false, fresh.Group);
+                var heldLowering = authority.Groups.HoldNext(fresh.Group);
+                try
+                {
+                    authority.ApproveLowering(approved);
+                    await heldLowering.Entered.Task.WaitAsync(ct);
+                    Assert.Equal((revision, true, "pending"), await ReadSensitivityAsync(direct, resumed));
+                    Assert.False(authority.LoweringApplied.Task.IsCompleted);
+                }
+                finally { heldLowering.Release.TrySetResult(); }
+                var lowered = await authority.LoweringApplied.Task.WaitAsync(ct);
+                Assert.Equal("fresh-lower", lowered.Command.Operation);
+                Assert.Equal(revision + 1, lowered.Revision);
+                Assert.Equal((revision + 1, false, "confirmed"), await ReadSensitivityAsync(renewedIngress, resumed));
+                Assert.Equal((group.Revision + 1, true, "confirmed"), await ReadSensitivityAsync(direct));
+                using var replay = await IngressSendAsync(direct, HttpMethod.Post, intentPath, resumed, ct, intentBody);
+                Assert.Equal(HttpStatusCode.Accepted, replay.StatusCode);
+                Assert.Single(authority.LoweringIntents);
+            }
+
+            async Task<OwnedRootBinding> BindRootAsync(HttpClient ingress)
+            {
+                using var response = await IngressSendAsync(ingress, HttpMethod.Post, "/admin/policy/root", newRoot, ct);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var bound = Assert.IsType<OwnedRootBinding>(JsonSerializer.Deserialize(await response.Content.ReadAsByteArrayAsync(ct),
+                    AirServerJson.AirServerContext.Default.OwnedRootBinding));
+                Assert.Equal(bound.Group, Assert.Single(response.Headers.GetValues(ProtectedIngressProtocol.Group)));
+                Assert.Equal(storeId, bound.PolicyStore);
+                return bound;
+            }
+
+            async Task<(long Revision, bool Sensitive, string? AdmissionState)> ReadSensitivityAsync(HttpClient ingress,
+                IngressCaller? reader = null)
+            {
+                using var reply = await IngressSendAsync(ingress, HttpMethod.Get, "/admin/status", reader ?? readOnly, ct);
                 Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
                 Assert.True(reply.Headers.CacheControl?.NoStore);
                 using var body = JsonDocument.Parse(await reply.Content.ReadAsByteArrayAsync(ct));
                 var effective = body.RootElement.GetProperty("Policy").GetProperty("Effective");
+                Assert.Equal(storeId, effective.GetProperty("PolicyStore").GetGuid());
                 return (effective.GetProperty("Revision").GetInt64(), effective.GetProperty("Sensitive").GetBoolean(),
                     effective.GetProperty("AdmissionState").GetString());
             }
@@ -409,7 +493,7 @@ public sealed partial class HostClosedRouteStagingTests
             {
                 var enrollment = new CommercialServerEnrollment(1, authority.Domain, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configText))),
                     new(authority.Endpoint, authorityTls.Pin, 10_000), callerOwner, group.Group, period, spendingKey,
-                    [caller.Enrollment, freeOnly.Enrollment, readOnly.Enrollment, inferenceOnly.Enrollment], [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name,
+                    [caller.Enrollment, freeOnly.Enrollment, readOnly.Enrollment, inferenceOnly.Enrollment, newRoot.Enrollment], [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name,
                         engine.Endpoint.AbsoluteUri, engine.ModelsEndpoint, EngineRuntime.ServingProbePath(engine), PrivateDestinationCapability.Chat))],
                     [new(declaration.Name, declaration.ChatUri.AbsoluteUri, ["127.0.0.1"], tariff.OutputCapField, tariff.MaxProjectedBytes,
                         tariff.InputTokensPerByte, tariff.InputTemplateTokens, tariff.MaxOutputTokens, tariff.MaximumCacheMicroUsd,
@@ -428,15 +512,18 @@ public sealed partial class HostClosedRouteStagingTests
                 await WritePrivateAsync(root, name + "-key.pem", Encoding.UTF8.GetBytes(key.PrivateKey), 0, ct);
             }
 
-            IngressCaller Caller(OwnedInferencePermission granted)
+            IngressCaller Caller(OwnedInferencePermission granted, string? rootIntent = null)
             {
                 var proof = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
-                return new(proof, group.Group, new(Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))), group.Owner,
-                    group.Group, granted, null, null));
+                var existing = rootIntent is null ? group.Group : null;
+                return new(proof, existing ?? "", new(Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))), group.Owner,
+                    existing, granted, null, null, rootIntent));
             }
         }
 
         static string Ticket(HttpResponseMessage response) => Assert.Single(response.Headers.GetValues(ProtectedIngressProtocol.Ticket));
+        static byte[] Mutation(string operation, long revision, bool sensitive) => Encoding.UTF8.GetBytes(FormattableString.Invariant(
+            $$"""{"operation":"{{operation}}","expectedRevision":{{revision}},"sensitive":{{(sensitive ? "true" : "false")}}}"""));
         static byte[] PaidBody(bool stream = true) => Encoding.UTF8.GetBytes(
             $$"""{"model":"public","stream":{{(stream ? "true" : "false")}},"max_completion_tokens":10,"messages":[{"role":"user","content":"metered-writer-fixture"}]}""");
     }

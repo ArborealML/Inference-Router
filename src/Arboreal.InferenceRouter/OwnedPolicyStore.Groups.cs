@@ -22,7 +22,10 @@ public sealed class OwnedPolicyAuthorityUnavailableException() : IOException("Th
 internal sealed record OwnedSensitivityOutcome(string Operation, long Revision, bool Sensitive, long CurrentRevision,
     bool CurrentSensitive, int PossibleExposures);
 
-internal sealed record OwnedEffectivePolicy(long Revision, bool Sensitive, string AdmissionState, int UnresolvedAttempts,
+internal sealed record VerifiedHumanSensitivityApproval(Guid Store, string Owner, string Group, string Operation,
+    long ExpectedRevision, bool Sensitive);
+
+internal sealed record OwnedEffectivePolicy(Guid PolicyStore, long Revision, bool Sensitive, string AdmissionState, int UnresolvedAttempts,
     int MaximumUnresolvedAttempts,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? RecoveryRequired);
 
@@ -109,15 +112,45 @@ public sealed partial class OwnedPolicyStore
         if (!_journals.TryGetValue(key, out var journal) || Volatile.Read(ref journal.View) is not { } snapshot) return null;
         var full = snapshot.Intents.Length >= MaxGroupIntents;
         var state = !Available || journal.Uncertain ? "uncertain" : journal.Fenced ? "pending" : full ? "quarantined" : "confirmed";
-        return new(snapshot.Policy.Revision, snapshot.Policy.Sensitive, state, snapshot.Intents.Length, MaxGroupIntents,
+        return new(snapshot.Store, snapshot.Policy.Revision, snapshot.Policy.Sensitive, state, snapshot.Intents.Length, MaxGroupIntents,
             full ? "external_attempt_reconciliation" : null);
     }
 
     private bool IsCurrentInJournal(OwnedPolicyGroup group) => _journals.TryGetValue(group.Key, out var journal) &&
         !journal.Fenced && !journal.Uncertain && ReferenceEquals(Volatile.Read(ref journal.View)?.Policy, group);
 
-    internal async ValueTask<OwnedSensitivityOutcome> EscalateAsync(OwnedPolicyGroup group, string operation,
-        long expectedRevision, CancellationToken cancellationToken)
+    internal bool IsNewLoweringIntent(OwnedPolicyGroup group, string operation, long expectedRevision)
+    {
+        if (!_journals.TryGetValue(group.Key, out var journal)) throw GroupUnavailable();
+        lock (journal.Gate)
+        {
+            var current = journal.View ?? throw GroupUnavailable();
+            if (!Available || journal.Uncertain) throw GroupUnavailable();
+            if (Array.Find(current.Operations, record => record.Operation == operation) is { } stored)
+            {
+                _ = ReadOutcome(stored, current.Policy, expectedRevision, sensitive: false);
+                return false;
+            }
+            RequireNewSensitivityOperation(journal, current, expectedRevision, sensitive: false);
+            return true;
+        }
+    }
+
+    internal ValueTask<OwnedSensitivityOutcome> EscalateAsync(OwnedPolicyGroup group, string operation,
+        long expectedRevision, CancellationToken cancellationToken) =>
+        ChangeSensitivityAsync(group, operation, expectedRevision, sensitive: true, cancellationToken);
+
+    internal ValueTask<OwnedSensitivityOutcome> LowerAsync(OwnedPolicyGroup group, VerifiedHumanSensitivityApproval approval,
+        CancellationToken cancellationToken)
+    {
+        if (approval.Store != Identity || approval.Owner != group.Owner || approval.Group != group.Group || approval.Sensitive ||
+            approval.ExpectedRevision <= 0 || !OwnedPrivatePolicy.IsIdentifier(approval.Operation))
+            throw RouterCore.ScopeRequired();
+        return ChangeSensitivityAsync(group, approval.Operation, approval.ExpectedRevision, sensitive: false, cancellationToken);
+    }
+
+    private async ValueTask<OwnedSensitivityOutcome> ChangeSensitivityAsync(OwnedPolicyGroup group, string operation,
+        long expectedRevision, bool sensitive, CancellationToken cancellationToken)
     {
         if (_groupAuthority is null) throw new RouterRequestException("policy_capability_unavailable", "sensitivity changes are unavailable");
         using var storeOperation = EnterOperation() ?? throw GroupUnavailable();
@@ -131,16 +164,14 @@ public sealed partial class OwnedPolicyStore
             current = journal.View ?? throw GroupUnavailable();
             if (!Available || journal.Uncertain) throw GroupUnavailable();
             if (Array.Find(current.Operations, record => record.Operation == operation) is { } stored)
-                return ReadOutcome(stored, current.Policy, expectedRevision);
-            if (journal.Fenced) throw new RouterRequestException("policy_transition_pending", "a policy transition is pending");
-            if (current.Policy.Revision != expectedRevision) throw OperationConflict();
-            if (current.Operations.Length >= MaxGroupOperations)
-                throw new RouterRequestException("policy_journal_full", "the policy operation journal is full");
+                return ReadOutcome(stored, current.Policy, expectedRevision, sensitive);
+            RequireNewSensitivityOperation(journal, current, expectedRevision, sensitive);
             journal.Fenced = true;
-            consumed = current.Policy.Sensitive ? [] :
+            var escalating = sensitive && !current.Policy.Sensitive;
+            consumed = !escalating ? [] :
                 [.. journal.Active.Values.Where(static attempt => attempt.Consumed && !attempt.TerminalObserved)];
             // A persisted intent without a live witness may have been used by the prior process.
-            exposures = current.Policy.Sensitive ? 0 : current.Intents.Count(intent =>
+            exposures = !escalating ? 0 : current.Intents.Count(intent =>
                 !journal.Active.TryGetValue(intent.Attempt, out var active) || active.Consumed && !active.TerminalObserved);
         }
 
@@ -156,15 +187,15 @@ public sealed partial class OwnedPolicyStore
                     prior = journal.Head;
                     if (!Available || journal.Uncertain) throw GroupUnavailable();
                 }
-                var effective = current.Policy.Sensitive ? current.Policy : current.Policy with
+                var effective = current.Policy.Sensitive == sensitive ? current.Policy : current.Policy with
                 {
-                    Revision = checked(current.Policy.Revision + 1), Sensitive = true,
+                    Revision = checked(current.Policy.Revision + 1), Sensitive = sensitive,
                 };
-                var record = new MutationRecord(operation, expectedRevision, effective.Revision, exposures);
+                var record = new MutationRecord(operation, expectedRevision, effective.Revision, exposures, Lowered: !sensitive);
                 var proposed = current with { Sequence = checked(current.Sequence + 1), Policy = effective,
                     Operations = [.. current.Operations, record] };
                 await CommitGroupAsync(journal, prior, proposed, retiring: false, cancellationToken).ConfigureAwait(false);
-                return ReadOutcome(record, effective, expectedRevision);
+                return ReadOutcome(record, effective, expectedRevision, sensitive);
             }
             finally { journal.Writer.Release(); }
         }
@@ -349,12 +380,26 @@ public sealed partial class OwnedPolicyStore
         snapshot.Intents.All(static record => record is not null && Guid.TryParseExact(record.Attempt, "N", out _)) &&
         snapshot.Operations.All(static record => record is not null && OwnedPrivatePolicy.IsIdentifier(record.Operation));
 
-    private static OwnedSensitivityOutcome ReadOutcome(MutationRecord record, OwnedPolicyGroup current, long expectedRevision) =>
-        record.ExpectedRevision != expectedRevision ? throw OperationConflict() :
-        new(record.Operation, record.Revision, true, current.Revision, current.Sensitive, record.PossibleExposures);
+    private static OwnedSensitivityOutcome ReadOutcome(MutationRecord record, OwnedPolicyGroup current, long expectedRevision,
+        bool sensitive)
+    {
+        var storedSensitive = !record.Lowered;
+        if (record.ExpectedRevision != expectedRevision || storedSensitive != sensitive) throw OperationConflict();
+        return new(record.Operation, record.Revision, storedSensitive, current.Revision, current.Sensitive, record.PossibleExposures);
+    }
 
     private static RouterRequestException OperationConflict() =>
         new("policy_revision_conflict", "the expected revision or operation does not match");
+
+    private static void RequireNewSensitivityOperation(GroupJournal journal, GroupSnapshot current, long expectedRevision, bool sensitive)
+    {
+        if (journal.Fenced) throw new RouterRequestException("policy_transition_pending", "a policy transition is pending");
+        if (current.Policy.Revision != expectedRevision) throw OperationConflict();
+        if (!sensitive && !current.Policy.Sensitive)
+            throw new RouterRequestException("policy_revision_conflict", "the current policy is already insensitive");
+        if (current.Operations.Length >= MaxGroupOperations)
+            throw new RouterRequestException("policy_journal_full", "the policy operation journal is full");
+    }
 
     private static RouterRequestException GroupUnavailable() =>
         new("policy_group_unavailable", "the authorized policy group is unavailable");
@@ -376,7 +421,8 @@ public sealed partial class OwnedPolicyStore
         [property: JsonRequired] MutationRecord[] Operations, [property: JsonRequired] AttemptRecord[] Intents);
 
     internal sealed record MutationRecord([property: JsonRequired] string Operation, [property: JsonRequired] long ExpectedRevision,
-        [property: JsonRequired] long Revision, [property: JsonRequired] int PossibleExposures);
+        [property: JsonRequired] long Revision, [property: JsonRequired] int PossibleExposures,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool Lowered = false);
 
     internal sealed record AttemptRecord([property: JsonRequired] string Attempt, [property: JsonRequired] string Ticket,
         [property: JsonRequired] string Engine, [property: JsonRequired] long PolicyRevision, [property: JsonRequired] string Fingerprint);

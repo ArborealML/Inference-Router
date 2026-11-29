@@ -9,6 +9,7 @@ internal enum CommercialAuthorityOperation
     AcquireCredential, VerifyReceipt, ReadPendingRates, AcknowledgeRate,
     ReadPendingSubscriptions, VerifySubscription, AcknowledgeSubscription,
     AcknowledgeSensitivity,
+    RequestSensitivityLowering,
 }
 
 internal sealed record CommercialCredentialEpoch(string Provider, string Account, long Epoch);
@@ -20,6 +21,8 @@ internal sealed record CommercialManagedWriterOpen(Guid Reservation, long Recove
 internal sealed record CommercialSensitivityCommand(Guid Domain, Guid Writer, string Manifest, Guid PolicyStore, Guid Grant,
     string Owner, string Group, string Operation, long ExpectedRevision, bool Sensitive);
 internal sealed record CommercialSensitivityApplied(CommercialSensitivityCommand Command, long Revision, int PossibleExposures);
+internal sealed record CommercialSensitivityIntent(Guid PolicyStore, Guid Grant, string Owner, string Group,
+    string Operation, long ExpectedRevision, bool Sensitive);
 
 internal sealed record CommercialAuthorityRequest(int Version, CommercialAuthorityOperation Operation, Guid Domain,
     string Manifest, Guid Nonce, Guid Writer, Guid Access, string? Account = null, Guid PolicyStore = default,
@@ -29,7 +32,8 @@ internal sealed record CommercialAuthorityRequest(int Version, CommercialAuthori
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionUpdate? Subscription = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress? SubscriptionIngress = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialManagedWriterOpen? ManagedWriter = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityApplied? Sensitivity = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityApplied? Sensitivity = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialSensitivityIntent? SensitivityIntent = null)
 {
     internal const int CurrentVersion = 1;
     internal const int FrameLimit = 2 * 1024 * 1024;

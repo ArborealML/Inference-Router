@@ -141,7 +141,11 @@ public static partial class ServerApp
         // Admin / control surface.
         app.MapGet("/admin/catalog", (HttpContext ctx, RouterCore r) => HandleCatalog(ctx, r, instance));
         if (ownedComposition is not null)
-            app.MapPost("/admin/policy/sensitivity", (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r));
+        {
+            app.MapPost(SensitivityPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r));
+            app.MapPost(LoweringIntentPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r, ownedComposition));
+            app.MapPost(RootBindingPath, (HttpContext ctx) => HandleOwnedRootAsync(ctx, ownedComposition));
+        }
         app.MapGet("/admin/status", (HttpContext ctx, RouterCore r) => HandleStatus(ctx, r));
         app.MapGet("/admin/thread-previews", (HttpContext ctx, RouterCore r) => HandleThreadPreviews(ctx, r));
         app.MapGet("/admin/events", (HttpContext ctx, RouterCore r) => HandleEvents(ctx, r));
@@ -671,7 +675,7 @@ public static partial class ServerApp
         "queue_overflow" => 429,
         "deadline_exceeded" => 408,
         "cancelled" => 499,
-        RouterCore.WriterAuthorityUnavailable => 503,
+        RouterCore.WriterAuthorityUnavailable or "policy_authority_unavailable" => 503,
         "switch_failed" or "model_unavailable" or "context_fit_unavailable" or "hosted_context_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,

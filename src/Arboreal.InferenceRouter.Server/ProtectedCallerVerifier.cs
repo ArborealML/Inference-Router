@@ -1,12 +1,14 @@
 using System.Collections.Frozen;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Server;
 
-internal sealed record ProtectedCallerEnrollment(string ProofSha256, string Owner, string Group,
-    OwnedInferencePermission Permissions, string[]? Allow, string[]? Deny);
+internal sealed record ProtectedCallerEnrollment(string ProofSha256, string Owner, string? Group,
+    OwnedInferencePermission Permissions, string[]? Allow, string[]? Deny,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NewRootIntent = null);
 
 // The proof is an opaque credential, never an assertion of the caller's owner or permissions.
 internal sealed class ProtectedCallerVerifier
@@ -24,18 +26,27 @@ internal sealed class ProtectedCallerVerifier
         foreach (var caller in callers)
         {
             if (caller is null || !OperationHeadProtocol.IsCanonicalDigest(caller.ProofSha256) ||
-                caller.Group is not { Length: 32 } group || !Guid.TryParseExact(group, "N", out var id) ||
-                group != id.ToString("N") || caller.Permissions == OwnedInferencePermission.None ||
+                !ValidBinding(caller) || caller.Permissions == OwnedInferencePermission.None ||
                 (caller.Permissions & ~permitted) != OwnedInferencePermission.None ||
                 caller.Allow is { Length: > 32 } || caller.Deny is { Length: > 32 } ||
                 !scopes.TryAdd(caller.ProofSha256, new(caller.Owner, caller.Permissions,
-                    existingGroup: group, allow: caller.Allow, deny: caller.Deny)))
+                    newRootIntent: caller.NewRootIntent, existingGroup: caller.Group, allow: caller.Allow, deny: caller.Deny)))
                 throw new RouterConfigException("Protected ingress has an invalid caller enrollment.");
         }
         _scopes = scopes.ToFrozenDictionary(StringComparer.Ordinal);
     }
 
     internal IReadOnlyCollection<VerifiedInferenceScope> Scopes => _scopes.Values;
+
+    private static bool ValidBinding(ProtectedCallerEnrollment caller)
+    {
+        if (caller.NewRootIntent is { } intent)
+            return caller.Group is null && OwnedPrivatePolicy.IsIdentifier(intent) &&
+                caller.Permissions.HasFlag(OwnedInferencePermission.CreateRoot | OwnedInferencePermission.Read) &&
+                (caller.Permissions & (OwnedInferencePermission.CommercialInference | OwnedInferencePermission.Tune)) == OwnedInferencePermission.None;
+        return !caller.Permissions.HasFlag(OwnedInferencePermission.CreateRoot) &&
+            Guid.TryParseExact(caller.Group, "N", out var id) && caller.Group == id.ToString("N");
+    }
 
     internal ValueTask<VerifiedInferenceScope?> VerifyAsync(HttpContext context, CancellationToken ct)
     {

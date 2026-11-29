@@ -22,6 +22,7 @@ public sealed partial class DirectChatTransportTests
         private readonly ConcurrentDictionary<string, CommitHold> _accountHolds = new(StringComparer.Ordinal);
         private readonly ConcurrentQueue<CommercialSensitivityCommand> _sensitivity = [];
         private readonly Dictionary<string, CommercialSensitivityCommand> _sentCommands = new(StringComparer.Ordinal);
+        private readonly HashSet<CommercialSensitivityIntent> _loweringIntents = [];
         private readonly Dictionary<string, CommercialSpendHead> _accounts = new(StringComparer.Ordinal);
         private readonly Dictionary<Guid, CommercialRateIngress> _pending = [];
         private readonly HashSet<CommercialSpendReceipt> _verified = [];
@@ -60,6 +61,8 @@ public sealed partial class DirectChatTransportTests
         internal X509Certificate2? ManagerGrantCertificate { get; set; }
         internal SignedManagerWriterGrant[]? LatestManagerGrants { get; private set; }
         internal TaskCompletionSource<CommercialSensitivityApplied> SensitivityApplied { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<CommercialSensitivityApplied> LoweringApplied { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal CommercialSensitivityIntent[] LoweringIntents { get { lock (_gate) return [.. _loweringIntents]; } }
         internal int PendingRates { get { lock (_gate) return _pending.Count; } }
         internal int PendingSubscriptions { get { lock (_gate) return _subscriptionPending.Count; } }
 
@@ -114,15 +117,26 @@ public sealed partial class DirectChatTransportTests
             Redeliver(receipt);
         }
 
-        internal void SendSensitivity(Guid store, CommercialSensitivityGrant grant, string operation, long revision)
+        internal void SendSensitivity(Guid store, CommercialSensitivityGrant grant, string operation, long revision,
+            bool sensitive = true, string? group = null)
         {
             lock (_gate)
             {
                 var session = _session ?? throw new InvalidOperationException();
                 var command = new CommercialSensitivityCommand(Domain, session.Writer, Manifest, store, grant.Id,
-                    grant.Owner, grant.Group, operation, revision, Sensitive: true);
+                    grant.Owner, group ?? grant.Group ?? throw new InvalidOperationException(), operation, revision, sensitive);
                 _sentCommands[operation] = command;
                 _sensitivity.Enqueue(command);
+            }
+        }
+
+        internal void ApproveLowering(CommercialSensitivityIntent intent)
+        {
+            lock (_gate)
+            {
+                Assert.Contains(intent, _loweringIntents);
+                SendSensitivity(intent.PolicyStore, new(intent.Grant, intent.Owner, intent.Group), intent.Operation,
+                    intent.ExpectedRevision, intent.Sensitive);
             }
         }
 
@@ -310,7 +324,13 @@ public sealed partial class DirectChatTransportTests
                         if (_sentCommands.GetValueOrDefault(applied.Command.Operation) != applied.Command ||
                             applied.Command.Writer != _session?.Writer || applied.Revision <= applied.Command.ExpectedRevision ||
                             applied.PossibleExposures < 0) return reply;
-                        SensitivityApplied.TrySetResult(applied);
+                        (applied.Command.Sensitive ? SensitivityApplied : LoweringApplied).TrySetResult(applied);
+                        return reply with { Accepted = true };
+                    }
+                case CommercialAuthorityOperation.RequestSensitivityLowering when request.SensitivityIntent is { Sensitive: false } intent:
+                    lock (_gate)
+                    {
+                        _loweringIntents.Add(intent);
                         return reply with { Accepted = true };
                     }
                 default:

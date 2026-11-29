@@ -1,11 +1,19 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.222)
+Status: draft, continuously revised (v0.12.226)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.226 — refuse new sensitivity lowering intents for insensitive groups and exhausted operation journals while preserving exact replay (§§6, 14).
+
+- v0.12.225 — fence unresolved Pi root enrollment, retain observed store and revision across reload and proof rotation, and refresh peers after confirmed human approval (§13.2).
+
+- v0.12.224 — register both Pi sensitivity commands, read a new enrolled root before inference, and submit off requests for separate human approval with confirmed same-store readback (§13.2).
+
+- v0.12.223 — bind pre-enrolled protected roots and apply revision-bound sensitivity lowering through independent human authority (§§5.6, 5.7.3, 6, 13.2, 14).
 
 - v0.12.222 — declare metering once for a serving host and attribute its selected route to the completed ticket (§§7, 10, 13.2).
 
@@ -22,6 +30,7 @@ relative to the checkout unless the example specifies an absolute path.
 - v0.12.204 — restore the four-page terminal monitor, live ordinary thread previews and optional request metadata. Owned listeners and forwarders exclude unscoped preview capture and inspection (§§6.1, 10–11).
 - v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
+- v0.12.213 — request authenticated group sensitivity escalation in Pi, block dependent AIR dispatch until confirmation, and bind protected inference to its session credential (§13.2).
 - v0.12.201 — add the read-only Pi `/sensitivity` command for the current session’s bound AIR policy group (§13.2).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.199 — add versioned automatic context fit for qualified warm Maya DeepSeek residents. Measure the original queued body before selecting a route, then verify the selected worker's fresh body-bound plan before the inference POST. Preserve the protected request's deadline and cancel outstanding speculative reads at queue exit (§§6, 7.6, 10, 14).
@@ -2923,6 +2932,11 @@ owner. A new group begins insensitive and freezes the verified destination
 restrictions before its first request can be enqueued. Repeating or renaming a thread
 under the same intent keeps the policy group and its current sensitivity. Existing
 scopes require the same canonical `X-Inference-Policy-Group` value on each request.
+The protected commercial enrollment can authorize a single new root for a specific
+caller proof and owner through `NewRootIntent` and `CreateRoot`. The trusted launcher
+uses that enrolled proof to bind the root before inference and retains the resulting
+group for resumed and derived sessions. Each bootstrap proof authorizes only its
+one configured intent. The request supplies no owner, intent or policy value.
 Successful resolution writes the authorized group in that response header. The group
 ID, any thread name, and the reload bearer alone confer no authority. Owned mode
 accepts no preconfigured legacy thread registrations. An omitted thread header keeps
@@ -3039,9 +3053,12 @@ ticket and SSE event history remain in memory.
 
 The handler independently allows the enrolled models and serving probes as service
 traffic with no caller body. Request-derived count/tokenize, managed and commercial
-paths require their own qualified authorization and remain unavailable. Lowering
-sensitivity requires separately qualified human authority and remains unavailable.
-A private policy verifier or a local `Administer` permission cannot grant that authority.
+paths require their own qualified authorization. Lowering requires the independently
+enrolled human approval path (§5.7.3). AIR applies an approval under the same group
+fence and advances the revision when the level changes. The transition preserves the
+prior attempt and spending evidence. The journal records the target for historical
+operation retries. A replay reports the recorded result and the current effective
+policy even after a later change. Existing escalation records retain their meaning.
 
 ### 5.7 Configured direct chat transport
 
@@ -3318,10 +3335,22 @@ and event sequence commit. Account retirement and public flush are separate.
 
 On the authority control stream a sensitivity command names its current manifest and session,
 enrolled grant, group and store, operation identity and expected revision. The update acknowledgment
-confirms delivery to a bounded worker. This worker uses the ordinary scoped policy escalation and
-acknowledges application on a separate authenticated exchange after the anchored policy commit and
-local publication. Heartbeats continue independently during the group CAS. The authority may
+confirms delivery to a bounded worker. For escalation, the worker uses the existing scoped operation.
+It acknowledges application on a separate authenticated exchange after the anchored policy commit
+and local publication. Heartbeats continue independently during the group CAS. The authority may
 retry the same bound operation after an uncertain acknowledgment.
+
+A managed commercial enrollment can separately declare a `HumanLowering` grant for an
+owner and existing group or an owner and enrolled new-root intent. A lowering intent goes
+from the authenticated writer to the authority through `RequestSensitivityLowering`.
+The authority retains and deduplicates the pending request, obtains independent human
+approval and delivers an exact command scoped to the current manifest, writer, grant,
+store, owner, resolved group, operation, expected revision and false target. AIR checks
+that binding and the group revision before applying the command. The authority confirms
+intake independently of authorization. AIR reports applied approval only after group
+publication. The same control stream carries the escalation command using its own
+enrolled grant. The deployment provisions the launcher proof, the human approval system
+and credential isolation outside AIR.
 
 #### 5.7.4 Weighted subscription admission
 
@@ -3404,10 +3433,29 @@ concurrent transition returns `409 policy_transition_pending`. A full journal re
 `Sensitive`, `CurrentRevision`, `CurrentSensitive` and `PossibleExposures`. The router
 uses the new revision after confirmed publication. A dependent client waits for the
 acknowledgment or reads confirmed state after recovery. Scoped status adds effective revision,
-sensitivity, admission state and unresolved intent count. The scoped ticket distinguishes
+sensitivity, admission state, unresolved intent count and `Policy.Effective.PolicyStore`.
+The scoped ticket distinguishes
 `AttemptPolicyRevision` and `Sensitive` from `CurrentPolicyRevision`, `CurrentSensitivity`,
 `PolicyAdmissionState` and `PrivateAttemptMayHaveSent`. Status describes observed policy
 and authorization independently of physical send or cancellation settlement.
+
+`POST /admin/policy/sensitivity/intent` accepts the same request fields with
+`sensitive: false`. The verified group-bound scope requires `EscalateSensitivity`.
+An authority-enrolled intent returns `202` with `Operation`, `PolicyStore`, `Group`,
+`ExpectedRevision` and `Sensitive: false`. The reply records intent intake. Clients
+read scoped effective policy for the confirmed level. AIR recognizes exact applied
+operation retries even after the journal fills. New lowering requests require a
+currently sensitive group and an available operation slot. AIR returns `409` for
+an already-insensitive group, stale revision or changed binding, `429` for a full
+journal, `403` for unavailable approval capability and `503` for an unreachable authority.
+Store identities are serialized as dashed UUID strings.
+
+`POST /admin/policy/root` accepts a verified `CreateRoot` scope enrolled for one
+owner and new-root intent. The request has an empty body and omits the group header.
+A successful `200` supplies `X-Inference-Policy-Group` and a body with `PolicyStore`,
+`Group`, `Revision`, `Sensitive` and `AdmissionState` after root publication.
+Each retry resolves that same group and returns its observed policy. A launcher
+persists the group association and supplies it to subsequent scoped operations.
 
 For configured direct chat, `commercial_request_unsupported` and
 `commercial_provider_bad_request` and `commercial_charge_unbounded` return 400.
@@ -6031,18 +6079,64 @@ earlier request.
 
 **Pi request dialect.** A model with a hosted or unknown candidate uses the standard OpenAI envelope. All candidate offers, including aliases, must agree on optional fields and reasoning efforts. Pi advertises only those shared settings and serializes top-level reasoning effort for qualified OpenAI offers. Qualified local-only offers retain their native template controls and telemetry. Explicit unsupported payload requirements fail before inference. The same provider boundary covers ordinary, retry and auxiliary requests. [Operator capability file](tools/pi-air/README.md#configure-request-fields-for-an-air-route)
 
-**Pi sensitivity reads.** `/sensitivity` displays the confirmed level and revision for the AIR policy group bound to the current Pi session. It reports `unknown` when the binding or confirmation is unavailable. The command accepts no operands, sends no inference and changes no policy. A peer extension can send `air:sensitivity:read:v1` with the current
+**Pi sensitivity commands.** Pi handles `/sensitive` and `/sensitivity` as commands before inference.
+A bare command reads the confirmed level and revision for the AIR policy group bound to the current Pi session.
+It reports `unknown` when the binding or confirmation is unavailable. Both spellings accept `on` or
+`sensitive` to request escalation with the separate protected group escalation proof. The one-way
+`set_thread_sensitivity` tool uses the same escalation path. The operation uses the last confirmed
+revision and retains its operation ID across an ambiguous response. Pi retries an unresolved
+operation only in its original store and scope. A legacy unresolved operation without a store
+identifier requires external reconciliation. Dependent AIR sends require the matching acknowledgment
+and fresh sensitive state in that store, or an already-confirmed sensitive group.
+
+The reader resolves an explicit binding file or the conventional private per-user binding file
+before each observation. A trusted launcher may instead provision a fresh root with a pinned
+Pi session ID and directory, a separate root proof, and scoped read and inference proofs.
+Pi starts enrollment on session startup even when its transcript file is still lazy. It
+requires the canonical scoped group in the confirmed root response and saves the resulting
+binding for the exact session ID and file. A peer can obtain the confirmed policy before the
+first inference. An existing transcript or derived session needs its own established binding.
+Explicit root mode fences the ordinary route until Pi resolves its exact authorized root or a
+separately enrolled exact binding. A missing saved path or mismatched root identity blocks inference.
+
+With either command, `off` or `insensitive` reads policy first. An already-insensitive group needs
+no mutation or approval. A confirmed sensitive group with an enrolled policy change proof can submit
+an intent to the bound AIR listener. Pi retains the operation ID at the observed store, group and
+revision for retries. A matching intake receipt means the request awaits separate human approval.
+Pi reports a lowered policy after a fresh, confirmed scoped read. When Pi previously required
+sensitivity for the session, it releases that guard only on a confirmed insensitive read at a
+strictly newer revision in the same store and group as the request. For an accepted request, Pi
+polls scoped status while the session is active for up to one minute from intake. A confirmed off
+result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
+sessions stops that wait. A restored session can resume the remaining wait. An unresolved
+escalation keeps dependent inference blocked.
+
+Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference
+proof. Failed escalation, unavailable inference authority or a changed protected binding blocks
+dependent chat, including compaction. A control-only binding blocks inference for the bound
+session. Pi guards prompts and summaries on another selected provider. Protected ticket monitoring
+and remote cancellation are unavailable. [Binding and deployment scope](tools/pi-air/README.md#read-current-session-sensitivity-from-another-extension)
+
+A peer extension can send `air:sensitivity:read:v1` with the current
 Pi session ID and a reply callback. AIR loads the saved session's externally authorized
 HTTPS origin, group and enrolled read-proof reference from its private operator binding.
 The scoped `GET /admin/status` request uses that proof and the canonical group header.
 Its result contains only `sensitivity` and, for a known value, the positive policy `revision`.
 Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
 bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
-produce `unknown`. One read can be in flight per active binding. Later queries can share a
+produce `unknown`. Pi retains the highest observed revision and its store for the bound group
+across reloads and credential rotation. A read-only binding can query a legacy store-less response
+until it confirms a store identity. To activate mutation or inference, Pi needs a store-identified
+response at a consistent revision. One read can be in flight per active binding. Later queries can share a
 fresh read started after their arrival. Replies follow read order. The bounded waiting list
 returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
-Switches, forks, tree changes and reload discard outstanding observations and resolve scope
+Switches, forks, tree changes and reload discard outstanding reads and resolve scope
 from the current session. A matching saved-session binding is required on restore.
+
+A trusted launcher can bind one independently enrolled new conversation root through §6 before
+starting inference. A restore or derivation carries the original group association. Clients use
+scoped status from that store to observe the result of a sensitivity operation. Intent intake alone
+leaves the effective level as confirmed by AIR.
 `air:sensitivity:refresh:v1` announces a context change without any payload. Peer extensions
 query on load, on refresh and after policy changes. The read adds no authorization for
 policy mutations or inference.
@@ -6123,7 +6217,18 @@ actual provider's admission contract.
   stays available during stalled preparation and terminal journal I/O, and remains
   occupied while the sender is active. Capture mutated projections, socket loss after
   body receipt, and group-local quarantine. Tests use disposable loopback transports
-  and controlled authorities.
+  and controlled authorities. Verify the store, owner, group, revision and target of
+  human approval, and recover a lowered revision after lost confirmation. Replay the
+  exact operation after another escalation and read both the original outcome and
+  the current policy. Refuse new lowering requests for insensitive groups and full
+  operation journals while preserving exact replay in both cases.
+- **Protected human lowering** (`StockProcessCombinesManagedAndMeteredWriter`):
+  exercise protected direct and forwarded listeners with a disposable external
+  authority. Bind an enrolled root initially insensitive, raise it, reopen it under a
+  new writer, refuse mismatched and read-only scope, and separate durable lowering
+  confirmation from intake. These fixtures establish the writer's verification.
+  The installed deployment supplies independent evidence of launcher and human
+  authorization and credential isolation.
 
 - **Unit**: priority comparability, queue ordering/overflow, scheduler
   scoring (affinity vs busy), serving-profile escalation decisions (fit, smallest

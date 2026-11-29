@@ -16,6 +16,8 @@ internal static partial class AirServerJson
     [JsonSerializable(typeof(RouterStats))]
     [JsonSerializable(typeof(ScopedRouterStats))]
     [JsonSerializable(typeof(OwnedSensitivityOutcome))]
+    [JsonSerializable(typeof(OwnedLoweringIntent))]
+    [JsonSerializable(typeof(OwnedRootBinding))]
     [JsonSerializable(typeof(TicketSnapshot))]
     [JsonSerializable(typeof(SwitchAck))]
     [JsonSerializable(typeof(SwitchOperationSnapshot))]

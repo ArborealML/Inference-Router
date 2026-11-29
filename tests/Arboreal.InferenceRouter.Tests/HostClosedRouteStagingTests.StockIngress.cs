@@ -354,7 +354,7 @@ public sealed partial class HostClosedRouteStagingTests
     {
         using var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", caller.Proof);
-        request.Headers.Add(ProtectedIngressProtocol.Group, caller.Group);
+        if (caller.Group.Length != 0) request.Headers.Add(ProtectedIngressProtocol.Group, caller.Group);
         if (profile is not null) request.Headers.Add("X-Inference-Profile", profile);
         if (thread is not null) request.Headers.Add("X-Inference-Thread", thread);
         if (body is not null)

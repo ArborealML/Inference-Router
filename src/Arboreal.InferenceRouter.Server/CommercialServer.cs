@@ -22,10 +22,17 @@ internal sealed record CommercialServerEnrollment(int Version, Guid Domain, stri
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionPlan[]? Subscriptions = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CommercialManagedIngress? Managed = null);
 
-internal sealed record CommercialSensitivityGrant(Guid Id, string Owner, string Group)
+internal sealed record CommercialSensitivityGrant(Guid Id, string Owner, string? Group,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool HumanLowering = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? NewRootIntent = null)
 {
     internal bool IsValid() => Id != Guid.Empty && OwnedPrivatePolicy.IsIdentifier(Owner) &&
-        Guid.TryParseExact(Group, "N", out var parsed) && parsed.ToString("N") == Group;
+        (NewRootIntent is null
+            ? Guid.TryParseExact(Group, "N", out var parsed) && parsed.ToString("N") == Group
+            : Group is null && HumanLowering && OwnedPrivatePolicy.IsIdentifier(NewRootIntent));
+
+    internal bool Matches(OwnedPolicyGroup group) => Owner == group.Owner &&
+        (Group is null ? NewRootIntent == group.RootIntent : Group == group.Group);
 }
 
 internal sealed record CommercialManagedIngress(ProtectedWriterIngress Ingress, string WriterLeafSha256, string RouterLeafSha256,
@@ -35,7 +42,9 @@ internal sealed record CommercialManagedIngress(ProtectedWriterIngress Ingress, 
         OperationHeadProtocol.IsCanonicalDigest(WriterLeafSha256) && OperationHeadProtocol.IsCanonicalDigest(RouterLeafSha256) &&
         WriterLeafSha256 != RouterLeafSha256 && WriterLeafSha256 != Ingress.ForwarderLeafSha256 && RouterLeafSha256 != Ingress.ForwarderLeafSha256 &&
         SensitivityGrants is { Length: > 0 and <= 32 } && SensitivityGrants.All(grant => grant is not null && grant.IsValid()) &&
-        SensitivityGrants.Select(grant => grant.Id).Distinct().Count() == SensitivityGrants.Length;
+        SensitivityGrants.Select(grant => grant.Id).Distinct().Count() == SensitivityGrants.Length &&
+        SensitivityGrants.Where(grant => grant.HumanLowering).GroupBy(grant => (grant.Owner, grant.Group, grant.NewRootIntent))
+            .All(group => group.Count() == 1);
 
     internal CommercialManagedWriterOpen OpenFor(ProtectedWriterRecovery recovery) => new(Ingress.WriterFence.Identity,
         recovery.Epoch, recovery.IngressIdentity, RouterLeafSha256, [.. Ingress.Managers.Select(manager => manager.Authority)]);
@@ -50,7 +59,7 @@ internal static class CommercialServer
 {
     private const OwnedInferencePermission Permissions = OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
         OwnedInferencePermission.Cancel | OwnedInferencePermission.ControlThread | OwnedInferencePermission.EscalateSensitivity |
-        OwnedInferencePermission.CommercialInference | OwnedInferencePermission.CommercialOverflow;
+        OwnedInferencePermission.CommercialInference | OwnedInferencePermission.CommercialOverflow | OwnedInferencePermission.CreateRoot;
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
         Justification = "The process owns the combined authority session and closes it in finally after both stores retire.")]
@@ -82,6 +91,10 @@ internal static class CommercialServer
                 cancellationToken: ct).ConfigureAwait(false);
             policy.BindWriterFence(() => authority.IsCurrent, authority.TryConsumeWriter);
             var owned = new OwnedPrivateServerComposition(policy, destinations, verifier.VerifyAsync);
+            if (enrollment.Managed?.SensitivityGrants is { } sensitivityGrants && sensitivityGrants.Any(grant => grant.HumanLowering))
+                owned.SubmitLoweringIntent = async (group, operation, revision, isNew, token) =>
+                    await SubmitLoweringIntentAsync(authority, policy, sensitivityGrants, group, operation, revision, isNew, token)
+                        .ConfigureAwait(false);
             if (enrollment.Managed is null) owned.Policy.ValidateTopology(config, unqualifiedComposition: false);
             foreach (var caller in verifier.Scopes)
             {
@@ -89,8 +102,9 @@ internal static class CommercialServer
                     caller.Permits(OwnedInferencePermission.CommercialInference) &&
                     (caller.Owner != enrollment.PayingOwner || caller.ExistingGroup != enrollment.PayingGroup ||
                      !(caller.Permits(OwnedInferencePermission.Inference) || caller.Permits(OwnedInferencePermission.Read))) ||
-                    await policy.ResolveAsync(caller, caller.ExistingGroup, false, ct).ConfigureAwait(false) is not { } group ||
-                    !owned.Policy.ValidRestrictions(group)) throw InvalidEnrollment();
+                    caller.NewRootIntent is null &&
+                    (await policy.ResolveAsync(caller, caller.ExistingGroup, false, ct).ConfigureAwait(false) is not { } group ||
+                     !owned.Policy.ValidRestrictions(group))) throw InvalidEnrollment();
             }
             var paying = new VerifiedInferenceScope(enrollment.PayingOwner, OwnedInferencePermission.Inference, existingGroup: enrollment.PayingGroup);
             var paidGroup = await policy.ResolveAsync(paying, enrollment.PayingGroup, false, ct).ConfigureAwait(false) ?? throw InvalidEnrollment();
@@ -103,6 +117,13 @@ internal static class CommercialServer
             {
                 foreach (var grant in combined.SensitivityGrants)
                 {
+                    if (grant.NewRootIntent is { } rootIntent)
+                    {
+                        if (!verifier.Scopes.Any(scope => scope.Owner == grant.Owner && scope.NewRootIntent == rootIntent &&
+                                scope.Permits(OwnedInferencePermission.CreateRoot | OwnedInferencePermission.EscalateSensitivity)))
+                            throw InvalidEnrollment();
+                        continue;
+                    }
                     var scope = new VerifiedInferenceScope(grant.Owner, OwnedInferencePermission.EscalateSensitivity, existingGroup: grant.Group);
                     if (await policy.ResolveAsync(scope, grant.Group, false, ct).ConfigureAwait(false) is not { } group ||
                         !owned.Policy.ValidRestrictions(group)) throw InvalidEnrollment();
@@ -162,14 +183,19 @@ internal static class CommercialServer
         {
             await foreach (var command in authority.ReadSensitivityAsync(ct).ConfigureAwait(false))
             {
-                if (command.PolicyStore != policy.Identity || !grants.Contains(new(command.Grant, command.Owner, command.Group))) continue;
+                if (command.PolicyStore != policy.Identity ||
+                    Array.Find(grants, candidate => candidate.Id == command.Grant && candidate.Owner == command.Owner &&
+                        candidate.HumanLowering != command.Sensitive) is not { } grant) continue;
                 try
                 {
                     var scope = new VerifiedInferenceScope(command.Owner, OwnedInferencePermission.EscalateSensitivity, existingGroup: command.Group);
-                    if (await policy.ResolveAsync(scope, command.Group, false, ct).ConfigureAwait(false) is not { } group) continue;
-                    var applied = await router.EscalateOwnedSensitivityAsync(group, command.Operation, command.ExpectedRevision, ct).ConfigureAwait(false);
-                    if (applied.Sensitive)
-                        _ = await authority.AcknowledgeSensitivityAsync(new(command, applied.Revision, applied.PossibleExposures), ct).ConfigureAwait(false);
+                    if (await policy.ResolveAsync(scope, command.Group, false, ct).ConfigureAwait(false) is not { } group ||
+                        !grant.Matches(group)) continue;
+                    var applied = command.Sensitive
+                        ? await router.EscalateOwnedSensitivityAsync(group, command.Operation, command.ExpectedRevision, ct).ConfigureAwait(false)
+                        : await router.LowerOwnedSensitivityAsync(group, new(command.PolicyStore, command.Owner, command.Group,
+                            command.Operation, command.ExpectedRevision, command.Sensitive), ct).ConfigureAwait(false);
+                    _ = await authority.AcknowledgeSensitivityAsync(new(command, applied.Revision, applied.PossibleExposures), ct).ConfigureAwait(false);
                 }
                 catch (Exception error) when (OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
                 {
@@ -178,6 +204,14 @@ internal static class CommercialServer
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
+    private static async ValueTask<bool> SubmitLoweringIntentAsync(CommercialAuthorityClient authority, OwnedPolicyStore policy,
+        CommercialSensitivityGrant[] grants, OwnedPolicyGroup group, string operation, long revision, bool isNew, CancellationToken ct)
+    {
+        var grant = Array.Find(grants, item => item.HumanLowering && item.Matches(group));
+        return grant is not null && (!isNew || await authority.RequestSensitivityLoweringAsync(new(policy.Identity, grant.Id, group.Owner,
+            group.Group, operation, revision, Sensitive: false), ct).ConfigureAwait(false));
     }
 
     private static async Task ReceiveSubscriptionsAsync(CommercialAuthorityClient authority, RouterCore router, CancellationToken ct)

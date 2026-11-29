@@ -74,7 +74,8 @@ an authenticating TLS proxy or an enrolled protected listener. See the
 - **Required upstream headers.** Set a literal policy header on every generation sent to a configured hosted engine or enrolled direct chat provider. AIR keeps each declaration scoped to that route and disables redirects. [Configuration](SPEC.md#7-configuration-toml)
 - **Pi session cost.** Attribute provider-reported USD charges and token-rate estimates to the completed AIR route. Declare shared unmetered serving hosts to record zero incremental cost. Pi persists each amount and its source and includes known amounts in `/session`. [Configuration](SPEC.md#7-configuration-toml)
 - **Operator controls.** Use `air status`, `air models`, `air tickets ID`, `air events` or the read-only `air top` monitor. Use the Engines, Queues, Events and Threads tabs to inspect live state, or follow one request with `air top --ticket ID`. Threads shows recent ordinary streamed chat previews for trusted operators. The waiting request’s ticket reports completed local switch steps through startup or adoption. The HTTP API supports cancellation and explicit model switches, and operators can enable authenticated config reload and exact target reset. [CLI and shell completion](SPEC.md#11-cli) · [Configuration reload](SPEC.md#77-runtime-configuration-reload)
-- **Pi integration.** The checked-in Pi 1.3 extension supplies a model picker, context controls, request status and cancellation, and backend-dependent throughput reporting. A turn retains its selected model and context across tool continuations. An ordinary explicit context choice sets a token minimum. AIR chooses the serving profile and parallelism. The optional numeric context floor needs an enrolled Maya DeepSeek text route and a supporting listener. A peer extension can read sensitivity for an authorized session and receives `unknown` when AIR cannot confirm it. [Pi setup and supported options](tools/pi-air/README.md)
+- **Pi integration.** The checked-in Pi 1.3 extension supplies a model picker, context controls, request status and cancellation, and backend-dependent throughput reporting. A turn retains its selected model and context across tool continuations. An ordinary explicit context choice sets a token minimum. AIR chooses the serving profile and parallelism. The optional numeric context floor needs an enrolled Maya DeepSeek text route and a supporting listener. An enrolled session can read confirmed group sensitivity before inference, escalate it, or request separate human approval to lower it. Chat and compaction use the protected inference credential. A failed escalation blocks dependent sends. [Pi setup and supported options](tools/pi-air/README.md)
+- **Protected conversation policy.** An enrolled launcher can bind a new insensitive root. The router preserves that policy group through resume and derivation. Authorized sessions can raise sensitivity, and a separately enrolled human authority can approve lowering for the exact group and revision. [Protected policy API](SPEC.md#6-http-surface-server-project)
 - **Offline tuning.** On Linux x64 with glibc, `air tune plan` turns a configured catalog into a workload manifest and `air tune compare` compares observed summaries. [Tuning commands](SPEC.md#11-cli)
 
 ### In progress
@@ -95,6 +96,9 @@ authority and a durable spend reservation. The
 without enabling paid requests. Subscription entitlements and billing,
 installed native retirement, broader numeric context fit, and hardware
 tuning across deployed backends remain in qualification.
+
+Installed sensitivity controls require provisioning the trusted root launcher and
+independent human approval authority for that deployment.
 
 ### Planned features
 
