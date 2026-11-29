@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-29T03:34:00Z'
-updated_date: '2026-11-29T15:41:00Z'
+updated_date: '2026-11-29T16:07:00Z'
 labels: []
 milestone: m-15
 dependencies:
@@ -60,5 +60,7 @@ Add optional machine and provider inventory to the existing unscoped status poll
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Independent plan review established the unscoped visibility boundary, separately namespaced hints, stable selection, and the distinction between reachability and engine health. Reuse the current status snapshots and navigation. The completed Threads native qualification released its implementation slot.
+The [Hosts tab candidate](https://github.com/ArborealML/Inference-Router/pull/190) passed 47 focused Release checks and initial native terminal navigation, including both relay credit settings. Production review identified a detail-scroll reset on status refresh. An enhanced terminal check reproduced it on the initial native binary. The first correction passed the managed terminal and ordinary native polls, but the native test still detected a viewport change after a manager disconnect and row reorder. The implementer is diagnosing this precise case.
+
+Display-only hints for the installed fourteen-engine configuration passed native offline validation. The staged mapping covers two machines and one commercial provider. Installed configuration changes remain separate from the workstation changeover.
 <!-- SECTION:NOTES:END -->

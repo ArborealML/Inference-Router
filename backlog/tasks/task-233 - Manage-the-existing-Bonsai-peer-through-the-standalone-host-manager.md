@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T15:43:00Z'
+updated_date: '2026-11-29T16:05:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -35,9 +35,11 @@ Use the existing socket identity, task registration and terminal receipt from th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [Bonsai adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed CPU buffered, streamed, cancellation and terminal-order checks. Its HIP image linked on the peer, passed the non-root loader check and is available to the private daemon. The installed projector reproduced the exact single-slot launches, including image, arguments, device mappings and read-only mounts.
+The [Bonsai adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed CPU buffered, streaming, cancellation and terminal-order checks. Its HIP image passed non-root loader checks on the peer. The stock projector reproduced both reviewed launch plans, including image, arguments, devices and mounts. The ordinary router and incumbent backend reported 65,536 tokens in one slot.
 
-The ordinary router and backend independently reported 65,536 tokens on the existing worker. Only the 8,192-token catalog matches the installed initial floor. The independent 64k successor preserved the predecessor bytes. The production reader on the peer accepted the complete successor over isolated authenticated sockets and refused mixed floor/records or swapped role certificates.
+Only the 8,192-token catalog matches the installed initial floor. A separate 64k successor preserved predecessor bytes. The stock reader accepted it on isolated authenticated sockets and refused mixed records/floors or swapped certificates. The live held-reader accepted the original pristine digest before and after refusing the exact successor digest. The manager reported no operation.
 
-The stock kernel guard refused the enclosing partition. The namespace keeper has additional effective device and network filters. A control bound to its subgroup passed, including rejection of an incorrect program ID. The render and compute devices have one incumbent holder. The installed held-reader accepted the original pristine digest before and after refusing the exact successor digest. The manager independently reported no operation. Align the partition and commission the approved worker through the supported lifecycle before displacing the existing resident.
+The stock kernel guard refused the real slice because the keeper has additional effective filters. A disposable CPU-only Docker test reproduced different filter sets for the governing slice, keeper and container. Even after three seconds of stable parent IDs, they changed across launch. Systemd cleanup also replaced the original slice’s IDs. All disposable resources were removed. A host-layout and recovery review is underway before changing enforcement.
+
+The live incumbent retained the same PID and launch stamp. Verified its executable and three mapped libraries by inode and digest, its retained container and image, and the candidate’s exact entrypoint, non-root identity and shared weights inode. A physical stop/restore and manager-owned request remain open.
 <!-- SECTION:NOTES:END -->
