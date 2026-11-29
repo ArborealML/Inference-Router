@@ -14,6 +14,7 @@ public sealed partial class RouterCore
     private const int OwnedDefaultStreamBufferLimitBytes = 256 * 1024;
     internal bool OwnedPolicyEnabled => _ownedPolicy is not null;
     internal bool RequiresOwnedPolicy => _ownedPolicy is not null && _workstationRoute is null;
+    internal bool HasWorkstationPolicy => _workstationRoute is not null;
     internal EventRing EventFeed => _events;
     internal EventRing OwnedEventFeed => _writerJournal?.Events ?? _events;
 

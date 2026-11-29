@@ -274,8 +274,9 @@ public sealed partial class RouterCore : IInferenceRouter
                         t.Engine is null && e.CanServeModel(t.Model, cap) && CanFitStatusRequest(e, cap, t)).ToArray(),
                 };
             }).ToArray();
-            var queues = _queues.Values.ToDictionary(q => q.Model, q => _workstationRoute is null ? q.Depth :
-                q.CaptureRound().Requests.Count(static request => request.Ticket.OwnedPolicy is null), StringComparer.Ordinal);
+            var queues = _workstationRoute is null ? _queues.Values.ToDictionary(q => q.Model, q => q.Depth, StringComparer.Ordinal) :
+                _queues.Values.Select(q => (q.Model, Count: q.CaptureRound().Requests.Count(static request => request.Ticket.OwnedPolicy is null)))
+                    .Where(static queue => queue.Count != 0).ToDictionary(static queue => queue.Model, static queue => queue.Count, StringComparer.Ordinal);
             var threads = _threads.Values.Where(static thread => thread.OwnerGroup is null).Select(ReadThreadStats).ToArray();
             return new RouterStats(Engines: engines, QueueDepths: queues, Threads: threads)
             {

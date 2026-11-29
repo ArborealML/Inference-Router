@@ -759,7 +759,8 @@ public static partial class ServerApp
         if (router.RequiresOwnedPolicy && owned?.Group is null) return OwnedScopeError(ctx);
         var generation = router.CurrentGeneration;
         var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}\"");
-        ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
+        if (owned is null || !router.HasWorkstationPolicy)
+            ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
         if (owned is null)
         {
             ctx.Response.Headers.ETag = tag;
