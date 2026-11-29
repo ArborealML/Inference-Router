@@ -10,7 +10,7 @@ internal sealed record TopRow(string Id, string Kind, string Summary, string Det
     string? Queue = null, string? PreviewTicket = null, string[]? Cells = null);
 // Each frame owns its rows. The producer never mutates them after publication.
 internal sealed record TopFrame(string Caption, TopRows Rows, TopTable Engines, TopTable Queues, TopTable Events,
-    string Scope, string? TicketDetail, bool Filtered, TopTable Threads, string? PreviewError);
+    string Scope, string? TicketDetail, bool Filtered, TopTable Threads, string? PreviewError, TopTable Hosts, string HostsMessage);
 
 // TableView asks for visible cells by index. A feed event only replaces the small history
 // suffix. Every engine and queue remains reachable without rebuilding the gauge rows.
@@ -68,6 +68,9 @@ internal sealed class TopTable(string[] headers, TopRow[] items) : ITableSource
 
 internal static class TopScreen
 {
+    private const int ThreadsPage = 3;
+    private const int HostsPage = 4;
+
     internal static void Run(Func<TopFrame> read, Action<TopRow> open, Action back, bool follow, Action<bool, string?> watch)
     {
         using var app = Application.Create();
@@ -79,7 +82,7 @@ internal static class TopScreen
         using var help = new Label { Y = Pos.AnchorEnd(1), Width = Dim.Fill(),
             Text = "←/→ tabs  ↑/↓ rows  Enter inspect  Tab details  Esc back  q quit" };
         window.Add(table, detail, help);
-        string[] titles = ["Engines", "Queues", "Events", "Threads"];
+        string[] titles = ["Engines", "Queues", "Events", "Threads", "Hosts"];
         var labels = new Label[titles.Length];
         var positions = new (string? Id, int Row, int Top, int Column)[titles.Length];
         int page = follow ? 2 : 0;
@@ -96,9 +99,16 @@ internal static class TopScreen
         {
             if (updating) return;
             int i = page;
-            watch(i == 3, i == 3 ? Selected()?.PreviewTicket : null);
-            string text = Selected()?.Detail ?? (i == 1 ? "No queued requests." : i == 2 ? "No observed events." : i == 3 ? "No streamed chat requests yet." : "Waiting for engine status.");
-            if (i == 3 && frame.PreviewError is { } error) text = "Preview unavailable (" + error + ")\n" + text;
+            watch(i == ThreadsPage, i == ThreadsPage ? Selected()?.PreviewTicket : null);
+            string text = Selected()?.Detail ?? (i switch
+            {
+                1 => "No queued requests.",
+                2 => "No observed events.",
+                ThreadsPage => "No streamed chat requests yet.",
+                HostsPage => frame.HostsMessage,
+                _ => "Waiting for engine status.",
+            });
+            if (i == ThreadsPage && frame.PreviewError is { } error) text = "Preview unavailable (" + error + ")\n" + text;
             if (i == 2) text = (frame.TicketDetail is { } ticketDetail ? ticketDetail + "\n" : "") + frame.Scope + "\n" + text;
             int width = Math.Max(1, detail.Viewport.Width - 1);
             if (width == lastWidth && string.Equals(text, lastDetail, StringComparison.Ordinal)) return;
@@ -106,7 +116,7 @@ internal static class TopScreen
             lastDetail = text;
             var lines = text.Split('\n').SelectMany(line => TextFormatter.WordWrapText(line, width)).ToArray();
             var priorLine = detail.SelectedItem;
-            string? ticket = i == 3 ? Selected()?.PreviewTicket : null;
+            string? ticket = i == ThreadsPage ? Selected()?.PreviewTicket : null;
             bool preserve = ticket is not null && ticket == lastPreviewTicket && detail.HasFocus;
             lastPreviewTicket = ticket;
             detail.SetSource<string>(new(lines));
@@ -119,7 +129,14 @@ internal static class TopScreen
         void RememberPosition() =>
             positions[page] = (Selected()?.Id, Row(), table.RowOffset, table.ColumnOffset);
 
-        TopTable CurrentTable() => page switch { 0 => frame.Engines, 1 => frame.Queues, 2 => frame.Events, _ => frame.Threads };
+        TopTable CurrentTable() => page switch
+        {
+            0 => frame.Engines,
+            1 => frame.Queues,
+            2 => frame.Events,
+            HostsPage => frame.Hosts,
+            _ => frame.Threads,
+        };
 
         void RenderTable()
         {

@@ -7,7 +7,7 @@ namespace Arboreal.InferenceRouter;
 internal sealed record HostManagerEnrollment(ExactTicketAdmission.DomainIdentity Domain, HostLifecycleCoordinator Controller,
     HostClosedRouteStaging Staging, IVerifiedDispatchIssuer Issuer, IReadOnlyDictionary<string, HostStagedRuntimeFixture?> Members,
     Func<HostClosedRouteStage, VerifiedDispatchResident?> ObserveResident,
-    Func<EngineDefinition, LifecycleTarget, VerifiedDispatchTarget?> ResolveRecipe);
+    Func<EngineDefinition, LifecycleTarget, VerifiedDispatchTarget?> ResolveRecipe, bool LocalExecutionProved = false);
 
 internal sealed partial class InProcessHostManager
 {
@@ -52,12 +52,22 @@ internal sealed partial class InProcessHostManager
         }
         Guid? commonWriter = null;
         var remoteDomains = new HashSet<string>(names, StringComparer.OrdinalIgnoreCase);
+        var executionHosts = new Dictionary<string, ExecutionHostEnrollment>(StringComparer.Ordinal);
         foreach (var remote in remotes ?? [])
         {
             if (!remote.Authority.IsValid() || !remoteDomains.Add(remote.Domain.Name) || !issuers.Add(remote.Client) ||
                 commonWriter is { } writer && remote.Authority.Writer != writer ||
                 remote.Recipes.Count == 0) throw InvalidEnrollment();
             commonWriter ??= remote.Authority.Writer;
+            if (remote.ExecutionHosts is { } hosts)
+                foreach (var (engine, host) in hosts)
+                {
+                    if (!remote.Recipes.Any(recipe => recipe.Engine == engine) || host?.IsValid() != true)
+                        throw InvalidEnrollment();
+                    var normalized = host with { Name = host.Name ?? host.Id };
+                    if (!executionHosts.TryAdd(host.Id, normalized) && executionHosts[host.Id] != normalized)
+                        throw InvalidEnrollment();
+                }
             foreach (var engine in remote.Recipes.Select(recipe => recipe.Engine).Distinct(StringComparer.Ordinal))
                 if (_members.ContainsKey(engine) || !_remoteEngines.TryAdd(engine, remote)) throw InvalidEnrollment();
         }
@@ -72,6 +82,8 @@ internal sealed partial class InProcessHostManager
         _commissioned.ContainsKey(enrollment.Domain);
 
     internal bool Owns(string engine) => _members.ContainsKey(engine) || OwnsRemote(engine);
+
+    internal bool ProvesLocalExecution(string engine) => _members.GetValueOrDefault(engine)?.LocalExecutionProved == true;
 
     internal bool IsResident(string engine) => Admission.IsManagedResident(engine);
 

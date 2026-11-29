@@ -19,6 +19,11 @@ class Router(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        self.server.paths.append(self.path)
+        if self.path.startswith("/admin/status") and self.server.host_phase == "stale":
+            self.send_response(503)
+            self.end_headers()
+            return
         self.send_response(200)
         if self.path.startswith("/admin/events"):
             self.send_header("Content-Type", "text/event-stream")
@@ -41,12 +46,33 @@ class Router(BaseHTTPRequestHandler):
             self.end_headers()
             engines = [dict(Engine=name, Healthy=True, SwitchingToward=None, Inflight=0,
                             LoadedModels=[name + "-model"]) for name in ("alpha", "zulu")]
-            self.wfile.write(json.dumps(dict(Engines=engines, QueueDepths={})).encode())
+            payload = dict(Engines=engines, QueueDepths={})
+            if self.server.host_phase:
+                engines.append(dict(Engine="cloud", Healthy=True, SwitchingToward=None, Inflight=1,
+                                    LoadedModels=["provider-model"]))
+                payload["Hosts"] = [
+                    dict(Kind="machine", Provenance="configured-hint", Id="one", Name="First host",
+                         Locality="local", Engines=["alpha"]),
+                    dict(Kind="machine", Provenance="enrollment", Id="two", Name="Second host",
+                         Locality="remote", Engines=["zulu"], ManagerLinks=[
+                             dict(State="unavailable" if self.server.host_phase == "reordered" else "reachable",
+                                  ObservedAt="2026-01-01T00:00:00Z")]),
+                    dict(Kind="provider", Provenance="provider-declaration", Id="cloud", Name="Example provider",
+                         Engines=["cloud"]),
+                ]
+                if self.server.host_phase == "reordered":
+                    rows = payload["Hosts"]
+                    payload["Hosts"] = rows[2:] + rows[:2]
+                elif self.server.host_phase == "removed":
+                    del payload["Hosts"][1]
+            self.wfile.write(json.dumps(payload).encode())
 
 
 def check(binary):
     with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Router) as server:
         server.preview_reads = 0
+        server.host_phase = None
+        server.paths = []
         threading.Thread(target=server.serve_forever, daemon=True).start()
         def tmux(*args):
             return subprocess.check_output(["tmux", "-S", directory + "/socket", *args], text=True)
@@ -106,13 +132,38 @@ def check(binary):
             assert server.preview_reads == 0
             key("Left")
             key("Left")
+            expect("[Hosts]", "Host inventory unavailable")
+            tmux("resize-window", "-t", "monitor", "-x", "100", "-y", "40")
+            server.host_phase = "ready"
+            expect("[Hosts]", "First host", "Second host", "Example provider", "Engine alpha")
+            key("Down")
+            expect("Enrolled execution host", "Engine zulu", "Manager reachable")
+            server.host_phase = "reordered"
+            expect("Enrolled execution host", "Engine zulu", "Manager link unavailable", "Example provider")
+            server.host_phase = "stale"
+            expect("Engine zulu", "Stale status received")
+            server.host_phase = "ready"
+            expect("Engine zulu", "Manager reachable")
+            server.host_phase = "removed"
+            text = expect("Configured commercial provider", "Configured models provider-model")
+            assert "Second host" not in text, text
+            server.host_phase = "ready"
+            expect("Second host", "Configured commercial provider")
+            key("Up")
+            expect("Engine zulu", "Manager reachable")
+            assert server.preview_reads == 0
+            key("Left")
             expect("[Threads]", "first prompt", "live reply")
             key("Down")
             expect("second prompt", "live reply")
             reads = server.preview_reads
             expect("second prompt", f"live reply {reads + 1}")
             key("Right")
+            expect("[Hosts]", "Engine zulu")
+            key("Right")
             expect("[Engines]", "zulu  healthy")
+            assert all(path.startswith(("/admin/events?", "/admin/status?", "/admin/thread-previews"))
+                       for path in server.paths), server.paths
             key("q")
         finally:
             subprocess.run(["tmux", "-S", directory + "/socket", "kill-server"], check=False)
@@ -237,7 +288,7 @@ def check_relay(binary, credit):
                 tmux("new-session", "-d", "-s", "monitor", "-x", "100", "-y", "48",
                      shlex.join([str(binary), "top", "-s", route]))
                 wait_for(lambda: "[Engines]" in tmux("capture-pane", "-pt", "monitor"), "the monitor")
-                tmux("send-keys", "-t", "monitor", "Left")
+                tmux("send-keys", "-t", "monitor", "Left", "Left")
                 in_flight = pool.submit(post)
                 for gate, words in zip(provider.gates[:-1], stages, strict=True):
                     gate.set()
