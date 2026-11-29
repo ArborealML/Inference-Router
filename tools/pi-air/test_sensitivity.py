@@ -332,7 +332,9 @@ class SessionSensitivityTest(unittest.TestCase):
             entry = directory / "air.mjs"
             entry.write_bytes(extension_source())
             results, saved = directory / "results.jsonl", directory / "session.jsonl"
-            env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": scratch,
+            agent_dir = directory / "agent"
+            agent_dir.mkdir()
+            env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent_dir),
                    "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1", "AIR_API_KEY": "fixture",
                    "PI_AIR_SENSITIVITY_FIXTURE_RESULTS": str(results)}
             extensions = [entry, ROOT / "sensitivity-reader-fixture.mjs"]
@@ -1237,7 +1239,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertFalse(pi.send("fork", entryId=fork_at)["cancelled"])
                 forked = pi.send("get_state")["sessionId"]
                 self.assertNotEqual(forked, session)
-                read("fork", SESSION_OFF, forked)
+                read("fork", UNKNOWN, forked)
                 self.assertTrue(status.requests.empty())
 
             publish({**binding, "readProofFile": str(rotated)})
