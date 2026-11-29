@@ -5,7 +5,7 @@ status: Blocked
 assignee:
   - '@claire'
 created_date: '2026-11-29T04:06:00Z'
-updated_date: '2026-11-29T05:05:00Z'
+updated_date: '2026-11-29T05:36:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -15,7 +15,7 @@ ordinal: 245000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Source implementers reached their usage limit. Authorize the integration coordinator to take the Hosts tab first and then the shared-model, sensitivity and Threads changes, or retain the assignments until implementation capacity returns. Reply in the existing direct message with “take them” or “wait” (about one minute). Existing review, verification and deployment requirements apply.
+Source implementers reached their usage limit. The Hosts tab retains its place as the next monitor feature. User sensitivity controls and live reasoning and tool calls in Threads both take precedence over shared model routing. Authorize the integration coordinator to take these source changes, or retain the assignments until implementation capacity returns. Reply in the existing direct message with “take them” or “wait” (about one minute). Existing review, verification and deployment requirements apply.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
