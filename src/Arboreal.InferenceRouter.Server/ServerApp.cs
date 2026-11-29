@@ -198,10 +198,12 @@ public static partial class ServerApp
         // Priority and identity defects are decided before consuming the body (§6).
         ThreadPriority? declaredPriority;
         string? threadId;
+        long? numericContext;
         try
         {
             declaredPriority = PriorityFromHeader(ctx);
             threadId = InferenceThreadFromHeader(ctx);
+            numericContext = NumericContextFromHeader(ctx);
             if (owned is not null && threadId is { Length: > 96 })
                 throw new RouterRequestException("invalid_request", "the owned thread name exceeds its limit");
         }
@@ -224,7 +226,7 @@ public static partial class ServerApp
         PrivateDestinationCapability? requiredCapability = null;
         try
         {
-            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = owned is null });
+            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = owned is null && numericContext is null });
             if (owned is not null)
                 requiredCapability = RouterCore.CheckOwnedWorkload(doc.RootElement,
                     !ctx.Request.Path.Value!.TrimEnd('/').Equals("/v1/completions", StringComparison.OrdinalIgnoreCase));
@@ -266,6 +268,7 @@ public static partial class ServerApp
                     CacheAffinityHash = owned is null ? affinity : null,
                     Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx),
                     RequiredContext = tuning?.RequiredContext ?? RequiredContextFromHeader(ctx),
+                    NumericContextMinimum = numericContext,
                 },
             };
             if (owned is null) ticket = await router.EnqueueHttpAsync(threadId, request, ct).ConfigureAwait(false);
@@ -340,6 +343,18 @@ public static partial class ServerApp
         var raw = ctx.Request.Headers["X-Inference-Required-Context"].ToString();
         if (raw.Length == 0) return null;
         return long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
+    }
+
+    private static long? NumericContextFromHeader(HttpContext ctx)
+    {
+        var headers = ctx.Request.Headers;
+        if (!headers.TryGetValue(ProtectedIngressProtocol.NumericContext, out var values)) return null;
+        if (headers.ContainsKey("X-Inference-Profile") || headers.ContainsKey("X-Inference-Required-Context") ||
+            values.Count != 1 || values[0] is not { Length: >= 1 and <= 19 } raw || raw[0] == '0' ||
+            raw.AsSpan().IndexOfAnyExceptInRange('0', '9') >= 0 ||
+            !long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var minimum))
+            throw new RouterRequestException("invalid_context", "X-Inference-Context requires one positive decimal floor without legacy context or profile headers.");
+        return minimum;
     }
 
     private static string? InferenceThreadFromHeader(HttpContext ctx)
@@ -616,7 +631,7 @@ public static partial class ServerApp
 
     private static int MapStatus(string code) => code switch
     {
-        "invalid_profile" or "invalid_priority" or "commercial_request_unsupported" or "commercial_provider_bad_request" or "commercial_charge_unbounded" => 400,
+        "invalid_profile" or "invalid_priority" or "invalid_context" or "context_does_not_fit" or "commercial_request_unsupported" or "commercial_provider_bad_request" or "commercial_charge_unbounded" => 400,
         "policy_revision_conflict" or "policy_transition_pending" => 409,
         "commercial_provider_billing" or "commercial_budget_exhausted" => 402,
         "commercial_provider_model_unavailable" => 404,
@@ -628,7 +643,7 @@ public static partial class ServerApp
         "deadline_exceeded" => 408,
         "cancelled" => 499,
         RouterCore.WriterAuthorityUnavailable => 503,
-        "switch_failed" or "model_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
+        "switch_failed" or "model_unavailable" or "context_fit_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,
         "engine_error" or "engine_unreachable" => 502,
@@ -692,6 +707,7 @@ public static partial class ServerApp
         if (router.OwnedPolicyEnabled && owned?.Group is null) return OwnedScopeError(ctx);
         var generation = router.CurrentGeneration;
         var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}\"");
+        ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
         if (owned is null)
         {
             ctx.Response.Headers.ETag = tag;

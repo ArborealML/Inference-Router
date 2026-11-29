@@ -151,6 +151,12 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         if ((!engine.Healthy && !engine.CanLoad) || engine.Switching || !engine.CanServeModel) return null;
         var model = request.Ticket.Model;
         var loaded = engine.Healthy && engine.LoadedModels.Contains(model, StringComparer.OrdinalIgnoreCase);
+        if (request.Request.Options?.NumericContextMinimum is { } floor)
+        {
+            if (loaded && engine.ActiveContextWindow >= floor && engine.Observation.Capability.Serving.TotalSlots > 0)
+                return new(false, null);
+            if (!engine.CanLoad) return null;
+        }
         var named = request.Request.Options?.Profile;
         ServingProfile? target = null;
         if (named is not null)

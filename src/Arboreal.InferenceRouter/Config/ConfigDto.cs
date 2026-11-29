@@ -68,6 +68,7 @@ public sealed class EngineDto
     [JsonPropertyName("models_context_window_path")][TomlPropertyName("models_context_window_path")]
     public string? ModelsContextWindowPath { get; set; }
     [JsonPropertyName("loaded_requires_status_loaded")][TomlPropertyName("loaded_requires_status_loaded")] public bool? LoadedRequiresStatusLoaded { get; set; }
+    [JsonPropertyName("maya_context_fit")][TomlPropertyName("maya_context_fit")] public MayaContextFitDto? MayaContextFit { get; set; }
     [JsonPropertyName("response_timeout_ms")][TomlPropertyName("response_timeout_ms")] public int? ResponseTimeoutMs { get; set; }
     [JsonPropertyName("stream_idle_timeout_ms")][TomlPropertyName("stream_idle_timeout_ms")] public int? StreamIdleTimeoutMs { get; set; }
     [JsonPropertyName("remote")][TomlPropertyName("remote")] public bool? Remote { get; set; }
@@ -78,6 +79,15 @@ public sealed class EngineDto
     [JsonPropertyName("catalog")][TomlPropertyName("catalog")] public Dictionary<string, ModelDto>? Catalog { get; set; }
     [JsonPropertyName("lifecycle")][TomlPropertyName("lifecycle")] public string? Lifecycle { get; set; }
     [JsonPropertyName("docker")][TomlPropertyName("docker")] public DockerDto? Docker { get; set; }
+}
+
+public sealed class MayaContextFitDto
+{
+    [JsonPropertyName("renderer")][TomlPropertyName("renderer")] public string? Renderer { get; set; }
+    [JsonPropertyName("model")][TomlPropertyName("model")] public string? Model { get; set; }
+    [JsonPropertyName("version")][TomlPropertyName("version")] public string? Version { get; set; }
+    [JsonPropertyName("template_sha256")][TomlPropertyName("template_sha256")] public string? TemplateSha256 { get; set; }
+    [JsonPropertyName("context_reserve")][TomlPropertyName("context_reserve")] public int? ContextReserve { get; set; }
 }
 
 public sealed class DockerDto : ITomlOnDeserialized

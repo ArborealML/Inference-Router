@@ -480,6 +480,7 @@ public static class RouterConfigLoader
             ModelsEndpoint = e.ModelsEndpoint ?? "/models",
             ModelsContextWindowPath = e.ModelsContextWindowPath,
             LoadedRequiresStatusLoaded = e.LoadedRequiresStatusLoaded ?? false,
+            MayaContextFit = ParseMayaContextFit(e.MayaContextFit, name, kind, endpoint, owner, e.LifecycleGroup, docker, catalog, responseTimeoutMs),
             Capabilities = capabilities,
             Catalog = catalog,
             Remote = e.Remote ?? false,
@@ -496,6 +497,24 @@ public static class RouterConfigLoader
             throw new RouterConfigException($"engine.{name}.lifecycle_group requires an explicit nonempty Docker resource group");
         _ = definition.ResolveLifecycleOwner();
         return definition;
+    }
+
+    private static MayaContextFitDefinition? ParseMayaContextFit(MayaContextFitDto? fit, string name, EngineKind kind,
+        Uri endpoint, EngineLifecycleOwner owner, string? group, DockerLifecycleConfig? docker,
+        IReadOnlyDictionary<string, EngineModelDefinition> catalog, int responseTimeoutMs)
+    {
+        if (fit is null) return null;
+        if (responseTimeoutMs <= 0)
+            throw new RouterConfigException($"engine.{name}.maya_context_fit requires a positive response_timeout_ms.");
+        if (kind != EngineKind.OpenAiCompatible || !OwnedPrivatePolicy.IsPrivateLiteral(endpoint) ||
+            endpoint.AbsolutePath is not ("/v1" or "/v1/") ||
+            owner != EngineLifecycleOwner.External && !(owner == EngineLifecycleOwner.Router && group is not null && docker?.ImageIdentity is not null) ||
+            fit.Renderer != MayaContextFit.Renderer || fit.Model is not { Length: > 0 and <= 128 } model || !catalog.ContainsKey(model) ||
+            fit.Version is not { Length: > 0 and <= 128 } version || version != version.Trim() ||
+            fit.TemplateSha256 is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigit) ||
+            fit.ContextReserve is not >= 8)
+            throw new RouterConfigException($"engine.{name}.maya_context_fit requires a loopback Maya /v1 endpoint, renderer deepseek-text-v1, a catalog model, version, template SHA-256 and a context reserve of at least eight tokens. Router-managed enrollment requires a local Docker group and pinned image.");
+        return new(fit.Renderer, model, version, digest.ToUpperInvariant(), fit.ContextReserve.Value);
     }
 
     private static string? ParseDockerEntrypoint(string? value, string engine)

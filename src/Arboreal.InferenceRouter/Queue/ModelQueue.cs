@@ -28,7 +28,7 @@ public sealed class QueuedRequest
     public required long PromptChars { get; init; }
     /// <summary>Context demand for tier selection, from the client minimum or the prompt estimate (§7.6).</summary>
     public long RequiredContextTokens { get; init; }
-    internal long ExplicitContextMinimum => Math.Max(0L, Request.Options?.RequiredContext ?? 0);
+    internal long ExplicitContextMinimum => Math.Max(0L, Request.Options?.NumericContextMinimum ?? Request.Options?.RequiredContext ?? 0);
 
     // Called under the model queue gate. The ticket, original sequence and age stay with this node.
     internal bool RefreshInheritedPriority(ThreadPriority priority)

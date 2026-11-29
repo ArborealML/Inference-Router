@@ -136,9 +136,10 @@ class SessionSensitivityTest(unittest.TestCase):
         agent_dir.mkdir()
         (agent_dir / "settings.json").write_text(json.dumps({"retry": {"enabled": False}, "compaction": {"enabled": False}}))
 
-        with ScopedStatus(directory).running() as status, FakeRouter().running() as inference:
+        with ScopedStatus(directory).running() as status, FakeRouter(numeric=True).running() as inference:
             env = {"HOME": str(directory), "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent_dir),
                    "PI_AIR_BASE_URL": f"http://127.0.0.1:{inference.server_port}/v1", "AIR_API_KEY": "ordinary-fixture-key",
+                   "PI_AIR_NUMERIC_CONTEXT_PREVIEW": "1",
                    "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings), "PI_AIR_SENSITIVITY_FIXTURE_RESULTS": str(results)}
 
             def seed(path):
@@ -171,10 +172,16 @@ class SessionSensitivityTest(unittest.TestCase):
                 sensitive = {"sensitivity": "sensitive", "revision": 12}
                 self.assertEqual(wait_for_result(results, {"load", "refresh"}, session, insensitive), insensitive)
                 self.assertEqual(status.requests.get(timeout=5), ("/admin/status", True, GROUP))
-                for message in ("first ordinary message", "second ordinary message"):
-                    pi.prompt(message)
-                    pi.settled()
-                self.assertEqual([row["user"] for row in inference.snapshot()[baseline_posts:]], ["first ordinary message", "second ordinary message"])
+                pi.prompt("/context 1m")
+                pi.prompt("first ordinary message")
+                pi.settled()
+                pi.prompt("/context floor 64k")
+                pi.prompt("second ordinary message")
+                pi.settled()
+                posts = inference.snapshot()[baseline_posts:]
+                self.assertEqual([row["user"] for row in posts], ["first ordinary message", "second ordinary message"])
+                self.assertEqual([row["floor"] for row in posts], [None, "65536"])
+                self.assertTrue(all(row["profile"] is None and row["context"] is None for row in posts))
                 self.assertEqual(bindings.read_bytes(), original_bindings)
 
                 def read(label, expected, source=session):

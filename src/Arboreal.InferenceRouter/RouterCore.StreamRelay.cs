@@ -198,7 +198,7 @@ public sealed partial class RouterCore
                 using var headerWait = gate is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token);
                 ct.ThrowIfCancellationRequested();
                 attempted = true;
-                var send = SendAsync(engine, body, suffix, candidate, servingProof, ct);
+                var send = SendAsync(engine, body, suffix, candidate, servingProof, ct, gate);
                 HttpResponseMessage response;
                 try
                 {

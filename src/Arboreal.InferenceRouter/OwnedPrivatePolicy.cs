@@ -137,6 +137,10 @@ internal sealed class OwnedPrivatePolicy(OwnedPolicyStore store, IEnumerable<Pri
 
     internal bool IsCurrent(OwnedTicketPolicy policy) => store.IsCurrent(policy.Group);
 
+    internal bool AllowsMayaFit(OwnedTicketPolicy policy, string engine) =>
+        !store.UsesGroupJournals && IsCurrent(policy) &&
+        Allows(policy with { Capability = PrivateDestinationCapability.Chat | PrivateDestinationCapability.Tokenize }, engine);
+
     internal bool SendsThreadCacheHint(string engine) => _destinations.TryGetValue(engine, out var destination) &&
         (destination.Capabilities & PrivateDestinationCapability.ThreadCache) != PrivateDestinationCapability.None;
 

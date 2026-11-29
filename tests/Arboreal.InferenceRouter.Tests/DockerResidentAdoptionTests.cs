@@ -28,6 +28,9 @@ public sealed class DockerResidentAdoptionTests
 
     [Theory(Timeout = 20_000)]
     [InlineData("healthy", 0, true)]
+    [InlineData("numeric", 0, true)]
+    [InlineData("numeric-cold", 0, true)]
+    [InlineData("numeric-drift", 0, false)]
     [InlineData("retained-exited", 1, true)]
     [InlineData("retained-created", 1, true)]
     [InlineData("settings", 1, true)]
@@ -47,20 +50,29 @@ public sealed class DockerResidentAdoptionTests
         const string model = "test-model";
         const string oldId = DockerLifecycleProviderTests.FullPeerId;
         var newId = new string('d', 64);
+        var numeric = scenario.StartsWith("numeric", StringComparison.Ordinal);
+        var profile = numeric ? new ServingProfile { Name = "wide", MaxContext = 98_304 } : null;
         var docker = DockerLifecycleProviderTests.Cfg(removeStopped: false, waitTimeoutMs: 2000);
         var definition = new EngineDefinition
         {
             Name = "strata", Lifecycle = EngineLifecycleKind.Docker, LifecycleOwner = EngineLifecycleOwner.Router,
-            LifecycleGroup = "shared", Endpoint = new Uri("http://localhost:18021/v1"), Docker = docker,
-            Catalog = new Dictionary<string, EngineModelDefinition> { [model] = new() { Name = model } },
+            LifecycleGroup = "shared", Endpoint = new Uri(numeric ? "http://127.0.0.1:18021/v1" : "http://localhost:18021/v1"), Docker = docker,
+            ModelsEndpoint = numeric ? "/v1/models" : "/models",
+            MayaContextFit = numeric ? new(MayaContextFit.Renderer, model, "fixture", NumericContextIngressTests.TemplateDigest, 8) : null,
+            Health = numeric ? new HealthProbeDefinition { Path = "/props", ContextPath = "default_generation_settings.n_ctx" } : null,
+            Catalog = new Dictionary<string, EngineModelDefinition>
+            {
+                [model] = new() { Name = model, ServingProfiles = profile is null ? [] : [profile] },
+            },
         };
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var backend = new FakeEngineHandler { LoadedModels = [model], NCtx = 4096,
             ModelsStatus = scenario == "readiness" ? 503 : 200 };
+        using var maya = new NumericContextIngressTests.MayaFixture { ResidentModel = model };
         using var daemon = new FakeDockerDaemonHandler();
         using var provider = new DockerLifecycleProvider(docker, "strata", daemon, localManaged: true);
         var image = docker.ImageIdentity!;
-        var plan = provider.BuildCreateRequest(new("strata", model, null, definition.Catalog[model]), image);
+        var plan = provider.BuildCreateRequest(new("strata", model, profile, definition.Catalog[model]), image);
         var config = JsonSerializer.SerializeToNode(plan, DockerJsonContext.Default.DockerCreateRequest)!.AsObject();
         var host = config["HostConfig"]!.DeepClone();
         config.Remove("HostConfig");
@@ -74,7 +86,7 @@ public sealed class DockerResidentAdoptionTests
         if (scenario is "settings" or "failed-start" or "failed-readiness") config["Cmd"] = new JsonArray("stale");
         var current = oldId;
         var inspections = 0;
-        var state = scenario switch { "retained-exited" => "exited", "retained-created" => "created", _ => "running" };
+        var state = scenario switch { "numeric-cold" => "absent", "retained-exited" => "exited", "retained-created" => "created", _ => "running" };
         var creates = 0;
         var inventories = 0;
         var preflightCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -108,6 +120,7 @@ public sealed class DockerResidentAdoptionTests
                 sample["HostConfig"] = host.DeepClone();
                 if (scenario == "foreign") sample["Config"]!["Labels"]!["arboreal.router"] = "another-router";
                 if (scenario == "unstable") sample["RestartCount"] = ++inspections;
+                if (scenario == "numeric-drift" && !maya.CountBodies.IsEmpty) sample["RestartCount"] = 1;
                 if (scenario == "cancel") request.Cancel();
                 return (HttpStatusCode.OK, sample.ToJsonString());
             }
@@ -142,7 +155,7 @@ public sealed class DockerResidentAdoptionTests
             return (HttpStatusCode.NotFound, "{}");
         };
         var settings = new RouterConfig { AutoSwitch = true, Engines = new Dictionary<string, EngineDefinition>
-            { ["strata"] = definition }, HttpHandlerFactory = _ => backend };
+            { ["strata"] = definition }, HttpHandlerFactory = _ => numeric ? maya : backend };
         if (scenario is "expired" or "expired-preflight")
         {
             settings.Scheduler.SwitchWaitTimeoutMs = 200;
@@ -166,12 +179,25 @@ public sealed class DockerResidentAdoptionTests
         {
             var second = await Enqueue();
             await Task.WhenAll(first.CompletionTask, second.CompletionTask).WaitAsync(request.Token);
-            Assert.Equal(2, backend.CompletionCalls);
+            if (numeric)
+            {
+                Assert.Equal(2, maya.InferenceBodies.Count);
+                Assert.Equal(2, maya.CountBodies.Count);
+                Assert.Equal(maya.CountBodies.ToArray(), maya.InferenceBodies.ToArray());
+                Assert.Equal(98_304L, router.TryGetTicket(first.Id)?.AllocatedContext);
+            }
+            else Assert.Equal(2, backend.CompletionCalls);
         }
         else
         {
             var failure = await Assert.ThrowsAsync<RouterRequestException>(() => first.CompletionTask.WaitAsync(TimeSpan.FromSeconds(8)));
             Assert.Equal(0, backend.CompletionCalls);
+            if (numeric)
+            {
+                Assert.Equal("context_fit_unavailable", first.ErrorCode);
+                Assert.Single(maya.CountBodies);
+                Assert.Empty(maya.InferenceBodies);
+            }
             if (scenario is "failed-start" or "preflight")
             {
                 transientPreflight = false;
@@ -187,12 +213,15 @@ public sealed class DockerResidentAdoptionTests
         }
         Assert.Equal(expectedStops, daemon.Requests.Count(path => path.StartsWith("POST", StringComparison.Ordinal) &&
             path.Contains($"/{oldId}/stop?", StringComparison.Ordinal)));
-        Assert.Equal(expectedStops * 3 + (scenario == "failed-start" ? 3 : 0), daemon.Requests.Count(path => !path.StartsWith("GET", StringComparison.Ordinal)));
+        Assert.Equal(expectedStops * 3 + (scenario == "failed-start" ? 3 : scenario == "numeric-cold" ? 2 : 0), daemon.Requests.Count(path => !path.StartsWith("GET", StringComparison.Ordinal)));
 
         async Task<RouterTicket> Enqueue() => await router.EnqueueAsync("client", new InferenceRequest
         {
-            Model = model, Body = """{"model":"test-model","messages":[{"role":"user","content":"hello"}]}"""u8.ToArray(),
-            Options = new(),
+            Model = model,
+            Body = numeric
+                ? """{"model":"test-model","messages":[{"role":"user","content":"hello"}],"max_tokens":1,"reasoning_effort":"none"}"""u8.ToArray()
+                : """{"model":"test-model","messages":[{"role":"user","content":"hello"}]}"""u8.ToArray(),
+            Options = new() { NumericContextMinimum = numeric ? 65_536 : null },
         }, request.Token);
     }
 }

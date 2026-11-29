@@ -173,6 +173,8 @@ public sealed record EngineModelDefinition
         Array.Empty<ServingProfile>();
 }
 
+public sealed record MayaContextFitDefinition(string Renderer, string Model, string Version, string TemplateSha256, int ContextReserve);
+
 public sealed class EngineDefinition
 {
     public required string Name { get; init; }
@@ -187,6 +189,7 @@ public sealed class EngineDefinition
     /// <summary>When true, an entry counts as loaded only when its status says loaded
     /// (llama.cpp-style servers with alias entries).</summary>
     public bool LoadedRequiresStatusLoaded { get; init; }
+    public MayaContextFitDefinition? MayaContextFit { get; init; }
     public EngineCapabilities Capabilities { get; init; } = new();
     public IReadOnlyDictionary<string, EngineModelDefinition> Catalog { get; init; } =
         new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal);
