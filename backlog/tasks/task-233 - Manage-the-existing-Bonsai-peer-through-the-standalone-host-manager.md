@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T15:26:00Z'
+updated_date: '2026-11-29T15:43:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -35,7 +35,9 @@ Use the existing socket identity, task registration and terminal receipt from th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed full CPU buffered, streamed, cancellation and terminal-order checks. The HIP image linked on the peer, passed non-root loader checks and is present in the private daemon. The installed observer prepared the reservation and projected one exact 8192-token, single-slot launch after the profile declared its Docker settings. The image, argv, two device mappings and read-only mounts match the candidate. Next establish independently protected host authority and verify a real request and retirement through the installed manager.
+The [Bonsai adapter](https://github.com/ArborealML/Inference-Router/pull/140) passed CPU buffered, streamed, cancellation and terminal-order checks. Its HIP image linked on the peer, passed the non-root loader check and is available to the private daemon. The installed projector reproduced the exact single-slot launches, including image, arguments, device mappings and read-only mounts.
 
-The peer now serves the configured 65,536-token single-slot model. The router and the backend independently report this capacity. The installed stock projector reproduces the staged 64k launch exactly. Both 8k and staged 64k catalogs claim the initial revision; only the 8k record and floor match the active authority files. Authenticated startup against the installed readers accepted 8k and refused the staged 64k launch. A separate offline 64k successor preserved the old bytes and exact worker plan. The production catalog reader accepted the complete successor and refused each mixed records/floor pair. The installed stock reader also accepted the complete successor on isolated peer sockets using two disposable certificates and refused swapped role pins. Independent live commissioning and physical custody still precede installation. Retain the existing resident.
+The ordinary router and backend independently reported 65,536 tokens on the existing worker. Only the 8,192-token catalog matches the installed initial floor. The independent 64k successor preserved the predecessor bytes. The production reader on the peer accepted the complete successor over isolated authenticated sockets and refused mixed floor/records or swapped role certificates.
+
+The stock kernel guard refused the enclosing partition. The namespace keeper has additional effective device and network filters. A control bound to its subgroup passed, including rejection of an incorrect program ID. The render and compute devices have one incumbent holder. The installed held-reader accepted the original pristine digest before and after refusing the exact successor digest. The manager independently reported no operation. Align the partition and commission the approved worker through the supported lifecycle before displacing the existing resident.
 <!-- SECTION:NOTES:END -->

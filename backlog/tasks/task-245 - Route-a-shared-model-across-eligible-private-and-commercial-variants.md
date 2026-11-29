@@ -1,11 +1,11 @@
 ---
 id: TASK-245
 title: Route a shared model across eligible private and commercial variants
-status: Waiting
+status: Preparing
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T14:51:00Z'
+updated_date: '2026-11-29T15:41:00Z'
 labels: []
 dependencies:
   - TASK-240
@@ -17,7 +17,7 @@ ordinal: 244000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The protected cost integration handoff and the higher-priority Threads inspector handoff wake shared routing implementation. A shared model can match a private quant-qualified model and a commercial upstream ID. Preserve both identities and apply sensitivity, capacity, model equivalence and budget before placement. Engine ordering must not determine the choice.
+The shared alias must retain each eligible private and commercial variant through placement. Determine candidates by sensitivity, capacity, model equivalence and budget. The monitor and protected cost prerequisites have landed. The coordinator is reviewing the admission design against the existing fixtures.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

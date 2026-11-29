@@ -1,15 +1,39 @@
 ---
 id: TASK-243
 title: Show connected hosts and commercial providers in the air top Hosts tab
-status: Waiting
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-29T03:34:00Z'
-updated_date: '2026-11-29T15:26:00Z'
+updated_date: '2026-11-29T15:41:00Z'
 labels: []
 milestone: m-15
 dependencies:
   - TASK-247
+modified_files:
+  - README.md
+  - SPEC.md
+  - src/Arboreal.InferenceRouter.Cli/AirTop.cs
+  - src/Arboreal.InferenceRouter.Cli/TopScreen.cs
+  - src/Arboreal.InferenceRouter.Server/CommissionedNativeProgram.cs
+  - src/Arboreal.InferenceRouter.Server/RemoteRouterProgram.cs
+  - src/Arboreal.InferenceRouter/Config/ConfigDto.cs
+  - src/Arboreal.InferenceRouter/Config/ReloadConfiguration.cs
+  - src/Arboreal.InferenceRouter/Config/RouterConfig.cs
+  - src/Arboreal.InferenceRouter/Config/RouterConfigLoader.cs
+  - src/Arboreal.InferenceRouter/Monitoring/RouterMonitor.cs
+  - src/Arboreal.InferenceRouter/RouterCore.cs
+  - src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.Remote.cs
+  - src/Arboreal.InferenceRouter/Scheduling/InProcessHostManager.cs
+  - src/Arboreal.InferenceRouter/Scheduling/RemoteHostEnrollment.cs
+  - tests/Arboreal.InferenceRouter.Tests/DirectChatTransportTests.cs
+  - tests/Arboreal.InferenceRouter.Tests/OwnedPrivatePolicyTests.Streams.cs
+  - tests/Arboreal.InferenceRouter.Tests/RemoteHostAdmissionTests.cs
+  - tools/air-top/check-navigation.py
+  - samples/router.hosts-inventory.toml
+  - src/Arboreal.InferenceRouter.Cli/AirTop.Hosts.cs
+  - src/Arboreal.InferenceRouter/RouterCore.HostInventory.cs
+  - tests/Arboreal.InferenceRouter.Tests/HostInventoryTests.cs
 priority: high
 ordinal: 242000
 ---
@@ -17,7 +41,7 @@ ordinal: 242000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The live Threads inspector handoff in TASK-247 wakes the next monitor assignment. The Hosts tab should show connected machines and commercial providers, their engines and observed work.
+Implement the Hosts tab for an administrator checking which machines and commercial providers are available, which engines they serve, and their current work.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -30,13 +54,11 @@ The live Threads inspector handoff in TASK-247 wakes the next monitor assignment
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Add Hosts as a fifth selectable table using the existing status poll. Return a stable machine or provider ID and kind from the router. Use enrolled identity where available. Support explicit inventory labels for ordinary remote engines behind tunnels. Keep unclassified engines visible with unknown identity. Separate observed reachability from model readiness. Preserve scoped visibility and per-engine capacity. Exercise two machines, one commercial provider, a disconnect and selection stability. Run the released client in a disposable terminal.
+Add optional machine and provider inventory to the existing unscoped status poll. Derive stable identity from verified execution-domain enrollment or direct provider declaration. Add an explicit display-only configuration hint for otherwise unassigned engines. Keep provenance distinct and avoid endpoint inference. Retain configured rows through observation loss, report engine availability separately from manager reachability, and render the selected host and its engines in a fifth tab. Preserve the protected status shape and clear stale details on scope loss. Verify two machines, a commercial provider, ambiguous identities, selection across refresh and a disposable native terminal.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Pulled forward as the next monitor feature. Ordinary status exposes engine health and capacity but no physical host ID. The deployment includes remote engines reached over loopback and an ordinary commercial endpoint. The client cannot group them correctly from addresses. Deployment of the separate host manager and protected commercial routing can proceed independently.
-
-The mixed-fleet plan has been submitted for independent review. The live thread handoff frees the monitor implementation slot.
+Independent plan review established the unscoped visibility boundary, separately namespaced hints, stable selection, and the distinction between reachability and engine health. Reuse the current status snapshots and navigation. The completed Threads native qualification released its implementation slot.
 <!-- SECTION:NOTES:END -->
