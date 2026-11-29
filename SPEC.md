@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.223)
+Status: draft, continuously revised (v0.12.224)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.224 — register both Pi sensitivity commands, read a new enrolled root before inference, and submit off requests for separate human approval with confirmed same-store readback (§13.2).
 
 - v0.12.223 — bind pre-enrolled protected roots and apply revision-bound sensitivity lowering through independent human authority (§§5.6, 5.7.3, 6, 13.2, 14).
 
@@ -6071,7 +6073,39 @@ earlier request.
 
 **Pi request dialect.** A model with a hosted or unknown candidate uses the standard OpenAI envelope. All candidate offers, including aliases, must agree on optional fields and reasoning efforts. Pi advertises only those shared settings and serializes top-level reasoning effort for qualified OpenAI offers. Qualified local-only offers retain their native template controls and telemetry. Explicit unsupported payload requirements fail before inference. The same provider boundary covers ordinary, retry and auxiliary requests. [Operator capability file](tools/pi-air/README.md#configure-request-fields-for-an-air-route)
 
-**Pi sensitivity reads.** `/sensitivity` displays the confirmed level and revision for the AIR policy group bound to the current Pi session. It reports `unknown` when the binding or confirmation is unavailable. A bare command reads policy. `/sensitivity on`, its `sensitive` alias and the one-way `set_thread_sensitivity` tool use the separate protected group escalation proof. The operation uses the last confirmed revision and retains its operation ID across an ambiguous response. Dependent AIR sends require the matching acknowledgment and fresh sensitive state, or an already-confirmed sensitive group. Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference proof. Failed escalation, unavailable inference authority or a changed protected binding blocks dependent chat, including compaction. A control-only binding blocks inference for the bound session. Pi guards prompts and summaries on another selected provider. Protected ticket monitoring and remote cancellation are unavailable. Human-authorized lowering is outside Pi. [Binding and deployment scope](tools/pi-air/README.md#read-current-session-sensitivity-from-another-extension) A peer extension can send `air:sensitivity:read:v1` with the current
+**Pi sensitivity commands.** Pi handles `/sensitive` and `/sensitivity` as commands before inference.
+A bare command reads the confirmed level and revision for the AIR policy group bound to the current Pi session.
+It reports `unknown` when the binding or confirmation is unavailable. Both spellings accept `on` or
+`sensitive` to request escalation with the separate protected group escalation proof. The one-way
+`set_thread_sensitivity` tool uses the same escalation path. The operation uses the last confirmed
+revision and retains its operation ID across an ambiguous response. Dependent AIR sends require the
+matching acknowledgment and fresh sensitive state, or an already-confirmed sensitive group.
+
+The reader resolves an explicit binding file or the conventional private per-user binding file
+before each observation. A trusted launcher may instead provision a fresh root with a pinned
+Pi session ID and directory, a separate root proof, and scoped read and inference proofs.
+Pi starts enrollment on session startup even when its transcript file is still lazy. It
+requires the canonical scoped group in the confirmed root response and saves the resulting
+binding for the exact session ID and file. A peer can obtain the confirmed policy before the
+first inference. An existing transcript or derived session needs its own established binding.
+
+With either command, `off` or `insensitive` reads policy first. An already-insensitive group needs
+no mutation or approval. A confirmed sensitive group with an enrolled policy change proof can submit
+an intent to the bound AIR listener. Pi retains the operation ID at the observed store, group and
+revision for retries. A matching intake receipt means the request awaits separate human approval.
+Pi reports a lowered policy after a fresh, confirmed scoped read. When Pi previously required
+sensitivity for the session, it releases that guard only on a confirmed insensitive read at a
+strictly newer revision in the same store and group as the request. It rechecks that read after
+restore. Confirmed off results emit the peer refresh event. An unresolved escalation keeps
+dependent inference blocked.
+
+Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference
+proof. Failed escalation, unavailable inference authority or a changed protected binding blocks
+dependent chat, including compaction. A control-only binding blocks inference for the bound
+session. Pi guards prompts and summaries on another selected provider. Protected ticket monitoring
+and remote cancellation are unavailable. [Binding and deployment scope](tools/pi-air/README.md#read-current-session-sensitivity-from-another-extension)
+
+A peer extension can send `air:sensitivity:read:v1` with the current
 Pi session ID and a reply callback. AIR loads the saved session's externally authorized
 HTTPS origin, group and enrolled read-proof reference from its private operator binding.
 The scoped `GET /admin/status` request uses that proof and the canonical group header.

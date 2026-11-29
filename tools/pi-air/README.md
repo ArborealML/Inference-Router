@@ -44,7 +44,7 @@ installer and use `/reload` in Pi.
 - **Require a minimum window** with `/context floor 64k`. The floor is independent of the ceiling and persists per session branch and model. Use `/context floor off` to resume ordinary AIR routing. The current floor contract applies to the enrolled DeepSeek text shape described in the [router specification](../../SPEC.md#numeric-context-fit-for-enrolled-maya). A listener without numeric support cannot receive an explicit floor.
 - **Change the next turn** with `/model` or `/context`. A turn captures its model, ceiling, context minimum or floor, and priority. Tool continuations and retries inherit the capture. A direct registry call uses its own invocation selection, and summaries keep their own thread identity. A queued follow-up uses the selection when Pi starts it. Selecting and queueing are local operations.
 - **Fit the transcript** before downsizing. If the transcript and output reserve exceed the ceiling, use `/compact` before lowering it. Pi can reduce the output limit and add a compaction notice when the local budget has room for that notice. The backend still qualifies the original numeric request under its own render and fit contract.
-- **Check sensitivity** with `/sensitivity`, or request one-way escalation with `/sensitivity on`. It shows the confirmed level and policy revision for the AIR policy group bound to the current Pi session. An unbound session or an unavailable confirmation displays `unknown`. Policy changes require separate AIR authorization.
+- **Check sensitivity** with `/sensitive` or `/sensitivity`. Both show the level and revision AIR confirmed for this session’s group. Use `on` to escalate or `off` to request separate human approval when the group is sensitive. An unbound session or an unavailable confirmation displays `unknown`.
 - **Set the request priority** with `/priority normal`, `/priority high` or `/priority low`. Use `/priority default` to defer to the router’s configured priority. The session saves the choice for its branch.
 - **Follow a request** in the Pi footer or with `/air-status`. The extension reads the ticket returned by the original inference response. While the displayed ticket is queued, the composer shows **Waiting**. Dispatch restores Pi’s usual working indicator. The footer clears when the stream ends. Pi shows the result in the transcript, and the command can read the latest ticket on this branch after completion. `/air-cancel` aborts this session’s active inference connection. If several calls overlap on one branch, run `/air-cancel` to list their IDs and use `/air-cancel ID` for the intended call. Pi’s ordinary abort also propagates to AIR.
 - **See session cost** with `/session`. AIR attributes each response to its completed ticket and selected route, including later responses in the same tool turn. Pi saves the reported, estimated, local or settled source alongside the assistant message. If AIR cannot attribute an amount, the session total omits it. Configure hosted response evidence and rates in AIR. [Cost configuration](../../SPEC.md#7-configuration-toml) A completed ticket for an explicitly unmetered host records zero incremental cost. If Pi cannot verify the receipt, it leaves the amount unknown.
@@ -74,7 +74,9 @@ Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json
 ## Read current session sensitivity from another extension
 
 An external operator can authorize a saved Pi session to read one existing AIR policy group.
-Set `PI_AIR_SENSITIVITY_BINDINGS_FILE` to the absolute path of a private JSON file. The
+Install the private JSON file at `${XDG_CONFIG_HOME:-$HOME/.config}/arboreal/pi-sensitivity-bindings.json`
+or set `PI_AIR_SENSITIVITY_BINDINGS_FILE` to its absolute path. The explicit path takes priority.
+The next sensitivity read in a running Pi process can discover a newly installed binding. The
 operator supplies a proof already enrolled for the group with `Read` permission. Use a
 read-only proof for this integration. Store the proof as a single line in its own file.
 The binding and proof must be regular files owned by the Pi user or root, with
@@ -101,6 +103,34 @@ An independently authorized restored session can reuse its binding at the same p
 A fork, a new session, or a restored copy at another path needs its own authorization.
 An unbound session returns `unknown`.
 
+For a new authorized root, a trusted launcher may start stock Pi with
+`--session-id PI_ROOT_UUID --session-dir /path/to/private/sessions` and set
+`PI_AIR_SENSITIVITY_ROOT_FILE` to a private operator manifest. The manifest names the
+exact root UUID, its session directory, a writable private state file and the distinct
+proof enrolled for root creation. It also supplies the group’s scoped proofs.
+
+```json
+{
+  "version": 1,
+  "sessionId": "11111111-1111-4111-8111-111111111111",
+  "sessionDirectory": "/path/to/private/sessions",
+  "stateFile": "/path/to/private/root-binding.json",
+  "origin": "https://air.example.org:7443",
+  "bootstrapProofFile": "/path/to/air-root-proof",
+  "readProofFile": "/path/to/air-read-proof",
+  "escalateProofFile": "/path/to/air-escalate-proof",
+  "inferenceProofFile": "/path/to/air-inference-proof",
+  "caFile": "/path/to/air-trust-anchor.pem"
+}
+```
+
+Pi starts the root request during startup, even when the transcript file is still lazy.
+The authenticated root response identifies the canonical group and store. Pi saves the
+exact session path and ID with that association, then reads the scoped policy. Keep the
+state file and the exact session file for restore. Existing conversations require explicit
+binding or their own previously saved root association. Forks and new session IDs need
+their own enrollment.
+
 The peer extension can query through Pi's event bus. It receives a callback with
 `{sensitivity: "sensitive", revision: N}`, `{sensitivity: "insensitive", revision: N}`,
 or `{sensitivity: "unknown"}`.
@@ -118,7 +148,8 @@ function querySensitivity(pi, ctx, show) {
 ```
 
 Register for `air:sensitivity:refresh:v1` when loading the peer extension. This event
-has no payload. Query on `session_start` and again on refresh using the current context.
+has no payload and also follows confirmed off commands. Query on `session_start` and
+again on refresh using the current context.
 That handles either extension load order. The peer should discard a callback if its own
 view has switched sessions, or show `unknown` if no bridge replies. Each available
 read fetches fresh scoped status. Queries arriving during a read wait for a new read and
@@ -131,19 +162,28 @@ when the protected writer denies the read, the request times out, or the writer 
 confirm its effective policy. Old or conflicting revisions get the same result.
 A local legacy writer or a protected ingress serving a fixed policy snapshot does not
 provide this observation. Session changes cancel old reads and invalidate their replies.
-`/sensitivity on` (also `/sensitivity sensitive`) and the one-way agent tool
+`/sensitive on` (also `/sensitivity on` or the argument `sensitive`) and the one-way agent tool
 `set_thread_sensitivity({sensitivity: "sensitive"})` request escalation for the saved session’s
 bound group. Add `escalateProofFile` to the same binding for its separately enrolled
 `EscalateSensitivity` credential. For protected chat, also set `inferenceProofFile` to a third
 proof with `Inference` for that existing group. Each proof is a distinct owner-only file in the
 same 43-character format as the read proof. Scope and credential issuance belong to the operator.
-The policy operation contains only its operation ID, expected revision and target. An optional reason remains part of the tool transcript. No Pi command or tool can authorize lowering.
+The policy operation contains only its operation ID, expected revision and target. An optional reason remains part of the tool transcript.
 
 Escalation records a local requirement before the request. AIR must acknowledge the operation
 at the expected policy revision, then a fresh scoped read must confirm the result. An ambiguous
 response can be retried with `/sensitivity on`, including after reload of the same saved session.
 Pi reuses the original operation ID and revision. A stale revision requires a new explicit request.
 The footer reports the latest group observation and whether inference is blocked.
+
+Both command spellings accept `off` or `insensitive`. If AIR already confirms the group is
+insensitive, the command reports its revision. If AIR confirms it is sensitive, the command
+uses the escalation proof to submit a request for separate human approval. It reports receipt
+only after AIR accepts the request. If receipt is uncertain, retry `/sensitive off` to reuse
+the original operation at that revision. Check `/sensitive` for AIR's confirmed policy after
+the approval. Pi releases a prior local sensitivity requirement only after it confirms
+insensitive policy at a later revision in the same store and group. It continues to use the
+bound protected inference route. The agent tool remains escalation-only.
 
 A binding with `inferenceProofFile` sends ordinary AIR chat, tool continuations, retries and
 auxiliary calls, including compaction, to the bound HTTPS origin. It sends the inference
