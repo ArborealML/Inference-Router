@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.235)
+Status: draft, continuously revised (v0.12.236)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.236 — attribute protected Pi costs using the original inference ticket, enrolled HTTPS origin, and dedicated policy-group read proof (§13.2).
 
 - v0.12.235 — require the authority's exact human approval before it commits a workstation lowering and check the enrolled initial classification before activating session proofs (§§5.6.2, 14).
 
@@ -6126,9 +6128,13 @@ amounts on reopen. When cost attribution is unavailable, the amount is absent
 from the persisted evidence and contributes nothing to Pi's numeric subtotal.
 A completed interactive turn reports unavailable attribution. A verified
 settlement that arrives after Pi records the message remains available in AIR
-while Pi preserves the attribution recorded at completion. The ordinary Pi
-connection attributes ordinary tickets only. A protected ticket requires its
-separately authorized policy-group read.
+while Pi preserves the attribution recorded at completion. A protected inference
+response must advertise the cost protocol and echo the bound policy group with a
+canonical ticket. Pi reads the exact ticket through the enrolled HTTPS origin and
+CA using the dedicated group read proof. It checks the binding, credentials, and
+Pi session lifetime before and after the read, then verifies the ticket and thread.
+An unavailable or unverifiable protected receipt leaves the amount unknown. The
+ordinary listener receives only ordinary ticket lookups.
 
 For hosted routes that support a terminal usage frame, declare `stream_options`
 in Pi's route capability file. A model that can fall back to another route
@@ -6294,8 +6300,9 @@ no popup.
 Protected ordinary and auxiliary chat share the group-bound HTTPS transport and a third inference
 proof. Failed escalation, unavailable inference authority or a changed protected binding blocks
 dependent chat, including compaction. A control-only binding blocks inference for the bound
-session. Pi guards prompts and summaries on another selected provider. Protected ticket monitoring
-and remote cancellation are unavailable. [Binding and deployment scope](tools/pi-air/README.md#read-current-session-sensitivity-from-another-extension)
+session. Pi guards prompts and summaries on another selected provider. Protected ticket reads
+are limited to completed-stream cost attribution. Protected progress polling and remote
+cancellation are unavailable. [Binding and deployment scope](tools/pi-air/README.md#read-current-session-sensitivity-from-another-extension)
 
 A peer extension can send `air:sensitivity:read:v1` with the current
 Pi session ID and a reply callback. AIR loads the saved session's externally authorized
