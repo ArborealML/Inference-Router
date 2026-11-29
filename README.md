@@ -32,9 +32,9 @@ The [DeepSeek and Qwen example](samples/router.models.example.toml) connects
 two already running OpenAI-compatible backends. It uses the public model
 families as starting points. Pick weights and quantization that fit your
 hardware, then copy the backend's actual model IDs and URLs into the file.
-Use that backend's launch instructions to load the weights and configure
-context and slots. The example places no hardware or throughput requirements
-on either model.
+Use that backend's launch instructions to load the weights and set its
+context and slots. Adjust the sample's capacity probe paths for your backend
+if you want AIR to report those settings.
 
 ```bash
 cp samples/router.models.example.toml router.example.toml

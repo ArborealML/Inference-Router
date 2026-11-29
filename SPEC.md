@@ -1,7 +1,7 @@
 # Arboreal Inference Router — Specification
 
 Status: draft, continuously revised (v0.12.197)
-Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
+Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 

@@ -20,15 +20,31 @@ POST JSON can use it. What it adds over pointing an agent straight at one engine
 
 ## Start it
 
+Copy the [forward-only model example](../samples/router.models.example.toml).
+Set the upstream URLs and canonical model IDs to match your running backends.
+Adjust the context and slot probe paths if your backends report capacity in
+another format. Keep the sample's aliases to use the commands in this guide.
+
 ```bash
-air serve --config samples/router.local.toml        # or samples/router.toml for the multi-engine setup
+cp samples/router.models.example.toml router.example.toml
+air config --config router.example.toml
+air serve --config router.example.toml
 ```
 
-The front door is `http://127.0.0.1:8321` (override with `--listen`); health is `GET /healthz`
-(`ok`). The router does not authenticate its own callers — put it behind whatever boundary you
-already have, or keep it on loopback. The `air` binary is also a client: `air chat`, `air models`,
-`air status`, `air events`, `air threads`, `air switch`, `air tickets`. If your harness can shell
-out but not speak HTTP, drive it through those.
+The example listens at `http://127.0.0.1:8399`. From another terminal, check
+`GET /healthz` and `GET /v1/models`.
+
+```bash
+curl -fsS http://127.0.0.1:8399/healthz
+curl -fsS http://127.0.0.1:8399/v1/models
+```
+
+The ordinary listener exposes admin routes to callers who can reach it.
+Keep it on loopback or place it behind an authenticating proxy. Protected
+deployment uses scoped caller authority. The `air` binary is also a client
+with `chat`, `models`, `status`, `events`, `threads`, `switch`, and
+`tickets` commands. Pass `--server http://127.0.0.1:8399` to target the
+example listener.
 
 ## Discover loaded models
 
@@ -87,7 +103,7 @@ tokens on that path and separate workload qualification. [Historical launch proj
 Send a stable id on every request:
 
 ```
-X-Inference-Thread: claude-session-7
+X-Inference-Thread: example-session
 ```
 
 An omitted header gives each request its own scheduling identity. Explicit names share the named
@@ -95,32 +111,31 @@ thread's cap. This includes legacy clients that send `anon`. Omit the header to 
 to request-scoped admission. Register a named thread to set its priority and affinity.
 
 ```bash
-curl -X POST http://127.0.0.1:8321/admin/threads \
+curl -X POST http://127.0.0.1:8399/admin/threads \
   -H 'content-type: application/json' \
-  -d '{"threadId":"claude-session-7","priority":{"class":"interactive"}}'
+  -d '{"threadId":"example-session","priority":{"class":"interactive"}}'
 ```
 
 Classes are `background`, `low`, `normal`, `high`, `interactive`, each with an optional `sub` of
 0-255 as a tie-break. Unregistered threads and unlabelled requests run at the config default.
 
-**Honest caveat:** the router does not yet clamp what a caller asks for. `X-Inference-Priority` and
-`POST /admin/threads` accept any class, and the admin surface has no authentication, so today this
-is a courtesy system, not an enforced one — keep the router on loopback or behind your own proxy
-until v0.1 ingress work lands (see the note on the hardening task in the board).
-
-The queue does bound waiting: a ticket waits at most `queue.max_age_seconds` past its share, and the
-highest-priority waiter is never blocked by more than `queue.priority_window` others.
+On the ordinary listener, callers can set priority through
+`X-Inference-Priority` or register it with `POST /admin/threads`. Keep that
+listener on loopback or use an authenticating proxy. An ordinary request has
+five minutes to dispatch by default. Set `max_queue_per_model` in
+`[scheduler]` to limit waiting requests per model. The default is 64. The
+[queue contract](../SPEC.md#55-queue-semantics) describes limits and priority.
 
 ## Chat
 
 ```bash
-curl -N http://127.0.0.1:8321/v1/chat/completions \
+curl -N http://127.0.0.1:8399/v1/chat/completions \
   -H 'content-type: application/json' \
-  -H 'X-Inference-Thread: claude-session-7' \
-  -d '{"model":"qwen-coder","stream":true,"messages":[{"role":"user","content":"hi"}]}'
+  -H 'X-Inference-Thread: example-session' \
+  -d '{"model":"qwen","stream":true,"messages":[{"role":"user","content":"hi"}]}'
 ```
 
-Streaming is the default. AIR forwards complete upstream SSE blocks verbatim.
+The request enables streaming with `stream: true`. AIR forwards complete upstream SSE blocks verbatim.
 
 - **Keepalives until the first complete block.** AIR sends an initial SSE comment and one every four
   seconds until it has a complete upstream SSE block or the request ends. An upstream comment-only

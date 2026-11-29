@@ -5,6 +5,8 @@
 # README's calls. Configure the backend's own weight path, such as
 # /path/to/models/deepseek-v3.gguf or /path/to/models/qwen3-30b-a3b.gguf.
 # Use a weight format and quantization supported by that backend.
+# The optional serving probe reads the current context and slot count. Adjust
+# its paths for your backend. Pi needs context evidence for the selected model.
 listen = "http://127.0.0.1:8399"
 default_model = "deepseek"
 auto_switch = false
@@ -14,6 +16,7 @@ kind = "openai-compatible"
 endpoint = "http://127.0.0.1:8000/v1"
 lifecycle_owner = "external"
 models_endpoint = "/v1/models"
+health_probe = { path = "/props", context_path = "default_generation_settings.n_ctx", slots_path = "total_slots" }
 # Optional placeholder. Use the path to an owner-readable credential file.
 # api_key_file = "/path/to/deepseek-api-key"
 
@@ -25,6 +28,7 @@ kind = "openai-compatible"
 endpoint = "http://127.0.0.1:8001/v1"
 lifecycle_owner = "external"
 models_endpoint = "/v1/models"
+health_probe = { path = "/props", context_path = "default_generation_settings.n_ctx", slots_path = "total_slots" }
 # Optional placeholder. Use the path to an owner-readable credential file.
 # api_key_file = "/path/to/qwen-api-key"
 
