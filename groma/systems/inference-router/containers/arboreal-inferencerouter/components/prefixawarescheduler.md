@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: PrefixAwareScheduler
+title: Serving-route scheduler
 status: stable
 groma:
   id: prefixawarescheduler
@@ -9,10 +9,10 @@ groma:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/PrefixAwareScheduler.cs
   group: request-routing
-description: Chooses which engine takes the next ticket.
+description: Ranks eligible engines using priority, capacity and prompt-prefix affinity.
 ---
 
-Takes a SchedulerView (engine health, load, loaded models) plus the startup config and returns the engine for a ticket, preferring an engine that already holds the prompt prefix and has capacity under the ticket's serving profile.
+Uses the captured configuration and current capability snapshot. It evaluates named recipes or context demand and can consider independently eligible routes when a preferred route is busy.
 
 ## Relationships
 

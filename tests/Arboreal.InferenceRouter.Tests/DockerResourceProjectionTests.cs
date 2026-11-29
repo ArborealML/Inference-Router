@@ -9,7 +9,7 @@ public sealed partial class DockerResourceProjectionTests
     private const string PinnedId = "sha256:1111111111111111111111111111111111111111111111111111111111111111";
     private const string Manifest = "example/hip@sha256:2222222222222222222222222222222222222222222222222222222222222222";
     private const string HipEnv =
-        """["LD_LIBRARY_PATH=/opt/dax-hip/lib/python3.12/site-packages/_rocm_sdk_devel/lib:/opt/dax-hip/lib/python3.12/site-packages/_rocm_sdk_libraries_gfx103X_all/lib"]""";
+        """["LD_LIBRARY_PATH=/opt/example-peer-hip/lib/python3.12/site-packages/_rocm_sdk_devel/lib:/opt/example-peer-hip/lib/python3.12/site-packages/_rocm_sdk_libraries_gfx103X_all/lib"]""";
 
     // In-container arguments are exact. Use example host bind sources, registry pins and labels.
     private const string HipResources = """

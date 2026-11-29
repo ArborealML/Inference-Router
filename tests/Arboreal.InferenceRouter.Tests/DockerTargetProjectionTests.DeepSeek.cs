@@ -12,7 +12,7 @@ public sealed partial class DockerTargetProjectionTests
           "Image":"sha256:1111111111111111111111111111111111111111111111111111111111111111",
           "Entrypoint":["/opt/maya-python/bin/python"],
           "Cmd":["/selector.py","serve","32768"],
-          "Env":["STRATA_NO_ACQUIRE=1","PYTHONPATH=/source:/source/tools:/policy","DEFIANT_DEEPSEEK_XS=1","DEFIANT_DEEPSEEK_XS_ASSETS=/srv/example/xs-assets"],
+          "Env":["STRATA_NO_ACQUIRE=1","PYTHONPATH=/source:/source/tools:/policy","EXAMPLE_HOST_DEEPSEEK_XS=1","EXAMPLE_HOST_DEEPSEEK_XS_ASSETS=/srv/example/xs-assets"],
           "Healthcheck":{
             "Test":["CMD-SHELL","/opt/maya-python/bin/python /selector.py health 32768"],
             "Interval":30000000000,"StartPeriod":3600000000000,"Timeout":10000000000,"Retries":3
@@ -356,7 +356,7 @@ public sealed partial class DockerTargetProjectionTests
         "deepseek-v4.1-flash-1017-maya-xs-v2":{
           "aliases":["deepseek-maya-xs","deepseek-xs"],"default_profile":"32k",
           "serving":[{"name":"32k","max_context":32768,"max_slots":1,"docker":{
-            "env":["DEFIANT_DEEPSEEK_XS=1","DEFIANT_DEEPSEEK_XS_ASSETS=/srv/example/xs-assets"],
+            "env":["EXAMPLE_HOST_DEEPSEEK_XS=1","EXAMPLE_HOST_DEEPSEEK_XS_ASSETS=/srv/example/xs-assets"],
             "healthcheck":{"command":"/opt/maya-python/bin/python /selector.py health 32768",
               "interval_ms":30000,"start_period_ms":3600000,"timeout_ms":10000,"retries":3},
             "bind_mounts":[
@@ -395,7 +395,7 @@ public sealed partial class DockerTargetProjectionTests
         max_context = 32768
         max_slots = 1
         [engine.strata.catalog."deepseek-v4.1-flash-1017-maya-xs-v2".serving.docker]
-        env = ["DEFIANT_DEEPSEEK_XS=1", "DEFIANT_DEEPSEEK_XS_ASSETS=/srv/example/xs-assets"]
+        env = ["EXAMPLE_HOST_DEEPSEEK_XS=1", "EXAMPLE_HOST_DEEPSEEK_XS_ASSETS=/srv/example/xs-assets"]
         bind_mounts = [
           { source = "/srv/example/experiment/models", target = "/work/models", read_only = true, nested_under = "/work" },
           { source = "/srv/example/pack", target = "/work/data/pack", read_only = true, nested_under = "/work" },

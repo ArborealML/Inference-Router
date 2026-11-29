@@ -1,4 +1,4 @@
-"""Install the AIR extension beside an existing Pi CLM launcher."""
+"""Install the AIR extension beside a compatible Pi launcher."""
 import argparse
 import ast
 import os

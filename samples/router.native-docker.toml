@@ -25,7 +25,9 @@ image_platform = "linux/amd64"
 router_id = "example-router"
 socket = "unix:///var/run/docker.sock"
 api_version = "v1.44"
-command = ["--model", "{{model}}", "--profile", "{{profile}}"]
+# Adapt these arguments to the image entrypoint. The weight files come from
+# the read-only bind below.
+command = ["--model", "/models/{{model}}.gguf", "--profile", "{{profile}}"]
 host_ip = "127.0.0.1"
 host_port = 18021
 container_port = 8080
@@ -33,6 +35,9 @@ stop_timeout_ms = 30000
 call_timeout_ms = 300000
 wait_health = true
 wait_timeout_ms = 600000
+
+[engine.native.docker.resources]
+bind_mounts = [{ source = "/path/to/model-weights", target = "/models", read_only = true }]
 
 [engine.native.catalog."example.chat-v1"]
 aliases = ["chat"]

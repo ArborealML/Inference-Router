@@ -1,6 +1,6 @@
 ---
 id: TASK-112
-title: Prove a functional model swap end to end through pi-clm
+title: Prove a functional model swap end to end through Pi
 status: Done
 assignee:
   - '@gpt-6.2-astra'
@@ -28,7 +28,7 @@ Two Pi clients selected configured models through ordinary queue admission. The 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 Complete a pi-clm turn on model A, request model B through the router, and complete a streamed pi-clm turn on B.
+- [x] #1 Complete a Pi turn on model A, request model B through the router, and complete a streamed Pi turn on B.
 - [x] #2 Correlate the switch with observed backend residency before and after and successful client completion. Record redacted evidence, router version and config revision.
 <!-- AC:END -->
 
