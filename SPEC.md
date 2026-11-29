@@ -7,7 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.236 — attribute protected Pi costs using the original inference ticket, enrolled HTTPS origin, and dedicated policy-group read proof (§13.2).
+- v0.12.236 — attribute protected Pi costs through the original bound ticket, retain unpriced dispatches, and show recorded AIR costs across the saved session (§13.2).
 
 - v0.12.235 — require the authority's exact human approval before it commits a workstation lowering and check the enrolled initial classification before activating session proofs (§§5.6.2, 14).
 
@@ -6133,8 +6133,18 @@ response must advertise the cost protocol and echo the bound policy group with a
 canonical ticket. Pi reads the exact ticket through the enrolled HTTPS origin and
 CA using the dedicated group read proof. It checks the binding, credentials, and
 Pi session lifetime before and after the read, then verifies the ticket and thread.
-An unavailable or unverifiable protected receipt leaves the amount unknown. The
-ordinary listener receives only ordinary ticket lookups.
+An unavailable or unverifiable protected receipt leaves the amount unknown. Pi
+records unknown cost when a protected POST may have reached AIR and no response
+headers return, including cancellation after dispatch. A local refusal before
+dispatch creates no cost record. The ordinary listener receives only ordinary
+ticket lookups.
+
+`/air-cost` reads persisted AIR cost evidence across all saved branches of the
+current session, including entries retained after compaction. It includes each
+receipt once by ticket and counts a dispatch without a ticket by its assistant
+entry. It displays the known subtotal, identifies any estimated portion, and
+counts unpriced requests. It does not query AIR or change Pi’s numeric usage
+totals. Other provider usage retains its own attribution.
 
 For hosted routes that support a terminal usage frame, declare `stream_options`
 in Pi's route capability file. A model that can fall back to another route

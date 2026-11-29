@@ -31,6 +31,52 @@ const priorityType = "air-priority";
 const ticketStates = new Set(["Queued", "WaitingForModel", "Executing", "Completed", "Cancelled", "Failed"]);
 const clean = value => String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 450);
 
+const validAirCost = amount => Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER;
+
+function recordedAirCosts(entries) {
+    const counted = new Set();
+    let subtotal = 0n;
+    let estimated = 0n;
+    let scale = 0;
+    let unpriced = 0;
+    for (const entry of entries) {
+        if (entry.type !== "message" || entry.message.role !== "assistant" || entry.message.provider !== "air") continue;
+        const receipt = entry.message.diagnostics?.findLast(diagnostic => diagnostic.type === "air-cost")?.details;
+        if (!receipt) continue;
+        const identity = airTicket.test(receipt.ticket) ? "ticket:" + receipt.ticket : "entry:" + entry.id;
+        if (counted.has(identity)) continue;
+        counted.add(identity);
+        if (!validAirCost(receipt.amount)) {
+            unpriced++;
+            continue;
+        }
+        // Provider evidence can contain a fractional microdollar. Sum the persisted
+        // decimal values as scaled integers so large subtotals retain small charges.
+        const [coefficient, exponent = "0"] = String(receipt.amount).split("e");
+        const [whole, fraction = ""] = coefficient.split(".");
+        const places = fraction.length - Number(exponent);
+        if (places > scale) {
+            const factor = 10n ** BigInt(places - scale);
+            subtotal *= factor;
+            estimated *= factor;
+            scale = places;
+        }
+        const amount = BigInt(whole + fraction) * 10n ** BigInt(scale - places);
+        subtotal += amount;
+        if (receipt.kind === "estimate") estimated += amount;
+    }
+    const usd = amount => {
+        const places = scale + 6;
+        const digits = amount.toString().padStart(places + 1, "0");
+        const fraction = digits.slice(-places).replace(/0+$/, "").padEnd(6, "0");
+        return "$" + digits.slice(0, -places) + "." + fraction;
+    };
+    const estimate = estimated > 0n ? " (includes " + usd(estimated) + " estimated)" : "";
+    return "AIR known subtotal " + usd(subtotal) + estimate +
+        " · " + unpriced + " unpriced " + (unpriced === 1 ? "request" : "requests") +
+        " · all saved branches in this session";
+}
+
 // Request-scoped counters only. A receiver-side text estimate is explicitly marked approximate.
 function observeSpeed(req, chunk, now) {
     const progress = chunk?.prompt_progress;
@@ -305,7 +351,7 @@ export default async function air(pi) {
         if (liability != null && raw.Kind !== "local" &&
             (typeof liability.Attempt !== "string" || liability.Attempt.replaceAll("-", "") !== raw.Attempt)) return;
         const amount = raw.Amount;
-        const validAmount = Number.isFinite(amount) && amount >= 0 && amount <= Number.MAX_SAFE_INTEGER;
+        const validAmount = validAirCost(amount);
         const details = {kind: raw.Kind, ticket, attempt: raw.Attempt, route: raw.Route, currency: "USD", unit: "microusd"};
         switch (raw.Kind) {
             case "local":
@@ -471,10 +517,12 @@ export default async function air(pi) {
                 init.signal?.throwIfAborted();
                 if (JSON.stringify(wire) !== JSON.stringify(catalog.models.get(requestModel.id)?.wire))
                     throw new Error("AIR model routing capabilities changed. Retry with the current model.");
-                const {response, protected: scoped, receipt} = await sendScoped(input, {...init, headers, redirect: "error"}, underlying);
+                const {response, receipt} = await sendScoped(input, {...init, headers, redirect: "error"}, underlying, () => {
+                    protectedTicket = true;
+                });
                 const ticket = response.headers.get("X-Inference-Ticket");
                 scopedCost = receipt;
-                protectedTicket = scoped || headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
+                protectedTicket ||= headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
                     response.headers.has("X-Air-Accepted-Ticket");
                 if (receipt) costTicket = receipt.ticket;
                 else if (response.ok && response.headers.get(costProtocol) === costVersion && airTicket.test(ticket)) costTicket = ticket;
@@ -818,6 +866,8 @@ export default async function air(pi) {
             pi.appendEntry(priorityType, {priority: priority ?? null});
             notify("AIR priority · " + (priority ?? "router default"));
         }});
+    pi.registerCommand("air-cost", {description: "Show this session’s recorded AIR costs and unpriced requests",
+        handler: async (_args, context) => context.ui.notify(recordedAirCosts(context.sessionManager.getEntries()), "info")});
     pi.registerCommand("air-status", {description: "Show this session’s latest AIR ticket",
         handler: async args => {
             const requests = currentRequests();

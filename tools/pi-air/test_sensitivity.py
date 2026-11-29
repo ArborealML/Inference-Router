@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
+import socket
 from pathlib import Path
 from queue import Queue
 import ssl
@@ -64,6 +65,8 @@ class ScopedStatus(ThreadingHTTPServer):
         self.cost_reads = []
         self.change_binding = None
         self.redirect_receipt = None
+        self.chat_dispatch = threading.Event()
+        self.hold_chat = threading.Event()
         self.hold = threading.Event()
         self.hold.set()
 
@@ -76,6 +79,7 @@ class ScopedStatus(ThreadingHTTPServer):
                 yield self
             finally:
                 self.hold.set()
+                self.hold_chat.set()
                 self.shutdown()
                 worker.join()
 
@@ -100,7 +104,7 @@ class StatusHandler(BaseHTTPRequestHandler):
                 self.send_header("Location", self.server.redirect_receipt)
                 self.end_headers()
                 return
-            if fault == "rotate-on-read":
+            if fault in {"rotate-on-read", "rotate-inference-on-read", "change-role-on-read"}:
                 self.server.change_binding(fault)
             payload = json.dumps(state).encode()
             self.send_response(200)
@@ -163,6 +167,13 @@ class StatusHandler(BaseHTTPRequestHandler):
             server.chats.append((proof == "Bearer " + INFER, group, self.headers.get("X-Inference-Thread"), body))
             if group != GROUP or proof != "Bearer " + INFER:
                 return reply(403, {})
+            if server.cost_scenario in {"lost-headers", "abort-before-headers"}:
+                server.chat_dispatch.set()
+                if server.cost_scenario == "abort-before-headers":
+                    server.hold_chat.wait(6)
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.close_connection = True
+                return
             if server.call_tool:
                 server.call_tool = False
                 delta = {"role": "assistant", "tool_calls": [{"index": 0, "id": "sensitive", "type": "function",
@@ -183,13 +194,19 @@ class StatusHandler(BaseHTTPRequestHandler):
                         "ReportedSource": "json"}
                 state["CommercialLiability"] = {"Attempt": "e" * 32 if fault == "wrong-attempt" else attempt,
                                                 "Disposition": "unresolved"}
-                if fault == "local":
-                    state.update(Engine="fixture-unmetered", CommercialMayHaveSent=False,
-                                 CommercialAttemptState="never_sent", DestinationTrust="private")
-                    state["CommercialLiability"] = {"Attempt": STORE, "MaximumMicroUsd": 100,
-                                                    "Disposition": "never_sent"}
+                if fault in {"local", "local-never-sent", "local-contradiction"}:
+                    # Ordinary local responses omit DestinationTrust and unused commercial fields.
+                    state["Engine"] = "fixture-unmetered"
+                    state.pop("CommercialLiability")
                     cost = {"Attempt": ticket, "Route": state["Engine"], "Currency": "USD", "Unit": "microusd",
                             "Kind": "local", "Amount": 0}
+                    if fault == "local-never-sent":
+                        state["CommercialAttemptState"] = "never_sent"
+                        state["CommercialLiability"] = {"Attempt": STORE, "MaximumMicroUsd": 100,
+                                                        "Disposition": "never_sent"}
+                    if fault == "local-contradiction":
+                        state["CommercialLiability"] = {"Attempt": STORE, "MaximumMicroUsd": 100,
+                                                        "Disposition": "settled", "SettledMicroUsd": 80}
                 if fault == "wrong-thread":
                     state["ThreadId"] = "another-conversation"
                 if fault == "wrong-ticket":
@@ -198,7 +215,7 @@ class StatusHandler(BaseHTTPRequestHandler):
                     state["State"] = "Cancelled"
                 state["InferenceCost"] = cost
                 server.cost_tickets[ticket] = (fault, state)
-                if fault in {"rebound", "changed-proof"}:
+                if fault in {"rebound", "changed-proof", "changed-inference"}:
                     server.change_binding(fault)
                 return reply(200, stream, "text/event-stream", ticket=ticket,
                              cost_group="b" * 32 if fault == "wrong-group" else GROUP)
@@ -713,49 +730,150 @@ class SessionSensitivityTest(unittest.TestCase):
                 def change_binding(fault):
                     if fault == "rebound":
                         publish({**row, "origin": foreign_origin})
+                    elif fault in {"changed-inference", "rotate-inference-on-read"}:
+                        protected_write(inference_proof, "C" * 43)
+                    elif fault == "change-role-on-read":
+                        protected_write(escalation_proof, PROOF)
                     else:
                         protected_write(read_proof, "C" * 43)
 
                 status.change_binding = change_binding
                 publish(row)
-                scenarios = ("available", "local", "wrong-group", "wrong-thread", "wrong-ticket", "wrong-attempt",
-                             "cancelled", "denied", "redirect", "rebound", "changed-proof", "rotate-on-read")
+                scenarios = ("available", "local", "local-never-sent", "local-contradiction", "wrong-group",
+                             "wrong-thread", "wrong-ticket", "wrong-attempt", "cancelled", "denied", "redirect",
+                             "rebound", "changed-proof", "changed-inference", "rotate-on-read",
+                             "rotate-inference-on-read", "change-role-on-read")
+                known = ("available", "local", "local-never-sent")
+                unpriced = len(scenarios) - len(known)
                 with pi_process(directory, env, [entry], saved, enable_tool=True) as pi:
                     for scenario in scenarios:
                         status.cost_scenario = scenario
                         index = len(pi.seen)
                         send(pi, "protected fixture " + scenario)
                         notices = [event.get("message", "") for event in pi.seen[index:] if event.get("method") == "notify"]
-                        self.assertEqual(scenario not in ("available", "local"),
+                        self.assertEqual(scenario not in known,
                                          any("could not attribute a cost" in notice for notice in notices))
                         publish(row)
                         protected_write(read_proof, PROOF)
+                        protected_write(inference_proof, INFER)
+                        protected_write(escalation_proof, ESCALATE)
                     # The agent's protected tool result is followed by another protected stream.
                     status.call_tool = True
                     status.cost_scenario = "tool-then-local"
                     send(pi, "protected tool and continuation")
                     self.assertEqual(0.054, pi.send("get_session_stats")["cost"])
-                stored = [record["message"] for line in saved.read_text().splitlines()
-                          if (record := json.loads(line)).get("message", {}).get("role") == "assistant"][-(len(scenarios)+2):]
-                self.assertEqual([0.027, 0] + [0] * (len(scenarios) - 2) + [0.027, 0],
+                stored_entries = [record for line in saved.read_text().splitlines()
+                                  if (record := json.loads(line)).get("message", {}).get("role") == "assistant"]
+                stored = [record["message"] for record in stored_entries[-(len(scenarios)+2):]]
+                self.assertEqual([0.027, 0, 0] + [0] * unpriced + [0.027, 0],
                                  [message["usage"]["cost"]["total"] for message in stored])
                 details = [next(diagnostic["details"] for diagnostic in message["diagnostics"] if diagnostic["type"] == "air-cost")
                            for message in stored]
-                self.assertEqual(["provider_reported", "local"] + ["unknown"] * (len(scenarios) - 2) + ["provider_reported", "local"],
-                                 [detail["kind"] for detail in details])
+                self.assertEqual(["provider_reported", "local", "local"] + ["unknown"] * unpriced +
+                                 ["provider_reported", "local"], [detail["kind"] for detail in details])
                 self.assertEqual(f"{1:032x}", details[0]["attempt"])
                 self.assertEqual(0, details[1]["amount"])
+                no_read = ("wrong-group", "rebound", "changed-proof", "changed-inference")
+                read_indices = [index for index, fault in enumerate(scenarios, 1) if fault not in no_read]
+                read_indices += [len(scenarios) + 1, len(scenarios) + 2]
                 self.assertEqual([(f"/admin/tickets/t{index:08x}-1234", True, GROUP)
-                                  for index in (1, 2, 4, 5, 6, 7, 8, 9, 12, 13, 14)], status.cost_reads)
+                                  for index in read_indices], status.cost_reads)
                 self.assertEqual("tool", status.chats[-1][3]["messages"][-1]["role"])
                 self.assertEqual([], ordinary_reads)
                 self.assertEqual([], foreign.cost_reads)
                 self.assertTrue(foreign.requests.empty())
                 self.assertEqual(1, len(ordinary.snapshot()))
                 self.assertEqual(len(scenarios) + 2, len(status.chats))
+
+                def displayed_cost(pi, text):
+                    index = len(pi.seen)
+                    self.assertEqual("handled", pi.prompt("/air-cost")["disposition"])
+                    match = lambda event: event.get("method") == "notify" and event.get("message") == text
+                    if not any(match(event) for event in pi.seen[index:]):
+                        pi.wait(match)
+
                 with pi_process(directory, env, [entry], saved) as pi:
                     self.assertEqual(0.054, pi.send("get_session_stats")["cost"])
+                    displayed_cost(pi, f"AIR known subtotal $0.054000 · {unpriced} unpriced requests · all saved branches in this session")
+                # A duplicate event on a saved sibling entry must not double-charge its ticket.
+                duplicate = {**stored_entries[-(len(scenarios)+2)], "id": "c0fefeed"}
+                large = json.loads(json.dumps({**duplicate, "id": "c0fefeee"}))
+                large_receipt = next(item["details"] for item in large["message"]["diagnostics"] if item["type"] == "air-cost")
+                large_receipt.update(ticket="tffffffff-1234", amount=9_007_199_254_740_991, kind="estimate")
+                fraction = json.loads(json.dumps({**duplicate, "id": "c0fefee1"}))
+                fraction_receipt = next(item["details"] for item in fraction["message"]["diagnostics"] if item["type"] == "air-cost")
+                fraction_receipt.update(ticket="tfffffffe-1234", amount=0.125)
+                with saved.open("a") as transcript:
+                    for record in (duplicate, large, fraction):
+                        transcript.write(json.dumps(record) + "\n")
+                with pi_process(directory, env, [entry], saved) as pi:
+                    displayed_cost(pi, f"AIR known subtotal $9007199254.794991125 (includes $9007199254.740991 estimated)"
+                                       f" · {unpriced} unpriced requests · all saved branches in this session")
                 self.assertEqual(len(scenarios) + 2, len(status.chats))
+                self.assertEqual(len(read_indices), len(status.cost_reads))
+
+    def test_protected_cost_records_dispatch_without_response_headers(self):
+        with tempfile.TemporaryDirectory(prefix="air-pi-cost-dispatch-") as scratch:
+            directory = Path(scratch)
+            entry = directory / "installed.mjs"
+            entry.write_bytes(extension_source())
+            agent = directory / "agent"
+            agent.mkdir()
+            (agent / "settings.json").write_text(json.dumps({"retry": {"enabled": False}, "compaction": {"enabled": False}}))
+            bindings = directory / "bindings.json"
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            for name, proof in [("read", PROOF), ("infer", INFER)]:
+                protected_write(directory / name, proof)
+            saved = directory / "session.jsonl"
+            with ScopedStatus(directory).running() as status, FakeRouter().running() as ordinary:
+                env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
+                with pi_process(directory, env, [entry], saved) as pi:
+                    pi.prompt("Save this fixture transcript")
+                    pi.settled()
+                    session = pi.send("get_state")["sessionId"]
+                    row = {"sessionId": session, "sessionFile": str(saved),
+                           "origin": f"https://127.0.0.1:{status.server_port}", "group": GROUP,
+                           "readProofFile": str(directory / "read"), "inferenceProofFile": str(directory / "infer"),
+                           "caFile": str(status.certificate)}
+                    protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+
+                    status.cost_scenario = "lost-headers"
+                    pi.prompt("Connection closes before headers")
+                    pi.settled()
+                    self.assertTrue(status.chat_dispatch.is_set())
+                    status.chat_dispatch.clear()
+
+                    status.cost_scenario = "abort-before-headers"
+                    index = len(pi.seen)
+                    pi.prompt("Cancel while protected headers are pending")
+                    self.assertTrue(status.chat_dispatch.wait(5))
+                    try:
+                        pi.send("abort")
+                    finally:
+                        status.hold_chat.set()
+                    if not any(event["type"] == "agent_settled" for event in pi.seen[index:]):
+                        pi.settled()
+
+                    (directory / "infer").unlink()
+                    pi.prompt("Local refusal before opening protected transport")
+                    pi.settled()
+                rows = [record["message"] for line in saved.read_text().splitlines()
+                        if (record := json.loads(line)).get("message", {}).get("role") == "assistant"][-3:]
+                diagnostics = [[item["details"] for item in message.get("diagnostics", []) if item["type"] == "air-cost"]
+                               for message in rows]
+                self.assertEqual([[{"kind": "unknown"}], [{"kind": "unknown"}], []], diagnostics)
+                with pi_process(directory, env, [entry], saved) as pi:
+                    self.assertEqual(0, pi.send("get_session_stats")["cost"])
+                    index = len(pi.seen)
+                    self.assertEqual("handled", pi.prompt("/air-cost")["disposition"])
+                    match = lambda event: event.get("method") == "notify" and "2 unpriced requests" in event.get("message", "")
+                    if not any(match(event) for event in pi.seen[index:]):
+                        pi.wait(match)
+                self.assertEqual(2, len(status.chats))
+                self.assertEqual([], status.cost_reads)
+                self.assertEqual(1, len(ordinary.snapshot()))
 
     def test_scoped_read_current_session_in_both_load_orders(self):
         for order in ("reader-first", "air-first"):
