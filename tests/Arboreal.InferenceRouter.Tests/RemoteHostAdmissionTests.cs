@@ -111,7 +111,7 @@ public sealed class RemoteHostAdmissionTests
                 // A delivered response can precede physical retirement and logical slot release.
                 // Both change the route evidence checked when queue advice is published or read.
                 await ConfigReloadWireTests.WaitUntilAsync(() => host.Admission.Releases == 2 &&
-                    router.Engines[held.Engine].Inflight == 0, ct);
+                    router.CurrentGeneration.Engines[held.Engine].Inflight == 0, ct);
                 var body = Request(held);
                 var stale = await router.EnqueueOwnedHttpAsync("new-thread", new()
                 {
