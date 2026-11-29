@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.202)
+Status: draft, continuously revised (v0.12.203)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
@@ -3844,6 +3845,32 @@ same policy applies when every eligible engine is unhealthy and when a healthy f
 engine leaves a declared model unloaded with `auto_switch = false`. The timer gives callers a
 finite outcome when no eligible engine can ever wake the dispatcher. Ordinary chat and legacy
 completion requests use this default. The SDK may supply its own `MaxQueueTime` (§5.5).
+
+**Outbound inference headers.** Set `inference_headers` under `[engine.<name>]`
+for an ordinary endpoint declared with `lifecycle_owner = "external"` or
+`remote = true`, or under `[commercial_provider.<name>]` for a direct chat route.
+JSON uses the same field with an object of string values. For an endpoint that
+requires a zero-retention marker, an example is
+`inference_headers = { "Isoquant-ZDR" = "required" }`.
+
+AIR sends each configured header once on every buffered and streaming generation
+request to that destination. Client-supplied values have no effect, including when
+the name uses different casing. Discovery, health, admin, count and other
+destinations receive none of these headers. The configured route uses a direct
+connection without automatic redirects, ambient proxies or cookies. Ordinary
+engines must use the built-in forward-only transport. Protected private and
+manager-backed engine declarations reject this option.
+
+Supply up to 32 distinct HTTP field names of at most 128 characters each. Values
+are literal printable ASCII of at most 1,024 characters with no leading or
+trailing spaces. AIR rejects case-insensitive duplicates, control characters,
+credential fields and recognized authorization values, routing and hop-by-hop
+fields, content headers, and AIR internal fields. Keep credentials in the
+existing credential configuration or authority. Changes to a header declaration
+on an existing route require restart. For a protected commercial route, the
+configuration hash and commercial enrollment stamp bind the declaration. A change
+requires a matching protected enrollment, including its existing durable spend
+and accounting requirements. The projected body and its digest are unchanged.
 
 **Direct chat providers.** Use `[commercial_provider.<name>]` in TOML or the
 `commercial_provider` object in JSON. The only protocol is `openai-chat-completions`.
