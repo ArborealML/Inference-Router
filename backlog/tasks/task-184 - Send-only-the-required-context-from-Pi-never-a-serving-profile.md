@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-29T00:46:00Z'
+updated_date: '2026-11-29T01:27:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -39,5 +39,5 @@ Reuse catalog/session controls and existing tracked extension; use current/priva
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [explicit-floor preview](https://github.com/ArborealML/Inference-Router/pull/138) at 651cff4 passed 32 Pi loopback tests including both sensitivity extension load orders, plus 115 router tests. A 1M conversation ceiling can accompany a 64K intentional minimum. Restoring a saved opt-in selection with preview disabled refuses before sending. Stream buffering preserves the count deadline. The deployed client still needs verified no-floor automatic fit and installation.
+The [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) landed. A 1M conversation ceiling can accompany a 64K minimum. The [router automatic path](https://github.com/ArborealML/Inference-Router/pull/144) is under review. Pi client implementation is qualifying per-model capability negotiation, an independent numeric floor and automatic sizing, with both sensitivity extension load orders.
 <!-- SECTION:NOTES:END -->
