@@ -1,11 +1,11 @@
 ---
 id: TASK-253
 title: Retry workstation approval delivery until durable acknowledgement
-status: In Progress
+status: Testing
 assignee:
-  - '@gpt-6.2-sol-lifecycle'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-29T14:30:00Z'
-updated_date: '2026-11-29T16:32:00Z'
+updated_date: '2026-11-29T16:44:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -19,7 +19,7 @@ ordinal: 252000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The authority retains an approved sensitivity change until acknowledgement, but sends each intent only once per writer lease. A recoverable apply or acknowledgement error leaves it pending. The implementer is repairing redelivery on the existing lease and qualifying recovery from lost acknowledgements.
+The bounded redelivery fix is under qualification. Verify a previously approved change recovers from application failure or a lost acknowledgement while the same writer lease remains active.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -36,5 +36,5 @@ Preserve the independent human approval and exact store, group, operation and ex
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Independent review confirmed that an update acknowledgement covers delivery to the writer, while only a durable completion removes an approval. The assigned implementer is adding fair same-lease redelivery, bounded workstation admission across distinct groups and exact replay after a lost reply. Tests will cover pre-apply failure, failed and committed acknowledgements, restart, and pressure from other groups. The qualified workstation changeover retains its pinned version.
+The [candidate](https://github.com/ArborealML/Inference-Router/pull/194) retries by group and coalesces queued and running operations. Six focused checks passed on the Release build, including failed application, lost acknowledgement before and after deletion, exact reopen and pressure across 4,096 groups. All six passed again after a clean-source Release build at 29e9bea with Hosts integrated. Independent commit review and hosted checks are underway. The authorized workstation changeover retains its pinned version.
 <!-- SECTION:NOTES:END -->

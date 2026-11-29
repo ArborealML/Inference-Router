@@ -1,11 +1,11 @@
 ---
 id: TASK-245
 title: Route a shared model across eligible private and commercial variants
-status: In Progress
+status: Testing
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T16:32:00Z'
+updated_date: '2026-11-29T16:44:00Z'
 labels: []
 dependencies:
   - TASK-240
@@ -17,7 +17,7 @@ ordinal: 244000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The shared selector retains all configured candidates through placement. The implementer is correcting picker invalidation, resident fit and queued placement reporting identified during review.
+The combined shared placement and Hosts candidate is under hosted qualification and independent review.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -36,7 +36,5 @@ Carry one admitted generation and its concrete route/model candidates through th
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-A declared logical selector formerly returned 400 with local-first order and 503 with reversed and renamed routes after both exact controls passed. The [shared-model candidate](https://github.com/ArborealML/Inference-Router/pull/192) passed 26 focused Release cases, including protected refusal, funded routing, recovery identity, reload and numeric context checks. Native AOT published without warnings. The Node catalog suite and two isolated Pi cases passed. The real configured private and hosted model spellings passed an offline declaration check. Live provider traffic was outside this qualification.
-
-Four conflict-focused checks passed on the combined candidate. Independent review accepted the reload merge and identified corrections for a revoked picker scope, warm concrete-model fit, legacy scheduler selection and queued status. The implementer is correcting these before integration.
+The [shared-model candidate](https://github.com/ArborealML/Inference-Router/pull/192) passed 26 focused Release cases for placement, refusal before paid egress, recovery and reload. The initial ordinary model list regression reproduced locally in all 12 failing [hosted cases](https://github.com/ArborealML/Inference-Router/actions/runs/46284024544/job/141412444881) at cfea73a. The correction at 2be7085 restores per-row model windows and addresses scoped picker revocation, nonverified warm fit, unique scheduler choice and queued placement status. All 28 focused Release cases and five stock Pi cases passed on the correction. The independent merge review accepted inventory and logical reload behavior. Replacement full CI, stock process checks and review of the correction are pending. Local qualification used synthetic transports.
 <!-- SECTION:NOTES:END -->
