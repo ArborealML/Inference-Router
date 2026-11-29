@@ -343,7 +343,7 @@ public sealed partial class RouterCore
                 // Its queue reservation stays ineligible, and publication rechecks the original
                 // deadline and scope before allowing any external effect.
                 if (publishRegistration || publishItem) _ = Task.Run(Publish);
-                return new(accepted.Task.WaitAsync(ct));
+                return AwaitWriterAdmissionAsync(accepted.Task, ct);
             }
             Publish();
             return ValueTask.FromResult(queued.Ticket);
@@ -354,6 +354,26 @@ public sealed partial class RouterCore
                 else if (publishItem) PublishEnqueue(queued);
             }
         }
+    }
+
+    private static async ValueTask<RouterTicket> AwaitWriterAdmissionAsync(Task<RouterTicket> admission, CancellationToken caller)
+    {
+        try { return await admission.WaitAsync(caller).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (caller.IsCancellationRequested)
+        {
+            // The HTTP handler never received the ticket. Retire its delivery after the
+            // publication owner has installed the acknowledgment and finished the handoff.
+            _ = DiscardUnclaimedDeliveryAsync(admission);
+            throw;
+        }
+    }
+
+    private static async Task DiscardUnclaimedDeliveryAsync(Task<RouterTicket> admission)
+    {
+        var ticket = await admission.ConfigureAwait(false);
+        ticket.WriterStreamFlush?.TrySetResult(false);
+        ticket.RemoteBufferedDelivery?.TrySetResult(false);
+        ticket.HttpDelivery?.StopAndDiscard(ticket);
     }
 
     private ModelQueue GetOrCreateQueue(string model, int capacity, long creationOrdinal)

@@ -301,7 +301,6 @@ public static partial class ServerApp
             core.CancelTicket(admitted);
         }, (router, ticket));
 
-        checkCutoff?.Invoke();
         // A protected refusal before queue insertion has an ordinary HTTP error even
         // when SSE was requested. Its ticket index entry cannot acknowledge admission.
         if (stream && (!protectedRequest || ticket.AcceptedByQueue))
@@ -313,6 +312,7 @@ public static partial class ServerApp
             var delivered = false;
             try
             {
+                checkCutoff?.Invoke();
                 var result = await ticket.CompletionTask.WaitAsync(ct).ConfigureAwait(false);
                 checkCutoff?.Invoke();
                 ctx.Response.Headers.ContentType = "application/json";
@@ -397,20 +397,15 @@ public static partial class ServerApp
             var sink = new InferenceStreamSink(writer, ticket, router, clock, output);
             ct.ThrowIfCancellationRequested();
             var (reader, first) = await ReadFirstChunkAsync(sink, ticket, clock, checkCutoff, ct).ConfigureAwait(false);
-            checkCutoff?.Invoke();
             // Commissioned selection installs delivery before publishing its stream reader.
             var delivery = ticket.HttpDelivery;
-            if (delivery is not null && ticket.HttpOutputEnded) throw new OperationCanceledException(ct);
             if (reader is not null)
             {
-                await sink.WritePayloadAsync(first, ct).ConfigureAwait(false);
+                await sink.WritePayloadAsync(first, checkCutoff, ct).ConfigureAwait(false);
                 while (await WaitForStreamDataAsync(reader, delivery, ct).ConfigureAwait(false))
                 {
                     while (reader.TryRead(out var chunk))
-                    {
-                        checkCutoff?.Invoke();
-                        await sink.WritePayloadAsync(chunk, ct).ConfigureAwait(false);
-                    }
+                        await sink.WritePayloadAsync(chunk, checkCutoff, ct).ConfigureAwait(false);
                     if (delivery is null)
                     {
                         var result = await writer.FlushAsync(ct).ConfigureAwait(false);
@@ -421,6 +416,7 @@ public static partial class ServerApp
 
             ct.ThrowIfCancellationRequested();
             checkCutoff?.Invoke();
+            if (delivery is not null && ticket.HttpOutputEnded) throw new OperationCanceledException(ct);
             if (delivery is not null && delivery.Sealed.IsCompletedSuccessfully)
             {
                 delivery.AcknowledgeFlush(ticket.ExecCts, ct);
@@ -472,7 +468,7 @@ public static partial class ServerApp
         finally
         {
             ticket.WriterStreamFlush?.TrySetResult(writerFlushed);
-            ticket.HttpDelivery?.StopAndDiscard(ticket.StreamChannel?.Reader);
+            ticket.HttpDelivery?.StopAndDiscard(ticket);
         }
     }
 

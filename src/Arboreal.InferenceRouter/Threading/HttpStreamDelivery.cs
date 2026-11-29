@@ -115,7 +115,7 @@ internal sealed class HttpStreamDelivery(int limit, CancellationToken caller = d
         }
     }
 
-    internal void StopAndDiscard(ChannelReader<ReadOnlyMemory<byte>>? reader)
+    internal void StopAndDiscard(RouterTicket ticket)
     {
         lock (_gate)
         {
@@ -123,7 +123,9 @@ internal sealed class HttpStreamDelivery(int limit, CancellationToken caller = d
             _space?.TrySetResult();
             _space = null;
         }
-        if (reader is null) return;
+        // Read the channel after stopping the producer. Any bytes published before the
+        // stop are visible even when selection installs the channel during abort.
+        if (ticket.StreamChannel?.Reader is not { } reader) return;
         while (reader.TryRead(out var chunk))
             Release(chunk.Length);
     }

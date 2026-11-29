@@ -233,9 +233,9 @@ public static partial class ServerApp
             return;
         }
 
-        var reservation = journal.Read().Tuning?.Acquire;
         if (command.Action == WriterTuningAction.Start)
         {
+            var reservation = journal.Read().Tuning?.Acquire;
             if (reservation is not { Expires: { } leaseCutoff } || reservation.Id != command.Lease)
             {
                 await TuningOriginalUnavailableAsync(ctx).ConfigureAwait(false);
@@ -254,13 +254,14 @@ public static partial class ServerApp
         }
 
         if (await ReadTuningArgumentsAsync().ConfigureAwait(false) is not { } arguments) return;
+        var observationLease = journal.Read().Tuning?.Acquire;
         var reply = await tuning.ActAsync(router, journal, new(arguments.Group, scope, PrivateDestinationCapability.Chat),
             command, arguments.Payload, token).ConfigureAwait(false);
         if (command.Action == WriterTuningAction.Acquire && reply.Outcome == TuningBrokerOutcome.Held)
             reply = reply with { MaximumBodyBytes = Math.Min(router.MaxRequestBodyBytes, RemoteManagerProtocol.MaximumBody) };
 
         if (reply.Observation is { Target: { } target } observation && target.DeadlinePolicySha256.Value is { } backendDeadline &&
-            reservation is { } acquire && acquire.Id == command.Lease)
+            observationLease is { } acquire && acquire.Id == command.Lease)
         {
             var digest = TuningDeadlineDigest(backendDeadline, ingress.Deadline, acquire);
             reply = reply with { Observation = observation with

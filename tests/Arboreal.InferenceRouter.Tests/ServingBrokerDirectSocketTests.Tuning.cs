@@ -363,6 +363,9 @@ public sealed partial class ServingBrokerDirectSocketTests
             Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
             using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
             Assert.Equal("deadline_exceeded", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+            var streamFlush = Assert.IsType<TaskCompletionSource<bool>>(ticket.WriterStreamFlush);
+            Assert.False(await streamFlush.Task.WaitAsync(ct));
+            Assert.Equal(0, Assert.IsType<HttpStreamDelivery>(ticket.HttpDelivery).ReservedBytes);
         }
         else
         {

@@ -313,6 +313,66 @@ public partial class StreamRelayTests
         finally { writer.Release.TrySetResult(new FlushResult(true, false)); }
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task RefusedDequeuedPayloadReturnsAllCreditWithoutWriting(bool laterChunk, bool outputEnded)
+    {
+        using var caller = new CancellationTokenSource();
+        var first = "first"u8.ToArray();
+        var second = "second"u8.ToArray();
+        var tail = "unread"u8.ToArray();
+        var limit = first.Length + second.Length + tail.Length;
+        var delivery = new HttpStreamDelivery(limit, caller.Token);
+        var channel = Channel.CreateUnbounded<ReadOnlyMemory<byte>>();
+        var flush = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var ticket = new RouterTicket("charged-ticket", "thread", "test-model", DateTimeOffset.UnixEpoch)
+        {
+            IsHttpStream = true, HttpDelivery = delivery, StreamChannel = channel, WriterStreamFlush = flush,
+        };
+        await delivery.PublishAsync(channel.Writer, first, caller.Token);
+        await delivery.PublishAsync(channel.Writer, second, caller.Token);
+        await delivery.PublishAsync(channel.Writer, tail, caller.Token);
+        Assert.True(channel.Writer.TryComplete());
+        Assert.Equal(limit, delivery.ReservedBytes);
+
+        var ctx = new DefaultHttpContext();
+        var requestLifetime = new PassiveLifetime { RequestAborted = caller.Token };
+        ctx.Features.Set<IHttpRequestLifetimeFeature>(requestLifetime);
+        var writer = new GatedWriter(int.MaxValue);
+        ctx.Features.Set<IHttpResponseBodyFeature>(new BodyFeature(writer));
+        var refused = false;
+        var relay = ServerApp.StreamTicketAsync(ctx, ticket, TimeProvider.System, checkCutoff: RefuseAfterDequeue);
+        if (outputEnded)
+        {
+            await relay;
+            Assert.True(requestLifetime.Aborted);
+        }
+        else await Assert.ThrowsAnyAsync<OperationCanceledException>(() => relay);
+
+        Assert.True(refused);
+        Assert.Equal(laterChunk ? 2 : 1, writer.Received.Count);
+        if (laterChunk) Assert.Equal(first, writer.Received[1]);
+        Assert.False(await flush.Task);
+        Assert.False(channel.Reader.TryRead(out _));
+        Assert.Equal(limit, limit - delivery.ReservedBytes);
+
+        void RefuseAfterDequeue()
+        {
+            if (refused || channel.Reader.Count != (laterChunk ? 1 : 2)) return;
+            refused = true;
+            Assert.Equal(laterChunk ? second.Length + tail.Length : limit, delivery.ReservedBytes);
+            if (outputEnded) ticket.MarkHttpOutputEnded();
+            else
+            {
+                caller.Cancel();
+                caller.Token.ThrowIfCancellationRequested();
+            }
+        }
+    }
+
     [Fact]
     public async Task UncooperativeWriteKeepsItsCreditWhileAbortDiscardsTheOtherSlice()
     {
