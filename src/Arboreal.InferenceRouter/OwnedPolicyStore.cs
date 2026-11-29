@@ -103,9 +103,10 @@ public sealed partial class OwnedPolicyStore : IDisposable
         var state = Volatile.Read(ref _current);
         if (scope.ExistingGroup is { } existing)
             return existing == requestedGroup ? state.Groups.GetValueOrDefault(new(scope.Owner, existing)) : null;
-        if (scope.NewRootIntent is not { } intent || requestedGroup is not null) return null;
-        if (state.Roots.TryGetValue((scope.Owner, intent), out var matched)) return matched;
-        if (!mayCreate) return null;
+        if (scope.NewRootIntent is not { } intent) return null;
+        if (state.Roots.TryGetValue((scope.Owner, intent), out var matched))
+            return requestedGroup is null || matched.Group == requestedGroup ? matched : null;
+        if (!mayCreate || requestedGroup is not null) return null;
 
         await _updates.WaitAsync(cancellationToken).ConfigureAwait(false);
         try

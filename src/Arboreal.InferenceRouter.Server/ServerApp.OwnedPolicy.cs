@@ -18,11 +18,18 @@ public sealed class OwnedPrivateServerComposition
 
     internal OwnedPrivatePolicy Policy { get; }
     internal Func<HttpContext, CancellationToken, ValueTask<VerifiedInferenceScope?>> Verify { get; }
+    internal Func<OwnedPolicyGroup, string, long, bool, CancellationToken, ValueTask<bool>>? SubmitLoweringIntent { get; set; }
 }
+
+internal sealed record OwnedLoweringIntent(string Operation, Guid PolicyStore, string Group, long ExpectedRevision, bool Sensitive);
+internal sealed record OwnedRootBinding(Guid PolicyStore, string Group, long Revision, bool Sensitive, string AdmissionState);
 
 public static partial class ServerApp
 {
     private const string PolicyGroupHeader = "X-Inference-Policy-Group";
+    private const string SensitivityPath = "/admin/policy/sensitivity";
+    private const string LoweringIntentPath = "/admin/policy/sensitivity/intent";
+    private const string RootBindingPath = "/admin/policy/root";
     private static readonly object OwnedRequestKey = new();
 
     /// <summary>Builds a server bound to the deployment's verified identity and private destination authority.
@@ -59,15 +66,22 @@ public static partial class ServerApp
         {
             var scope = await composition.Verify(ctx, ctx.RequestAborted).ConfigureAwait(false);
             if (scope is null || !scope.Permits(operation) ||
-                operation == OwnedInferencePermission.EscalateSensitivity && scope.ExistingGroup is null)
+                operation == OwnedInferencePermission.EscalateSensitivity && scope.ExistingGroup is null &&
+                !scope.Permits(OwnedInferencePermission.CreateRoot))
                 throw RouterCore.ScopeRequired();
             if (operation != OwnedInferencePermission.Administer)
             {
                 var groupId = ReadPolicyGroupHeader(ctx);
+                var bindingRoot = operation == OwnedInferencePermission.CreateRoot;
+                if (bindingRoot
+                    ? groupId is not null || ctx.Request.QueryString.HasValue || ctx.Request.ContentLength is > 0 ||
+                        ctx.Request.Headers.ContainsKey("Transfer-Encoding")
+                    : scope.Permits(OwnedInferencePermission.CreateRoot) && groupId is null)
+                    throw RouterCore.ScopeRequired();
                 OwnedPolicyGroup? group = null;
-                if (operation != OwnedInferencePermission.Inference || scope.ExistingGroup is not null)
-                    group = await router.ResolveOwnedPolicyAsync(scope, groupId, operation, false, ctx.RequestAborted).ConfigureAwait(false);
-                else if (scope.NewRootIntent is null || groupId is not null)
+                if (operation != OwnedInferencePermission.Inference || scope.ExistingGroup is not null || groupId is not null)
+                    group = await router.ResolveOwnedPolicyAsync(scope, groupId, operation, bindingRoot, ctx.RequestAborted).ConfigureAwait(false);
+                else if (scope.NewRootIntent is null)
                     throw new RouterRequestException("policy_group_unavailable", "the authorized policy group could not be resolved");
                 ctx.Items[OwnedRequestKey] = new OwnedHttpRequest(scope, groupId, group);
             }
@@ -85,7 +99,23 @@ public static partial class ServerApp
         await next(ctx).ConfigureAwait(false);
     }
 
-    private static async Task HandleOwnedSensitivityAsync(HttpContext ctx, RouterCore router)
+    private static async Task HandleOwnedRootAsync(HttpContext ctx, OwnedPrivateServerComposition composition)
+    {
+        if (ReadOwnedRequest(ctx)?.Group is not { } group || !composition.Policy.Store.IsCurrent(group))
+        {
+            await OwnedScopeError(ctx).ConfigureAwait(false);
+            return;
+        }
+        var store = composition.Policy.Store;
+        var status = store.ReadEffectivePolicy(group.Key);
+        ctx.Response.Headers[PolicyGroupHeader] = group.Group;
+        await AirJson.WriteAsync(ctx.Response, new OwnedRootBinding(store.Identity, group.Group, status?.Revision ?? group.Revision,
+            status?.Sensitive ?? group.Sensitive, status?.AdmissionState ?? "confirmed"),
+            AirServerJson.AirServerContext.Default.OwnedRootBinding, ctx.RequestAborted).ConfigureAwait(false);
+    }
+
+    private static async Task HandleOwnedSensitivityAsync(HttpContext ctx, RouterCore router,
+        OwnedPrivateServerComposition? lowering = null)
     {
         if (ReadOwnedRequest(ctx)?.Group is not { } group)
         {
@@ -108,10 +138,17 @@ public static partial class ServerApp
                 !revision.TryGetInt64(out var expected) || expected <= 0 ||
                 !root.TryGetProperty("sensitive", out var target) || target.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                 throw InvalidMutation();
+            var id = operation.GetString()!;
+            if (lowering is not null)
+            {
+                if (target.GetBoolean()) throw InvalidMutation();
+                await SubmitOwnedLoweringIntentAsync(ctx, lowering, group, id, expected, cancellationToken).ConfigureAwait(false);
+                return;
+            }
             if (!target.GetBoolean())
                 throw new RouterRequestException("policy_capability_unavailable", "lowering sensitivity is unavailable");
 
-            var outcome = await router.EscalateOwnedSensitivityAsync(group, operation.GetString()!, expected, cancellationToken)
+            var outcome = await router.EscalateOwnedSensitivityAsync(group, id, expected, cancellationToken)
                 .ConfigureAwait(false);
             await AirJson.WriteAsync(ctx.Response, outcome, AirServerJson.AirServerContext.Default.OwnedSensitivityOutcome,
                 cancellationToken).ConfigureAwait(false);
@@ -131,6 +168,26 @@ public static partial class ServerApp
             new("invalid_request", "sensitivity requires an operation, a positive expected revision and a boolean target");
     }
 
+    private static async Task SubmitOwnedLoweringIntentAsync(HttpContext ctx, OwnedPrivateServerComposition composition,
+        OwnedPolicyGroup group, string operation, long expectedRevision, CancellationToken ct)
+    {
+        if (composition.SubmitLoweringIntent is not { } submit)
+            throw new RouterRequestException("policy_capability_unavailable", "lowering sensitivity is unavailable");
+        var store = composition.Policy.Store;
+        var isNew = store.IsNewLoweringIntent(group, operation, expectedRevision);
+        bool accepted;
+        try { accepted = await submit(group, operation, expectedRevision, isNew, ct).ConfigureAwait(false); }
+        catch (Exception error) when (!ct.IsCancellationRequested && OwnedPrivatePolicy.IsRecoverableAuthorityFailure(error))
+        {
+            throw new RouterRequestException("policy_authority_unavailable", "the independent policy authority could not accept the intent");
+        }
+        if (!accepted)
+            throw new RouterRequestException("policy_capability_unavailable", "lowering sensitivity is unavailable");
+        ctx.Response.StatusCode = StatusCodes.Status202Accepted;
+        await AirJson.WriteAsync(ctx.Response, new OwnedLoweringIntent(operation, store.Identity, group.Group,
+            expectedRevision, Sensitive: false), AirServerJson.AirServerContext.Default.OwnedLoweringIntent, ct).ConfigureAwait(false);
+    }
+
     private static string? ReadPolicyGroupHeader(HttpContext ctx)
     {
         if (!ctx.Request.Headers.TryGetValue(PolicyGroupHeader, out var value)) return null;
@@ -148,8 +205,11 @@ public static partial class ServerApp
             path.Equals("/admin/status", StringComparison.OrdinalIgnoreCase) ||
             path.Equals("/admin/events", StringComparison.OrdinalIgnoreCase)) return OwnedInferencePermission.Read;
         if (path.Equals("/admin/threads", StringComparison.OrdinalIgnoreCase)) return OwnedInferencePermission.ControlThread;
-        if (path.Equals("/admin/policy/sensitivity", StringComparison.OrdinalIgnoreCase) && HttpMethods.IsPost(request.Method))
+        if (HttpMethods.IsPost(request.Method) && (path.Equals(SensitivityPath, StringComparison.OrdinalIgnoreCase) ||
+            path.Equals(LoweringIntentPath, StringComparison.OrdinalIgnoreCase)))
             return OwnedInferencePermission.EscalateSensitivity;
+        if (HttpMethods.IsPost(request.Method) && path.Equals(RootBindingPath, StringComparison.OrdinalIgnoreCase))
+            return OwnedInferencePermission.CreateRoot;
         if (path.StartsWithSegments("/admin/tickets", StringComparison.OrdinalIgnoreCase))
             return HttpMethods.IsDelete(request.Method) ? OwnedInferencePermission.Cancel : OwnedInferencePermission.Read;
         return OwnedInferencePermission.Administer;

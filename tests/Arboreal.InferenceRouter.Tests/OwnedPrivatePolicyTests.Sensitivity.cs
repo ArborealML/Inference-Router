@@ -227,6 +227,64 @@ public sealed partial class OwnedPrivatePolicyTests
     }
 
     [Fact(Timeout = 25_000)]
+    public async Task HumanLoweringRequiresExactScopeAndReplaysAfterLostConfirmation()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var time = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = time.Token;
+        var roots = new Authority();
+        var groups = new GroupAuthority();
+        var root = new VerifiedInferenceScope("alpha", MutationScope, newRootIntent: "root");
+        VerifiedHumanSensitivityApproval approval;
+        using (var store = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(StatePath, roots, groups, initialize: true, ct))
+        {
+            var fresh = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(root, null, true, ct));
+            Assert.False(fresh.Sensitive);
+            var raised = await store.EscalateAsync(fresh, "raise", fresh.Revision, ct);
+            var group = Assert.IsType<OwnedPolicyGroup>(await store.ResolveAsync(root, fresh.Group, false, ct));
+            Assert.True(group.Sensitive);
+            approval = new(store.Identity, group.Owner, group.Group, "lower", raised.Revision, Sensitive: false);
+            var prior = groups.ReadConfirmed(group.Group);
+            foreach (var wrong in new[] { approval with { Store = Guid.NewGuid() }, approval with { Owner = "other" },
+                approval with { Group = Guid.NewGuid().ToString("N") }, approval with { Sensitive = true } })
+            {
+                var denied = await Assert.ThrowsAsync<RouterRequestException>(() => store.LowerAsync(group, wrong, ct).AsTask());
+                Assert.Equal("verified_scope_required", denied.Code);
+            }
+            var stale = await Assert.ThrowsAsync<RouterRequestException>(() =>
+                store.LowerAsync(group, approval with { ExpectedRevision = fresh.Revision }, ct).AsTask());
+            Assert.Equal("policy_revision_conflict", stale.Code);
+            var reused = await Assert.ThrowsAsync<RouterRequestException>(() =>
+                store.LowerAsync(group, approval with { Operation = "raise", ExpectedRevision = fresh.Revision }, ct).AsTask());
+            Assert.Equal("policy_revision_conflict", reused.Code);
+            Assert.Equal(prior, groups.ReadConfirmed(group.Group));
+            Assert.True(store.IsNewLoweringIntent(group, approval.Operation, approval.ExpectedRevision));
+            Assert.Equal(prior, groups.ReadConfirmed(group.Group));
+
+            groups.LoseConfirmation = group.Group;
+            var lost = await Assert.ThrowsAsync<RouterRequestException>(() => store.LowerAsync(group, approval, ct).AsTask());
+            Assert.Equal("policy_group_unavailable", lost.Code);
+            Assert.False(store.IsCurrent(group));
+            Assert.True(store.ReadEffectivePolicy(group.Key)?.Sensitive);
+        }
+
+        using var reopened = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(StatePath, roots, groups, cancellationToken: ct);
+        var derived = new VerifiedInferenceScope(approval.Owner, MutationScope, existingGroup: approval.Group);
+        var current = Assert.IsType<OwnedPolicyGroup>(await reopened.ResolveAsync(derived, approval.Group, false, ct));
+        Assert.False(current.Sensitive);
+        Assert.Equal(approval.ExpectedRevision + 1, current.Revision);
+        Assert.False(reopened.IsNewLoweringIntent(current, approval.Operation, approval.ExpectedRevision));
+        var raisedAgain = await reopened.EscalateAsync(current, "raise-again", current.Revision, ct);
+        var confirmed = groups.ReadConfirmed(approval.Group);
+        var repeated = await reopened.LowerAsync(current, approval, ct);
+        Assert.Equal(new OwnedSensitivityOutcome(approval.Operation, current.Revision, false, raisedAgain.Revision, true, 0), repeated);
+        Assert.Equal(confirmed, groups.ReadConfirmed(approval.Group));
+        var inherited = Assert.IsType<OwnedPolicyGroup>(await reopened.ResolveAsync(root, null, true, ct));
+        Assert.Equal(approval.Group, inherited.Group);
+        Assert.True(inherited.Sensitive);
+    }
+
+    [Fact(Timeout = 25_000)]
     public async Task LostCommonRootConfirmationClosesAllGroupsUntilRootRecovery()
     {
         if (!OperatingSystem.IsLinux()) return;

@@ -30,9 +30,16 @@ internal static class ProtectedIngressProtocol
     internal static bool IsInference(HttpRequest request) => HttpMethods.IsPost(request.Method) &&
         request.Path.Value is "/v1/chat/completions" or "/v1/completions" && !request.QueryString.HasValue;
 
+    internal static bool IsSensitivityControl(HttpRequest request) => HttpMethods.IsPost(request.Method) &&
+        request.Path.Value is "/admin/policy/sensitivity" or "/admin/policy/sensitivity/intent" && !request.QueryString.HasValue;
+
+    internal static bool IsRootBinding(HttpRequest request) => HttpMethods.IsPost(request.Method) &&
+        request.Path.Value == "/admin/policy/root" && !request.QueryString.HasValue &&
+        request.ContentLength is not > 0 && !request.Headers.ContainsKey("Transfer-Encoding");
+
     internal static bool Allows(HttpRequest request)
     {
-        if (IsInference(request)) return true;
+        if (IsInference(request) || IsSensitivityControl(request) || IsRootBinding(request)) return true;
         var get = HttpMethods.IsGet(request.Method);
         if (get && request.Path.Value is "/v1/models" or "/admin/catalog" or "/admin/status")
             return !request.QueryString.HasValue;

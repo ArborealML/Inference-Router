@@ -18,6 +18,7 @@ public enum OwnedInferencePermission
     CommercialInference = 64,
     CommercialOverflow = 128,
     Tune = 256,
+    CreateRoot = 512,
 }
 
 [Flags]
@@ -49,7 +50,9 @@ public sealed class VerifiedInferenceScope
         if ((permissions & ~(OwnedInferencePermission.Inference | OwnedInferencePermission.Read |
             OwnedInferencePermission.ControlThread | OwnedInferencePermission.Cancel | OwnedInferencePermission.Administer |
             OwnedInferencePermission.EscalateSensitivity | OwnedInferencePermission.CommercialInference |
-            OwnedInferencePermission.CommercialOverflow | OwnedInferencePermission.Tune)) != OwnedInferencePermission.None ||
+            OwnedInferencePermission.CommercialOverflow | OwnedInferencePermission.Tune |
+            OwnedInferencePermission.CreateRoot)) != OwnedInferencePermission.None ||
+            permissions.HasFlag(OwnedInferencePermission.CreateRoot) && newRootIntent is null ||
             permissions.HasFlag(OwnedInferencePermission.CommercialOverflow) &&
             !permissions.HasFlag(OwnedInferencePermission.CommercialInference | OwnedInferencePermission.Inference))
             throw new ArgumentException("Invalid verified permissions.", nameof(permissions));

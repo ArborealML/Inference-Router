@@ -103,6 +103,14 @@ public sealed partial class RouterCore
         finally { SignalDispatch(); }
     }
 
+    internal async ValueTask<OwnedSensitivityOutcome> LowerOwnedSensitivityAsync(OwnedPolicyGroup group,
+        VerifiedHumanSensitivityApproval approval, CancellationToken cancellationToken)
+    {
+        if (_ownedPolicy is not { } authority) throw ScopeRequired();
+        try { return await authority.Store.LowerAsync(group, approval, cancellationToken).ConfigureAwait(false); }
+        finally { SignalDispatch(); }
+    }
+
     internal ScopedRouterStats GetOwnedStats(OwnedPolicyGroup group, VerifiedInferenceScope scope)
     {
         var key = group.Key;

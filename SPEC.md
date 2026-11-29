@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.222)
+Status: draft, continuously revised (v0.12.223)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.223 — bind pre-enrolled protected roots and apply revision-bound sensitivity lowering through independent human authority (§§5.6, 5.7.3, 6, 13.2, 14).
 
 - v0.12.222 — declare metering once for a serving host and attribute its selected route to the completed ticket (§§7, 10, 13.2).
 
@@ -2923,6 +2925,11 @@ owner. A new group begins insensitive and freezes the verified destination
 restrictions before its first request can be enqueued. Repeating or renaming a thread
 under the same intent keeps the policy group and its current sensitivity. Existing
 scopes require the same canonical `X-Inference-Policy-Group` value on each request.
+The protected commercial enrollment can authorize a single new root for a specific
+caller proof and owner through `NewRootIntent` and `CreateRoot`. The trusted launcher
+uses that enrolled proof to bind the root before inference and retains the resulting
+group for resumed and derived sessions. Each bootstrap proof authorizes only its
+one configured intent. The request supplies no owner, intent or policy value.
 Successful resolution writes the authorized group in that response header. The group
 ID, any thread name, and the reload bearer alone confer no authority. Owned mode
 accepts no preconfigured legacy thread registrations. An omitted thread header keeps
@@ -3039,9 +3046,12 @@ ticket and SSE event history remain in memory.
 
 The handler independently allows the enrolled models and serving probes as service
 traffic with no caller body. Request-derived count/tokenize, managed and commercial
-paths require their own qualified authorization and remain unavailable. Lowering
-sensitivity requires separately qualified human authority and remains unavailable.
-A private policy verifier or a local `Administer` permission cannot grant that authority.
+paths require their own qualified authorization. Lowering requires the independently
+enrolled human approval path (§5.7.3). AIR applies an approval under the same group
+fence and advances the revision when the level changes. The transition preserves the
+prior attempt and spending evidence. The journal records the target for historical
+operation retries. A replay reports the recorded result and the current effective
+policy even after a later change. Existing escalation records retain their meaning.
 
 ### 5.7 Configured direct chat transport
 
@@ -3318,10 +3328,22 @@ and event sequence commit. Account retirement and public flush are separate.
 
 On the authority control stream a sensitivity command names its current manifest and session,
 enrolled grant, group and store, operation identity and expected revision. The update acknowledgment
-confirms delivery to a bounded worker. This worker uses the ordinary scoped policy escalation and
-acknowledges application on a separate authenticated exchange after the anchored policy commit and
-local publication. Heartbeats continue independently during the group CAS. The authority may
+confirms delivery to a bounded worker. For escalation, the worker uses the existing scoped operation.
+It acknowledges application on a separate authenticated exchange after the anchored policy commit
+and local publication. Heartbeats continue independently during the group CAS. The authority may
 retry the same bound operation after an uncertain acknowledgment.
+
+A managed commercial enrollment can separately declare a `HumanLowering` grant for an
+owner and existing group or an owner and enrolled new-root intent. A lowering intent goes
+from the authenticated writer to the authority through `RequestSensitivityLowering`.
+The authority retains and deduplicates the pending request, obtains independent human
+approval and delivers an exact command scoped to the current manifest, writer, grant,
+store, owner, resolved group, operation, expected revision and false target. AIR checks
+that binding and the group revision before applying the command. The authority confirms
+intake independently of authorization. AIR reports applied approval only after group
+publication. The same control stream carries the escalation command using its own
+enrolled grant. The deployment provisions the launcher proof, the human approval system
+and credential isolation outside AIR.
 
 #### 5.7.4 Weighted subscription admission
 
@@ -3404,10 +3426,27 @@ concurrent transition returns `409 policy_transition_pending`. A full journal re
 `Sensitive`, `CurrentRevision`, `CurrentSensitive` and `PossibleExposures`. The router
 uses the new revision after confirmed publication. A dependent client waits for the
 acknowledgment or reads confirmed state after recovery. Scoped status adds effective revision,
-sensitivity, admission state and unresolved intent count. The scoped ticket distinguishes
+sensitivity, admission state, unresolved intent count and `Policy.Effective.PolicyStore`.
+The scoped ticket distinguishes
 `AttemptPolicyRevision` and `Sensitive` from `CurrentPolicyRevision`, `CurrentSensitivity`,
 `PolicyAdmissionState` and `PrivateAttemptMayHaveSent`. Status describes observed policy
 and authorization independently of physical send or cancellation settlement.
+
+`POST /admin/policy/sensitivity/intent` accepts the same request fields with
+`sensitive: false`. The verified group-bound scope requires `EscalateSensitivity`.
+An authority-enrolled intent returns `202` with `Operation`, `PolicyStore`, `Group`,
+`ExpectedRevision` and `Sensitive: false`. The reply records intent intake. Clients
+read scoped effective policy for the confirmed level. AIR recognizes exact applied
+operation retries, refuses stale or changed bindings with `409`, and reports an
+unavailable approval capability with `403` or an unreachable authority with `503`.
+Store identities are serialized as dashed UUID strings.
+
+`POST /admin/policy/root` accepts a verified `CreateRoot` scope enrolled for one
+owner and new-root intent. The request has an empty body and omits the group header.
+A successful `200` supplies `X-Inference-Policy-Group` and a body with `PolicyStore`,
+`Group`, `Revision`, `Sensitive` and `AdmissionState` after root publication.
+Each retry resolves that same group and returns its observed policy. A launcher
+persists the group association and supplies it to subsequent scoped operations.
 
 For configured direct chat, `commercial_request_unsupported` and
 `commercial_provider_bad_request` and `commercial_charge_unbounded` return 400.
@@ -6043,6 +6082,11 @@ fresh read started after their arrival. Replies follow read order. The bounded w
 returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
 Switches, forks, tree changes and reload discard outstanding observations and resolve scope
 from the current session. A matching saved-session binding is required on restore.
+
+A trusted launcher can bind one independently enrolled new conversation root through §6 before
+starting inference. A restore or derivation carries the original group association. Clients use
+scoped status from that store to observe the result of a sensitivity operation. Intent intake alone
+leaves the effective level as confirmed by AIR.
 `air:sensitivity:refresh:v1` announces a context change without any payload. Peer extensions
 query on load, on refresh and after policy changes. The read adds no authorization for
 policy mutations or inference.
@@ -6123,7 +6167,17 @@ actual provider's admission contract.
   stays available during stalled preparation and terminal journal I/O, and remains
   occupied while the sender is active. Capture mutated projections, socket loss after
   body receipt, and group-local quarantine. Tests use disposable loopback transports
-  and controlled authorities.
+  and controlled authorities. Verify the store, owner, group, revision and target of
+  human approval, and recover a lowered revision after lost confirmation. Replay the
+  exact operation after another escalation and read both the original outcome and
+  the current policy.
+- **Protected human lowering** (`StockProcessCombinesManagedAndMeteredWriter`):
+  exercise protected direct and forwarded listeners with a disposable external
+  authority. Bind an enrolled root initially insensitive, raise it, reopen it under a
+  new writer, refuse mismatched and read-only scope, and separate durable lowering
+  confirmation from intake. These fixtures establish the writer's verification.
+  The installed deployment supplies independent evidence of launcher and human
+  authorization and credential isolation.
 
 - **Unit**: priority comparability, queue ordering/overflow, scheduler
   scoring (affinity vs busy), serving-profile escalation decisions (fit, smallest

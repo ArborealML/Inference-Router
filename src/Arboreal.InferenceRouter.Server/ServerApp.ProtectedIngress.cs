@@ -232,7 +232,7 @@ public static partial class ServerApp
             ProtectedIngressProtocol.Stamp(settings.WriterIngressIdentity ?? settings.WriterIdentity, settings.ForwarderFence.Identity, end));
         foreach (var name in ProtectedIngressProtocol.RequestHeaders)
             if (request.Headers.TryGetValue(name, out var value)) outbound.Headers.TryAddWithoutValidation(name, value.AsEnumerable());
-        if (inference)
+        if (inference || ProtectedIngressProtocol.IsSensitivityControl(request))
         {
             UseCountedIngressBody(ctx);
             outbound.Content = new IngressUpload(request.Body, request.ContentLength, settings.MaxRequestBodyBytes, lifetime.Token);

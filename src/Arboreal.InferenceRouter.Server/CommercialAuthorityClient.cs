@@ -206,9 +206,10 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
                         if (!_subscriptions.Writer.TryWrite(item)) throw Unavailable();
                 if (update.Sensitivity is { } command && (!update.Current || _managed is null ||
                     command.Domain != Domain || command.Writer != Epoch || command.Manifest != _manifest ||
-                    command.PolicyStore == Guid.Empty || command.Grant == Guid.Empty || !command.Sensitive ||
+                    command.PolicyStore == Guid.Empty || command.Grant == Guid.Empty ||
                     command.ExpectedRevision <= 0 || !OwnedPrivatePolicy.IsIdentifier(command.Operation) ||
-                    !OwnedPrivatePolicy.IsIdentifier(command.Owner) || !Guid.TryParseExact(command.Group, "N", out _) ||
+                    !OwnedPrivatePolicy.IsIdentifier(command.Owner) || !Guid.TryParseExact(command.Group, "N", out var group) ||
+                    command.Group != group.ToString("N") ||
                     !_commands.Writer.TryWrite(command))) throw Unavailable();
                 sequence = update.Sequence;
                 await BoundedJsonFrame.WriteAsync(_lease, new CommercialAuthorityUpdateAck(update.Version, Domain, Epoch, sequence),
@@ -371,6 +372,10 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
     }
     internal async ValueTask<bool> AcknowledgeSensitivityAsync(CommercialSensitivityApplied applied, CancellationToken ct) =>
         (await CallAsync(Request(CommercialAuthorityOperation.AcknowledgeSensitivity) with { Sensitivity = applied }, ct)
+            .ConfigureAwait(false)).Accepted;
+
+    internal async ValueTask<bool> RequestSensitivityLoweringAsync(CommercialSensitivityIntent intent, CancellationToken ct) =>
+        (await CallAsync(Request(CommercialAuthorityOperation.RequestSensitivityLowering) with { SensitivityIntent = intent }, ct)
             .ConfigureAwait(false)).Accepted;
 
     private CommercialAuthorityRequest Request(CommercialAuthorityOperation operation) => NewRequest(operation, Domain, _manifest, Epoch, _access);
