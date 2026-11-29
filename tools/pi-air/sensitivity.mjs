@@ -98,14 +98,15 @@ async function saveSensitivityRootState(path, state) {
     }
 }
 
-function requestScopedPolicy(binding, proof, ca, signal, mutation) {
+function requestScopedPolicy(binding, proof, ca, signal, {mutation, ticket} = {}) {
     return new Promise((resolve, reject) => {
         // A fresh direct TLS connection to the enrolled origin. HTTPS retains normal hostname and CA checks.
         const body = mutation && JSON.stringify(mutation);
         const createRoot = binding.group === undefined;
         const approvalIntent = mutation?.sensitive === false;
         const path = createRoot ? "/admin/policy/root" :
-            mutation ? "/admin/policy/sensitivity" + (approvalIntent ? "/intent" : "") : "/admin/status";
+            mutation ? "/admin/policy/sensitivity" + (approvalIntent ? "/intent" : "") :
+            ticket ? "/admin/tickets/" + ticket : "/admin/status";
         const expectedStatus = approvalIntent ? 202 : 200;
         const request = requestSensitivityStatus(new URL(path, binding.origin), {
             method: mutation || createRoot ? "POST" : "GET",
@@ -174,15 +175,19 @@ function conflictsWithPolicyObservation(previous, current) {
         (previous.revision === current.revision && previous.sensitive !== current.sensitive));
 }
 
-function scopedChat(binding, proof, ca, init, signal) {
+function scopedChat(binding, proof, ca, init, signal, markProtectedDispatch) {
     const allowed = ["x-inference-thread", "x-inference-priority", "x-inference-required-context"];
     const headers = Object.fromEntries([...init.headers].filter(([name]) => allowed.includes(name)));
     Object.assign(headers, {authorization: "Bearer " + proof, "x-inference-policy-group": binding.group,
         "content-type": "application/json", accept: "text/event-stream, application/json", "accept-encoding": "identity"});
     if (typeof init.body !== "string" || init.headers.has("X-Inference-Context"))
         throw new SensitivityDiagnostic("Protected AIR chat requires a JSON request without an unverified numeric context floor.");
+    const destination = new URL("/v1/chat/completions", binding.origin);
+    signal.throwIfAborted();
     return new Promise((resolve, reject) => {
-        const req = requestSensitivityStatus(new URL("/v1/chat/completions", binding.origin), {
+        // A transport failure after this point cannot establish whether AIR accepted the POST.
+        markProtectedDispatch();
+        const req = requestSensitivityStatus(destination, {
             method: "POST", headers, ca, signal, agent: false, rejectUnauthorized: true,
         }, res => {
             if (res.statusCode >= 300 && res.statusCode < 400) {
@@ -193,8 +198,13 @@ function scopedChat(binding, proof, ca, init, signal) {
             // Keep backpressure and cancellation on the original response stream.
             const empty = res.statusCode === 204 || res.statusCode === 205;
             if (empty) res.resume();
-            resolve(new Response(empty ? null : SensitivityReadable.toWeb(res), {status: res.statusCode,
-                headers: {"content-type": res.headers["content-type"] ?? "application/octet-stream"}}));
+            const response = new Response(empty ? null : SensitivityReadable.toWeb(res), {status: res.statusCode,
+                headers: {"content-type": res.headers["content-type"] ?? "application/octet-stream"}});
+            const id = res.headers["x-inference-ticket"];
+            const ticket = response.ok && res.headers["x-air-cost-protocol"] === "usd-micro-v1" &&
+                res.headers["x-inference-policy-group"] === binding.group &&
+                typeof id === "string" && /^t[0-9a-f]{8,21}-[0-9a-f]{4}$/.test(id) ? id : undefined;
+            resolve({response, ticket});
         });
         req.on("error", reject);
         req.end(init.body);
@@ -465,7 +475,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             let outcome;
             try {
                 outcome = await requestScopedPolicy(binding, proof, ca, signal,
-                    {operation: attempt.operation, expectedRevision: attempt.expectedRevision, sensitive: true});
+                    {mutation: {operation: attempt.operation, expectedRevision: attempt.expectedRevision, sensitive: true}});
             } catch (error) {
                 if (!sameSession(session, context)) throw new SensitivityDiagnostic("The active Pi session changed.");
                 if (error.status === 409 && error.policyCode === "policy_revision_conflict") {
@@ -540,7 +550,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             let receipt;
             try {
                 receipt = await requestScopedPolicy(binding, proof, ca, signal,
-                    {operation: intent.operation, expectedRevision: intent.expectedRevision, sensitive: false});
+                    {mutation: {operation: intent.operation, expectedRevision: intent.expectedRevision, sensitive: false}});
             } catch (error) {
                 if (error.status === 401 || error.status === 403)
                     throw new SensitivityDiagnostic("AIR refused the request for human approval. Ask the operator to verify the approval enrollment.");
@@ -750,7 +760,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
     // Capture the originating lifetime before the adapter yields. Recheck it at the only POST boundary.
     return authorizedInvocation => {
         const session = active;
-        return async (input, init, ordinaryFetch) => {
+        return async (input, init, ordinaryFetch, markProtectedDispatch) => {
             const current = () => {
                 if (!session || session !== active || session.lifetime.signal.aborted)
                     throw new SensitivityDiagnostic("The Pi session changed before AIR inference.");
@@ -766,8 +776,9 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             if (!binding?.inferencePath) {
                 if (binding || session.guarded || session.transport || session.confirmation?.sensitive)
                     throw new SensitivityDiagnostic(blockedInference);
-                return ordinaryFetch(input, {...init, signal: AbortSignal.any(
+                const response = await ordinaryFetch(input, {...init, signal: AbortSignal.any(
                     [session.ordinary.signal, ...(init.signal ? [init.signal] : [])])});
+                return {response};
             }
             if (!authorizedInvocation)
                 throw new SensitivityDiagnostic("This auxiliary Pi session needs its own protected AIR binding.");
@@ -779,20 +790,22 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 session.ordinary.abort();
                 remember(session);
             }
+            const bindingKey = JSON.stringify(binding);
             const status = await currentRead(session);
             current();
-            if (status.sensitivity === "unknown" || session.confirmation?.key !== JSON.stringify(binding) ||
+            if (status.sensitivity === "unknown" || session.confirmation?.key !== bindingKey ||
                 (session.guarded && (session.pending || session.confirmed?.scope !== scope || status.sensitivity !== "sensitive" ||
                     status.revision < session.confirmed.revision))) throw new SensitivityDiagnostic(blockedInference);
-            const proofs = await Promise.all([binding.inferencePath, binding.proofPath, binding.escalationPath].map(
-                path => path ? readScopedProof(path) : undefined));
-            const [proof, readProof, escalationProof] = proofs;
+            const store = session.confirmation.store;
+            const proofPaths = [binding.inferencePath, binding.proofPath, binding.escalationPath];
+            const readProofs = () => Promise.all(proofPaths.map(path => path ? readScopedProof(path) : undefined));
+            const [proof, readProof, escalationProof] = await readProofs();
             if (!/^[A-Za-z0-9_-]{43}$/.test(proof) || proof === readProof || proof === escalationProof || proof === process.env.AIR_API_KEY)
                 throw new SensitivityDiagnostic("A distinct enrolled inference proof is required for this session.");
             let ca;
             try {
                 ca = binding.caPath && await readSensitivityFile(binding.caPath, 64 * 1024, false);
-                if (JSON.stringify(binding) !== JSON.stringify(await resolveBinding(session)))
+                if (bindingKey !== JSON.stringify(await resolveBinding(session)))
                     throw new Error("Changed binding");
             } catch { throw new SensitivityDiagnostic("Could not revalidate the AIR binding before inference."); }
             current();
@@ -800,7 +813,34 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                 throw new SensitivityDiagnostic(blockedInference);
             const signal = AbortSignal.any([session.lifetime.signal, ...(init.signal ? [init.signal] : [])]);
             try {
-                return await scopedChat(binding, proof, ca, init, signal);
+                const {response, ticket} = await scopedChat(binding, proof, ca, init, signal, markProtectedDispatch);
+                const receipt = ticket && readProof !== escalationProof && readProof !== process.env.AIR_API_KEY
+                    ? {ticket, read: readReceipt} : undefined;
+                return {response, receipt};
+
+                async function readReceipt(lookup) {
+                    const receiptSignal = AbortSignal.any([signal, lookup]);
+                    await verifyReceiptBinding();
+                    const state = await requestScopedPolicy(binding, readProof, ca, receiptSignal, {ticket});
+                    await verifyReceiptBinding();
+                    return state;
+
+                    async function verifyReceiptBinding() {
+                        const latest = await resolveBinding(session);
+                        const [[currentInference, currentRead, currentEscalation], currentCa] = await Promise.all([
+                            readProofs(),
+                            binding.caPath && readSensitivityFile(binding.caPath, 64 * 1024, false),
+                        ]);
+                        receiptSignal.throwIfAborted();
+                        const ordinaryProof = process.env.AIR_API_KEY;
+                        if (session !== active || session.transport !== scope || session.observation?.store !== store ||
+                            JSON.stringify(latest) !== bindingKey || currentCa !== ca ||
+                            currentInference !== proof || currentRead !== readProof ||
+                            currentInference === currentEscalation || currentRead === currentEscalation ||
+                            currentInference === ordinaryProof || currentRead === ordinaryProof)
+                            throw new Error("The protected AIR ticket binding changed.");
+                    }
+                }
             } catch (error) {
                 if (signal.aborted || error instanceof SensitivityDiagnostic) throw error;
                 throw new SensitivityDiagnostic("The verified AIR inference origin is unavailable.");

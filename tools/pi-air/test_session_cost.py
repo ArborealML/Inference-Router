@@ -14,6 +14,7 @@ import termios
 import threading
 import time
 import unittest
+import uuid
 
 
 MODEL = "mixed-cost-fixture"
@@ -221,6 +222,7 @@ class SessionCostTest(unittest.TestCase):
         self.assertEqual([20] * count, [message["usage"]["cacheRead"] for message in answers])
         evidence = [next(item["details"] for item in message["diagnostics"] if item["type"] == "air-cost")
                     for message in answers]
+        self.assertEqual(count, len({uuid.UUID(item["invocation"]) for item in evidence}))
         self.assertEqual(["provider_reported", "estimate", "local", "unknown", "unknown", "unknown",
                           "local", "unknown", "unknown", "unknown", "unknown"],
                          [item["kind"] for item in evidence])
