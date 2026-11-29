@@ -169,17 +169,25 @@ public sealed partial class ConfigReloadWireTests
         }
     }
 
-    [Fact(Timeout = 30_000)]
-    public async Task NamedProfileUsesCompatibleEngineAndRejectsUnknownOrUndersizedChoices()
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NamedProfileUsesCompatibleEngineAndRejectsUnknownOrUndersizedChoices(bool shared)
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = deadline.Token;
         var path = Path.Combine(_dir.FullName, "router.toml");
+        var secondModel = shared ? "b" : "a";
         var source = Initial + External("one", "a") + "aliases = [\"alias\"]\nserving = [{name=\"big\", max_context=1024, max_slots=1}]\n" +
-            External("two", "a") + "serving = [{name=\"tiny\", max_context=8, max_slots=2},{name=\"ambiguous\", max_context=100, max_slots=1},{name=\"ambiguous\", max_context=200, max_slots=2}]\n";
+            External("two", secondModel) + "serving = [{name=\"tiny\", max_context=8, max_slots=2},{name=\"ambiguous\", max_context=100, max_slots=1},{name=\"ambiguous\", max_context=200, max_slots=2}]\n";
+        if (shared)
+            source += """
+                [logical_model.alias]
+                placements = [{engine = "one", model = "a"}, {engine = "two", model = "b"}]
+                """;
         await File.WriteAllTextAsync(path, source, ct);
         using var first = new FakeEngineHandler { LoadedModels = ["a"], NCtx = 1024, TotalSlots = 1 };
-        using var second = new FakeEngineHandler { LoadedModels = ["a"], NCtx = 8, TotalSlots = 2 };
+        using var second = new FakeEngineHandler { LoadedModels = [secondModel], NCtx = 8, TotalSlots = 2 };
         await using var app = await StartAsync(path, engine => engine.Name == "one" ? first : second, ct);
         using var http = Client(app);
         var core = app.Services.GetRequiredService<RouterCore>();

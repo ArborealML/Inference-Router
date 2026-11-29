@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {contextFits, observedWindow, openAIWireBody, parseCatalog, piModel, requestFits, tier} from "./catalog.mjs";
+import {contextFits, contextWindows, hasFittingWindow, observedWindow, openAIWireBody, parseCatalog, piModel, requestFits, tier} from "./catalog.mjs";
 
 const engine = (name, window, defaultProfile = "short") => ({Name: name, Models: [{
     Id: "example", Aliases: ["ex"], DefaultProfile: defaultProfile, Profiles: [
@@ -56,6 +56,27 @@ test("shared wire capability includes offers matching a canonical spelling throu
     const row = model(local, remote);
     assert.equal(row.wire.template, false);
     assert.equal(row.wire.progress, false);
+});
+
+test("explicit selectors expose only their visible variant windows", () => {
+    const privatePlacement = {Name: "maya", Models: [{Id: "quant", LogicalSelectors: ["shared"], Aliases: ["shared"],
+        Profiles: [], ObservedContextWindow: 8192}]};
+    const commercialPlacement = {Name: "paid", Models: [{Id: "hosted", LogicalSelectors: ["shared"], Aliases: ["shared"],
+        Profiles: [], ConfiguredContextWindow: 1048576}]};
+    const scoped = parseCatalog({DefaultModel: "shared", Engines: [privatePlacement, commercialPlacement]});
+    const shared = scoped.models.get("shared");
+    assert.deepEqual([...scoped.models.keys()], ["quant", "hosted", "shared"]);
+    assert.deepEqual(contextWindows(shared, []), [8192, 1048576]);
+    assert.equal(piModel(shared, null, []).contextWindow, 8192);
+    assert.equal(piModel(scoped.models.get("hosted"), null, []).contextWindow, 1048576);
+    assert.equal(hasFittingWindow(shared, [], 1048576), true);
+    assert.equal(hasFittingWindow(scoped.models.get("quant"), [], 1048576), false);
+    assert.equal(shared.wire.template, false);
+    const restricted = parseCatalog({Engines: [privatePlacement]}).models.get("shared");
+    assert.deepEqual(contextWindows(restricted, []), [8192]);
+    assert.equal(restricted.wire.template, true);
+    assert.throws(() => parseCatalog({Engines: [privatePlacement, {Name: "collision", Models: [
+        {Id: "shared", Aliases: [], Profiles: []}]}]}), /collides/);
 });
 
 test("OpenAI wire preserves qualified structured and tool fields and rejects unmet requirements", () => {

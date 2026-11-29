@@ -55,7 +55,17 @@ public sealed partial class HostClosedRouteStagingTests
             await WaitForManagerAsync(control, manager, host, accepts: true, ct);
             var configText = "auto_switch = true\n" + IngressRouterToml([(host.A.Key.Engine, host.A.Endpoint, host.A.Key.Model, profileA),
                 (host.B.Key.Engine, host.B.Endpoint, host.B.Key.Model, profileB)]) +
-                DirectChatTransportTests.MeteredDeclaration(provider.Endpoint, root: false) + "\n[commercial_provider.fixture.limits]\naccount_limit = 1\n";
+                DirectChatTransportTests.MeteredDeclaration(provider.Endpoint, root: false) + """
+                [commercial_provider.fixture.limits]
+                account_limit = 1
+                [commercial_provider.fixture.model.narrow]
+                request_id = "request-narrow"
+                served_id = "actual"
+                equivalence = "fixture-revision"
+                max_context = 1
+                [logical_model.paid-shared]
+                placements = [{engine = "fixture", model = "narrow"}, {engine = "fixture", model = "public"}]
+                """;
             var config = RouterConfigLoader.Load(configText);
             var root = IngressDirectory("combined-writer");
             var callerOwner = "metered-owner";
@@ -226,7 +236,8 @@ public sealed partial class HostClosedRouteStagingTests
                 RemoteManagerProtocol.MaximumMetadata))), offered?.FrameSha256);
 
             var armedHandshake = provider.PauseNextHandshake(allowIncompleteTls: true);
-            using var orphanedPaid = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct, PaidBody());
+            using var orphanedPaid = await IngressSendAsync(forwarded, HttpMethod.Post, "/v1/chat/completions", caller, ct,
+                PaidBody(model: "paid-shared"));
             await RequireRecoveryOkAsync(orphanedPaid, "paid original armed before writer loss", ct);
             await armedHandshake.Entered.Task.WaitAsync(ct);
             var orphanId = Ticket(orphanedPaid);
@@ -235,6 +246,7 @@ public sealed partial class HostClosedRouteStagingTests
                 { SelectedEvent: not null, Terminal: null, Commercial: { Disposition: WriterCommercialDisposition.Pending } use } &&
                 (armedUse = use) is not null, "exact possibly armed paid original at writer cut", ct, writer, head);
             var orphanUse = Assert.IsType<WriterCommercialUse>(armedUse);
+            Assert.Equal("public", orphanUse.ModelVariant);
             var armedRecord = Assert.Single(DirectChatTransportTests.ReadCommercialJournal(root, "example").Attempts,
                 entry => entry.Attempt == orphanUse.Attempt && entry.BindingStamp == orphanUse.BindingStamp);
             Assert.Equal(CommercialSpendPhase.Armed, armedRecord.Phase);
@@ -305,6 +317,8 @@ public sealed partial class HostClosedRouteStagingTests
             var paidUnknown = await ReadCombinedTicketAsync(direct, orphanId);
             Assert.Equal("writer_outcome_indeterminate", paidUnknown.ErrorCode);
             Assert.Equal("quarantined", paidUnknown.WriterPhysicalState);
+            Assert.Equal("paid-shared", paidUnknown.Model);
+            Assert.Equal("public", paidUnknown.ModelVariant);
             Assert.Contains(DirectChatTransportTests.ReadCommercialJournal(root, "example").Attempts,
                 entry => entry.Attempt == armedRecord.Attempt && entry.BindingStamp == armedRecord.BindingStamp &&
                     entry.Phase == CommercialSpendPhase.Armed && !entry.UpstreamRetired);
@@ -562,8 +576,8 @@ public sealed partial class HostClosedRouteStagingTests
         static string Ticket(HttpResponseMessage response) => Assert.Single(response.Headers.GetValues(ProtectedIngressProtocol.Ticket));
         static byte[] Mutation(string operation, long revision, bool sensitive) => Encoding.UTF8.GetBytes(FormattableString.Invariant(
             $$"""{"operation":"{{operation}}","expectedRevision":{{revision}},"sensitive":{{(sensitive ? "true" : "false")}}}"""));
-        static byte[] PaidBody(bool stream = true) => Encoding.UTF8.GetBytes(
-            $$"""{"model":"public","stream":{{(stream ? "true" : "false")}},"max_completion_tokens":10,"messages":[{"role":"user","content":"metered-writer-fixture"}]}""");
+        static byte[] PaidBody(bool stream = true, string model = "public") => Encoding.UTF8.GetBytes(
+            $$"""{"model":"{{model}}","stream":{{(stream ? "true" : "false")}},"max_completion_tokens":10,"messages":[{"role":"user","content":"metered-writer-fixture"}]}""");
     }
 
     private static string? ReadStockModel(byte[] body)

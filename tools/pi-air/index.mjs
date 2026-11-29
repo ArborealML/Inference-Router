@@ -9,7 +9,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, openAIWireBody, parseCatalog, parseWireCapabilities, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
-import { attachSessionSensitivity } from "./sensitivity.mjs";
+import { attachSessionSensitivity, sensitivityRefreshEvent } from "./sensitivity.mjs";
 
 class PermanentTicketError extends Error {}
 
@@ -129,7 +129,7 @@ function observeSpeed(req, chunk, now) {
 }
 
 export default async function air(pi) {
-    const captureSensitivityGuard = attachSessionSensitivity(pi);
+    const {captureInference: captureSensitivityGuard, readCatalog: readScopedCatalog} = attachSessionSensitivity(pi);
     const base = process.env.PI_AIR_BASE_URL;
     if (!base) return;
     const url = new URL(base);
@@ -151,7 +151,8 @@ export default async function air(pi) {
         execFile("tmux", ["display-message", "-p", "-t", pane, "#{session_name}"],
             {timeout: 500, maxBuffer: 4096}, (error, stdout) => resolve(error ? undefined : stdout.trim()));
     }) : undefined;
-    let catalog, etag, ctx, lifetime, branch, latest, turnSelection;
+    let catalog, etag, scopedCatalog, ctx, lifetime, branch, latest, turnSelection;
+    let scopedDiscovery = false, catalogRead = 0, catalogFeed, loadingCatalog;
     let engines = [];
     let numericAvailable = false;
     let choices = new Map();
@@ -198,17 +199,46 @@ export default async function air(pi) {
     function resolveSelection(model, choice) {
         const row = catalog.models.get(model.id);
         const optedIn = numericPreview && choice?.numeric;
-        const minimum = optedIn ? null : choice?.window;
-        const ceiling = optedIn ? choice.ceiling : minimum;
+        const ceiling = optedIn ? choice.ceiling : choice?.window;
         const unavailable = !row || (choice?.unavailable && !ceiling);
         const capacity = unavailable ? undefined : ceiling ?? (tier(row).window || observedWindow(row, engines));
+        const minimum = optedIn ? null : choice?.window ?? (row?.logical ? capacity : undefined);
         const floor = choice?.floor;
         const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : "ordinary";
         return {model, capacity, maxTokens: capacity && outputBudget(capacity, model.id), minimum, floor, contextMode, priority};
     }
 
     async function refresh(signal) {
+        const owner = branch;
+        const read = ++catalogRead;
+        const current = () => owner === branch && read === catalogRead && !signal?.aborted;
         const options = {signal: boundedSignal(signal)};
+        try {
+            const scoped = await readScopedCatalog?.(options.signal, () => {
+                if (!current() || scopedDiscovery) return;
+                scopedDiscovery = true;
+                clearCatalog();
+            });
+            if (!current()) return;
+            if (scoped !== undefined) {
+                const snapshot = JSON.stringify(scoped);
+                if (scopedCatalog === snapshot) return;
+                const next = parseCatalog(scoped, wireCapabilities);
+                scopedCatalog = snapshot;
+                catalog = next;
+                catalogFeed?.abort();
+                await publish();
+                return;
+            }
+        } catch (error) {
+            if (current()) {
+                scopedDiscovery = true;
+                clearCatalog();
+                catalogFeed?.abort();
+            }
+            throw error;
+        }
+        scopedDiscovery = false;
         const result = await admin("catalog", {...options, headers: etag ? {"If-None-Match": etag} : {}});
         let next = catalog;
         if (result.status !== 304) {
@@ -221,8 +251,11 @@ export default async function air(pi) {
             if (status.ok) live = (await status.json()).Engines;
         } catch { /* Catalog entries remain usable without observed residency. */ }
         signal?.throwIfAborted();
+        if (!current()) return;
         const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
-        const changed = supportsNumeric !== numericAvailable || next !== catalog || JSON.stringify(live) !== JSON.stringify(engines);
+        const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable || next !== catalog ||
+            JSON.stringify(live) !== JSON.stringify(engines);
+        scopedCatalog = undefined;
         numericAvailable = supportsNumeric;
         catalog = next;
         if (result.status !== 304) etag = result.headers.get("etag");
@@ -235,10 +268,22 @@ export default async function air(pi) {
         return piModel(row, numericPreview && choice?.numeric ? choice.ceiling : choice?.window, engines);
     }
 
-    async function publish() {
+    function registerCatalog() {
         const models = Array.from(catalog.models.values(), definition);
         pi.registerProvider("air", {baseUrl: base, apiKey: auth ? "$AIR_API_KEY" : "air-local-noauth",
             authHeader: !!auth, api: "openai-completions", models, streamSimple});
+    }
+
+    function clearCatalog() {
+        catalog = {models: new Map(), defaultId: ""};
+        scopedCatalog = etag = undefined;
+        engines = [];
+        numericAvailable = false;
+        registerCatalog();
+    }
+
+    async function publish() {
+        registerCatalog();
         const current = ctx?.model;
         if (current?.provider !== "air" || !ctx.isIdle()) return;
         const updated = ctx.modelRegistry.find("air", current.id);
@@ -593,7 +638,13 @@ export default async function air(pi) {
         const kinds = ["catalog.changed", "engine.switch_started", "engine.switch_completed",
             "engine.switch_failed", "engine.health", "engine.profile", "engine.registered"];
         while (!signal.aborted) {
+            if (scopedDiscovery) {
+                try { await refresh(signal); } catch { /* Recheck the bound catalog on the next pass. */ }
+                await delay(3000, undefined, {signal}).catch(() => {});
+                continue;
+            }
             const connection = new AbortController();
+            catalogFeed = connection;
             const observing = AbortSignal.any([connection.signal, signal]);
             let dirty = false, running, timer;
             const reconcile = async () => {
@@ -633,6 +684,7 @@ export default async function air(pi) {
             } catch { /* Reconcile the current snapshot on reconnect, including after router restarts. */ }
             finally {
                 connection.abort();
+                if (catalogFeed === connection) catalogFeed = undefined;
                 clearTimeout(timer);
                 await running;
             }
@@ -652,6 +704,15 @@ export default async function air(pi) {
         turnSelection = undefined;
         choices = new Map();
         priority = undefined;
+        const origin = branch;
+        catalogFeed?.abort();
+        scopedDiscovery = false;
+        clearCatalog();
+        loadingCatalog = origin;
+        try { await refresh(origin.signal); }
+        catch { /* An unavailable catalog stays empty until a fresh read succeeds. */ }
+        finally { if (loadingCatalog === origin) loadingCatalog = undefined; }
+        if (origin !== branch) return;
         const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
         const entries = ctx.sessionManager.getBranch();
         const sources = new Map();
@@ -703,6 +764,9 @@ export default async function air(pi) {
         void follow(lifetime.signal);
     });
     pi.on("session_tree", async (_event, context) => bind(context));
+    pi.events.on(sensitivityRefreshEvent, () => {
+        if (branch && loadingCatalog !== branch) void refresh(branch.signal).catch(() => {});
+    });
     pi.on("session_shutdown", () => {
         lifetime?.abort();
         for (const req of active) { req.abort.abort(); req.watch.abort(); }

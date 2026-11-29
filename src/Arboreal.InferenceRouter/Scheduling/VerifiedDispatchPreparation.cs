@@ -37,7 +37,7 @@ internal sealed class VerifiedPreparedSender : IAsyncDisposable
     {
         var resident = claim.Resident ?? throw new VerifiedDispatchBindingException(VerifiedDispatchRefusal.Target);
         var requestedSpelling = claim.Request.OriginalModel ?? claim.Ticket.Model;
-        var selected = resolver.Resolve(requestedSpelling, claim.Target.Profile,
+        var selected = resolver.Resolve(claim.Request.LogicalIntent is null ? requestedSpelling : claim.Target.Model, claim.Target.Profile,
             claim.SwitchRequired ? null : resident.Target, configuration, backendRoute);
         if (selected != resident.Target)
             throw new VerifiedDispatchBindingException(VerifiedDispatchRefusal.Target);
@@ -48,7 +48,7 @@ internal sealed class VerifiedPreparedSender : IAsyncDisposable
     internal static VerifiedPreparedSender CreateFromResident(ExactTicketAdmission.Claim claim)
     {
         if (claim.Resident is not { } resident || claim.SwitchRequired || claim.Target.Engine != resident.Target.Engine ||
-            claim.Ticket.Model != resident.Target.Model || (claim.Target.Profile is { } tier &&
+            claim.Target.Model != resident.Target.Model || (claim.Target.Profile is { } tier &&
                 (tier != resident.Target.Tier || claim.Target.Recipe != resident.Target)))
             throw new VerifiedDispatchBindingException(VerifiedDispatchRefusal.Target);
 

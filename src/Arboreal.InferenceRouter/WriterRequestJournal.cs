@@ -38,13 +38,14 @@ internal enum WriterCommercialDisposition { Pending, NoUse, AccountOwns, Account
 
 internal sealed record WriterCommercialUse(Guid Domain, Guid Session, Guid Attempt, string Ticket, string Account, string Provider,
     string ProjectionSha256, long CredentialEpoch, long MaximumMicroUsd, string BindingStamp,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] WriterCommercialDisposition Disposition = WriterCommercialDisposition.Pending)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] WriterCommercialDisposition Disposition = WriterCommercialDisposition.Pending,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ModelVariant = null)
 {
     internal bool IsValid(Guid domain, string ticket) => Domain != Guid.Empty && Domain == domain && Session != Guid.Empty &&
         Attempt != Guid.Empty && Ticket == ticket && OwnedPrivatePolicy.IsIdentifier(Account) && OwnedPrivatePolicy.IsIdentifier(Provider) &&
         CommercialSpendStore.HexDigest(ProjectionSha256) && CommercialSpendStore.HexDigest(BindingStamp) && CredentialEpoch > 0 &&
-        MaximumMicroUsd >= 0 && Disposition is WriterCommercialDisposition.Pending or WriterCommercialDisposition.AccountOwns or
-            WriterCommercialDisposition.AccountRetired;
+        MaximumMicroUsd >= 0 && (ModelVariant is null || DirectChatProvider.IsModel(ModelVariant)) &&
+        Disposition is WriterCommercialDisposition.Pending or WriterCommercialDisposition.AccountOwns or WriterCommercialDisposition.AccountRetired;
 }
 
 internal sealed record WriterTicketTerminal(TicketState State, string? Code, long Event, DateTimeOffset At)
@@ -58,7 +59,8 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
     long AcceptedEvent, long? SelectedEvent = null, DateTimeOffset? SelectedAt = null, string? Engine = null, WriterTicketTerminal? Terminal = null,
     WriterManagerUse? Activation = null, WriterManagerUse? Dispatch = null, WriterDirectUse? Direct = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WriterCommercialUse? Commercial = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SelectedCommercial = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? SelectedCommercial = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ModelVariant = null)
 {
     private static readonly SearchValues<char> CanonicalHex = SearchValues.Create("0123456789abcdef");
 
@@ -87,7 +89,10 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
             Created.Offset == TimeSpan.Zero && Deadline.Offset == TimeSpan.Zero && AcceptedEvent > 0 && AcceptedEvent <= state.EventHead &&
             (SelectedEvent is { } selected
                 ? selected > AcceptedEvent && selected <= state.EventHead && SelectedAt is { Offset.Ticks: 0 } && OwnedPrivatePolicy.IsIdentifier(Engine)
-                : Engine is null && SelectedAt is null && Dispatch is null && Direct is null && SelectedCommercial is null) &&
+                : Engine is null && SelectedAt is null && Dispatch is null && Direct is null && SelectedCommercial is null &&
+                  ModelVariant is null) &&
+            (ModelVariant is null || ModelVariant is { Length: > 0 and <= WireText.IdentifierChars } &&
+                (Dispatch is null || Dispatch.Offer.Recipe.Model == ModelVariant)) &&
             (SelectedCommercial != true || state.CommercialDomain != Guid.Empty && Activation is null && Dispatch is null && Direct is null) &&
             (SelectedCommercial != false || Commercial is null) &&
             (Terminal is null || Terminal.IsValid(SelectedEvent ?? AcceptedEvent, state.EventHead)) &&
@@ -95,7 +100,7 @@ internal sealed record WriterTicketRecord(string Id, PolicyGroupKey Group, strin
             (Dispatch is null || IsValidUse(Dispatch, ManagerOfferKind.Dispatch, state)) &&
             (Direct is null || Direct.Engine == Engine && Direct.IsValid() && Activation is null && Dispatch is null) &&
             (Commercial is null || Commercial.IsValid(state.CommercialDomain, Id) && Activation is null && Dispatch is null && Direct is null &&
-                (Engine is null || Engine == Commercial.Provider));
+                (Engine is null || Engine == Commercial.Provider && Commercial.ModelVariant == ModelVariant));
     }
 
     private bool IsValidUse(WriterManagerUse use, ManagerOfferKind kind, WriterJournalSnapshot state) =>
@@ -266,18 +271,19 @@ internal sealed class WriterRequestJournal
             Project(row, row.AcceptedEvent, row.Created, "request.enqueued", null, null));
     }
 
-    internal bool Select(string ticket, string engine, DateTimeOffset now, bool commercial = false)
+    internal bool Select(string ticket, string engine, DateTimeOffset now, bool commercial = false, string? modelVariant = null)
     {
         using var guard = _gate.EnterScope();
         var state = _current.Record;
         var index = IndexOf(state, ticket);
         if (!Available || index < 0 || state.EventHead == long.MaxValue || state.Tickets[index].Terminal is not null) return false;
         var row = state.Tickets[index];
-        if (row.SelectedEvent is not null) return row.Engine == engine &&
+        if (row.SelectedEvent is not null) return row.Engine == engine && row.ModelVariant == modelVariant &&
             row.BoundDestinationIsCommercial(privateOnly: state.CommercialDomain == Guid.Empty) == commercial;
-        if (commercial ? row.Commercial?.Provider != engine : row.Commercial is not null) return false;
+        if (commercial ? row.Commercial?.Provider != engine || row.Commercial?.ModelVariant != modelVariant :
+            row.Commercial is not null) return false;
         return Update(state with { EventHead = state.EventHead + 1 }, index,
-            row with { SelectedEvent = state.EventHead + 1, SelectedAt = now, Engine = engine, SelectedCommercial = commercial },
+            row with { SelectedEvent = state.EventHead + 1, SelectedAt = now, Engine = engine, SelectedCommercial = commercial, ModelVariant = modelVariant },
             Project(row, state.EventHead + 1, now, "request.selected", engine, null));
     }
 
@@ -344,13 +350,16 @@ internal sealed class WriterRequestJournal
             Update(state, index, row with { Commercial = use });
     }
 
-    internal bool AllowsChoice(string ticket, string engine, bool commercial)
+    internal bool AllowsChoice(string ticket, string engine, bool commercial, string? modelVariant = null)
     {
         var state = Read();
         var index = IndexOf(state, ticket);
         if (!Available || index < 0 || state.Tickets[index] is not { Terminal: null } row) return false;
+        if (row.SelectedEvent is not null && (row.Engine != engine || row.ModelVariant != modelVariant ||
+            row.BoundDestinationIsCommercial(privateOnly: state.CommercialDomain == Guid.Empty) != commercial)) return false;
         return commercial ? row is { Activation: null, Dispatch: null, Direct: null } &&
-            (row.Commercial is null || row.Commercial is { Disposition: WriterCommercialDisposition.Pending } use && use.Provider == engine)
+            (row.Commercial is null || row.Commercial is { Disposition: WriterCommercialDisposition.Pending } use && use.Provider == engine &&
+                use.ModelVariant == modelVariant)
             : row.Commercial is null;
     }
 

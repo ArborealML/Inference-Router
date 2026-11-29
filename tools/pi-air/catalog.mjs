@@ -31,11 +31,10 @@ export function parseWireCapabilities(data) {
 export function parseCatalog(snapshot, capabilities = new Map()) {
     const bySpelling = new Map();
     const models = new Map();
+    const logical = new Map();
     for (const engine of snapshot.Engines) {
         for (const row of engine.Models) {
             if (typeof row.Id !== "string" || !row.Id) throw new Error("Invalid AIR catalog model");
-            const model = models.get(row.Id) ?? {id: row.Id, engines: new Set(), profiles: new Map(), defaults: [], aliases: new Set()};
-            models.set(row.Id, model);
             const provider = capabilities.get(engine.Name);
             const dialect = provider?.dialect ?? qualifiedLocalDialects.get(engine.Name) ?? "openai";
             const offer = Object.hasOwn(provider?.models ?? {}, row.Id) ? provider.models[row.Id] : {};
@@ -44,18 +43,19 @@ export function parseCatalog(snapshot, capabilities = new Map()) {
                 offers.push({dialect, offer});
                 bySpelling.set(spelling, offers);
             }
-            model.engines.add(engine.Name);
-            for (const alias of row.Aliases) model.aliases.add(alias);
-            for (const profile of row.Profiles) {
-                if (!positive(profile.MaxContext) || !profile.Name) throw new Error("Invalid AIR profile");
-                const name = profile.Name;
-                const budgets = model.profiles.get(name) ?? [];
-                budgets.push({engine: engine.Name, window: profile.MaxContext, slots: profile.MaxSlots});
-                model.profiles.set(name, budgets);
+            addPlacement(models, row.Id, engine.Name, row);
+            for (const selector of row.LogicalSelectors ?? []) {
+                if (typeof selector !== "string" || !selector || !row.Aliases.includes(selector))
+                    throw new Error("Invalid AIR logical selector");
+                addPlacement(logical, selector, engine.Name, row);
             }
-            const def = row.Profiles.find(p => p.Name === row.DefaultProfile);
-            model.defaults.push(def ? {name: def.Name, window: def.MaxContext} : null);
         }
+    }
+    const exact = new Set([...models.keys()].map(id => id.toLowerCase()));
+    for (const [id, model] of logical) {
+        if (exact.has(id.toLowerCase())) throw new Error("AIR selector collides with an exact model");
+        model.logical = true;
+        models.set(id, model);
     }
     for (const model of models.values()) {
         const offers = bySpelling.get(model.id.toLowerCase());
@@ -73,10 +73,27 @@ export function parseCatalog(snapshot, capabilities = new Map()) {
     return {models, defaultId: snapshot.DefaultModel};
 }
 
+function addPlacement(models, id, engine, row) {
+    const model = models.get(id) ?? {id, placements: [], profiles: new Map(), defaults: []};
+    models.set(id, model);
+    const configured = positive(row.ConfiguredContextWindow) ? row.ConfiguredContextWindow : 0;
+    const observed = positive(row.ObservedContextWindow) ? row.ObservedContextWindow : 0;
+    model.placements.push({engine, id: row.Id, observed, configured});
+    for (const profile of row.Profiles) {
+        if (!positive(profile.MaxContext) || !profile.Name) throw new Error("Invalid AIR profile");
+        const budgets = model.profiles.get(profile.Name) ?? [];
+        budgets.push({engine, window: profile.MaxContext, slots: profile.MaxSlots});
+        model.profiles.set(profile.Name, budgets);
+    }
+    const def = row.Profiles.find(p => p.Name === row.DefaultProfile);
+    model.defaults.push(def ? {name: def.Name, window: def.MaxContext} :
+        configured ? {name: null, window: configured} : null);
+}
+
 export function contextWindows(model, engines) {
     const windows = [...model.profiles.values()].flatMap(offers => offers.map(offer => offer.window));
-    const live = observedWindow(model, engines);
-    if (live) windows.push(live);
+    windows.push(...model.placements.map(offer => offer.configured).filter(positive),
+        ...observedModelWindows(model, engines).filter(positive));
     return [...new Set(windows)].sort((a, b) => a - b);
 }
 
@@ -95,7 +112,7 @@ export function tier(model, name) {
         return {name, window: Math.min(...budgets.map(b => b.window))};
     }
     const defaults = model.defaults;
-    const agreed = defaults.every(d => d && d.name === defaults[0]?.name);
+    const agreed = defaults[0]?.name && defaults.every(d => d?.name === defaults[0].name);
     if (agreed) return tier(model, defaults[0].name);
     // With differing defaults no exact profile can represent the router's choice.
     const minimum = defaults.every(Boolean) ? Math.min(...defaults.map(d => d.window)) : 0;
@@ -118,8 +135,14 @@ export function contextFits(ctx, target, current, estimate, modelId) {
 }
 
 function observedModelWindows(model, engines) {
-    return engines.filter(e => model.engines.has(e.Engine) && e.Healthy && e.LoadedModels.includes(model.id))
-        .map(e => e.ActiveContextWindow);
+    const live = new Map(engines.filter(e => e.Healthy && !e.SwitchingToward).map(e => [e.Engine, e]));
+    return model.placements.flatMap(offer => {
+        if (offer.observed) return [offer.observed];
+        const engine = live.get(offer.engine);
+        if (!engine?.LoadedModels.includes(offer.id)) return [];
+        return [engine.ObservedModelWindows?.[offer.id] ??
+            (engine.LoadedModels.length === 1 ? engine.ActiveContextWindow : 0)];
+    });
 }
 
 export function observedWindow(model, engines) {
@@ -130,7 +153,8 @@ export function observedWindow(model, engines) {
 export function hasFittingWindow(model, engines, minimum) {
     for (const offers of model.profiles.values())
         if (offers.some(offer => offer.window >= minimum)) return true;
-    return observedModelWindows(model, engines).some(window => positive(window) && window >= minimum);
+    return model.placements.some(offer => offer.configured >= minimum) ||
+        observedModelWindows(model, engines).some(window => positive(window) && window >= minimum);
 }
 
 // Null hides a level in Pi's picker. Keep only distinct named efforts the serving template honors.
@@ -151,7 +175,8 @@ const modelEfforts = new Map([
 
 export function piModel(model, selected, engines) {
     const window = (positive(selected) ? selected : tier(model, selected)?.window) || observedWindow(model, engines);
-    const loaded = engines.filter(e => e.Healthy && e.LoadedModels.includes(model.id)).map(e => e.Engine);
+    const loaded = [...new Set(model.placements.filter(offer => offer.observed || engines.some(engine =>
+        engine.Engine === offer.engine && engine.Healthy && engine.LoadedModels.includes(offer.id))).map(offer => offer.engine))];
     const wire = model.wire;
     const efforts = wire.template ? modelEfforts.get(model.id) : wire.efforts;
     return {

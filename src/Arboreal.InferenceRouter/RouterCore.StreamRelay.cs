@@ -77,14 +77,14 @@ public sealed partial class RouterCore
                 using var transport = CancellationTokenSource.CreateLinkedTokenSource(_shutdownToken, execution, candidate.CallerToken);
                 using var gate = engine.ResponseTimeout is { } ceiling ?
                     new ResponseGate(ceiling, ResponseTimeoutClockForTests) : null;
-                var body = ModelRewriter.Rewrite(candidate.Request.Body, ticket.Model, candidate.Request.Stream, out var expectedChoices);
+                var body = ModelRewriter.Rewrite(candidate.Request.Body, ticket.DispatchModel, candidate.Request.Stream, out var expectedChoices);
                 var suffix = LooksLikeCompletion(candidate.Request.Body) ? "completions" : "chat/completions";
                 using var request = MakeUpstreamRequest(engine, body, suffix, ticket);
                 var watchdog = WatchCommissionedAnswerAsync(ticket, engine, transport, gate);
                 try
                 {
                     await invocation.RunAsync(request, response =>
-                        FinishWithResponseAsync(engine, candidate, response, ticket.Model, expectedChoices, gate,
+                        FinishWithResponseAsync(engine, candidate, response, ticket.DispatchModel, expectedChoices, gate,
                             defaultExecutionToken: null, transport.Token),
                         error =>
                         {
@@ -142,7 +142,7 @@ public sealed partial class RouterCore
         var ticket = candidate.Ticket;
         var ct = transport.Token;
         var attempted = false;
-        var upstreamModel = engine.CanonicalModel(ticket.Model) ?? ticket.Model;
+        var upstreamModel = engine.CanonicalModel(ticket.DispatchModel) ?? ticket.DispatchModel;
         var expectedChoices = ticket.PrivatePreparation?.ExpectedChoices ?? 0;
         try
         {

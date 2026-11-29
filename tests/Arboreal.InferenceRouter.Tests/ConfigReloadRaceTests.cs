@@ -291,6 +291,49 @@ public sealed class ConfigReloadRaceTests
     }
 
     [Fact(Timeout = 20_000)]
+    public async Task QueuedSharedSelectorKeepsItsAcceptedPlacementsAcrossReload()
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var backend = new FakeEngineHandler { LoadedModels = ["a", "c"] };
+        var engines = A + ConfigReloadWireTests.External("one", "a", "b", "c");
+        await using var router = CreateRouter(engines + Placements("a"), _ => backend);
+        await ConfigReloadWireTests.ProbeAllAsync(router, bound.Token);
+        var request = new InferenceRequest
+        {
+            Model = "shared", Body = """{"model":"shared","prompt":"queued"}"""u8.ToArray(),
+            Options = new RouterRequestOptions(),
+        };
+        var previous = await router.EnqueueAsync("older", request, bound.Token);
+        using var cut = new Cut();
+        router.BeforeAdmissionCommitForTests = _ => cut.Hold();
+        var dispatch = Task.Run(router.TryDispatchOnce);
+        try
+        {
+            await cut.Entered.Task.WaitAsync(bound.Token);
+            Assert.Equal((ConfigReloadStatus.Applied, 2L), await ApplyAsync(router, engines + Placements("c")));
+        }
+        finally { cut.Release(); }
+        Assert.True(await dispatch.WaitAsync(bound.Token));
+        Assert.Equal(TicketState.Queued, previous.State);
+        Assert.Equal(0, backend.CompletionCalls);
+
+        router.BeforeAdmissionCommitForTests = null;
+        Assert.True(router.TryDispatchOnce());
+        await previous.CompletionTask.WaitAsync(bound.Token);
+        var current = await router.EnqueueAsync("newer", request, bound.Token);
+        Assert.True(router.TryDispatchOnce());
+        await current.CompletionTask.WaitAsync(bound.Token);
+        Assert.Equal("a", router.TryGetTicket(previous.Id)?.ModelVariant);
+        Assert.Equal("c", router.TryGetTicket(current.Id)?.ModelVariant);
+        Assert.Equal(2, backend.CompletionCalls);
+
+        static string Placements(string model) => $$"""
+            [logical_model.shared]
+            placements = [{engine = "one", model = "b"}, {engine = "one", model = "{{model}}"}]
+            """;
+    }
+
+    [Fact(Timeout = 20_000)]
     public async Task StaleEnqueueResolvesAgainBeforePublishingAnyTicket()
     {
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));

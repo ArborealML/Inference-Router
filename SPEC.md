@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.239)
+Status: draft, continuously revised (v0.12.240)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.240 — explicitly enroll exact engine and model placements for a shared request selector, with per-variant fit, correlated dispatch, scoped discovery and withdrawal of unavailable Pi picker rows (§§5.5, 5.7, 6, 7, 13.2).
 
 - v0.12.239 — add the ordinary Hosts inventory and terminal tab with execution provenance, manager link and per-engine observations (§§7, 10–11, 14).
 
@@ -2495,6 +2497,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   it rechecks earlier live, published contenders for the same engine, declared lifecycle group or
   limiting thread cap in the captured outer order and current inner order. A caller-supplied
   scheduler and the offline injected sender retain the first thread-admissible cut within a model.
+  A custom scheduler can name an engine alone when the request view has one placement on it.
+  For several placements on that engine it supplies the exact concrete model from the same view.
+  A decision with no engine waits. A missing or ambiguous placement settles the request with
+  `scheduler_invalid_selection` (HTTP 503).
   A priority update can change that live predecessor order during a round. A measured switch comparison
   also revalidates the captured pending-priority revision before taking its selected ticket.
 - A local group can explicitly accept a drain intent for one queued ticket when its active uses
@@ -3213,6 +3219,26 @@ and malformed input. If `backup_parameter` is declared, projection sends the boo
 `false` and refuses requests seeking an enabled backup. No caller headers, credentials,
 thread names or affinity identifiers go into the outbound request.
 
+A request using a configured logical selector (§7) retains that selector and its
+resolved placement set on the original ticket. Each placement uses the engine’s
+concrete model ID, readiness and context window. The scheduler compares permitted
+placements using its normal route priority, lifecycle, affinity and availability
+rules. A shared selector does not borrow cache affinity across variants. The selected
+concrete ID controls the upstream request, capacity and spend reservation, and
+expected served identity. Account and account-key limits continue to be shared
+where configured. A commercial `max_context` declaration bounds fit for its exact
+model. An accounting or tariff declaration supplies no context guarantee.
+
+Protected logical placements remain subject to the authenticated caller, current
+group revision, private destination enrollment and applicable funding authorization.
+A commercial placement in a selector that also declares private placements requires
+the private equivalence enrollment for each configured private member to match
+the provider model’s configured equivalence. Discovery and admission use the same
+eligible placement projection from one configuration generation. A queued ticket
+does not gain newly configured placements on reload. The durable selected ticket
+can include `ModelVariant` alongside its request selector and selected engine.
+Recovery uses that recorded placement and the existing possible-exposure fence.
+
 The controlled connector obtains a credential and one-use permit for the exact account,
 URI, projected body fingerprint, credential epoch, model binding and configuration before
 opening a socket. The verified HTTP/1.1 serializer consumes the permit before its first
@@ -3607,6 +3633,18 @@ The in-process host-manager fixture uses the existing ticket status and event fe
 waits. Managed preparation and activation carry the canonical domain in the existing wait scope.
 The manager contract is internal to the combined process.
 
+Scoped model discovery reports each visible concrete placement separately.
+`GET /admin/catalog` includes eligible logical selectors in the concrete
+row’s `Aliases` and marks them in its optional `LogicalSelectors`. The scoped
+catalog and `GET /v1/models` omit commercial rows
+outside the caller’s current policy and destination scope. A scoped loaded
+model can include an observed context window as `ObservedContextWindow` in
+the catalog and `context_window` in the model list. A commercial model’s declared
+bound, when present, appears as `ConfiguredContextWindow` or
+`configured_context_window` respectively. Ordinary status can include each engine’s
+`ObservedModelWindows` from its qualified model listing. Ordinary catalog ETags
+track configuration generation and stay stable as live window observations change.
+
 OpenAI-compatible (path-for-verbatim):
 
 - `POST /v1/chat/completions` — body `chat/completions` DTO; `stream: true`
@@ -3623,10 +3661,14 @@ OpenAI-compatible (path-for-verbatim):
   describe their own route candidate. A row with unknown or ambiguous window evidence omits the
   member. This includes aliases and repeated case-equivalent IDs anywhere in an engine's
   observation, including rows filtered out of the loaded roster. A row also omits the member if
-  either request canonicalization or forwarding on that engine would select a different model.
+  forwarding on that engine would select a different model. Ordinary discovery retains its
+  conservative first-declaration alias collision handling. An explicitly enrolled concrete shared
+  placement can report its own matching model row through a global spelling collision.
   A historical row can remain listed after its proof has
   been withdrawn. The response uses `Cache-Control: no-store`. A window describes the last
   accepted observation for the named engine and grants no admission or engine reservation.
+- `GET /admin/status?requests=1` lists a queued shared request under engines with a fitting
+  placement from its admitted candidate set. A dispatched request appears under its selected engine.
 - Errors: engine errors proxied with status preserved; router errors use
   OpenAI error JSON shape with `code` values: `model_unavailable`,
   `engine_unreachable`, `queue_overflow`, `deadline_exceeded`,
@@ -4061,6 +4103,32 @@ TOML supplies the ordinary local lifecycle groups. The internal managed composit
 physical membership and generation from trusted enrollment before using any managed runtime.
 The same group must belong to one enrolled domain. Enrollment may map multiple group names to
 one domain. This increment adds no commissioning setting to TOML.
+
+**Shared model selectors.** A `logical_model` table names an explicit model
+selector and lists its exact engine and model pairs. For example, when both
+placements are already declared in their respective engine catalogs, use
+
+```toml
+[logical_model.example-chat]
+placements = [
+  { engine = "workstation", model = "example-chat-q4" },
+  { engine = "hosted", model = "example-chat-full" },
+]
+```
+
+JSON uses an object named `logical_model` with the same keys and array of objects.
+Each selector allows two to 128 distinct placements. Its name must differ from
+every declared concrete model ID, including models on disabled routes. An exact
+concrete model request stays exact. An ordinary engine alias that names multiple
+concrete IDs needs an explicit logical selector before it can span those variants.
+Ordinary configuration reload publishes changed placements for subsequent admissions.
+An enrolled private route can opt in to model-row fit with its verified models
+endpoint, a configured window field and a positive slot cap. The observation must
+come from the exact declared row on that enrolled route.
+Ordinary required context, named profile and v1 numeric fit apply to each candidate
+under the existing route requirements. Tuning and v2 numeric fit require exact
+model identity. A shared v2 request returns `context_fit_unavailable` before
+enqueue or auxiliary probes. Discovery advertises no v2 capability for the selector.
 
 **Ordinary request queue wait.** With no caller deadline option, expiry is due at 300 seconds from
 the original monotonic enqueue timestamp. No dispatch can occur at or after that boundary. The
@@ -6234,10 +6302,21 @@ requests `include_usage` when all candidate routes explicitly support it.
 Pi's `/context` command lists each token window once. An ordinary explicit selection sets Pi's
 local ceiling for transcript, compaction and output budgeting and sends its value as
 `X-Inference-Required-Context`. `/context default` uses the catalog or observed window for
-the local ceiling and sends no context header. Saved named choices restore their configured
+the local ceiling. For a shared selector, Pi forwards that ceiling as an ordinary
+minimum so the request uses a placement that can serve its budget. Exact model
+defaults send no context header. Saved named choices restore their configured
 token count and retain that count if the old tier is later removed or renamed.
 Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
 can serve the request regardless of which configured profile supplied the selected window.
+
+Pi lists explicitly marked selectors alongside their exact model IDs. It uses the
+visible placements to find selectable context windows and common request controls.
+A bound session reads the catalog from its authenticated group origin using the
+read proof. A reader can see eligible commercial placements when enrolled for
+commercial access. Pi clears the picker on a session change and withdraws all AIR
+rows when the bound catalog cannot be verified or read. A successful fresh scoped
+read with a valid catalog body restores eligible rows. An unusable success body follows
+the same withdrawal rule. Inference still requires its separately scoped inference proof.
 
 With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can
 set a local-only ceiling. `/context floor <tokens>` persists an independent hard floor for that

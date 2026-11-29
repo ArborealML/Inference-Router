@@ -37,12 +37,12 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
 
     internal enum Availability { Warm, Cold, Draining, Owned, Switching }
 
-    internal Availability Probe(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired)
+    internal Availability Probe(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string? model = null)
     {
-        lock (_gate) return ProbeUnderGate(request, engine, profile, switchRequired);
+        lock (_gate) return ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel);
     }
 
-    private Availability ProbeUnderGate(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired)
+    private Availability ProbeUnderGate(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string model)
     {
         if (_switch is { IsCompleted: false }) return Availability.Switching;
         if ((_waiting is not null && !ReferenceEquals(_waiting, request)) ||
@@ -50,21 +50,21 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
 
         // The measured window and lanes, rather than an inferred tier label, establish resident fit.
         var cold = switchRequired || _resident is not { } resident || resident.Engine != engine.Name ||
-            resident.Model != request.Ticket.Model ||
+            resident.Model != model ||
             (profile is not null && (request.Request.Options?.Profile is not null
-                ? !engine.MatchesNamedResident(request.Ticket.Model, profile, engine.Capability)
-                : !engine.Capability.Serving.Matches(request.Ticket.Model, profile)));
+                ? !engine.MatchesNamedResident(model, profile, engine.Capability)
+                : !engine.Capability.Serving.Matches(model, profile)));
         if (!cold) return Availability.Warm;
         return _uses.Count == 0 ? Availability.Cold : Availability.Draining;
     }
 
     // Drain ownership is an exact queued intent and is established only after ready routes were tried.
     internal bool TryStartDrain(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired,
-                                long expectedRevision)
+                                long expectedRevision, string? model = null)
     {
         lock (_gate)
         {
-            if (_revision != expectedRevision || ProbeUnderGate(request, engine, profile, switchRequired) != Availability.Draining)
+            if (_revision != expectedRevision || ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel) != Availability.Draining)
                 return false;
             _draining = request;
             Interlocked.Increment(ref _revision);
@@ -84,12 +84,12 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
     }
 
     internal Lease? TryReserve(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired,
-                                OwnerSwitchBudget budget, long expectedRevision)
+                                OwnerSwitchBudget budget, long expectedRevision, string? model = null)
     {
         lock (_gate)
         {
             if (_revision != expectedRevision) return null;
-            var available = ProbeUnderGate(request, engine, profile, switchRequired);
+            var available = ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel);
             if (available is not (Availability.Warm or Availability.Cold)) return null;
             var cold = available == Availability.Cold;
             var lease = new Lease(this, request, engine, profile, cold, budget);
@@ -105,7 +105,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
     {
         lock (_gate)
         {
-            if (ProbeUnderGate(request, engine, null, false) != Availability.Warm) return null;
+            if (ProbeUnderGate(request, engine, null, false, request.Ticket.DispatchModel) != Availability.Warm) return null;
             var lease = new Lease(this, request, engine, null, false, default);
             _uses.Add(lease);
             Interlocked.Increment(ref _revision);
@@ -141,7 +141,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         {
             owner.Request.Ticket.CompletedSwitchSteps = 0;
             var engine = owner.Engine;
-            var target = engine.LocalTarget(owner.Request.Ticket.Model, owner.Profile);
+            var target = engine.LocalTarget(owner.Request.Ticket.DispatchModel, owner.Profile);
             var provider = engine.LocalLifecycle;
             var inventories = new List<(EngineRuntime Engine, IReadOnlyList<EnginePeer> Peers)>();
             foreach (var peer in _engines.Values)
@@ -200,7 +200,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
             lifetime.Token.ThrowIfCancellationRequested();
             owner.Request.Ticket.CompletedSwitchSteps = 2;
             engine.WithdrawLocalResident();
-            var observed = await engine.EnsureLoadedAsync(owner.Request.Ticket.Model, owner.Profile,
+            var observed = await engine.EnsureLoadedAsync(owner.Request.Ticket.DispatchModel, owner.Profile,
                 Timeout.InfiniteTimeSpan, queue: null, lifetime.Token,
                 explicitContextMinimum: owner.Request.ExplicitContextMinimum, localOwner: owner,
                 exactProfile: owner.Request.RequiresExactProfile(owner.Profile)).ConfigureAwait(false);
@@ -216,14 +216,14 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         catch (Exception error) when (error is InvalidOperationException or TimeoutException)
         {
             owner.ThrowIfCancelled();
-            owner.Engine.Emit("engine.switch_failed", model: owner.Request.Ticket.Model, reason: error.Message);
+            owner.Engine.Emit("engine.switch_failed", model: owner.Request.Ticket.DispatchModel, reason: error.Message);
             return new(EngineRuntime.SwitchResult.Failed(SwitchReason.LaunchFailed));
         }
         finally
         {
             lock (_gate)
             {
-                _resident = succeeded ? (owner.Engine.Name, owner.Request.Ticket.Model) : null;
+                _resident = succeeded ? (owner.Engine.Name, owner.Request.Ticket.DispatchModel) : null;
                 _waiting = null;
                 _switch = null;
                 Interlocked.Increment(ref _revision);

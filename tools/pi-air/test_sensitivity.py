@@ -16,7 +16,7 @@ import unittest
 import uuid
 
 from install import extension_source
-from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler
+from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS
 
 
 ROOT = Path(__file__).parent.resolve()
@@ -54,6 +54,13 @@ class ScopedStatus(ThreadingHTTPServer):
         self.status = (11, False, "confirmed")
         self.store = STORE
         self.requests = Queue()
+        self.catalog_reads = []
+        self.catalog_denied = False
+        self.catalog = {"Instance": "scoped", "Generation": 1, "DefaultModel": MODELS[0],
+                        "Engines": [{"Name": "maya", "Models": [
+                            {"Id": model, "DefaultProfile": "standard", "Aliases": [],
+                             "Profiles": [{"Name": name, "MaxContext": window, "MaxSlots": 1}
+                                          for name, window in WINDOWS.items()]} for model in MODELS]}]}
         self.mutations = []
         self.intents = []
         self.intent_result = None
@@ -93,6 +100,20 @@ class StatusHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         proof = self.headers.get("Authorization")
         group = self.headers.get("X-Inference-Policy-Group")
+        if self.path == "/admin/catalog":
+            self.server.catalog_reads.append((proof == f"Bearer {PROOF}", group))
+            if self.server.catalog_denied or proof != f"Bearer {PROOF}" or group != GROUP:
+                self.send_error(403)
+                return
+            payload = self.server.catalog
+            if not isinstance(payload, bytes):
+                payload = json.dumps(payload).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
         if self.path.startswith("/admin/tickets/"):
             self.server.cost_reads.append((self.path, proof == f"Bearer {PROOF}", group))
             ticket = self.path.rsplit("/", 1)[-1]
@@ -303,6 +324,103 @@ def wait_for_result(path, labels, session, result=None, after=0):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_scoped_picker_withdraws_all_rows_on_failed_bind_and_refresh(self):
+        with tempfile.TemporaryDirectory(prefix="air-pi-scoped-catalog-") as scratch:
+            directory = Path(scratch)
+            entry = directory / "installed.mjs"
+            entry.write_bytes(extension_source())
+            agent = directory / "agent"
+            agent.mkdir()
+            bindings = directory / "bindings.json"
+            read_proof = directory / "read"
+            inference_proof = directory / "infer"
+            protected_write(read_proof, PROOF)
+            protected_write(inference_proof, INFER)
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            saved = directory / "session.jsonl"
+            with ScopedStatus(directory).running() as status, FakeRouter().running() as ordinary:
+                ordinary_reads = []
+
+                class CatalogTrace(RouterHandler):
+                    def do_GET(self):
+                        ordinary_reads.append(self.path)
+                        super().do_GET()
+
+                ordinary.RequestHandlerClass = CatalogTrace
+                env = {"PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
+                with pi_process(directory, env, [entry], saved) as pi:
+                    pi.prompt("Open fixture session")
+                    pi.settled()
+                    session = pi.send("get_state")["sessionId"]
+                row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
+                       "group": GROUP, "readProofFile": str(read_proof), "inferenceProofFile": str(inference_proof),
+                       "caFile": str(status.certificate)}
+                protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+                visible = status.catalog["Engines"][0]["Models"][0]
+                visible.update({"Aliases": ["private-shared"], "LogicalSelectors": ["private-shared"],
+                                "ObservedContextWindow": 131072})
+                status.catalog["Engines"].append({"Name": "metered-fixture", "Models": [
+                    {"Id": "fixture-paid", "Aliases": [], "Profiles": [], "ConfiguredContextWindow": 1048576}]})
+                status.catalog_denied = True
+
+                def available(pi):
+                    return {model["id"] for model in pi.send("get_available_models")["models"] if model["provider"] == "air"}
+
+                def wait_for_picker(pi, predicate):
+                    cutoff = time.monotonic() + 8
+                    while time.monotonic() < cutoff:
+                        items = available(pi)
+                        if predicate(items):
+                            return items
+                        time.sleep(0.05)
+                    raise AssertionError(f"AIR picker had {available(pi)}")
+
+                with pi_process(directory, env, [entry]) as pi:
+                    self.assertIn(MODELS[0], available(pi))
+                    self.assertFalse(pi.send("switch_session", sessionPath=str(saved))["cancelled"])
+                    self.assertEqual(session, pi.send("get_state")["sessionId"])
+                    self.assertEqual(set(), available(pi))
+                    with self.assertRaises(AssertionError):
+                        pi.model(MODELS[0])
+                    self.assertGreaterEqual(len(status.catalog_reads), 1)
+                    self.assertEqual([], status.chats)
+
+                    status.catalog_denied = False
+                    wait_for_picker(pi, lambda models: {"fixture-paid", "private-shared"} <= models)
+                    pi.model("private-shared")
+                    pi.prompt("/context")
+                    self.assertTrue(any("private-shared · Pi ceiling" in item.get("message", "") for item in pi.seen))
+                    pi.prompt("Use the scoped shared model")
+                    pi.settled()
+                    self.assertEqual(["private-shared"], [request[3]["model"] for request in status.chats])
+
+                    authorized = status.catalog
+                    malformed_row = {**authorized, "Engines": [{"Name": "scope", "Models": [
+                        {"Id": "invalid", "Aliases": "one", "Profiles": []}]}]}
+                    baseline = list(ordinary_reads)
+                    for bad in (None, False, "", [], b"{", malformed_row):
+                        with self.subTest(scoped_payload=bad):
+                            before = len(status.catalog_reads)
+                            status.catalog = bad
+                            pi.prompt("/sensitive off")
+                            wait_for_picker(pi, lambda models: not models)
+                            self.assertGreater(len(status.catalog_reads), before)
+                            self.assertEqual(baseline, ordinary_reads)
+                            status.catalog = authorized
+                            pi.prompt("/sensitive off")
+                            wait_for_picker(pi, lambda models: {"fixture-paid", "private-shared"} <= models)
+
+                    status.catalog_denied = True
+                    wait_for_picker(pi, lambda models: not models)
+                    for removed in (MODELS[0], "fixture-paid", "private-shared"):
+                        with self.assertRaises(AssertionError):
+                            pi.model(removed)
+                    self.assertGreaterEqual(len(status.catalog_reads), 3)
+                    self.assertTrue(all(verified and group == GROUP for verified, group in status.catalog_reads))
+                    self.assertEqual(1, len(ordinary.snapshot()))
+
     def test_workstation_approval_fallback_requires_the_current_exact_intent(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-approval-") as scratch:
             directory = Path(scratch)

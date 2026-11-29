@@ -691,7 +691,7 @@ public static partial class ServerApp
         "deadline_exceeded" => 408,
         "cancelled" => 499,
         RouterCore.WriterAuthorityUnavailable or "policy_authority_unavailable" => 503,
-        "switch_failed" or "model_unavailable" or "context_fit_unavailable" or "hosted_context_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
+        "switch_failed" or "model_unavailable" or "scheduler_invalid_selection" or "context_fit_unavailable" or "hosted_context_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,
         "engine_error" or "engine_unreachable" => 502,
@@ -716,28 +716,30 @@ public static partial class ServerApp
             w.WriteString("object", "list");
             w.WriteStartArray("data");
             var generation = router.CurrentGeneration;
-            foreach (var e in generation.Engines.Values)
+            foreach (var e in VisibleModelEngines(router, generation, owned))
             {
-                if (owned?.Group is { } group)
+                var capability = e.Capability;
+                if (owned?.Group is not null)
                 {
-                    if (!router.CanSeeOwnedEngine(group, owned.Scope, e.Name)) continue;
                     foreach (var model in e.Definition.Catalog.Values.Where(model => router.CanSeeOwnedModel(e.Name, model.Name))
                         .OrderBy(static model => model.Name, StringComparer.Ordinal).Take(128))
-                        WriteModel(WireText.Ident(model.Name), e.Name, created: 0, window: null);
+                        WriteModel(WireText.Ident(model.Name), e.Name, created: 0,
+                            RouterCore.ReadScopedModelWindow(e, capability, model.Name),
+                            e.DirectChat?.Models.GetValueOrDefault(model.Name)?.MaxContext);
                     continue;
                 }
-                var capability = e.Capability;
                 var roster = capability.ModelRoster;
                 var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 foreach (var model in roster)
-                    WriteModel(model, e.Name, created, RouterCore.ObservedModelContextWindow(generation, e, capability, model));
-                foreach (var model in generation.Settings.Engines[e.Name].Catalog.Keys.Except(roster, StringComparer.OrdinalIgnoreCase))
-                    WriteModel(model, e.Name, created, window: null);
+                    WriteModel(model, e.Name, created, RouterCore.ReadOrdinaryModelWindow(generation, e, capability, model),
+                        e.DirectChat?.Models.GetValueOrDefault(model)?.MaxContext);
+                foreach (var model in e.Definition.Catalog.Keys.Except(roster, StringComparer.OrdinalIgnoreCase))
+                    WriteModel(model, e.Name, created, window: null, e.DirectChat?.Models.GetValueOrDefault(model)?.MaxContext);
             }
             w.WriteEndArray();
             w.WriteEndObject();
 
-            void WriteModel(string name, string engine, long created, long? window)
+            void WriteModel(string name, string engine, long created, long? window, long? configured)
             {
                 w.WriteStartObject();
                 w.WriteString("id", name);
@@ -745,6 +747,7 @@ public static partial class ServerApp
                 w.WriteNumber("created", created);
                 w.WriteString("owned_by", engine);
                 if (window is { } context) w.WriteNumber("context_window", context);
+                if (configured is { } limit) w.WriteNumber("configured_context_window", limit);
                 w.WriteEndObject();
             }
         }
@@ -772,22 +775,38 @@ public static partial class ServerApp
             }
         }
         var settings = generation.Settings;
-        var engines = settings.Engines.Values.Where(engine => owned?.Group is not { } group ||
-                router.CanSeeOwnedEngine(group, owned.Scope, engine.Name)).OrderBy(engine => engine.Name, StringComparer.Ordinal)
-            .Select(engine => new CatalogEngine(engine.Name, engine.Catalog.Values
-                .Where(model => owned is null || router.CanSeeOwnedModel(engine.Name, model.Name))
-                .OrderBy(model => model.Name, StringComparer.Ordinal)
-                .Select(model => new CatalogModel(model.Name, model.Aliases,
-                    model.Profile ?? (engine.Lifecycle == EngineLifecycleKind.Docker && model.ServingProfiles.Count == 1
-                        ? model.ServingProfiles[0].Name : null), model.ServingProfiles,
-                    router.HasAutomaticContextFit(generation, engine.Name, model.Name, owned?.Group, owned?.Scope)
-                        ? ProtectedIngressProtocol.AutomaticContextVersion : null)).ToArray())).ToArray();
+        var engines = VisibleModelEngines(router, generation, owned).OrderBy(static engine => engine.Name, StringComparer.Ordinal)
+            .Select(runtime =>
+            {
+                var engine = runtime.Definition;
+                var observation = runtime.Capability;
+                IEnumerable<EngineModelDefinition> models = engine.Catalog.Values
+                    .Where(model => owned is null || router.CanSeeOwnedModel(engine.Name, model.Name))
+                    .OrderBy(static model => model.Name, StringComparer.Ordinal);
+                if (owned?.Group is not null) models = models.Take(128);
+                return new CatalogEngine(engine.Name, models.Select(model =>
+                {
+                    var selectors = router.ReadModelSelectors(generation, runtime, model.Name);
+                    return new CatalogModel(model.Name, RouterCore.ReadModelAliases(generation, model, selectors),
+                        model.Profile ?? (engine.Lifecycle == EngineLifecycleKind.Docker && model.ServingProfiles.Count == 1
+                            ? model.ServingProfiles[0].Name : null), model.ServingProfiles,
+                        router.HasAutomaticContextFit(generation, engine.Name, model.Name, owned?.Group, owned?.Scope)
+                            ? ProtectedIngressProtocol.AutomaticContextVersion : null,
+                        owned?.Group is not null ? RouterCore.ReadScopedModelWindow(runtime, observation, model.Name) : null,
+                        runtime.DirectChat?.Models.GetValueOrDefault(model.Name)?.MaxContext, selectors);
+                }).ToArray());
+            }).ToArray();
         var defaultModel = owned is null || engines.Any(engine => engine.Models.Any(model =>
             model.Id == settings.DefaultModel || model.Aliases.Contains(settings.DefaultModel, StringComparer.OrdinalIgnoreCase)))
             ? settings.DefaultModel : string.Empty;
         var catalog = new CatalogSnapshot(instance, generation.Number, defaultModel, engines);
         return AirJson.WriteAsync(ctx.Response, catalog, AirServerJson.AirServerContext.Default.CatalogSnapshot, ctx.RequestAborted);
     }
+
+    private static IEnumerable<EngineRuntime> VisibleModelEngines(RouterCore router,
+        RouterCore.ConfigurationGeneration generation, OwnedHttpRequest? owned) =>
+        generation.Engines.Values.Where(engine => owned?.Group is not { } group ||
+            router.CanSeeOwnedEngine(group, owned.Scope, engine));
 
     private static async Task HandleStatus(HttpContext ctx, RouterCore router)
     {

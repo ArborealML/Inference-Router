@@ -4,6 +4,44 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed class DomainPreparationTests
 {
+    [Fact(Timeout = 20_000)]
+    public async Task WarmSharedPlacementUsesItsConcreteWindowInNonverifiedAdmission()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        using var discovery = new FakeEngineHandler { LoadedModels = ["quant"], NCtx = 8192 };
+        var destination = new AdmissionFixtureSink();
+        var preparation = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var admission = new ExactTicketAdmission((claim, _) =>
+        {
+            Assert.Equal("quant", claim.Target.Model);
+            Assert.False(claim.SwitchRequired);
+            Assert.Null(claim.Resident);
+            preparation.TrySetResult();
+            return ValueTask.FromResult<IAsyncDisposable?>(new Preparation());
+        }, (request, _) => destination.AcceptAsync(request));
+        var config = RouterConfigLoader.Load("auto_switch = false\n" +
+            ConfigReloadWireTests.External("one", "quant", "other") + """
+            [logical_model.shared]
+            placements = [{engine = "one", model = "quant"}, {engine = "one", model = "other"}]
+            """);
+        config.HttpHandlerFactory = _ => discovery;
+        await using var router = new RouterCore(config, null, null, TimeProvider.System, admission: admission);
+        await ConfigReloadWireTests.ProbeAllAsync(router, ct);
+        admission.Publish(new("one", "quant", null), 1, open: true);
+        var ticket = await router.EnqueueAsync("fixture", new InferenceRequest
+        {
+            Model = "shared", Body = """{"model":"shared","messages":[{"role":"user","content":"fixture"}]}"""u8.ToArray(),
+            Options = new RouterRequestOptions { RequiredContext = 4096 },
+        }, ct);
+        router.Start();
+        await preparation.Task.WaitAsync(ct);
+        await ticket.CompletionTask.WaitAsync(ct);
+        Assert.Equal("quant", router.TryGetTicket(ticket.Id)?.ModelVariant);
+        Assert.Equal(1, destination.Calls);
+        Assert.Contains("\"model\":\"quant\"", Encoding.UTF8.GetString(Assert.Single(destination.ReceivedBodies)), StringComparison.Ordinal);
+    }
+
     [Theory(Timeout = 20_000)]
     [InlineData(false, false)]
     [InlineData(false, true)]

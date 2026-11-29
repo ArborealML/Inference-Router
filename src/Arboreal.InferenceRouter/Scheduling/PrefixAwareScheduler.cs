@@ -44,12 +44,14 @@ public sealed class EngineRuntimeInfo
     internal CommercialRouteRank? CommercialRank { get; init; }
     internal RouterCore.RouteWaitEvidence? WaitEvidence { get; init; }
     internal bool TuningBlocked { get; init; }
+    public string? ConcreteModel { get; init; }
 }
 
 /// <summary>Decision: engine name (null = wait) or rejection.</summary>
 public sealed record SchedulerDecision
 {
     public string? Engine { get; init; }
+    public string? ConcreteModel { get; init; }
     public string? RejectReason { get; init; }
     public bool SwitchRequired { get; init; }
     /// <summary>Serving profile the switch must land on (context-window escalation); null = model default.</summary>
@@ -83,12 +85,13 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         IReadOnlyList<ServingProfile> ServingProfiles, EngineRuntime.DispatchObservation Observation, NamedRoute? NamedProfile = null,
         VerifiedDispatchResident? ManagedResident = null, IReadOnlyList<ServingProfile>? ManagedColdProfiles = null,
         string? DefaultProfile = null, bool HostedModelWindows = false, string? PreferredProfile = null,
-        ServingProfile? PreferredColdTarget = null);
+        ServingProfile? PreferredColdTarget = null, string? ConcreteModel = null);
     internal readonly record struct RankedRoute(EngineRuntimeInfo Engine, Target Target, double Score)
     {
         internal SchedulerDecision Decision => new()
         {
             Engine = Engine.Name,
+            ConcreteModel = Engine.ConcreteModel,
             SwitchRequired = Target.SwitchRequired,
             TargetProfile = Target.Profile,
         };
@@ -110,7 +113,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
             if (!engine.TuningBlocked && DescribeTarget(request, new(engine.Healthy, engine.Switching, engine.CanServeModel, engine.CanLoad,
                 engine.CanSwitchProfile, engine.LoadedModels, engine.ActiveContextWindow, engine.ServingProfiles,
                 engine.DispatchObservation, engine.NamedProfile, engine.ManagedResident, engine.ManagedColdProfiles,
-                engine.DefaultProfile, engine.HostedModelWindows, engine.PreferredProfile, engine.PreferredColdTarget), config) is { } target)
+                engine.DefaultProfile, engine.HostedModelWindows, engine.PreferredProfile, engine.PreferredColdTarget, engine.ConcreteModel), config) is { } target)
                 routes.Add(new(engine, target, AffinityScore(engine) - BusyScore(engine, request, config)));
         if (request.AutomaticFit is not null)
         {
@@ -166,7 +169,9 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
                 if (order != 0) return order;
             }
             order = b.Score.CompareTo(a.Score);
-            return order != 0 ? order : string.CompareOrdinal(a.Engine.Name, b.Engine.Name);
+            if (order != 0) return order;
+            order = string.CompareOrdinal(a.Engine.Name, b.Engine.Name);
+            return order != 0 ? order : string.CompareOrdinal(a.Engine.ConcreteModel, b.Engine.ConcreteModel);
         }
 
         static int Category(CommercialRouteRank rank) => !rank.Commercial ? 0 : rank.PredictedIncluded ? 1 : 2;
@@ -176,7 +181,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
     internal static Target? DescribeTarget(QueuedRequest request, RouteFit engine, RouterConfig config)
     {
         if ((!engine.Healthy && !engine.CanLoad) || engine.Switching || !engine.CanServeModel) return null;
-        var model = request.Ticket.Model;
+        var model = engine.ConcreteModel ?? request.Ticket.Model;
         var loaded = engine.Healthy && engine.LoadedModels.Contains(model, StringComparer.OrdinalIgnoreCase);
         if (request.AutomaticFit is not null) return loaded ? new(false, null) : null;
         if (request.Request.Options?.NumericContextMinimum is { } floor)
