@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Arboreal.InferenceRouter.Cli;
 using Arboreal.InferenceRouter.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -27,6 +28,26 @@ public sealed class CliCompletionProcessTests
     private static readonly string ProgressOutput = FirstStatus + Environment.NewLine + ChangedStatus + Environment.NewLine;
     private static readonly TimeSpan RunLimit = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(5);
+
+    [Fact]
+    public void BackgroundServiceCommandsTargetOneUserUnit()
+    {
+        const string unit = "arboreal-inference-router.service";
+        const string address = "http://127.0.0.1:8321";
+        var config = Path.GetFullPath("router with spaces.toml");
+        var start = AirBackgroundService.StartCommand(config, address);
+        Assert.Equal("/usr/bin/systemd-run", start.FileName);
+        Assert.Contains("--user", start.ArgumentList);
+        Assert.Contains("--unit=" + unit, start.ArgumentList);
+        Assert.Contains("--service-type=notify", start.ArgumentList);
+        Assert.Equal(["serve", "--foreground", "--config", config, "--listen", address], start.ArgumentList.TakeLast(6));
+        var stop = AirBackgroundService.StopCommand(force: false);
+        Assert.Equal("/usr/bin/systemctl", stop.FileName);
+        Assert.Equal(["--user", "stop", unit], stop.ArgumentList);
+        var kill = AirBackgroundService.StopCommand(force: true);
+        Assert.Equal(stop.FileName, kill.FileName);
+        Assert.Equal(["--user", "kill", "--signal=SIGKILL", unit], kill.ArgumentList);
+    }
 
     [Fact]
     public void InferenceClientLeavesQueueAndGenerationDeadlinesToTheRouter()

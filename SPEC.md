@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.209)
+Status: draft, continuously revised (v0.12.210)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.210 — start the ordinary Linux CLI server as a transient user service and support graceful or forced stop (§11).
 - v0.12.209 — align the Pi launcher’s initial output allowance with the registered model (§13.2).
 - v0.12.207 — stop polling untracked local Docker group members or invalidated launches, clear the watch after a confirmed peer stop, and publish distinct health observations (§5.5).
 - v0.12.206 — expose observed local switch milestones on the waiting owner’s ticket (§10).
@@ -4900,7 +4901,8 @@ The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnec
 
 ```
 air completion bash|powershell|zsh|fish
-air serve [--config f.toml] [--listen url]
+air serve [--config f.toml] [--listen url] [--foreground]
+air stop [--force]
 air chat [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air complete [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air models [--server url]
@@ -4940,7 +4942,11 @@ stderr. Help, the serve host, the tune plan manifest and the completion protocol
 configuration path first, then `ARBOREAL_ROUTER_CONFIG`, then `AIR_CONFIG`. With all
 three omitted they open `~/arboreal/inference-router/router.toml` in the user's home directory.
 
-`air serve` starts the router host in the CLI process. Client verbs construct HTTP requests and
+On Linux, ordinary `air serve` starts a transient systemd user service named
+`arboreal-inference-router.service` and returns when the HTTP host signals readiness.
+`air stop` waits for graceful shutdown. `air stop --force` sends SIGKILL to processes in that unit.
+Use `--foreground` for external supervision. Other platforms and the explicitly enrolled
+protected serving roles run the host in the CLI process. Client verbs construct HTTP requests and
 read the router's responses directly.
 
 `air chat` and its alias `air complete` send `POST /v1/chat/completions`. Use `-s` or `--server`

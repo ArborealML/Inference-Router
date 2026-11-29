@@ -123,7 +123,7 @@ public sealed partial class DirectChatTransportTests
         }
 
         await SetEpochsAsync(1);
-        await using (var plain = ServingChild.Start(["serve", "--config", configuration]))
+        await using (var plain = ServingChild.Start(["serve", "--foreground", "--config", configuration]))
         {
             Assert.NotEqual(0, await plain.ExitAsync(ct));
             Assert.Empty(handshakes);
