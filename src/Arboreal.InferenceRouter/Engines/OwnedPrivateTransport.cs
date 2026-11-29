@@ -126,6 +126,17 @@ internal sealed class OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRun
 {
     internal static readonly HttpRequestOptionsKey<bool> ServiceProbe = new("AIR enrolled private service probe");
 
+    internal OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRuntime engine, Uri models, Uri serving)
+        : this(policy, engine, models, serving, new HttpClientHandler
+        {
+            AutomaticDecompression = System.Net.DecompressionMethods.None,
+            AllowAutoRedirect = false,
+            UseProxy = false,
+            UseCookies = false,
+        }, requireLocalLease: true)
+    {
+    }
+
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         if (request.Options.TryGetValue(OwnedPrivateAttempt.RequestOption, out var attempt))

@@ -281,14 +281,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         if (sharedOwnedTransport)
         {
             _sharedOwnedHandler = new OwnedPrivateTransport(ownedPolicy!, this,
-                Combine(def.Endpoint, def.ModelsEndpoint), Combine(def.Endpoint, ServingProbePath(def)),
-                new HttpClientHandler
-                {
-                    AutomaticDecompression = System.Net.DecompressionMethods.None,
-                    AllowAutoRedirect = false,
-                    UseProxy = false,
-                    UseCookies = false,
-                }, requireLocalLease: true);
+                Combine(def.Endpoint, def.ModelsEndpoint), Combine(def.Endpoint, ServingProbePath(def)));
             _sharedOwnedHttp = new HttpClient(_sharedOwnedHandler, disposeHandler: false)
             {
                 BaseAddress = def.Endpoint,
