@@ -41,7 +41,7 @@ Read back the current pi provider without printing secrets. Exercise /model and 
 <!-- SECTION:NOTES:BEGIN -->
 At [31179e3](https://github.com/ArborealML/Inference-Router/commit/31179e3), deployed GET /v1/models returned Qwen with a 256000-token window. The coordinator updated only that window in the shared pi provider and verified a real ephemeral pi turn returned AIR_CONTEXT_OK. No active agent session was moved.
 
-Earlier, an isolated router and pi 1.3.0 reported the observed 256000-token Qwen window and 8192-token Ternary Bonsai window. In one interactive session, /model selected each and both served turns. Dax reported a 262144-token training context and 8192-token serving context. This qualifies the client behavior. TASK-112 owns the native residency transition.
+Earlier, an isolated router and pi 1.3.0 reported the observed 256000-token Qwen window and 8192-token Ternary Bonsai window. In one interactive session, /model selected each and both served turns. The peer reported a 262144-token training context and 8192-token serving context. This qualifies the client behavior. TASK-112 owns the native residency transition.
 
 During a reserved peer test window at 31179e3, the deployed listener reported Qwen at 256000 and Ternary Bonsai at 8192. A single interactive pi session selected both using /model. Qwen returned the expected marker and Bonsai answered 5 with stop. The coordinator restored the regular Qwen-only configuration and verified discovery afterward. Both engines retained their residents.
 <!-- SECTION:NOTES:END -->

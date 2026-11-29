@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: Host lifecycle coordinator
+title: Commissioned lifecycle coordinator
 status: stable
 groma:
   id: hostlifecyclecoordinator
@@ -8,7 +8,12 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/HostLifecycleCoordinator.cs
-description: Orders host observation, target checks, admission drain and engine replacement for cooperating launchers.
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/HostLifecycleCoordinator.InitialLaunch.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/Lifecycle/HostClosedRouteStaging.cs
+  group: Managed dispatch
+description: Orders host claims, drain, stop, vacancy, launch and route publication.
 ---
 
-The coordinator reconciles any pending operation before granting a new reservation. It rechecks ownership before stopping an incumbent and requires fresh evidence of vacancy before launch. When a runtime requests publication, the provider verifies the launched instance before the coordinator commits its route under the admission guard.
+Reconciles pending operations before a new reservation. The current issuer checks the exact launched generation before the controller reopens admission.

@@ -8,6 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Scheduling/CapabilityScan.cs
+  group: engine-access
 description: Decides, from one snapshot per engine, whether a model is hopeless here — and refuses only on certainty.
 ---
 

@@ -1,6 +1,6 @@
 ---
 id: m-4
-title: "Native model swap through pi-clm"
+title: "Native model swap through Pi"
 ---
 
 ## Description

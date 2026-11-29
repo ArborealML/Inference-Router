@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: Engine runtime host enrollment
+title: Engine host enrollment
 status: stable
 groma:
   id: engineruntime-hostlifecycle
@@ -8,7 +8,8 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/EngineRuntime.HostLifecycle.cs
-description: Publishes a verified model to the engine runtime while the enrolled host controller holds admission closed.
+  group: Managed dispatch
+description: Binds engine publication to the enrolled lifecycle owner.
 ---
 
-An internally enrolled engine passes its switch target and publication callbacks to the host controller. On success the runtime records the model, emits the completion event and clears the switch marker. Tests supply the enrollment.
+Passes the target and route publication callbacks to the host controller. Commit binds the new resident and clears the runtime's switch marker.

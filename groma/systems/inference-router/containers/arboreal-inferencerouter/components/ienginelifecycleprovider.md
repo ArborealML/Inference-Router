@@ -8,6 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/Lifecycle/IEngineLifecycleProvider.cs
+  group: Local lifecycle
 description: The seam between the router and whatever can load a model on an engine.
 ---
 

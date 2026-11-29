@@ -1,13 +1,42 @@
-# Use AIR from Pi CLM
+# Use AIR from Pi
 
-With Pi 1.3 and an existing Pi CLM installation, install the extension beside the launcher. The installer recognizes the launcher that ships an `air_provider.py` helper. It checks the launcher layout before replacing files. For upgrades, run the same installer and use `/reload` in the open session. The installer embeds the catalog and sensitivity helpers in the extension entry so the running Pi process picks them up together.
+The extension targets Pi 1.3. Start AIR with a configured loopback listener.
+From the AIR checkout, use Pi's `-e` option to load the extension and choose a
+canonical model ID that your listener lists at `/v1/models`. This command uses
+the port in the [DeepSeek and Qwen example](../../samples/router.models.example.toml).
 
 ```sh
-python3 tools/pi-air/install.py /path/to/pi-clm.py
-AIR_CONFIG=/path/to/router.toml pi-clm
+PI_AIR_BASE_URL=http://127.0.0.1:8399/v1 \
+  pi -e "$PWD/tools/pi-air/index.mjs" --provider air --model deepseek-v3
 ```
 
-The launcher reads the local AIR listener from the configuration. Set `AIR_API_KEY` when that listener requires authentication. The existing legacy backend discovery still runs when the launcher has no AIR configuration. Existing Pi flags, session directory, tools and CLM extensions are available in both modes.
+Replace the port and model ID if your configuration uses different values.
+`PI_AIR_BASE_URL` must use `http://127.0.0.1` and end in `/v1` with no
+trailing slash. Set `AIR_API_KEY` if your local listener requires a bearer key.
+Pi needs a configured serving profile or an observed context window for the
+selected model. The sample reads that window from
+`default_generation_settings.n_ctx` in the backend's `/props` response.
+Adjust the probe if your backend reports it elsewhere. Use `/model` to
+change the active model after startup.
+
+### Optional launcher integration
+
+The installer can update an existing compatible Python launcher. It takes
+the launcher file as its argument and checks for `router_provider(path)`,
+`main()`, and the expected settings, environment and execution paths before
+replacing the file. Keep a copy of your launcher before installing. The
+installer embeds the catalog and sensitivity helpers in the extension entry.
+
+```sh
+python3 tools/pi-air/install.py /path/to/launcher.py
+AIR_CONFIG=/path/to/router.toml python3 /path/to/launcher.py
+```
+
+The launcher uses the configured AIR listener and keeps its existing discovery
+path when AIR is unconfigured. To upgrade an embedded installation, rerun the
+installer and use `/reload` in Pi.
+
+## Model and request controls
 
 - **Select a model** with Pi’s built-in `/model`. Both loaded and cold configured models appear. A fresh session prefers a healthy resident. If none is resident it starts on the configured default when available. Pi restores its saved model on resume. Catalog and engine notifications update the picker while the session is open. Reconnection and `/reload` fetch the current snapshot.
 - **Read throughput** in the AIR footer. Pi shows Reading Context, Reasoning, Responding, Preparing Tool, or Executing Tool as those events arrive. Only Reading Context shows a percentage, for example `Reading Context (47.5%)`. Prompt completion includes cached tokens; throughput measures newly processed tokens. During prefill, Maya and Strata can report newly processed tokens and elapsed prompt time. During decode, Pi uses per-token timings or streaming usage counts where available. A tilde marks a text-based estimate (four characters per token). A dash means no usable sample has arrived; a backend without prompt-progress events cannot show live prefill. For a model shared by different backend families, AIR selects the engine after admission. Pi omits family-specific request flags and uses the progress or timings the stream supplies. Final backend timings replace estimates. Use `/air-status` for the ticket ID.

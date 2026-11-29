@@ -8,6 +8,7 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter.Server/AirServerJson.cs
+  group: Router writer
 description: Source-generated JSON context for wire and admin payloads.
 ---
 

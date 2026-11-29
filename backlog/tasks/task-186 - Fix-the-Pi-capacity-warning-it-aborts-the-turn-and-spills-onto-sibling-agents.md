@@ -37,7 +37,7 @@ The installed extension is not the tracked source, and the injected system turn 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The live Pi extension is /home/claire/inference-setup/pi-air/index.mjs (683 lines) plus catalog.mjs, loaded at session start by /home/claire/inference-setup/pi-clm.py with -e. That directory is NOT a git checkout, and the tracked copy this task reconciles is not in any repository on this host — the only tracked pi-clm repo here, /home/claire/src/arboreal/pi-clm, holds a 6-file launcher plus a 58-line air-pi.mjs shim that is a different, older file. So criterion 1 cannot run until the owner names the source of the 683-line extension.
+The installed Pi extension and catalog helper were loaded by a local launcher. The checked launcher source contained an older shim. Reproduction required identifying the source for the installed extension; the tracked implementation now lives under `tools/pi-air/`.
 
 Incident evidence, measured: the words "context exceeded" appear nowhere in the live extension or in AIR sources, so that refusal came from neither surface and matches Pi's own context guard. The AIR-side part is the engine warning plus stream handling, and the deployed router predates the containment fix, so the profile-label relaunch churn task-189 closed on main was live during the incident.
 <!-- SECTION:NOTES:END -->

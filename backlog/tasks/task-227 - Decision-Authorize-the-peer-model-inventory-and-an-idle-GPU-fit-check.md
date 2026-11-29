@@ -29,7 +29,7 @@ The owner authorized inspection, checkpoint staging and the necessary peer quali
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Claire authorized full peer access and the necessary Dax runs. The coordinator read both model stores over SSH and started staging the configured 27B checkpoint, Flash Next IQ3_S and its pack. The peer’s older Flash Next second shard has the same recorded SHA-256 as the target and can be reused after full verification. The transfer and bounded fit work are owned by [physical cluster qualification](../milestones/README.md). This decision closes authorization only.
+The operator authorized access to the peer and the necessary qualification runs. The coordinator read both model stores over SSH and started staging the configured 27B checkpoint, Flash Next IQ3_S and its pack. The peer’s older Flash Next second shard has the same recorded SHA-256 as the target and can be reused after full verification. The transfer and bounded fit work are owned by [physical cluster qualification](../milestones/README.md). This decision closes authorization only.
 
 The permission scope and two-ingress witness are recorded in [the qualification board change](https://github.com/ArborealML/Inference-Router/pull/123).
 <!-- SECTION:NOTES:END -->

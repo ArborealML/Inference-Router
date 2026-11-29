@@ -126,7 +126,7 @@ async function runRegistryCall(args, ctx) {
 }
 
 export default function(pi) {
-    // The installed CLM stack replaces the initial system message during preparation.
+    // The fixture replaces the initial system message during preparation.
     pi.on("context_with_system", ({messages}) => {
         if (messages[0]?.role === "system")
             return {messages: [{...messages[0]}, ...messages.slice(1)]};

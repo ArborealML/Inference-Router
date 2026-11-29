@@ -1,11 +1,12 @@
 ---
 type: C4 Container
-title: air (command line)
+title: AIR command line
 status: stable
 groma:
   id: air-cli
   parent: inference-router
-description: 'The `air` executable: start the router, or drive a running one.'
+  technology: .NET 11, Native AOT
+description: Starts serving roles and runs client, monitor and tuning commands.
 ---
 
-`serve` hosts the HTTP server in-process; `chat`/`complete`, `models`, `status` and `events` talk to a running router over its own API; `config` validates a TOML file without binding sockets or running lifecycle commands. Published Native AOT per platform as the single binary `air`.
+`air serve` can host the router, a protected ingress role or commissioned serving. Client verbs call inference and admin routes. `air config` validates TOML offline, `air top` reads state and ticket activity, and `air tune` plans and compares saved evidence offline or measures under an admitted lease.

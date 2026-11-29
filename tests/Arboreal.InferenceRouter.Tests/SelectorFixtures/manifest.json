@@ -1,8 +1,8 @@
 {
   "archives": {
-    "defiant-selector-matrix.json": "d7630af0e8d7410edda3e5fd175c8d6f2db2678db9ba725ae45bc4608e46d6f4",
-    "defiant-native-coverage-3af5f10.json": "e2fafdab277b9c233cb10d68c357e2a734d3e4f2e52970b633368d1a70fb5543",
-    "defiant-launch-targets.json": "84f0fb6e871dc75003e93a5589e8220b57258857bda2b095ba7c555c450f2b96",
+    "example-host-selector-matrix.json": "d7630af0e8d7410edda3e5fd175c8d6f2db2678db9ba725ae45bc4608e46d6f4",
+    "example-host-native-coverage-3af5f10.json": "e2fafdab277b9c233cb10d68c357e2a734d3e4f2e52970b633368d1a70fb5543",
+    "example-host-launch-targets.json": "84f0fb6e871dc75003e93a5589e8220b57258857bda2b095ba7c555c450f2b96",
     "selector-validator-receipt.json": "2a99c480db596acbbfbc6df278e0ab2c3ac71f98ddc6d3f1661d3b3dcb11a693"
   },
   "sources": {
@@ -18,35 +18,35 @@
   },
   "specimens": {
     "strata.toml": {
-      "original": "defiant-strata-profile-alias-offline.toml",
+      "original": "example-host-strata-profile-alias-offline.toml",
       "original_sha256": "99e3c52e57238648e29d86120550ad6f4bec6fd257e2e0b068a607acc7e6cb33",
-      "sha256": "75a219f1088a42955977e773bf9783b460dc06d05a3a42bd4561a8e23e5403fa"
+      "sha256": "749b6301ca72fca4957716a3af371738dfe6a5889b3bf5b7797387f3f963b1d6"
     },
     "minimax.toml": {
-      "original": "defiant-minimax-32k-offline.toml",
+      "original": "example-host-minimax-32k-offline.toml",
       "original_sha256": "71e631311d7c50e0dd90e63b10f4c12101bf198667ccc6ba828d9a183d1f1083",
       "sha256": "95b27c95d9db80af528109b7999febe3175ddc4c787047931a2d2056376c9d15"
     },
     "glm.toml": {
-      "original": "defiant-glm-three-tier-offline.toml",
+      "original": "example-host-glm-three-tier-offline.toml",
       "original_sha256": "a87e288d00173ac0189ad92ad12d632d89b60503dcd319ed0f5553d5715c5073",
-      "sha256": "8111882a03749deaa0b20c81d97f1d1817b43c5e5344167959a543a9b6141116"
+      "sha256": "4f71f320b7539c737f4adcfca284442f975b560e9037dcef3bc2ef450da63dfc"
     },
     "maya_xs.toml": {
-      "original": "defiant-deepseek-maya-xs-32k-offline.toml",
+      "original": "example-host-deepseek-maya-xs-32k-offline.toml",
       "original_sha256": "ad4a426e2b264b314b2b29ecaf7cc4daa13316fb265a5ace1ca963ed7752e68c",
-      "sha256": "0c22d147d922e189da4335082be80dd5fc85cc7e67848c4663de1ff8aa18305e"
+      "sha256": "f39cdeb111874fdaf553e9a1aeae1ecbd079e2033f168cff67d4db12be5ae216"
     },
     "deepseek.toml": {
-      "original": "defiant-deepseek-flash-eight-tier-offline.toml",
+      "original": "example-host-deepseek-flash-eight-tier-offline.toml",
       "original_sha256": "dafb883c6de6bbd564fad0effdfd7b042d0be4a20de412f6862cd07ec0dd8ff6",
       "sha256": "08333c0d307a1350c7ec490ed1f8ae24e64ad9d7805640e149e24db82d868bcd"
     },
     "hyperqwen.toml": {
-      "original": "defiant-hyperqwen-parking-defaults-offline.toml",
+      "original": "example-host-hyperqwen-parking-defaults-offline.toml",
       "original_sha256": "e27cb1bf0d17b29fe0ed735b289c7a8ea909a5cb22724f36e8755e577f1350b8",
       "sha256": "074a088c77547e9bd7af8e6aa19023504df16567a8d4176caa9741b82fee3583"
     }
   },
-  "oracle_sha256": "8a6e69144dbde66facd632d948e6959e16cb06c605062dd8ed37dfb7d20faad2"
+  "oracle_sha256": "855dfa10503d4c2282344c6b32bcae72d1c761fe07efea0ba0e772b58b731d56"
 }

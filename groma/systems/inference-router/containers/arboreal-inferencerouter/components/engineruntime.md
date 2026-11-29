@@ -1,6 +1,6 @@
 ---
 type: C4 Component
-title: EngineRuntime
+title: Engine runtime
 status: stable
 groma:
   id: engineruntime
@@ -8,11 +8,20 @@ groma:
   code:
     - scanner: csharp
       file: src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/EngineRuntime.ManagedProfile.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/EngineRuntime.NativeObservation.cs
+      symbol: EngineRuntime
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/EngineRuntime.Quarantine.cs
+    - scanner: csharp
+      file: src/Arboreal.InferenceRouter/Engines/EngineRuntime.Reload.cs
   group: engine-access
-description: 'One engine: health, capacity, loaded set, request relay.'
+description: Tracks one configured engine's capability and ordinary request transport.
 ---
 
-Owns the HTTP endpoint for an engine: state probe, model catalogue at the configured `models_endpoint`, loaded-model set, live slot accounting, byte-for-byte forwarding of chat/completion bodies, and response relay including SSE. `remote = true` engines are probed and routed but never lifecycle-managed; local engines may additionally carry lifecycle commands.
+Publishes model-bound health, window and slot observations. External engines serve current residents. Router-managed engines can use local lifecycle evidence for activation or adoption. Enrolled manager routes get readiness from their verified serving path.
 
 ## Relationships
 
@@ -23,4 +32,5 @@ Owns the HTTP endpoint for an engine: state probe, model catalogue at the config
 | [src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs) | [src/Arboreal.InferenceRouter/Events/RouterEvent.cs](../../../../../../src/Arboreal.InferenceRouter/Events/RouterEvent.cs) | Records engine state | in-process call |
 | [src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs) | [inference-engine](../../../../../externals/inference-engine.md) | Runs completions | HTTP |
 | [src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs) | [src/Arboreal.InferenceRouter/Priority/ThreadPriority.cs](../../../../../../src/Arboreal.InferenceRouter/Priority/ThreadPriority.cs) | Priority applied upstream | no direct use; queued ticket order |
-| [src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs) | [model-loader](../../../../../externals/model-loader.md) | Runs the operator's loader | shell command |
+| [src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs) | [src/Arboreal.InferenceRouter/Engines/Lifecycle/EngineLifecycleCoordinator.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/Lifecycle/EngineLifecycleCoordinator.cs) | Coordinates local lifecycle | In-process call |
+| [src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs](../../../../../../src/Arboreal.InferenceRouter/Engines/EngineRuntime.cs) | [model-loader](../../../../../externals/model-loader.md) | Delegates the selected switch | Via the lifecycle provider |
