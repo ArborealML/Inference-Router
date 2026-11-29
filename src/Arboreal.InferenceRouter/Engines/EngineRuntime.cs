@@ -236,7 +236,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             throw new RouterConfigException("a commercial provider cannot be unmetered");
         _hostedForwarder = !ownedPrivateTransport && directChat is null && hostEnrollment is null &&
             _lifecycleBinding is null && def.ExplicitForwardOnly;
-        IsPrivateCostRoute = directChat is null && (metering == HostMetering.Unmetered || metering is null && !_hostedForwarder &&
+        IsExplicitlyUnmetered = metering == HostMetering.Unmetered;
+        IsPrivateCostRoute = directChat is null && (IsExplicitlyUnmetered || metering is null && !_hostedForwarder &&
             (ownedPrivateTransport || hostEnrollment is not null || _lifecycleBinding is not null || def.Endpoint.IsLoopback));
         if (def.InferenceHeaders.Enabled && (!_hostedForwarder || handler is not null || def.Endpoint.UserInfo.Length != 0))
             throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}.inference_headers requires the built-in ordinary forward-only transport.");
@@ -2530,6 +2531,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal bool AllowsLegacyPreferredProfile => _hostEnrollment is null && DirectChat is null && !UsesHostedModelWindows;
     internal ProviderAccountingPlan? Accounting => _def.Accounting;
+    internal bool IsExplicitlyUnmetered { get; }
     internal bool IsPrivateCostRoute { get; }
     internal bool ChecksHostedContext => _hostedForwarder || UsesHostedModelWindows;
     internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;

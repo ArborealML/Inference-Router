@@ -149,6 +149,7 @@ public sealed class RouterTicket
     internal volatile bool CommercialMayHaveSent;
     internal volatile DirectChatEvidence? CommercialEvidence;
     internal volatile TicketCostEvidence? InferenceCost;
+    internal bool IsExplicitlyUnmetered { get; set; }
     internal bool IsPrivateCostRoute { get; set; }
     internal int PrivateAttemptDisposition;
     public string Model { get; }

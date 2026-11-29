@@ -75,7 +75,7 @@ class Router(BaseHTTPRequestHandler):
         engine = "hosted"
         evidence = {"Attempt": ticket, "Route": engine, "Currency": "USD", "Unit": "microusd"}
         status = {}
-        if user_message == "priced" and not continuation:
+        if user_message in ("priced", "cancelled tool") and not continuation:
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "read_fixture", "type": "function",
                 "function": {"name": "read", "arguments": '{"path":"fixture.txt"}'},
@@ -109,6 +109,19 @@ class Router(BaseHTTPRequestHandler):
                 thread = "different-session"
         else:
             evidence.update(Kind="unknown")
+
+        if user_message == "cancelled tool" or user_message.startswith("failed "):
+            engine = "maya"
+            evidence = {"Attempt": ticket, "Route": engine, "Currency": "USD", "Unit": "microusd", "Kind": "local", "Amount": 0}
+            status["State"] = "Cancelled" if user_message == "cancelled tool" and not continuation else "Failed"
+            if user_message == "failed paid":
+                engine = "hosted"
+                evidence.update(Kind="provider_reported", Route=engine, Amount=725, ProviderReported=725, ReportedSource="header")
+            elif user_message == "failed wrong route":
+                evidence["Route"] = "other"
+            elif user_message == "failed prior charge":
+                status["CommercialMayHaveSent"] = True
+
         self.server.tickets[ticket] = ({"Id": ticket, "ThreadId": thread, "Model": MODEL,
                                         "Engine": engine, "State": "Completed", "InferenceCost": evidence, **status},
                                        time.monotonic() + 0.20)
@@ -205,8 +218,9 @@ class SessionCostTest(unittest.TestCase):
             self.fail(f"Pi did not persist {count} assistant messages")
 
         prompts = ("private", "unknown", "wrong", "protected", "prior never sent", "prior settled",
-                   "prior conflicting settlement", "prior possible send", "prior malformed")
-        count = 2 + len(prompts)
+                   "prior conflicting settlement", "prior possible send", "prior malformed",
+                   "failed paid", "failed wrong route", "failed prior charge")
+        count = 4 + len(prompts)
         with interactive("priced") as terminal:
             expect(terminal, b"fixture t00000002-1111")
             wait_saved(2)
@@ -214,28 +228,33 @@ class SessionCostTest(unittest.TestCase):
                 os.write(terminal, prompt.encode() + b"\r")
                 expect(terminal, f"fixture t{index:08x}-1111".encode())
                 wait_saved(index)
+            os.write(terminal, b"cancelled tool\r")
+            expect(terminal, f"fixture t{count:08x}-1111".encode())
+            wait_saved(count)
             os.write(terminal, b"/session\r")
             expect(terminal, b"Total: $0.031")
 
         answers = messages()
-        self.assertEqual([0.012, 0.019] + [0] * len(prompts), [message["usage"]["cost"]["total"] for message in answers])
+        self.assertEqual([0.012, 0.019] + [0] * (count - 2), [message["usage"]["cost"]["total"] for message in answers])
         self.assertEqual([20] * count, [message["usage"]["cacheRead"] for message in answers])
         evidence = [next(item["details"] for item in message["diagnostics"] if item["type"] == "air-cost")
                     for message in answers]
         self.assertEqual(count, len({uuid.UUID(item["invocation"]) for item in evidence}))
         self.assertEqual(["provider_reported", "estimate", "local", "unknown", "unknown", "unknown",
-                          "local", "unknown", "unknown", "unknown", "unknown"],
+                          "local", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown", "local", "local"],
                          [item["kind"] for item in evidence])
         self.assertEqual(0, evidence[6]["amount"])
         self.assertEqual("t00000007-1111", evidence[6]["attempt"])
-        for unknown in evidence[7:]:
+        self.assertEqual("toolUse", answers[-2]["stopReason"])
+        self.assertEqual([0, 0], [item["amount"] for item in evidence[-2:]])
+        for unknown in evidence[7:-2]:
             self.assertNotIn("amount", unknown)
         self.assertEqual("configured_provider_rates", evidence[1]["source"])
         self.assertEqual("2026-11-29T03:33:39Z", evidence[1]["ratesAsOf"])
         self.assertNotIn("t00000006-1111", router.ticket_reads)
         self.assertEqual([MODEL] * count, [request[0] for request in router.requests])
         self.assertEqual(1, len({request[1] for request in router.requests}))
-        self.assertEqual([False, True] + [False] * len(prompts), [request[3] for request in router.requests])
+        self.assertEqual([False, True] + [False] * len(prompts) + [False, True], [request[3] for request in router.requests])
         self.assertEqual([{"include_usage": True}] * count, [request[4] for request in router.requests])
 
         with interactive("--continue") as terminal:

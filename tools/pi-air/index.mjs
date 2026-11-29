@@ -390,7 +390,8 @@ export default async function air(pi) {
         // Pi can receive the SSE terminator before the server publishes the ticket's final state.
         do {
             state ??= verifyTicket(await read(wait), ticket, thread);
-            if (state.State === "Failed" || state.State === "Cancelled") return;
+            if (state.State === "Failed" || state.State === "Cancelled")
+                return state.InferenceCost?.Kind === "local" ? ticketCost(state, ticket, model) : undefined;
             if (state.State === "Completed") return ticketCost(state, ticket, model);
             state = undefined;
             await delay(60, undefined, {signal: wait});

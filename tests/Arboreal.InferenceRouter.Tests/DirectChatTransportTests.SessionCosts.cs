@@ -9,6 +9,65 @@ namespace Arboreal.InferenceRouter.Tests;
 public sealed partial class DirectChatTransportTests
 {
     [Theory(Timeout = 20_000)]
+    [InlineData("unmetered", true, false, true)]
+    [InlineData("unmetered", false, false, true)]
+    [InlineData("unmetered", true, true, false)]
+    [InlineData("metered", true, false, false)]
+    [InlineData(null, false, false, false)]
+    public async Task InterruptedTicketCostRequiresAssignedUnmeteredHost(string? mode, bool cancel, bool priorCharge, bool zero)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var backend = new Capture(Standard) { Write = async context =>
+        {
+            if (HttpMethods.IsGet(context.Request.Method))
+            {
+                await context.Response.WriteAsync("""{"data":[{"id":"public"}]}""", context.RequestAborted);
+                return;
+            }
+            started.TrySetResult();
+            await release.Task.WaitAsync(context.RequestAborted);
+            context.Response.StatusCode = StatusCodes.Status400BadRequest;
+        }};
+        await using var upstream = await backend.StartAsync(ct);
+        var engine = HostedHeaders(new(upstream.Urls.Single()), null);
+        var config = RouterConfigLoader.Load(mode is null ? engine :
+            $"[host.metering]\nnode = \"{mode}\"\n" + engine + "metering_host = \"node\"\n");
+        await using var app = ServerApp.Build(["--urls=http://127.0.0.1:0"], configOverride: config);
+        await app.StartAsync(ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        Assert.True(await router.Engines["fixture"].ProbeHealthOnceAsync(ct));
+        if (priorCharge) router.BeforeSelectedExecutionForTests = selected => selected.CommercialMayHaveSent = true;
+        var ticket = await router.EnqueueAsync("owner", new InferenceRequest
+        {
+            Model = "public", Stream = true, Options = new(),
+            Body = System.Text.Encoding.UTF8.GetBytes(Request("public", stream: true)),
+        }, ct);
+        try
+        {
+            await started.Task.WaitAsync(ct);
+            Assert.Null(router.TryGetTicket(ticket.Id)?.InferenceCost);
+            if (cancel) Assert.True(router.TryCancel(ticket.Id));
+        }
+        finally { release.TrySetResult(); }
+        await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+        var snapshot = Assert.IsType<TicketSnapshot>(router.TryGetTicket(ticket.Id));
+        Assert.Equal(cancel ? "Cancelled" : "Failed", snapshot.State);
+        Assert.Equal("fixture", snapshot.Engine);
+        if (zero)
+        {
+            var receipt = Assert.IsType<TicketCostEvidence>(snapshot.InferenceCost);
+            Assert.Equal("local", receipt.Kind);
+            Assert.Equal(0m, receipt.Amount);
+            Assert.Equal(ticket.Id, receipt.Attempt);
+            Assert.Equal(snapshot.Engine, receipt.Route);
+        }
+        else Assert.Null(snapshot.InferenceCost);
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData("local-a", "local", 0)]
     [InlineData("local-b", "local", 0)]
     [InlineData("paid", "provider_reported", 725)]
