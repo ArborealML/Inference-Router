@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T16:05:00Z'
+updated_date: '2026-11-29T16:27:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -39,7 +39,9 @@ The [Bonsai adapter](https://github.com/ArborealML/Inference-Router/pull/140) pa
 
 Only the 8,192-token catalog matches the installed initial floor. A separate 64k successor preserved predecessor bytes. The stock reader accepted it on isolated authenticated sockets and refused mixed records/floors or swapped certificates. The live held-reader accepted the original pristine digest before and after refusing the exact successor digest. The manager reported no operation.
 
-The stock kernel guard refused the real slice because the keeper has additional effective filters. A disposable CPU-only Docker test reproduced different filter sets for the governing slice, keeper and container. Even after three seconds of stable parent IDs, they changed across launch. Systemd cleanup also replaced the original slice’s IDs. All disposable resources were removed. A host-layout and recovery review is underway before changing enforcement.
+The stock kernel guard refused the real slice because the keeper has additional effective filters. A disposable CPU-only Docker test reproduced different filter sets for the governing slice, keeper and container. Even after three seconds of stable parent IDs, they changed across launch. Systemd cleanup also replaced the original slice’s IDs. All disposable resources were removed. The reviewed next layout requires an isolated control plane.
 
 The live incumbent retained the same PID and launch stamp. Verified its executable and three mapped libraries by inode and digest, its retained container and image, and the candidate’s exact entrypoint, non-root identity and shared weights inode. A physical stop/restore and manager-owned request remain open.
+
+Independent review confirmed the current refusal. The next layout trial needs an isolated control plane, a supervisor-owned delegated subtree and explicit verification of worker chains throughout a real launch. Preserve the already commissioned initial plan. The peer’s current daemon uses the systemd driver. A disposable unprivileged emulator confirmed KVM availability without a host package install. Guest launch, the isolated daemon and physical acceptance are outstanding.
 <!-- SECTION:NOTES:END -->
