@@ -209,6 +209,8 @@ internal sealed class CommercialSpendEnrollment
                 result.Append(CultureInfo.InvariantCulture, $"{code}|{category}\n");
             foreach (var (model, configuration) in provider.Models.OrderBy(static pair => pair.Key, StringComparer.Ordinal))
                 result.Append(CultureInfo.InvariantCulture, $"{model}|{configuration.RequestId}|{configuration.ServedId}|{configuration.Equivalence}|{string.Join(',', configuration.ReasoningEfforts)}\n");
+            if (provider.InferenceHeaders.Stamp is { } headers)
+                result.Append(CultureInfo.InvariantCulture, $"inference_headers:{headers}\n");
         }
         foreach (var budget in _budgets)
             result.Append(CultureInfo.InvariantCulture, $"{budget.Name}|{budget.Scope?.Kind}|{budget.Scope?.Primary}|{budget.Scope?.Secondary}|{budget.LimitMicroUsd}\n");

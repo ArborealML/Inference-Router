@@ -2068,6 +2068,7 @@ public sealed partial class RouterCore : IInferenceRouter
             req.Headers.Add("X-Inference-Thread", ThreadCacheHint(engine.Name, ticket.ScopedThreadKey ?? ticket.ThreadId));
         req.Content = freezeBody ? new ReadOnlyMemoryContent(body) : new ByteArrayContent(body);
         req.Content.Headers.TryAddWithoutValidation("Content-Type", "application/json");
+        engine.ApplyInferenceHeaders(req);
         return req;
     }
 

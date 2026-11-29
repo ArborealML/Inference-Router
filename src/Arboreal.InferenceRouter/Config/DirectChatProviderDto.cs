@@ -11,6 +11,8 @@ public sealed class DirectChatProviderDto
     [JsonPropertyName("chat_path")][TomlPropertyName("chat_path")] public string? ChatPath { get; set; }
     [JsonPropertyName("account")][TomlPropertyName("account")] public string? Account { get; set; }
     [JsonPropertyName("credential_ref")][TomlPropertyName("credential_ref")] public string? CredentialRef { get; set; }
+    [JsonPropertyName("inference_headers")][TomlPropertyName("inference_headers")]
+    public Dictionary<string, string>? InferenceHeaders { get; set; }
     [JsonPropertyName("allows_streaming")][TomlPropertyName("allows_streaming")] public bool? AllowsStreaming { get; set; }
     [JsonPropertyName("allows_tools")][TomlPropertyName("allows_tools")] public bool? AllowsTools { get; set; }
     [JsonPropertyName("allows_reasoning")][TomlPropertyName("allows_reasoning")] public bool? AllowsReasoning { get; set; }
