@@ -1,7 +1,7 @@
 ---
 id: TASK-239
 title: Restore the deployed monitor and qualify release parity
-status: Blocked
+status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:00:00Z'
@@ -16,7 +16,7 @@ ordinal: 238000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Claire must choose which destination owns the conflicting public model spelling in TASK-245 before the final installation check can pass. An installed update replaced independently deployed monitor and routing features with earlier behavior. Recover the prior observable contract on the integration branch and verify the installed executable and server together.
+Verified model discovery and placement in TASK-245 wakes final installation qualification. An installed update replaced independently deployed monitor and routing features with earlier behavior. Recover the prior observable contract on the integration branch and verify the installed executable and server together.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
