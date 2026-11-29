@@ -2,11 +2,13 @@ import { estimateTokens, getPackageDir, SettingsManager, shouldCompact } from "@
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, parseCatalog, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
+import { contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, openAIWireBody, parseCatalog, parseWireCapabilities, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
 import { attachSessionSensitivity } from "./sensitivity.mjs";
 
 class PermanentTicketError extends Error {}
@@ -77,6 +79,13 @@ export default async function air(pi) {
         throw new Error("Invalid local AIR listener");
     }
     const auth = process.env.AIR_API_KEY;
+    const wirePath = process.env.PI_AIR_WIRE_CAPABILITIES_FILE ?? join(homedir(), "arboreal", "inference-router", "pi-wire-capabilities.json");
+    let wireCapabilities;
+    try {
+        wireCapabilities = parseWireCapabilities(JSON.parse(await readFile(wirePath, "utf8")));
+    } catch (error) {
+        if (error.code !== "ENOENT" || process.env.PI_AIR_WIRE_CAPABILITIES_FILE) throw error;
+    }
     const numericPreview = process.env.PI_AIR_NUMERIC_CONTEXT_PREVIEW === "1";
     const adapter = openAICompletionsApi();
     const pane = process.env.TMUX_PANE;
@@ -146,7 +155,7 @@ export default async function air(pi) {
         let next = catalog;
         if (result.status !== 304) {
             if (!result.ok) throw new Error("AIR catalog HTTP " + result.status);
-            next = parseCatalog(await result.json());
+            next = parseCatalog(await result.json(), wireCapabilities);
         }
         let live = [];
         try {
@@ -179,7 +188,10 @@ export default async function air(pi) {
             notify("AIR removed " + current.id + ". Choose an available model with /model.", "warning");
         } else if (!resolveSelection(current, selected(current.id)).capacity) {
             notify("AIR removed the saved context choice. Use /context default or choose another window.", "warning");
-        } else if (updated.contextWindow !== current.contextWindow || updated.maxTokens !== current.maxTokens) {
+        } else if (updated.contextWindow !== current.contextWindow || updated.maxTokens !== current.maxTokens ||
+            updated.reasoning !== current.reasoning ||
+            JSON.stringify(updated.thinkingLevelMap) !== JSON.stringify(current.thinkingLevelMap) ||
+            JSON.stringify(updated.compat) !== JSON.stringify(current.compat)) {
             if (!contextFits(ctx, updated.contextWindow, current.contextWindow, () => projectedTokens(ctx), updated.id)) {
                 notify("AIR reduced the window below this transcript’s budget. Select a larger window or compact first.", "warning");
                 return;
@@ -291,6 +303,12 @@ export default async function air(pi) {
             throw new Error("The estimated AIR prompt and output reserve exceed this window. Select a larger /context or use /compact.");
         }
         if (mainRequest) budgetRefused = false;
+        const row = catalog.models.get(requestModel.id);
+        if (!row) throw new Error("AIR cannot serve the captured model. Check /model.");
+        const wire = row.wire;
+        const wireModel = piModel(row, capacity, engines);
+        if (!wire.template && options.reasoning && options.reasoning !== "off" && !wire.efforts.includes(options.reasoning))
+            throw new Error("The requested reasoning effort is unavailable across this model’s AIR routes.");
         let req;
         if (requestBranch) {
             req = {thread, model: requestModel.id, branch, clientId: "request-" + randomUUID(), watch: new AbortController(), abort: new AbortController()};
@@ -303,24 +321,22 @@ export default async function air(pi) {
         }
         const underlying = options.fetch ?? fetch;
         let sent = false;
-        const original = adapter.streamSimple({...requestModel, contextWindow: capacity, maxTokens}, transcript, {
+        const original = adapter.streamSimple({...requestModel, ...wireModel, contextWindow: capacity, maxTokens}, transcript, {
             ...options, signal: req?.signal ?? options.signal, maxTokens: reserve, maxRetries: 0,
             onPayload: async (payload, providerModel) => {
                 let body = await options.onPayload?.(payload, providerModel) ?? payload;
-                const hosts = [...(catalog.models.get(requestModel.id)?.engines ?? [])];
-                const hyperQwen = hosts.length > 0 && hosts.every(name => ["hyper_classic", "hyper_swift"].includes(name));
                 if (warnModel) {
                     // The managed Qwen template rejects late system inputs. Its generation
                     // suffix can render the same standalone system turn after the tool results.
-                    body = hyperQwen
+                    body = wire.hyper
                         ? {...body, chat_template_kwargs: {...body.chat_template_kwargs, air_context_warning: contextWarning}}
                         : {...body, messages: [...body.messages, {role: "system", content: contextWarning}]};
                 }
+                if (!wire.template) return openAIWireBody(body, wire);
                 if (!mainRequest) return body;
-                if (hyperQwen)
+                if (wire.hyper)
                     return {...body, stream_options: {...body.stream_options, include_usage: true, continuous_usage_stats: true}};
-                if (hosts.length && hosts.every(name => ["strata", "strata_swift", "strata_coder", "maya", "maya_xs",
-                    "glm", "minimax", "hy4"].includes(name)))
+                if (wire.progress)
                     return {...body, return_progress: true, timings_per_token: true};
                 return body;
             },
@@ -372,6 +388,8 @@ export default async function air(pi) {
                     headers.set("X-Inference-Priority", selection.priority);
                 if (!auth) headers.delete("authorization");
                 init.signal?.throwIfAborted();
+                if (JSON.stringify(wire) !== JSON.stringify(catalog.models.get(requestModel.id)?.wire))
+                    throw new Error("AIR model routing capabilities changed. Retry with the current model.");
                 const response = await underlying(input, {...init, headers, redirect: "error"});
                 if (!req) return response;
                 req.ticket = response.headers.get("X-Inference-Ticket");

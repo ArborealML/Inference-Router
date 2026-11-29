@@ -126,7 +126,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         session.reading = false;
     }
 
-    pi.events.on(sensitivityReadEvent, query => {
+    function read(query) {
         if (typeof query?.reply !== "function") return;
         const session = active;
         const reply = result => {
@@ -142,6 +142,25 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             session.reading = true;
             void readWaiting(session);
         }
+    }
+    pi.events.on(sensitivityReadEvent, read);
+    pi.registerCommand("sensitivity", {
+        description: "Show the AIR-confirmed sensitivity of this session’s policy group",
+        handler: async (args, context) => {
+            if (args.trim()) {
+                context.ui.notify("Use /sensitivity to show this session’s policy. Changes require separate AIR authorization.", "warning");
+                return;
+            }
+            const session = active;
+            const result = await new Promise(reply => read({sessionId: context.sessionManager.getSessionId(), reply}));
+            if (session !== active) return;
+            if (result.sensitivity === "unknown") {
+                context.ui.notify("AIR sensitivity: unknown. No verified policy group binding or confirmed status is available for this Pi session.", "warning");
+                return;
+            }
+            context.ui.notify("AIR sensitivity: " + result.sensitivity + " (policy revision " + result.revision +
+                "). Applies to the AIR policy group bound to this Pi session.", "info");
+        },
     });
     pi.on("session_start", bind);
     pi.on("session_tree", bind);

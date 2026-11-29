@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {contextFits, observedWindow, parseCatalog, piModel, requestFits, tier} from "./catalog.mjs";
+import {contextFits, observedWindow, openAIWireBody, parseCatalog, piModel, requestFits, tier} from "./catalog.mjs";
 
 const engine = (name, window, defaultProfile = "short") => ({Name: name, Models: [{
     Id: "example", Aliases: ["ex"], DefaultProfile: defaultProfile, Profiles: [
@@ -46,4 +46,25 @@ test("a later prompt must fit even when the selected profile has stayed the same
     assert.equal(requestFits(32768, 24576), true);
     assert.equal(requestFits(32768, 24577), false);
     assert.equal(requestFits(32768, 32770, 1), false);
+});
+
+test("shared wire capability includes offers matching a canonical spelling through an alias", () => {
+    const local = engine("maya", 32768);
+    const remote = engine("remote", 32768);
+    remote.Models[0].Id = "another";
+    remote.Models[0].Aliases = ["EXAMPLE"];
+    const row = model(local, remote);
+    assert.equal(row.wire.template, false);
+    assert.equal(row.wire.progress, false);
+});
+
+test("OpenAI wire preserves qualified structured and tool fields and rejects unmet requirements", () => {
+    const wire = {efforts: ["high"], optional: ["response_format", "parallel_tool_calls"]};
+    const messages = [{role: "assistant", content: null, reasoning_content: "private carryover",
+        tool_calls: [{id: "call", type: "function", function: {name: "work", arguments: "{}"}}]}];
+    const body = {messages, tools: [], tool_choice: "required", response_format: {type: "json_object"}, parallel_tool_calls: false};
+    const qualified = openAIWireBody(body, wire);
+    assert.deepEqual(qualified, {...body, messages: [{role: "assistant", content: null, tool_calls: messages[0].tool_calls}]});
+    assert.throws(() => openAIWireBody(body, {...wire, optional: []}), /response_format/);
+    assert.throws(() => openAIWireBody({...body, reasoning_effort: "max"}, wire), /reasoning_effort/);
 });
