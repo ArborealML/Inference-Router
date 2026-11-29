@@ -4,6 +4,48 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public partial class ConfigLoaderTests
 {
+    [Theory]
+    [InlineData(null, 300_000)]
+    [InlineData(90_000, 90_000)]
+    [InlineData(600_000, 600_000)]
+    [InlineData(900_000, 900_000)]
+    [InlineData(int.MaxValue, int.MaxValue)]
+    public void ManagedOperationTimeoutLoadsInMillisecondsInBothFormats(int? setting, int expected)
+    {
+        var toml = setting is { } ms ? FormattableString.Invariant($"\n[host]\nmanaged_operation_timeout_ms = {ms}\n") : "";
+        var json = setting is { } value ? HostJson(value.ToString(System.Globalization.CultureInfo.InvariantCulture)) : "";
+        Assert.Equal(expected, RouterConfigLoader.Load(TomlConfig + toml).ManagedOperationTimeoutMs);
+        Assert.Equal(expected, RouterConfigLoader.Load(JsonConfig.Insert(JsonConfig.IndexOf('{', StringComparison.Ordinal) + 1, json),
+            isJson: true).ManagedOperationTimeoutMs);
+    }
+
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("1.5")]
+    [InlineData("2147483648")]
+    [InlineData("\"90000\"")]
+    public void ManagedOperationTimeoutRejectsInvalidDurationsInBothFormats(string value)
+    {
+        var toml = TomlConfig + $"\n[host]\nmanaged_operation_timeout_ms = {value}\n";
+        var json = JsonConfig.Insert(JsonConfig.IndexOf('{', StringComparison.Ordinal) + 1, HostJson(value));
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(toml));
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(json, isJson: true));
+    }
+
+    [Theory]
+    [InlineData("\"host\":null,")]
+    [InlineData("\"host\":{\"managed_operation_timeout_ms\":null},")]
+    [InlineData("\"host\":{\"managed_operation_timeout_ms\":1,\"managed_operation_timeout_ms\":2},")]
+    [InlineData("\"host\":{},\"host\":{},")]
+    public void ManagedOperationTimeoutRejectsNullAndDuplicateJsonFields(string host)
+    {
+        var json = JsonConfig.Insert(JsonConfig.IndexOf('{', StringComparison.Ordinal) + 1, host);
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(json, isJson: true));
+    }
+
+    private static string HostJson(string value) => "\"host\":{\"managed_operation_timeout_ms\":" + value + "},";
+
     private const string TomlConfig = """
         listen = "http://127.0.0.1:9901"
         default_model = "m1"

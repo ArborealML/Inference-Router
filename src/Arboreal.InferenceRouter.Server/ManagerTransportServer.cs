@@ -89,6 +89,7 @@ internal static class ManagerTransportServer
     internal const string Prefix = "/manager/v1";
     internal const string ResponseMarker = "X-Air-Manager-Response";
     internal const string ProtectedInventoryOption = "?protected=1";
+    internal const string HostDeadlineInventoryHeader = "X-Air-Manager-Host-Deadline";
     private static readonly TimeSpan MetadataTimeout = TimeSpan.FromSeconds(10);
     private const int DispatchLimit = 16;
     private const int CopyBytes = 16 * 1024;
@@ -131,6 +132,8 @@ internal static class ManagerTransportServer
                 AvailableAdoptionSignerSha256 = ctx.Request.QueryString.Value == ProtectedInventoryOption &&
                     inventory.AcceptingOperations && CurrentSigner() ? proofSigner?.KeySha256 : null,
                 CurrentWriter = ctx.Request.QueryString.Value == ProtectedInventoryOption ? writerGate?.Current : null,
+                ManagedOperationTimeoutMs = ctx.Request.Headers.TryGetValue(HostDeadlineInventoryHeader, out var version) &&
+                    version.Count == 1 && version[0] == "1" ? inventory.ManagedOperationTimeoutMs : null,
             };
             await BoundedJsonFrame.WriteAsync(ctx.Response.Body, capable, RemoteManagerJson.Default.ManagerRouteInventory,
                 RemoteManagerProtocol.MaximumMetadata, budget.Token).ConfigureAwait(false);

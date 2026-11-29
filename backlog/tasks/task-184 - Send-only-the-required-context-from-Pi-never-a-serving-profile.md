@@ -1,11 +1,11 @@
 ---
 id: TASK-184
 title: Send only the required context from Pi; never a serving profile
-status: Waiting
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-29T00:22:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -17,9 +17,7 @@ ordinal: 176000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Wake when TASK-183 lands additive numeric ingress.
-
-Pi separates conversation/compaction ceiling, intentional hard floor and actual per-request fit. Remove Pi's bundled physical-profile selection without changing old third-party wire semantics; policy-aware catalog/compaction belongs to TASK-209.
+Review corrections are underway for restoring preview state. Pi separates its conversation and compaction ceiling, an intentional per-request minimum and actual request fit. AIR owns physical parallelism. Numeric ingress and verified installed parity precede general rollout.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -41,5 +39,5 @@ Reuse catalog/session controls and existing tracked extension; use current/priva
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Old plan sent the selected window on every call, defeating dynamic allocation. Installed migration remains unqualified.
+The [explicit-floor preview](https://github.com/ArborealML/Inference-Router/pull/138) at 247568e passed 28 Pi fixture tests, five catalog cases and five numeric cases on the installer-generated extension. It separates a 1M ceiling from a 64K minimum. Initial review found that a saved explicit floor can dispatch after the opt-in is removed. Refuse that dispatch until the user clears or reenables the selection. Preserve legacy routing otherwise. Full no-floor automatic fit and release remain open.
 <!-- SECTION:NOTES:END -->

@@ -9,22 +9,23 @@ public static partial class ServerApp
     {
         private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(30);
 
-        internal async ValueTask WritePayloadAsync(ReadOnlyMemory<byte> bytes, CancellationToken ct)
+        internal async ValueTask WritePayloadAsync(ReadOnlyMemory<byte> bytes, Action? checkCutoff, CancellationToken ct)
         {
             var delivery = Ticket.HttpDelivery;
             if (delivery is null)
             {
+                checkCutoff?.Invoke();
                 var result = await Writer.WriteAsync(bytes, ct).ConfigureAwait(false);
                 Output?.ObservePayload(result, bytes.Span);
                 return;
             }
 
-            await WriteWatchedAsync(delivery, bytes, charged: true, ct).ConfigureAwait(false);
+            await WriteWatchedAsync(delivery, bytes, charged: true, checkCutoff, ct).ConfigureAwait(false);
         }
 
         internal ValueTask WriteFrameAsync(ReadOnlyMemory<byte> frame, CancellationToken ct) =>
             Ticket.HttpDelivery is { } delivery
-                ? WriteWatchedAsync(delivery, frame, charged: false, ct)
+                ? WriteWatchedAsync(delivery, frame, charged: false, checkCutoff: null, ct)
                 : new ValueTask(AirJson.WriteFrameAsync(Writer, frame, ct));
 
         internal async ValueTask WriteKeepaliveAsync(ReadOnlyMemory<byte> frame, CancellationToken ct)
@@ -81,10 +82,16 @@ public static partial class ServerApp
         }
 
         private async ValueTask WriteWatchedAsync(HttpStreamDelivery delivery, ReadOnlyMemory<byte> bytes,
-            bool charged, CancellationToken ct)
+            bool charged, Action? checkCutoff, CancellationToken ct)
         {
             ValueTask<FlushResult> write;
-            try { write = Writer.WriteAsync(bytes, ct); }
+            try
+            {
+                // This scope owns dequeued payload credit before any refusal or write.
+                checkCutoff?.Invoke();
+                if (charged && Ticket.HttpOutputEnded) throw new OperationCanceledException(ct);
+                write = Writer.WriteAsync(bytes, ct);
+            }
             catch
             {
                 if (charged) delivery.Release(bytes.Length);
