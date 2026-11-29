@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
 import { contextFits, contextWindows, observedWindow, outputBudget, parseCatalog, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
+import { attachSessionSensitivity } from "./sensitivity.mjs";
 
 class PermanentTicketError extends Error {}
 
@@ -68,6 +69,7 @@ function observeSpeed(req, chunk, now) {
 }
 
 export default async function air(pi) {
+    attachSessionSensitivity(pi);
     const base = process.env.PI_AIR_BASE_URL;
     if (!base) return;
     const url = new URL(base);

@@ -49,9 +49,11 @@ public sealed partial class OwnedPrivatePolicyTests
         var (alpha, original) = await OpenRoot(client, "alpha-root", ct);
         var (beta, _) = await OpenRoot(client, "beta-root", ct);
         verifier.Scopes["escalate"] = new("alpha", MutationScope, existingGroup: alpha);
+        verifier.Scopes["alpha-read"] = new("alpha", OwnedInferencePermission.Read, existingGroup: alpha);
         verifier.Scopes["unbound-escalation"] = new("alpha", MutationScope, newRootIntent: "root");
         var alphaKey = new PolicyGroupKey("alpha", alpha);
         await WaitUntilAsync(() => activeStore.ReadEffectivePolicy(alphaKey)?.UnresolvedAttempts == 0, ct);
+        Assert.Equal((original, false, "confirmed"), await ReadStatusAsync());
         using var forged = await Send(client, HttpMethod.Post, MutationPath, "alpha-root", null, null,
             Mutation("raise", original), ct);
         Assert.Equal(HttpStatusCode.Forbidden, forged.StatusCode);
@@ -86,7 +88,7 @@ public sealed partial class OwnedPrivatePolicyTests
             await hold.Entered.Task.WaitAsync(ct);
             Assert.False(raise.IsCompleted);
             if (reachedUpstream) await alphaCapture.InferenceAborted.Task.WaitAsync(ct);
-            Assert.Equal("pending", activeStore.ReadEffectivePolicy(alphaKey)?.AdmissionState);
+            Assert.Equal((original, false, "pending"), await ReadStatusAsync());
             using var racing = await Send(client, HttpMethod.Post, ChatPath, "alpha-root", null, null, Chat, ct);
             Assert.Equal(HttpStatusCode.Forbidden, racing.StatusCode);
             var engine = app.Services.GetRequiredService<RouterCore>().CurrentGeneration.Engines["private"];
@@ -109,6 +111,7 @@ public sealed partial class OwnedPrivatePolicyTests
             Assert.Equal(original + 1, result.RootElement.GetProperty("Revision").GetInt64());
             Assert.Equal(claimFirst ? 1 : 0, result.RootElement.GetProperty("PossibleExposures").GetInt32());
             Assert.True(result.RootElement.GetProperty("CurrentSensitive").GetBoolean());
+            Assert.Equal((original + 1, true, "confirmed"), await ReadStatusAsync());
             release.TrySetResult();
             using var finished = await request;
             if (!claimFirst) Assert.Equal(HttpStatusCode.Forbidden, finished.StatusCode);
@@ -140,6 +143,17 @@ public sealed partial class OwnedPrivatePolicyTests
             release.TrySetResult();
             alphaCapture.AllowInference.TrySetResult();
             finishCommit?.TrySetResult();
+        }
+
+        async Task<(long Revision, bool Sensitive, string? AdmissionState)> ReadStatusAsync()
+        {
+            using var response = await Send(client, HttpMethod.Get, "/admin/status", "alpha-read", alpha, null, null, ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.True(response.Headers.CacheControl?.NoStore);
+            using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+            var effective = document.RootElement.GetProperty("Policy").GetProperty("Effective");
+            return (effective.GetProperty("Revision").GetInt64(), effective.GetProperty("Sensitive").GetBoolean(),
+                effective.GetProperty("AdmissionState").GetString());
         }
 
         async Task Hold(OwnedPrivateAttempt attempt)
