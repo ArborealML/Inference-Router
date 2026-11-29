@@ -227,6 +227,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         _maxInflight = Math.Max(1, config.Scheduler.MaxInflightPerEngine);
         _hostedForwarder = !ownedPrivateTransport && directChat is null && hostEnrollment is null &&
             _lifecycleBinding is null && def.ExplicitForwardOnly;
+        if (def.InferenceHeaders.Enabled && (!_hostedForwarder || handler is not null || def.Endpoint.UserInfo.Length != 0))
+            throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}.inference_headers requires the built-in ordinary forward-only transport.");
         if (_hostedForwarder && def.ConfiguredHostedParallelism is > 0 and var parallelism)
         {
             _hostedParallelism = parallelism;
@@ -247,9 +249,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             var directHandler = new HttpClientHandler
             {
                 AutomaticDecompression = System.Net.DecompressionMethods.None,
-                AllowAutoRedirect = !SendsThreadCacheHint && !ownedPrivateTransport,
-                UseProxy = !SendsThreadCacheHint && !ownedPrivateTransport,
-                UseCookies = !ownedPrivateTransport,
+                AllowAutoRedirect = !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
+                UseProxy = !def.InferenceHeaders.Enabled && !SendsThreadCacheHint && !ownedPrivateTransport,
+                UseCookies = !def.InferenceHeaders.Enabled && !ownedPrivateTransport,
             };
             _ownedHandler = ownedPolicy is { Store.UsesGroupJournals: true }
                 ? new OwnedPrivateTransport(ownedPolicy, this, Combine(def.Endpoint, def.ModelsEndpoint),
@@ -777,6 +779,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// endpoint's own path, so `endpoint = "http://host:8080/v1"` reaches /v1/chat/completions —
     /// the base path is not silently dropped (see <see cref="Combine"/>).</summary>
     internal Uri CompletionUri(string suffix) => Combine(_def.Endpoint, suffix);
+
+    internal void ApplyInferenceHeaders(HttpRequestMessage request) => _def.InferenceHeaders.Apply(request.Headers);
 
     internal static string ServingProbePath(EngineDefinition definition) => definition.Health?.Path ?? "/props";
 
