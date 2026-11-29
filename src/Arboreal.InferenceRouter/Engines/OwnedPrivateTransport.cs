@@ -126,6 +126,8 @@ internal sealed class OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRun
 {
     internal static readonly HttpRequestOptionsKey<bool> ServiceProbe = new("AIR enrolled private service probe");
 
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Microsoft.Reliability", "CA2000:Dispose objects before losing scope",
+        Justification = "DelegatingHandler owns its inner handler. EngineRuntime closes this transport after the final active use.")]
     internal OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRuntime engine, Uri models, Uri serving)
         : this(policy, engine, models, serving, new HttpClientHandler
         {
