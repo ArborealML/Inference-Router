@@ -93,8 +93,8 @@ class PromptBudgetTest(unittest.TestCase):
             helper = installation / "catalog.mjs"
             # The earlier installation used a separate catalog helper and predated the sensitivity bridge.
             old_entry = (source / entry.name).read_text().replace("requestFits", "previousFits")
-            old_entry = old_entry.replace('import { attachSessionSensitivity } from "./sensitivity.mjs";\n', "")
-            old_entry = old_entry.replace("const captureSensitivityGuard = attachSessionSensitivity(pi);", "const captureSensitivityGuard = () => async (input, init, send) => ({response: await send(input, init)});")
+            old_entry = old_entry.replace('import { attachSessionSensitivity, sensitivityRefreshEvent } from "./sensitivity.mjs";\n', "")
+            old_entry = old_entry.replace("const {captureInference: captureSensitivityGuard, readCatalog: readScopedCatalog} = attachSessionSensitivity(pi);", "const captureSensitivityGuard = () => async (input, init, send) => ({response: await send(input, init)}); const readScopedCatalog = undefined, sensitivityRefreshEvent = 'fixture-no-sensitivity';")
             entry.write_text(old_entry.replace("const headers = new Headers(init.headers);",
                                                'const headers = new Headers(init.headers); headers.set("X-Fixture-Old-Entry", "yes");'))
             helper.write_text((source / helper.name).read_text().replace("requestFits", "previousFits"))

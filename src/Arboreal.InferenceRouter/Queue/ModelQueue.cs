@@ -5,8 +5,8 @@ public sealed class QueuedRequest
 {
     internal static readonly TimeSpan DefaultQueueTime = TimeSpan.FromSeconds(300);
     private PrioritizedRequest _priorityNode = null!;
-    internal IReadOnlyDictionary<DirectChatProvider, CommercialRouteOffer>? CommercialService { get; init; }
-    internal Dictionary<DirectChatProvider, string>? CommercialRefusals { get; set; }
+    internal IReadOnlyDictionary<ModelRoute, CommercialRouteOffer>? CommercialService { get; init; }
+    internal Dictionary<ModelRoute, string>? CommercialRefusals { get; set; }
     internal CommercialCapacity.Attempt? CommercialAttempt { get; set; }
     internal bool ReservedSwitch { get; set; }
     internal bool UsesPreferredProfile { get; set; }
@@ -24,6 +24,7 @@ public sealed class QueuedRequest
     public required RouterTicket Ticket { get; init; }
     public required InferenceRequest Request { get; init; }
     internal string? OriginalModel { get; init; }
+    internal LogicalModelIntent? LogicalIntent => Ticket.LogicalIntent;
     public required PrioritizedRequest PriorityNode
     {
         get => Volatile.Read(ref _priorityNode);

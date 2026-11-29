@@ -54,12 +54,13 @@ public sealed partial class RouterCore
             ? _directChat is EnrolledDirectChat commercial && commercial.Allows(policy, provider)
             : authority.Allows(policy, engine.Name));
 
-    private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine)
+    private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine, string? model = null)
     {
         if (ticket.OwnedPolicy is not { } policy) return _ownedPolicy is null || _workstationRoute is not null;
-        if (_workstationRoute is { } route && (route.Engine != engine.Name || route.Model != ticket.Model)) return false;
+        if (_workstationRoute is { } route && (route.Engine != engine.Name || route.Model != (model ?? ticket.DispatchModel))) return false;
         return AllowsOwnedRoute(policy, engine) &&
-            (_writerJournal is null || (!_combinedCommercial || _writerJournal.AllowsChoice(ticket.Id, engine.Name, engine.DirectChat is not null)) &&
+            (_writerJournal is null || (!_combinedCommercial || _writerJournal.AllowsChoice(ticket.Id, engine.Name, engine.DirectChat is not null,
+                    ticket.LogicalIntent is not null ? model ?? ticket.DispatchModel : null)) &&
                 (engine.DirectChat is not null && _combinedCommercial ||
                     _writerJournal.AllowsRoute(_hostManager?.RemoteAuthority(engine.Name), engine.Definition.Endpoint)));
     }
@@ -72,6 +73,9 @@ public sealed partial class RouterCore
 
     private string ResolveOwnedModel(string requested, ConfigurationGeneration generation, OwnedTicketPolicy policy)
     {
+        var exact = generation.ExactNames.ContainsKey(requested);
+        if (!exact && generation.Aliases.TryGetValue(requested, out var alias) && alias is null)
+            throw new RouterRequestException("policy_route_denied", "the requested alias has no unambiguous configured model");
         string? canonical = null;
         foreach (var engine in generation.Engines.Values)
         {
@@ -81,14 +85,14 @@ public sealed partial class RouterCore
             foreach (var model in engine.Definition.Catalog.Values)
             {
                 if (!string.Equals(model.Name, requested, StringComparison.OrdinalIgnoreCase) &&
-                    !model.Aliases.Contains(requested, StringComparer.OrdinalIgnoreCase)) continue;
+                    (exact || !model.Aliases.Contains(requested, StringComparer.OrdinalIgnoreCase))) continue;
                 if (canonical is not null && !string.Equals(canonical, model.Name, StringComparison.OrdinalIgnoreCase))
                     throw new RouterRequestException("policy_route_denied", _directChat is EnrolledDirectChat
                         ? "the requested model has no unambiguous authorized route" : "the requested model has no unambiguous allowed private route");
                 canonical = model.Name;
             }
             foreach (var reported in engine.Capability.ModelRoster)
-                if (canonical is null && string.Equals(reported, requested, StringComparison.OrdinalIgnoreCase)) canonical = reported;
+                if (!exact && canonical is null && string.Equals(reported, requested, StringComparison.OrdinalIgnoreCase)) canonical = reported;
         }
         return canonical ?? throw new RouterRequestException("policy_route_denied", _directChat is EnrolledDirectChat
             ? "the requested model has no authorized route" : "the requested model has no allowed private route");
@@ -149,7 +153,7 @@ public sealed partial class RouterCore
     internal bool CanSeeOwnedModel(string engine, string model) =>
         _workstationRoute is not { } route || route.Engine == engine && route.Model == model;
 
-    private bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, EngineRuntime engine) =>
+    internal bool CanSeeOwnedEngine(OwnedPolicyGroup group, VerifiedInferenceScope scope, EngineRuntime engine) =>
         AllowsOwnedRoute(new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Chat), engine) ||
         AllowsOwnedRoute(new OwnedTicketPolicy(group, scope, PrivateDestinationCapability.Text), engine);
 

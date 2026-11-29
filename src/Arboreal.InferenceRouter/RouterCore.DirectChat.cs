@@ -10,7 +10,7 @@ public sealed partial class RouterCore
     {
         var ticket = candidate.Ticket;
         var provider = engine.DirectChat!;
-        if (_directChat is null || !provider.Models.TryGetValue(ticket.Model, out var model)) throw ControlledDirectChat.Unavailable();
+        if (_directChat is null || !provider.Models.TryGetValue(ticket.DispatchModel, out var model)) throw ControlledDirectChat.Unavailable();
         var attempt = candidate.CommercialAttempt ?? throw ControlledDirectChat.Unavailable();
         var prepared = ticket.CommercialPreparation?.Prepared;
         var choices = prepared?.Choices ?? 1;
@@ -106,19 +106,23 @@ public sealed partial class RouterCore
             DirectChatProvider.IsControlledLoopback(engine.Endpoint) && engine.ResolveLifecycleOwner() == EngineLifecycleOwner.External &&
             engine.LifecycleGroup is null && engine.ApiKey is null && engine.ApiKeyFile is null);
 
-    private IReadOnlyDictionary<DirectChatProvider, CommercialRouteOffer>? ReadCommercialService(ConfigurationGeneration generation,
-        string model, InferenceRequest request, long estimatedInput, OwnedTicketPolicy? policy)
+    private IReadOnlyDictionary<ModelRoute, CommercialRouteOffer>? ReadCommercialService(ConfigurationGeneration generation,
+        string model, InferenceRequest request, long estimatedInput, OwnedTicketPolicy? policy, LogicalModelIntent? logical)
     {
         if (_commercialCapacity is null) return null;
-        var eligible = new Dictionary<DirectChatProvider, CommercialRouteOffer>();
+        var eligible = new Dictionary<ModelRoute, CommercialRouteOffer>();
         if (_directChat?.Routing?.Fallback == CommercialFallback.PrivateOnly) return eligible;
-        var hasPrivateAlternative = generation.Engines.Values.Any(engine => engine.DirectChat is null && engine.CanServeModel(model));
+        var hasPrivateAlternative = logical is null && generation.Engines.Values.Any(engine => engine.DirectChat is null && engine.CanServeModel(model));
         var equivalence = hasPrivateAlternative ? _directChat?.PrivateEquivalences?.GetValueOrDefault(model) : null;
-        foreach (var engine in generation.Engines.Values)
+        foreach (var route in ReadModelRoutes(generation, model, logical))
         {
+            var (engine, concrete) = route;
             if (engine.DirectChat is not { } provider || policy is not null && !AllowsOwnedRoute(policy, engine) ||
-                !provider.Models.TryGetValue(model, out var definition) ||
+                !provider.Models.TryGetValue(concrete, out var definition) ||
                 hasPrivateAlternative && equivalence != definition.Equivalence) continue;
+            var explicitMinimum = request.Options?.RequiredContext ?? 0;
+            if (explicitMinimum > 0 && (definition.MaxContext ?? 0) < explicitMinimum ||
+                definition.MaxContext is { } window && window < Math.Max(explicitMinimum, estimatedInput)) continue;
             var ceiling = _commercialSpend?.Quote(provider, request);
             if (_commercialSpend is not null && ceiling is null) continue;
             if (!DirectChatProtocol.TryReadService(request, provider, definition, estimatedInput, out var cost)) continue;
@@ -126,28 +130,29 @@ public sealed partial class RouterCore
             if (_commercialSpend is { } spend && spend.HasSubscriptionPlan(provider))
             {
                 var projection = DirectChatProtocol.Project(request, provider, definition, out _);
-                quota = spend.QuoteSubscription(provider, model, projection);
+                quota = spend.QuoteSubscription(provider, concrete, projection);
                 if (quota is null) continue;
             }
-            eligible.Add(provider, new(cost, ceiling, quota, policy?.Scope.Permits(OwnedInferencePermission.CommercialOverflow) == true));
+            eligible.Add(route, new(cost, ceiling, quota, policy?.Scope.Permits(OwnedInferencePermission.CommercialOverflow) == true));
         }
         return eligible;
     }
 
-    private Blocker? ProbeCommercial(QueuedRequest request, DirectChatProvider provider)
+    private Blocker? ProbeCommercial(QueuedRequest request, EngineRuntime engine, string model, DirectChatProvider provider)
     {
-        if (request.CommercialService?.TryGetValue(provider, out var offer) != true) return new("commercial_route_ineligible");
+        var route = new ModelRoute(engine, model);
+        if (request.CommercialService?.TryGetValue(route, out var offer) != true) return new("commercial_route_ineligible");
         var preparation = request.Ticket.CommercialPreparation;
         if (_commercialSpend is { } spend)
         {
-            if (request.CommercialRefusals?.TryGetValue(provider, out var refusal) == true) return new(refusal);
+            if (request.CommercialRefusals?.TryGetValue(route, out var refusal) == true) return new(refusal);
             if (preparation is not null)
             {
-                if (preparation.Prepared is null || !ReferenceEquals(preparation.Provider, provider))
+                if (preparation.Prepared is null || !ReferenceEquals(preparation.Provider, provider) || preparation.Model != model)
                     return new("commercial_spend_preparing");
                 if (spend.ProbePrepared(preparation.Reservation) is { } unavailable) return new(unavailable);
             }
-            else if (spend.Probe(CommercialScopeIdentity.For(provider, provider.Models[request.Ticket.Model]), offer.Maximum!.Value,
+            else if (spend.Probe(CommercialScopeIdentity.For(provider, provider.Models[model]), offer.Maximum!.Value,
                 offer.Subscription, offer.Overflow) is { } spent)
                 return new(spent);
         }
@@ -157,7 +162,7 @@ public sealed partial class RouterCore
             _commercialCapacity!.WakeAfter(remaining);
             return new("commercial_wait_for_private");
         }
-        var block = preparation is null ? _commercialCapacity!.Probe(provider, provider.Models[request.Ticket.Model]) :
+        var block = preparation is null ? _commercialCapacity!.Probe(provider, provider.Models[model]) :
             preparation.Reservation.Attempt.ProbeReserved();
         if (block is not { } blocked) return null;
         return new(blocked.Reason, blocked.Scope switch
@@ -170,23 +175,23 @@ public sealed partial class RouterCore
         });
     }
 
-    private CommercialRouteRank? DescribeCommercialRank(QueuedRequest request, EngineRuntime engine)
+    private CommercialRouteRank? DescribeCommercialRank(QueuedRequest request, EngineRuntime engine, string model)
     {
         if (_commercialCapacity is null) return null;
         if (engine.DirectChat is not { } provider) return new(_directChat?.Routing?.PrivatePreference ?? 0, 0m);
-        var offer = request.CommercialService?.GetValueOrDefault(provider);
+        var offer = request.CommercialService?.GetValueOrDefault(new(engine, model));
         var prepared = request.Ticket.CommercialPreparation;
-        var mode = ReferenceEquals(prepared?.Provider, provider) ? prepared?.Reservation.Subscription?.Prediction : null;
+        var mode = prepared is not null && ReferenceEquals(prepared.Provider, provider) && prepared.Model == model ? prepared?.Reservation.Subscription?.Prediction : null;
         mode ??=
             (offer is { Subscription: { } quote, Maximum: { } maximum } && _commercialSpend is { } spend
-                ? spend.PreviewSubscription(CommercialScopeIdentity.For(provider, provider.Models[request.Ticket.Model]), maximum, quote, offer.Value.Overflow)
+                ? spend.PreviewSubscription(CommercialScopeIdentity.For(provider, provider.Models[model]), maximum, quote, offer.Value.Overflow)
                 : SubscriptionPrediction.NotEnrolled);
         return new(provider.Limits.Preference, offer?.Cost, Commercial: true, PredictedIncluded: mode == SubscriptionPrediction.Included);
     }
 
-    private static bool SharesCommercialScope(EngineRuntime earlier, QueuedRequest prior, EngineRuntime selected,
-        QueuedRequest candidate) => earlier.DirectChat is { } left && selected.DirectChat is { } right &&
-        left.Models.TryGetValue(prior.Ticket.Model, out var first) && right.Models.TryGetValue(candidate.Ticket.Model, out var second) &&
+    private static bool SharesCommercialScope(EngineRuntime earlier, string earlierModel, EngineRuntime selected,
+        string selectedModel) => earlier.DirectChat is { } left && selected.DirectChat is { } right &&
+        left.Models.TryGetValue(earlierModel, out var first) && right.Models.TryGetValue(selectedModel, out var second) &&
         CommercialCapacity.SharesScope(left, first, right, second);
 
     internal bool ConfirmCommercialRetirementForTests(Guid writer, Guid attempt) =>

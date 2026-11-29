@@ -145,17 +145,17 @@ public sealed partial class RouterCore
     }
 
     private static (string Engine, ServingProfile Tier)? LargestInsufficientConfiguredTier(
-        ConfigurationGeneration generation, string model, long requiredContext)
+        ConfigurationGeneration generation, string model, long requiredContext, LogicalModelIntent? logical)
     {
         (string Engine, ServingProfile Tier)? largest = null;
-        foreach (var engine in generation.Engines.Values)
+        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical))
         {
-            if (engine.MayHaveHostedWindow(model, engine.Capability)) return null;
-            if (!engine.DeclaresModel(model)) continue;
+            if (engine.MayHaveHostedWindow(concrete, engine.Capability)) return null;
+            if (!engine.DeclaresModel(concrete)) continue;
 
             // Dispatch uses the ordinal ladder for the resolved ticket model. With no ladder,
             // a declaring engine can satisfy the floor with a matching serving observation.
-            var tiers = engine.ProfilesForModel(model);
+            var tiers = engine.ProfilesForModel(concrete);
             if (tiers.Count == 0) return null;
 
             for (var i = 0; i < tiers.Count; i++)
@@ -226,11 +226,14 @@ public sealed partial class RouterCore
             var requested = request.Model ?? affinity ?? generation.Settings.DefaultModel;
             if (generation.Engines.Count == 0 && generation.Settings.CommercialProviders.Count != 0)
                 throw ControlledDirectChat.Unavailable();
-            var model = policy is null ? ResolveCanonical(requested, generation) : ResolveOwnedModel(requested, generation, policy);
+            var logical = ReadLogicalIntent(requested, generation, policy);
+            if (logical is not null && (automatic || request.Tuning is not null)) throw MayaContextFit.Unavailable();
+            var model = logical?.Definition.Name ??
+                (policy is null ? ResolveCanonical(requested, generation) : ResolveOwnedModel(requested, generation, policy));
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
             var required = automatic ? explicitContext : request.Tuning?.RequiredContext ?? (opts?.Profile is not null ? Math.Max(estimated, explicitContext)
                 : explicitContext > 0 ? explicitContext : estimated);
-            var commercialService = numeric ? null : ReadCommercialService(generation, model, request, estimated, policy);
+            var commercialService = numeric ? null : ReadCommercialService(generation, model, request, estimated, policy, logical);
             AutomaticMayaFit? frozen = null;
             if (automatic)
             {
@@ -239,16 +242,19 @@ public sealed partial class RouterCore
                 var body = ModelRewriter.Rewrite(request.Body, model, request.Stream, out var choices);
                 frozen = new(body, choices, output);
             }
-            else if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy);
+            else if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy, logical);
+            var routes = ReadModelRoutes(generation, model, logical);
             var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
-                generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model) &&
-                    (policy is null || AllowsOwnedRoute(policy, e))) &&
-                !generation.Engines.Values.Any(e => e.DirectChat is null && e.CanServeModel(model) &&
-                    (policy is null || AllowsOwnedRoute(policy, e)));
-            var profileFits = opts?.Profile is not { } profile || generation.Engines.Values.Any(engine =>
-                (policy is null || AllowsOwnedRoute(policy, engine)) &&
-                engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
-            var hopeless = CapabilityScan.DefinitelyHopeless(generation.Capabilities, model);
+                routes.Any(route => route.Engine.DirectChat is not null && route.Engine.DeclaresModel(route.Model) &&
+                    (policy is null || AllowsOwnedRoute(policy, route.Engine))) &&
+                !routes.Any(route => route.Engine.DirectChat is null && route.Engine.CanServeModel(route.Model) &&
+                    (policy is null || AllowsOwnedRoute(policy, route.Engine)));
+            var profileFits = opts?.Profile is not { } profile || routes.Any(route =>
+                (policy is null || AllowsOwnedRoute(policy, route.Engine)) &&
+                route.Engine.GetProfile(route.Model, profile) is { } tier && tier.MaxContext >= required &&
+                SupportsNamedEngineProfile(route.Engine, route.Model, tier));
+            var hopeless = logical is null ? CapabilityScan.DefinitelyHopeless(generation.Capabilities, model)
+                : logical.Candidates.IsEmpty;
             BeforeEnqueueCommitForTests?.Invoke();
             QueuedRequest queued;
             bool publishRegistration;
@@ -264,10 +270,10 @@ public sealed partial class RouterCore
                     !ReferenceEquals(thread, observedThread) ||
                     !string.Equals(affinity, thread?.ModelAffinity, StringComparison.Ordinal)) continue;
 
-                var hostedFailure = policy is null && !numeric && opts?.Profile is null ?
-                    ReadHostedRouteFailure(generation, model, required, explicitContext > 0, commercialService) : null;
+                var hostedFailure = (policy is null || logical is not null) && !numeric && opts?.Profile is null ?
+                    ReadHostedRouteFailure(generation, model, required, explicitContext > 0, commercialService, logical) : null;
                 var noFit = !numeric && policy is null && !hopeless && hostedFailure is null && explicitContext > 0 &&
-                    _scheduler is PrefixAwareScheduler ? LargestInsufficientConfiguredTier(generation, model, explicitContext) : null;
+                    _scheduler is PrefixAwareScheduler ? LargestInsufficientConfiguredTier(generation, model, explicitContext, logical) : null;
 
                 if (!profileFits)
                     throw new RouterRequestException("invalid_profile", FormattableString.Invariant(
@@ -293,6 +299,7 @@ public sealed partial class RouterCore
                     RequestedPreferredProfile = policy is null && !numeric && request.Tuning is null ? opts?.PreferredProfile : null,
                     ReportedRequestContext = policy is null && required > 0 ? required : null,
                     OwnedPolicy = policy,
+                    LogicalIntent = logical,
                     WriterDeadline = admission?.Deadline,
                     TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,
                     AutomaticPreparationEnded = automatic ? new(TaskCreationOptions.RunContinuationsAsynchronously) : null,

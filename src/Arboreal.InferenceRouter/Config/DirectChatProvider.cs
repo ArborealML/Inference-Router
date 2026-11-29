@@ -52,11 +52,11 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
         foreach (var (key, model) in dto.Models)
         {
             if (!IsModel(key) || model is null || !IsModel(model.RequestId) || !IsModel(model.ServedId) ||
-                !IsModel(model.Equivalence) || model.ReasoningEfforts is { } efforts &&
+                !IsModel(model.Equivalence) || model.MaxContext is <= 0 || model.ReasoningEfforts is { } efforts &&
                 (dto.AllowsReasoning != true || efforts.Length > 8 || efforts.Any(effort => !IsField(effort)) ||
                     efforts.Distinct(StringComparer.Ordinal).Count() != efforts.Length)) throw Invalid();
             models.Add(key, new(model.RequestId!, model.ServedId!, model.Equivalence!,
-                Array.AsReadOnly(model.ReasoningEfforts?.ToArray() ?? [])));
+                Array.AsReadOnly(model.ReasoningEfforts?.ToArray() ?? [])) { MaxContext = model.MaxContext });
         }
         var provider = new DirectChatProvider(name, new Uri(origin, dto.ChatPath!), dto.Account!, dto.CredentialRef!, dto.Enabled == true,
             dto.AllowsStreaming == true, dto.AllowsTools == true, dto.AllowsReasoning == true, dto.BackupParameter,
@@ -119,7 +119,10 @@ public sealed record DirectChatProvider(string Name, Uri ChatUri, string Account
     }
 }
 
-public sealed record DirectChatModel(string RequestId, string ServedId, string Equivalence, IReadOnlyList<string> ReasoningEfforts);
+public sealed record DirectChatModel(string RequestId, string ServedId, string Equivalence, IReadOnlyList<string> ReasoningEfforts)
+{
+    public long? MaxContext { get; init; }
+}
 
 internal enum DirectChatScalarSource { Header, Json }
 internal enum DirectChatScalarUnit { Tokens, Seconds, Milliseconds, UnixSeconds, UnixMilliseconds }

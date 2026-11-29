@@ -74,10 +74,10 @@ internal abstract class DirectChatDispatch
         }
     }
 
-    internal async Task<PreparedCommercialSend> PrepareSpendAsync(QueuedRequest request, DirectChatProvider provider,
+    internal async Task<PreparedCommercialSend> PrepareSpendAsync(QueuedRequest request, DirectChatProvider provider, string concreteModel,
         CommercialSpendStore.Reservation reservation, WriterRequestJournal? writerJournal, CancellationToken cancellationToken)
     {
-        var model = provider.Models[request.Ticket.Model];
+        var model = provider.Models[concreteModel];
         if (!Allows(provider) || !AllowsSpend(request.Ticket, provider)) throw Unavailable();
         var body = DirectChatProtocol.Project(request.Request, provider, model, out var choices);
         var credentialRequest = CredentialRequest(provider, model, request.Ticket, reservation.Attempt, body);
@@ -86,11 +86,11 @@ internal abstract class DirectChatDispatch
         if (request.Ticket.WriterDurable)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var use = Spend!.DescribeWriterUse(reservation, binding);
+            var use = Spend!.DescribeWriterUse(reservation, binding, request.LogicalIntent is not null ? concreteModel : null);
             reservation.WriterUse = use;
             if (writerJournal?.PrepareCommercialUse(use) != true) throw Unavailable();
         }
-        await Spend!.ArmAsync(reservation, binding, body, cancellationToken).ConfigureAwait(false);
+        await Spend!.ArmAsync(reservation, binding, body, cancellationToken, concreteModel).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return new(body, choices, secret, binding, reservation);
     }

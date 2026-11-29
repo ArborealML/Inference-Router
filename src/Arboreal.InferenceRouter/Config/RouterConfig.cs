@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter;
@@ -8,6 +9,9 @@ namespace Arboreal.InferenceRouter;
 public enum EngineKind : byte { OpenAiCompatible }
 
 public enum HostMetering : byte { Metered, Unmetered }
+
+internal readonly record struct ModelPlacement(string Engine, string Model);
+internal sealed record LogicalModel(string Name, ImmutableArray<ModelPlacement> Placements);
 
 /// <summary>Declared lifecycle command: exec template with {{model}}/{{profile}}/{{gpu}}/{{suffixCache}} expansion.</summary>
 public sealed class LifecycleCommand
@@ -318,6 +322,9 @@ public sealed class RouterConfig
     /// client keeps open; the cap is what stops the admin feed from being the thing that runs the
     /// process out of handles. Feeds beyond it are refused with 503.</summary>
     public int MaxEventSubscribers { get; set; } = 256;
+
+    internal FrozenDictionary<string, LogicalModel> LogicalModels { get; set; } =
+        FrozenDictionary<string, LogicalModel>.Empty;
 
     public IReadOnlyDictionary<string, DirectChatProvider> CommercialProviders { get; internal set; } =
         System.Collections.Frozen.FrozenDictionary<string, DirectChatProvider>.Empty;

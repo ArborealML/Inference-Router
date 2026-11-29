@@ -196,24 +196,28 @@ public sealed partial class ServingBrokerDirectSocketTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void WriterJournalRecoversCommercialPointerAgainstTheExactAccount(bool mayHaveArmed)
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "bound-variant")]
+    [InlineData(true, "bound-variant")]
+    public void WriterJournalRecoversCommercialPointerAgainstTheExactAccount(bool mayHaveArmed, string? variant)
     {
         using var storage = new WriterJournalDisk();
         var domain = Guid.NewGuid();
         var journal = storage.Open(1, commercialDomain: domain, commercialRecovery: _ => WriterCommercialDisposition.Pending);
         var ticket = Accept(journal, 1);
         var attempt = new WriterCommercialUse(domain, Guid.NewGuid(), Guid.NewGuid(), ticket.Id, "account", "provider",
-            new string('a', 64), 1, 10, new string('b', 64));
+            new string('a', 64), 1, 10, new string('b', 64), ModelVariant: variant);
         Assert.True(journal.PrepareCommercialUse(attempt));
         Assert.False(journal.ConfirmsCommercialUse(attempt));
         Assert.False(journal.AllowsChoice(ticket.Id, "private", commercial: false));
         Assert.False(journal.AllowsChoice(ticket.Id, "another", commercial: true));
-        Assert.True(journal.AllowsChoice(ticket.Id, "provider", commercial: true));
+        Assert.True(journal.AllowsChoice(ticket.Id, "provider", commercial: true, modelVariant: variant));
+        Assert.False(journal.AllowsChoice(ticket.Id, "provider", commercial: true, modelVariant: "different-variant"));
+        Assert.False(journal.Select(ticket.Id, "provider", DateTimeOffset.UtcNow, commercial: true, modelVariant: "different-variant"));
         if (mayHaveArmed)
         {
-            Assert.True(journal.Select(ticket.Id, "provider", DateTimeOffset.UtcNow, commercial: true));
+            Assert.True(journal.Select(ticket.Id, "provider", DateTimeOffset.UtcNow, commercial: true, modelVariant: variant));
             Assert.True(journal.ConfirmsCommercialUse(attempt));
             Assert.False(journal.ConfirmsCommercialUse(attempt with { ProjectionSha256 = new string('c', 64) }));
         }
@@ -226,6 +230,7 @@ public sealed partial class ServingBrokerDirectSocketTests
         });
         var original = Assert.Single(replacement.Read().Tickets);
         Assert.Equal(mayHaveArmed ? TicketState.Failed : TicketState.Cancelled, original.Terminal?.State);
+        Assert.Equal(mayHaveArmed ? variant : null, original.ModelVariant);
         Assert.Equal(mayHaveArmed ? WriterCommercialDisposition.AccountOwns : null, original.Commercial?.Disposition);
         Assert.True(original.CanForget);
         Assert.False(replacement.ConfirmsCommercialUse(attempt));

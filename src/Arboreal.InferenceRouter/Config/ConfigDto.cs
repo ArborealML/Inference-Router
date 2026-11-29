@@ -25,6 +25,20 @@ public sealed class ConfigDto
     [JsonPropertyName("engine")][TomlPropertyName("engine")] public Dictionary<string, EngineDto>? Engines { get; set; }
     [JsonPropertyName("commercial_provider")][TomlPropertyName("commercial_provider")]
     public Dictionary<string, DirectChatProviderDto>? CommercialProviders { get; set; }
+    [JsonPropertyName("logical_model")][TomlPropertyName("logical_model")]
+    public Dictionary<string, LogicalModelDto>? LogicalModels { get; set; }
+}
+
+public sealed class LogicalModelDto
+{
+    [JsonPropertyName("placements")][TomlPropertyName("placements")]
+    public ModelPlacementDto[]? Placements { get; set; }
+}
+
+public sealed class ModelPlacementDto
+{
+    [JsonPropertyName("engine")][TomlPropertyName("engine")] public string? Engine { get; set; }
+    [JsonPropertyName("model")][TomlPropertyName("model")] public string? Model { get; set; }
 }
 
 public sealed class ManagedHostDto

@@ -16,7 +16,7 @@ public sealed partial class RouterCore
         return new TicketSnapshot
         {
             Id = ticket.Id, ThreadId = ticket.Thread, Model = ticket.Model, QueuedAt = ticket.Created,
-            State = state.ToString(), Engine = ticket.Engine, ErrorCode = terminal?.Code,
+            State = state.ToString(), Engine = ticket.Engine, ModelVariant = ticket.ModelVariant, ErrorCode = terminal?.Code,
             Error = terminal?.Code switch
             {
                 "writer_outcome_indeterminate" => "the prior writer could have started this request",

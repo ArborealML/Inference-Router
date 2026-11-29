@@ -120,6 +120,9 @@ public static class RouterConfigLoader
                 if (doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("commercial_provider", out _))
                     DirectChatProvider.CheckDeclaration(ConfigDeclaration.Read(doc.RootElement).Fields!["commercial_provider"]);
                 if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.EnumerateObject().Any(static field => field.Name.Equals("logical_model", StringComparison.OrdinalIgnoreCase)))
+                    CheckLogicalDeclarations(ConfigDeclaration.Read(doc.RootElement).Fields!);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
                     doc.RootElement.EnumerateObject().Any(static section => section.NameEquals("engine") &&
                         section.Value.ValueKind == JsonValueKind.Object && section.Value.EnumerateObject().Any(static engine =>
                             engine.Value.ValueKind == JsonValueKind.Object && engine.Value.EnumerateObject().Any(static field =>
@@ -137,6 +140,8 @@ public static class RouterConfigLoader
                 {
                     DockerTargetPlans.CheckTargetDeclarationsToml(document);
                     if (document.TryGetValue("host", out var host)) CheckManagedHost(ConfigDeclaration.Read(host));
+                    if (document.Keys.Any(static name => name.Equals("logical_model", StringComparison.OrdinalIgnoreCase)))
+                        CheckLogicalDeclarations(ConfigDeclaration.Read(document).Fields!);
                     var seenCommercial = false;
                     foreach (var section in document)
                     {
@@ -180,6 +185,23 @@ public static class RouterConfigLoader
     {
         if (!names.Where(name => name.Equals(expected, StringComparison.OrdinalIgnoreCase)).SequenceEqual([expected], StringComparer.Ordinal))
             throw new RouterConfigException($"metering requires a single {expected} configuration table");
+    }
+
+    private static void CheckLogicalDeclarations(Dictionary<string, ConfigDeclaration> root)
+    {
+        if (!root.Keys.Where(static name => name.Equals("logical_model", StringComparison.OrdinalIgnoreCase))
+                .SequenceEqual(["logical_model"], StringComparer.Ordinal) ||
+            root["logical_model"].Fields is not { } selectors)
+            throw new RouterConfigException("logical_model requires a single configuration table");
+        foreach (var (name, definition) in selectors)
+        {
+            if (definition.Fields is not { Count: 1 } fields ||
+                fields.GetValueOrDefault("placements")?.Items is not { } placements ||
+                placements.Any(static placement => placement.Fields is not { Count: 2 } pair ||
+                    pair.GetValueOrDefault("engine")?.Scalar is not string ||
+                    pair.GetValueOrDefault("model")?.Scalar is not string))
+                throw new RouterConfigException($"logical_model.{WireText.Ident(name)} requires exact engine and model pairs");
+        }
     }
 
     private static void CheckEngineRouteDeclarations(ConfigDeclaration engines)
@@ -340,9 +362,41 @@ public static class RouterConfigLoader
         cfg.CommercialProviders = DirectChatProvider.Parse(dto.CommercialProviders);
         if (cfg.Engines.Keys.Any(name => cfg.CommercialProviders.Keys.Contains(name, StringComparer.OrdinalIgnoreCase)))
             throw new RouterConfigException("engine and commercial provider names must be distinct ignoring case");
+        cfg.LogicalModels = ReadLogicalModels(cfg, dto.LogicalModels);
         if (cfg.Engines.Count == 0 && cfg.CommercialProviders.Count == 0)
             throw new RouterConfigException($"{source}: at least one engine or commercial provider is required");
         return cfg;
+    }
+
+    private static FrozenDictionary<string, LogicalModel> ReadLogicalModels(
+        RouterConfig config, Dictionary<string, LogicalModelDto>? declarations)
+    {
+        if (declarations is null) return FrozenDictionary<string, LogicalModel>.Empty;
+        if (declarations.Count > 128) throw new RouterConfigException("logical_model permits at most 128 selectors");
+
+        var exact = config.Engines.Values.SelectMany(static engine => engine.Catalog.Keys)
+            .Concat(config.CommercialProviders.Values.SelectMany(static provider => provider.Models.Keys))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = new Dictionary<string, LogicalModel>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (selector, definition) in declarations)
+        {
+            if (!OwnedPrivatePolicy.IsIdentifier(selector) || exact.Contains(selector) || result.ContainsKey(selector))
+                throw new RouterConfigException($"logical_model.{WireText.Ident(selector)} needs a distinct selector");
+            if (definition?.Placements is not { Length: >= 2 and <= 128 } placements)
+                throw new RouterConfigException($"logical_model.{WireText.Ident(selector)} requires 2 to 128 placements");
+            var unique = new HashSet<ModelPlacement>();
+            foreach (var placement in placements)
+            {
+                if (placement is not { Engine: { } engine, Model: { Length: > 0 and <= WireText.IdentifierChars } model } ||
+                    !(config.Engines.TryGetValue(engine, out var local) && local.Catalog.Keys.Contains(model, StringComparer.Ordinal) ||
+                      config.CommercialProviders.TryGetValue(engine, out var provider) && provider.Models.Keys.Contains(model, StringComparer.Ordinal)) ||
+                    !unique.Add(new(engine, model)))
+                    throw new RouterConfigException($"logical_model.{WireText.Ident(selector)} requires distinct exact engine and model pairs");
+            }
+            result.Add(selector, new(selector, [.. unique.OrderBy(static item => item.Engine, StringComparer.Ordinal)
+                .ThenBy(static item => item.Model, StringComparer.Ordinal)]));
+        }
+        return result.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
     }
 
     private static EngineDefinition ParseEngine(string name, EngineDto e, bool ordinary)

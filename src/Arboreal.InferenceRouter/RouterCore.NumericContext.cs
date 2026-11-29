@@ -191,19 +191,20 @@ public sealed partial class RouterCore
     private static RouterRequestException ProtectedFitDeadline() =>
         new("deadline_exceeded", "the protected request deadline expired");
 
-    private void RequireNumericCandidates(ConfigurationGeneration generation, string model, long floor, OwnedTicketPolicy? policy)
+    private void RequireNumericCandidates(ConfigurationGeneration generation, string model, long floor, OwnedTicketPolicy? policy,
+        LogicalModelIntent? logical)
     {
         var anyQualified = false;
         var anyUnknownWindow = false;
-        foreach (var engine in generation.Engines.Values)
+        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical))
         {
-            if (!SupportsNumericCandidate(engine, model, policy)) continue;
+            if (!SupportsNumericCandidate(engine, concrete, policy)) continue;
             anyQualified = true;
             var cap = engine.Capability;
-            var window = cap.Serving.WindowFor(model);
+            var window = cap.Serving.WindowFor(concrete);
             if (window == 0) anyUnknownWindow = true;
             if (window >= floor || generation.Settings.AutoSwitch && LocalGroup(engine.Name) is not null &&
-                PrefixAwareScheduler.SmallestFittingProfile(engine.ProfilesForModel(model), floor) is not null)
+                PrefixAwareScheduler.SmallestFittingProfile(engine.ProfilesForModel(concrete), floor) is not null)
                 return;
         }
         if (!anyQualified || anyUnknownWindow) throw MayaContextFit.Unavailable();
