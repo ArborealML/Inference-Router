@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Arboreal.InferenceRouter.Server;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.Extensions.DependencyInjection;
@@ -108,30 +109,29 @@ public sealed class StatelessAdmissionTests
     {
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = bound.Token;
-        var entered = NewBarrier();
-        using var first = new FakeEngineHandler { LoadedModels = ["shared"], HoldCompletions = true };
-        first.AfterHeldCompletionEnteredForTests = () => entered.TrySetResult();
+        var occupyingEntered = NewBarrier();
+        var releaseOccupying = NewBarrier();
+        var diagnosticEntered = NewBarrier();
+        var releaseDiagnostic = NewBarrier();
+        using var first = new FakeEngineHandler { LoadedModels = ["shared"], BeforeCompletionForTests = HoldAsync };
         using var second = new FakeEngineHandler { LoadedModels = ["different"] };
         await using var app = await StartAsync(first, second, ct);
         var router = app.Services.GetRequiredService<RouterCore>();
-        var engine = router.Engines["a"];
-        engine.BeginRequest(0);
-        var occupied = true;
-        var enqueued = new TaskCompletionSource<RouterEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
-        router.Events.Subscribe(entry =>
-        {
-            if (entry.Kind == "request.enqueued") enqueued.TrySetResult(entry);
-        });
-        router.BeforeAdmissionCommitForTests = pending =>
-        {
-            if (pending.Model == "shared") first.HoldCompletions = pending.IsStateless;
-        };
         using var http = Client(app);
+        using var occupyingRequest = Request("shared", "occupied slot");
+        var occupying = http.SendAsync(occupyingRequest, ct);
         using var heldRequest = Request(model: null, "diagnostic");
-        var held = http.SendAsync(heldRequest, ct);
+        Task<HttpResponseMessage> held;
         string label;
         try
         {
+            await occupyingEntered.Task.WaitAsync(ct);
+            var enqueued = new TaskCompletionSource<RouterEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+            router.Events.Subscribe(entry =>
+            {
+                if (entry.Kind == "request.enqueued") enqueued.TrySetResult(entry);
+            });
+            held = http.SendAsync(heldRequest, ct);
             var transient = await enqueued.Task.WaitAsync(ct);
             Assert.Empty(router.GetStats().Threads);
             label = Assert.IsType<string>(transient.ThreadId);
@@ -143,16 +143,27 @@ public sealed class StatelessAdmissionTests
                 Body = """{"model":"shared","messages":[{"role":"user","content":"competing priority"}]}"""u8.ToArray(),
                 Options = new(),
             }, ct);
-            thread.SetPriority(ThreadPriority.Interactive());
-            Assert.Equal(TicketState.Queued.ToString(), router.TryGetTicket(transient.TicketId!)?.State);
 
-            engine.EndRequest(0);
-            occupied = false;
-            Assert.True(await engine.ProbeHealthOnceAsync(ct));
+            var parks = Channel.CreateUnbounded<Task>();
+            router.AfterDispatchParkForTests = wake => parks.Writer.TryWrite(wake);
+            thread.SetPriority(ThreadPriority.Interactive());
+            Task parked;
+            do { parked = await parks.Reader.ReadAsync(ct); }
+            while (parked.IsCompleted);
+            Assert.Equal(TicketState.Queued.ToString(), router.TryGetTicket(transient.TicketId!)?.State);
+            Assert.Equal(TicketState.Queued, competing.State);
+            Assert.Equal(1, first.CompletionCalls);
+
+            releaseOccupying.TrySetResult();
+            using var finishedOccupying = await occupying.WaitAsync(ct);
+            Assert.Equal(HttpStatusCode.OK, finishedOccupying.StatusCode);
+            await parked.WaitAsync(ct);
             await competing.CompletionTask.WaitAsync(ct);
-            await entered.Task.WaitAsync(ct);
+            Assert.Equal(TicketState.Completed, competing.State);
+            await diagnosticEntered.Task.WaitAsync(ct);
             var selected = router.Events.Replay(0).Where(entry => entry.Kind == "request.selected").ToArray();
             Assert.Collection(selected,
+                entry => Assert.Equal(Assert.Single(finishedOccupying.Headers.GetValues("X-Inference-Ticket")), entry.TicketId),
                 entry => Assert.Equal(competing.Id, entry.TicketId),
                 entry => Assert.Equal(transient.TicketId, entry.TicketId));
             using var namedRequest = Request(model: null, "deliberately named", label);
@@ -163,18 +174,33 @@ public sealed class StatelessAdmissionTests
         }
         finally
         {
-            router.BeforeAdmissionCommitForTests = null;
-            if (occupied) engine.EndRequest(0);
-            first.ReleaseGate();
+            router.AfterDispatchParkForTests = null;
+            releaseOccupying.TrySetResult();
+            releaseDiagnostic.TrySetResult();
         }
         using var released = await held.WaitAsync(ct);
         Assert.Equal(HttpStatusCode.OK, released.StatusCode);
         Assert.Collection(first.ExecutionOrder,
+            marker => Assert.Equal("occupied slot", marker),
             marker => Assert.Equal("competing priority", marker),
             marker => Assert.Equal("diagnostic", marker));
         var namedStats = Assert.Single(router.GetStats().Threads, thread => thread.ThreadId == label);
         Assert.Equal(1, namedStats.Enqueued);
         Assert.Equal(1, namedStats.Completed);
+
+        async Task HoldAsync(string marker, CancellationToken cancellationToken)
+        {
+            if (marker == "occupied slot")
+            {
+                occupyingEntered.TrySetResult();
+                await releaseOccupying.Task.WaitAsync(cancellationToken);
+            }
+            else if (marker == "diagnostic")
+            {
+                diagnosticEntered.TrySetResult();
+                await releaseDiagnostic.Task.WaitAsync(cancellationToken);
+            }
+        }
     }
 
     [Theory(Timeout = 20_000)]
