@@ -110,8 +110,11 @@ public partial class StreamRelayTests
         var work = monitor.RunAsync(watching.Token);
         var top = new AirTop(monitor);
         var pending = WireHarness.StartStreamAsync(client, "live", ThreadPreviewTests.ChatBody, bound.Token);
-        var first = "data: {\"choices\":[{\"delta\":\r\ndata: {\"content\":\"hel"u8.ToArray();
-        var second = "lo\"}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"\\nworld\"}}]}\n\n"u8.ToArray();
+        var first = ": provider comment\r\ndata: {\"choices\":[{\"index\":0,\"delta\":\r\ndata: {\"reasoning_content\":\"plan"u8.ToArray();
+        var second = "ning\"}}]}\r\n\r\n"u8.ToArray();
+        var name = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call-a\",\"function\":{\"name\":\"lookup\"}}]}}]}\n\n"u8.ToArray();
+        var arguments = "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\\\"notes\\\"}\"}}]}}]}\n\n"u8.ToArray();
+        var answer = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\\nworld\"}}]}\n\n"u8.ToArray();
         try
         {
             await pipe.Writer.WriteAsync(first, bound.Token);
@@ -119,12 +122,29 @@ public partial class StreamRelayTests
             var (id, response) = await pending;
             using var stream = response;
             monitor.WatchPreviews(true, id);
-            while (top.Read().Threads.At(0)?.Detail != "User\ncurrent\n\nAssistant\nhello\nworld")
-                await Task.Delay(10, bound.Token);
+            await ObserveDetailAsync("User\ncurrent\n\nReasoning\nplanning\n\nAssistant\n—");
+            await pipe.Writer.WriteAsync(name, bound.Token);
+            await ObserveDetailAsync("Tool calls\nlookup  call-a\n—\n\nAssistant\n—");
+            await pipe.Writer.WriteAsync(arguments, bound.Token);
+            await ObserveDetailAsync("Tool calls\nlookup  call-a\n{\"path\":\"notes\"}\n\nAssistant\n—");
+            await pipe.Writer.WriteAsync(answer, bound.Token);
+            await ObserveDetailAsync("Assistant\nhello\nworld");
             Assert.Equal("Executing", top.Read().Threads[0, 2]);
+            using var receipt = await client.GetAsync("/admin/thread-previews?ticket=" + id, bound.Token);
+            Assert.True(receipt.Headers.CacheControl?.NoStore);
+            using var doc = JsonDocument.Parse(await receipt.Content.ReadAsByteArrayAsync(bound.Token));
+            var detail = doc.RootElement.GetProperty("Detail");
+            Assert.Equal("current", detail.GetProperty("User").GetString());
+            Assert.Equal("hello\nworld", detail.GetProperty("Reply").GetString());
+            var choice = Assert.Single(detail.GetProperty("Choices").EnumerateArray());
+            Assert.Equal("planning", choice.GetProperty("Reasoning").GetString());
+            var tool = Assert.Single(choice.GetProperty("ToolCalls").EnumerateArray());
+            Assert.Equal("lookup", tool.GetProperty("Name").GetString());
+            Assert.Equal("{\"path\":\"notes\"}", tool.GetProperty("Arguments").GetString());
             await pipe.Writer.WriteAsync(Done, bound.Token);
             await pipe.Writer.CompleteAsync();
-            Assert.Equal(first.Concat(second).Concat(Done), WithoutComments(await stream.Content.ReadAsByteArrayAsync(bound.Token)));
+            Assert.Equal(first.Concat(second).Concat(name).Concat(arguments).Concat(answer).Concat(Done),
+                WithoutComments(await stream.Content.ReadAsByteArrayAsync(bound.Token)));
             while (!Equals("Completed", top.Read().Threads[0, 2])) await Task.Delay(10, bound.Token);
         }
         finally
@@ -132,6 +152,12 @@ public partial class StreamRelayTests
             await pipe.Writer.CompleteAsync();
             await watching.CancelAsync();
             try { await work; } catch (OperationCanceledException) when (watching.IsCancellationRequested) { }
+        }
+
+        async Task ObserveDetailAsync(string expected)
+        {
+            while (top.Read().Threads.At(0)?.Detail.Contains(expected, StringComparison.Ordinal) != true)
+                await Task.Delay(10, bound.Token);
         }
     }
 }
@@ -153,12 +179,14 @@ public sealed class ThreadPreviewTests
         previews.Start(other, "current");
         previews.Start(b, "current");
         previews.Observe(a, "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n"u8);
+        Event(previews, a, """{"choices":[{"delta":{"reasoning":"old reasoning","function_call":{"name":"old"}}}]}""");
         a.StoreTerminalState(TicketState.Failed);
         previews.UpdateState(a);
         previews.Observe(other, "data: {\"choices\":[{\"delta\":{\"content\":\"elsewhere\"}}]}\n\n"u8);
         previews.Observe(b, "data: {bad\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"mine\"}}]}\n\n"u8);
         b.StoreTerminalState(TicketState.Cancelled);
         previews.UpdateState(b);
+        Event(previews, b, """{"choices":[{"delta":{"reasoning":"post-cancel"}}]}""");
         var snapshot = previews.Snapshot(null);
         Assert.Equal("Cancelled", snapshot.Threads[0].State);
         Assert.Equal(new ThreadPreviewDetail("b", "current", "mine"), snapshot.Detail);
@@ -181,4 +209,98 @@ public sealed class ThreadPreviewTests
         Assert.Null(previews.Snapshot("t0").Detail);
         Assert.Equal("…" + new string('x', 16383), snapshot.Detail?.Reply);
     }
+
+    [Fact]
+    public void ReorderedChoicesAndToolAliasesKeepFragmentsSeparate()
+    {
+        var previews = new ThreadPreviews();
+        var ticket = Ticket("structured", "thread");
+        previews.Start(ticket, "current");
+        Event(previews, ticket, """
+            {"choices":[{"index":1,"delta":{"content":"other","tool_calls":[{"index":0,"function":{"name":"other","arguments":"1"}}]}},
+            {"delta":{"content":"main","reasoning":"duplicate","reasoning_content":"plan ","tool_calls":[
+            {"function":{"name":"look","arguments":"{\"path\":\"a\\"},"id":"lookup","index":0},
+            {"id":"write","function":{"name":"write","arguments":"{"}}]},"index":0}]}
+            """.ReplaceLineEndings(""));
+        Event(previews, ticket, """
+            {"choices":[{"index":0,"delta":{"reasoning":"next","tool_calls":[
+            {"index":1,"id":"write","function":{"arguments":"}"}},
+            {"id":"lookup","function":{"name":"up","arguments":"b\"}"}},
+            {"index":0,"id":"write","function":{"name":"wrong","arguments":"corrupt"}},
+            {"function":{"name":"anonymous","arguments":"corrupt"}}],
+            "function_call":{"name":"legacy","arguments":"{\"value\":"}}},
+            {"index":1,"delta":{"content":" reply","tool_calls":[{"index":0,"function":{"arguments":"2"}}]}}]}
+            """.ReplaceLineEndings(""));
+        Event(previews, ticket, """{"choices":[{"index":0,"delta":{"content":" reply","function_call":{"arguments":"true}"}}}]}""");
+        var detail = Assert.IsType<ThreadPreviewDetail>(previews.Snapshot(ticket.Id).Detail);
+        Assert.Equal("current", detail.User);
+        Assert.Equal("main reply", detail.Reply);
+        Assert.True(detail.Omitted);
+        var primary = Assert.Single(detail.Choices, choice => choice.Index == 0);
+        Assert.Equal("plan next", primary.Reasoning);
+        Assert.Equal(detail.Reply, primary.Content);
+        Assert.Collection(primary.ToolCalls,
+            call => Assert.Equal(new(0, "lookup", "lookup", "{\"path\":\"a\\b\"}"), call),
+            call => Assert.Equal(new(1, "write", "write", "{}"), call),
+            call => Assert.Equal(new(null, null, "legacy", "{\"value\":true}") { Legacy = true }, call));
+        var alternate = Assert.Single(detail.Choices, choice => choice.Index == 1);
+        Assert.Equal("other reply", alternate.Content);
+        Assert.Equal("12", Assert.Single(alternate.ToolCalls).Arguments);
+    }
+
+    [Fact]
+    public void InvalidAndOversizedEventsCannotMutateRetainedTextAndDoneSealsIt()
+    {
+        var previews = new ThreadPreviews();
+        var ticket = Ticket("structured", "thread");
+        previews.Start(ticket, "current");
+        Event(previews, ticket, """{"choices":[{"delta":{"content":"uncommitted","reasoning":"uncommitted"}}],"bad":}""");
+        Event(previews, ticket, """{"choices":[{"delta":{"reasoning":"\uD800"}}]}""");
+        Event(previews, ticket, """{"choices":[{"delta":{"content":"unindexed"}},{"index":1,"delta":{"reasoning":"other"}}]}""");
+        Event(previews, ticket, "{\"choices\":[{\"delta\":{\"content\":\"" +
+            new string('x', ThreadPreviews.MaxObservationBytes) + "\"}}]}");
+        Event(previews, ticket, """{"choices":[{"index":0,"delta":{"content":"kept","reasoning_content":"forêt"}}]}""");
+        Event(previews, ticket, "[DONE]");
+        Event(previews, ticket, """{"choices":[{"index":0,"delta":{"content":"late","reasoning":"late"}}]}""");
+        var detail = Assert.IsType<ThreadPreviewDetail>(previews.Snapshot(ticket.Id).Detail);
+        Assert.True(detail.Omitted);
+        Assert.Equal("kept", detail.Reply);
+        Assert.Equal("forêt", Assert.Single(detail.Choices, choice => choice.Index == 0).Reasoning);
+        Assert.Equal("other", Assert.Single(detail.Choices, choice => choice.Index == 1).Reasoning);
+    }
+
+    [Fact]
+    public void StructuredProviderTextAndMetadataStayBounded()
+    {
+        var previews = new ThreadPreviews();
+        var ticket = Ticket("structured", "thread");
+        previews.Start(ticket, "current");
+        string reply = "🏔" + new string('r', 16383);
+        Event(previews, ticket, "{\"choices\":[{\"delta\":{\"content\":\"" + reply + "\"}}]}");
+        Event(previews, ticket, "{\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"🏔" + new string('s', 2047) + "\"}}]}");
+        for (int index = 0; index < 40; index++)
+        {
+            Event(previews, ticket, FormattableString.Invariant($$$"""
+                {"choices":[{"index":0,"delta":{"tool_calls":[{"index":{{{index}}},"function":{"name":"tool","arguments":"🏔{{{new string('q', 511)}}}"}}]}}]}
+                """));
+        }
+        for (int index = 1; index < 12; index++)
+            Event(previews, ticket, FormattableString.Invariant($$$"""{"choices":[{"index":{{{index}}},"delta":{"content":"also"}}]}"""));
+        var detail = Assert.IsType<ThreadPreviewDetail>(previews.Snapshot(ticket.Id).Detail);
+        Assert.True(detail.Omitted);
+        Assert.Equal("…" + new string('r', 8192), detail.Reply);
+        Assert.Equal(4, detail.Choices.Length);
+        var primary = Assert.Single(detail.Choices, choice => choice.Index == 0);
+        Assert.True(primary.Truncated);
+        Assert.Equal("…" + new string('s', 2047), primary.Reasoning);
+        Assert.Equal(6, primary.ToolCalls.Length);
+        Assert.All(primary.ToolCalls, call =>
+        {
+            Assert.True(call.Truncated);
+            Assert.Equal("…" + new string('q', 511), call.Arguments);
+        });
+    }
+
+    private static void Event(ThreadPreviews previews, RouterTicket ticket, string json) =>
+        previews.Observe(ticket, Encoding.UTF8.GetBytes("data: " + json + "\n\n"));
 }

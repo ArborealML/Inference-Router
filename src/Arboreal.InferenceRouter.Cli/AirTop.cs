@@ -154,11 +154,45 @@ internal sealed class AirTop(RouterMonitor monitor)
         {
             var title = Text(row.Title ?? row.ThreadId);
             var detail = previews?.Detail is { } d && d.TicketId == row.TicketId
-                ? $"User\n{PreviewText(d.User)}\n\nAssistant\n{PreviewText(d.Reply)}" : "Loading preview…";
+                ? ThreadDetail(d) : "Loading preview…";
             rows.Add(new(row.ThreadId, "Thread", title, detail,
                 PreviewTicket: row.TicketId, Cells: [title, Text(row.Model), Text(row.State)]));
         }
         return new(["Thread", "Model", "State"], rows.ToArray());
+    }
+
+    private static string ThreadDetail(ThreadPreviewDetail detail)
+    {
+        var text = new StringBuilder("User\n").Append(PreviewText(detail.User));
+        var choices = detail.Choices ?? [];
+        var primary = Array.Find(choices, static choice => choice?.Index == 0);
+        AppendChoice(text, primary, detail.Reply);
+        foreach (var choice in choices)
+        {
+            if (choice is null || choice.Index == 0) continue;
+            text.Append(CultureInfo.InvariantCulture, $"\n\nChoice {choice.Index}");
+            AppendChoice(text, choice, choice.Content);
+        }
+        if (detail.Omitted) text.Append("\n\nSome preview details were omitted.");
+        return text.ToString();
+    }
+
+    private static void AppendChoice(StringBuilder text, ThreadPreviewChoice? choice, string? content)
+    {
+        if (choice?.Reasoning is { Length: > 0 } reasoning) text.Append("\n\nReasoning\n").Append(PreviewText(reasoning));
+        if (choice?.ToolCalls is { Length: > 0 } calls)
+        {
+            text.Append("\n\nTool calls");
+            foreach (var call in calls)
+            {
+                if (call is null) continue;
+                text.Append('\n').Append(Text(call.Name));
+                if (call.Id is { } id) text.Append("  ").Append(Text(id));
+                else if (call.Index is { } index) text.Append(CultureInfo.InvariantCulture, $"  #{index}");
+                text.Append('\n').Append(PreviewText(call.Arguments));
+            }
+        }
+        text.Append("\n\nAssistant\n").Append(PreviewText(content));
     }
 
     private static string PreviewText(string? value) => string.IsNullOrEmpty(value) ? "—" :

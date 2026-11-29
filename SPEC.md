@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.235)
+Status: draft, continuously revised (v0.12.237)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.237 — project bounded provider reasoning and streamed tool calls into the ordinary Threads inspector (§§10, 11, 14).
 
 - v0.12.235 — require the authority's exact human approval before it commits a workstation lowering and check the enrolled initial classification before activating session proofs (§§5.6.2, 14).
 
@@ -5207,12 +5209,34 @@ exclusive cursor described above.
 
 The ordinary listener exposes `GET /admin/thread-previews`. It returns the latest admitted
 streamed chat for each of up to 64 recent threads in `Threads`. Optional `ticket` selects
-one preview detail; otherwise the newest row supplies it. The detail keeps up to 2,048 UTF-16
-code units from the last user message and a 16 KiB UTF-8 tail of assistant text. Complete SSE
-events contribute reply text while the original client bytes continue unchanged. The view
-tracks queued, executing and terminal states, carries no request bodies or credentials,
-and is held in memory. The response uses `Cache-Control: no-store`. Only trusted operators
-with access to the ordinary admin listener should inspect it.
+one preview detail; otherwise the newest row supplies it. `User` keeps up to 2,048 UTF-16
+code units from the last user message. `Reply` keeps the UTF-8 tail for choice zero.
+A singleton choice without an index also contributes to that primary tail. Unindexed
+items in a multi-choice event are ambiguous and do not contribute. This keeps
+reordered choices from mixing replies.
+
+The additive `Choices` array is empty for a plain reply. A structured preview records
+up to four choices, including the primary choice, and six tool calls across them.
+Each choice carries its content and the reasoning text the provider actually emitted.
+A nonempty `reasoning_content` takes precedence over `reasoning` within a delta.
+Modern calls are grouped by choice and the tool's explicit index or complete ID (up to
+128 UTF-8 bytes). A fragment with both can associate the two. Unidentified and
+conflicting fragments are omitted. Legacy `function_call` has a distinct slot per
+choice. Names and arguments append as text. Argument fragments may contain incomplete
+JSON and are presented with their literal inner escapes.
+
+One 16 KiB provider-text buffer per ticket is shared by all fields. A plain reply uses
+the full buffer. A structured preview uses 8 KiB for primary reply, 2 KiB for primary
+reasoning, 384 bytes per text field of each alternate choice, and 128 name bytes plus
+512 argument bytes per retained call. UTF-8 tails use an ellipsis when truncated.
+Structured flags identify truncated choice or call text, and `Omitted` marks skipped
+details. The observation parses complete SSE event payloads up to 64 KiB after framing
+and validates them before capture. Oversized or malformed observations leave the
+original client bytes intact. A terminal ticket or `[DONE]` closes the preview.
+
+The view tracks queued, executing and terminal states and retains previews in memory.
+The response uses `Cache-Control: no-store`. Only trusted operators with access to
+the ordinary admin listener should inspect it.
 
 On the ordinary listener, `GET /admin/status?requests=1` adds current assigned requests
 and eligible unassigned queue entries to engine rows. Per-ticket and opt-in status records
@@ -5265,7 +5289,7 @@ The terminal monitor uses a selectable table and detail pane. The table keeps th
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
 
-`air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
+`air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. The selected thread shows the latest user prompt, provider reasoning, emitted tool names and argument text, and assistant output as they arrive. Tool-call previews show the provider's requested calls. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
 
 The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnect adds a continuity warning because the feed has no instance identifier. A sequence gap or detected reset adds a timeline marker and schedules a fresh status and exact-ticket read. The exclusive cursor makes a non-advancing first event after reconnect evidence of a possible restart even when its payload repeats. The monitor starts a new segment and deduplicates sequences within it. Engine, residency and queue snapshots are immutable. Entering a queue exits ticket follow and compares the same reporting identifier used on the feed. Long model names can share a reporting identifier. Each successful snapshot sorts gauge rows once, and the terminal reads visible cells by index as events arrive. A failed gauge poll retains the last successful snapshot and its age. Ticket lookup failures mark the last known state stale; an explicit 404 replaces it with unknown or expired. Retry delay ranges from 250 ms to five seconds. An idle connected feed has no heartbeat requirement.
 
@@ -6389,6 +6413,12 @@ accepted ownership, retirement before reassignment or deadline settlement, and o
 wait observation across ticket status and the feed. Commercial-provider backoff requires the
 actual provider's admission contract.
 
+- **Live Threads previews** (`ThreadPreviewTests`, `StreamRelayTests` and
+  `tools/air-top/check-navigation.py --relay`): hold ordinary streams after
+  reasoning, tool name and argument fragments and verify the selected prompt and
+  each update through the terminal. Exercise both relay credit settings and
+  compare provider bytes, including comments. Cover interleaved choices, aliases,
+  malformed and oversized events, bounded UTF-8 tails and displaced tickets.
 - **Owned mutable sensitivity** (`OwnedPrivatePolicyTests`): delay the final private
   HTTP handoff on either side of consumption, check possible exposure separately from
   captured requests, and exercise an independently progressing group during persistence.
