@@ -1,20 +1,22 @@
 ---
 id: TASK-243
 title: Show connected hosts and commercial providers in the air top Hosts tab
-status: To Do
+status: Blocked
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:34:00Z'
+updated_date: '2026-11-29T05:06:00Z'
 labels: []
 milestone: m-15
 dependencies: []
+priority: high
 ordinal: 242000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Add a Hosts tab to air top so an operator can see which machines and commercial providers are connected to the router and what each can serve.
+The owner’s source assignment in TASK-246 unblocks the next monitor feature. The Hosts tab should show connected machines and commercial providers, their engines and observed work.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -27,5 +29,13 @@ Add a Hosts tab to air top so an operator can see which machines and commercial 
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Use the existing air top tab and table controls. Populate a host and provider inventory from the authorized router status surface, adding only missing fields needed for this view. Exercise a mixed fleet and a disconnect with synthetic status updates.
+Add Hosts as a fifth selectable table using the existing status poll. Return a stable machine or provider ID and kind from the router. Use enrolled identity where available. Support explicit inventory labels for ordinary remote engines behind tunnels. Keep unclassified engines visible with unknown identity. Separate observed reachability from model readiness. Preserve scoped visibility and per-engine capacity. Exercise two machines, one commercial provider, a disconnect and selection stability. Run the released client in a disposable terminal.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Pulled forward as the next monitor feature. Ordinary status exposes engine health and capacity but no physical host ID. The deployment includes remote engines reached over loopback and an ordinary commercial endpoint. The client cannot group them correctly from addresses. Deployment of the separate host manager and protected commercial routing can proceed independently.
+
+The review submission requires owner reauthentication. Keep the prepared mixed-fleet plan for resubmission.
+<!-- SECTION:NOTES:END -->
