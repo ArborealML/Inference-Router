@@ -200,11 +200,12 @@ public static partial class ServerApp
         ThreadPriority? declaredPriority;
         string? threadId;
         long? numericContext;
+        bool automaticContext;
         try
         {
             declaredPriority = PriorityFromHeader(ctx);
             threadId = InferenceThreadFromHeader(ctx);
-            numericContext = NumericContextFromHeader(ctx);
+            (numericContext, automaticContext) = NumericContextFromHeader(ctx);
             if (owned is not null && threadId is { Length: > 96 })
                 throw new RouterRequestException("invalid_request", "the owned thread name exceeds its limit");
         }
@@ -270,10 +271,11 @@ public static partial class ServerApp
                     ThreadTitle = owned is null ? ReadThreadLabel(ctx, "X-Inference-Thread-Title") : null,
                     TmuxSession = owned is null ? ReadThreadLabel(ctx, "X-Inference-Tmux-Session") : null,
                     Profile = tuning?.Target.Tier ?? ProfileFromHeader(ctx, "X-Inference-Profile"),
-                    PreferredProfile = owned is null && tuning is null && numericContext is null
+                    PreferredProfile = owned is null && tuning is null && numericContext is null && !automaticContext
                         ? ProfileFromHeader(ctx, "X-Inference-Preferred-Profile") : null,
                     RequiredContext = tuning?.RequiredContext ?? RequiredContextFromHeader(ctx),
                     NumericContextMinimum = numericContext,
+                    AutomaticContextFit = automaticContext,
                 },
             };
             if (owned is null) ticket = await router.EnqueueHttpAsync(threadId, request, ct).ConfigureAwait(false);
@@ -351,16 +353,23 @@ public static partial class ServerApp
         return long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) && v > 0 ? v : null;
     }
 
-    private static long? NumericContextFromHeader(HttpContext ctx)
+    private static (long? Minimum, bool Automatic) NumericContextFromHeader(HttpContext ctx)
     {
         var headers = ctx.Request.Headers;
-        if (!headers.TryGetValue(ProtectedIngressProtocol.NumericContext, out var values)) return null;
+        if (!headers.TryGetValue(ProtectedIngressProtocol.NumericContext, out var values)) return default;
         if (headers.ContainsKey("X-Inference-Profile") || headers.ContainsKey("X-Inference-Required-Context") ||
-            values.Count != 1 || values[0] is not { Length: >= 1 and <= 19 } raw || raw[0] == '0' ||
-            raw.AsSpan().IndexOfAnyExceptInRange('0', '9') >= 0 ||
-            !long.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out var minimum))
-            throw new RouterRequestException("invalid_context", "X-Inference-Context requires one positive decimal floor without legacy context or profile headers.");
-        return minimum;
+            values.Count != 1 || values[0] is not { } raw)
+            throw InvalidContextHeader();
+        var automatic = raw.StartsWith(ProtectedIngressProtocol.AutomaticContextPrefix, StringComparison.Ordinal);
+        var value = raw.AsSpan(automatic ? ProtectedIngressProtocol.AutomaticContextPrefix.Length : 0);
+        if (automatic && value.SequenceEqual("auto")) return (null, true);
+        if (value.Length is < 1 or > 19 || value[0] == '0' || value.IndexOfAnyExceptInRange('0', '9') >= 0 ||
+            !long.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var minimum))
+            throw InvalidContextHeader();
+        return (minimum, automatic);
+
+        static RouterRequestException InvalidContextHeader() => new("invalid_context",
+            "X-Inference-Context requires one positive decimal floor, v2:auto or v2:<floor>, without legacy context or profile headers.");
     }
 
     private static string? InferenceThreadFromHeader(HttpContext ctx)
@@ -745,7 +754,9 @@ public static partial class ServerApp
             .Select(engine => new CatalogEngine(engine.Name, engine.Catalog.Values.OrderBy(model => model.Name, StringComparer.Ordinal)
                 .Select(model => new CatalogModel(model.Name, model.Aliases,
                     model.Profile ?? (engine.Lifecycle == EngineLifecycleKind.Docker && model.ServingProfiles.Count == 1
-                        ? model.ServingProfiles[0].Name : null), model.ServingProfiles)).ToArray())).ToArray();
+                        ? model.ServingProfiles[0].Name : null), model.ServingProfiles,
+                    router.HasAutomaticContextFit(generation, engine.Name, model.Name, owned?.Group, owned?.Scope)
+                        ? ProtectedIngressProtocol.AutomaticContextVersion : null)).ToArray())).ToArray();
         var defaultModel = owned is null || engines.Any(engine => engine.Models.Any(model =>
             model.Id == settings.DefaultModel || model.Aliases.Contains(settings.DefaultModel, StringComparer.OrdinalIgnoreCase)))
             ? settings.DefaultModel : string.Empty;

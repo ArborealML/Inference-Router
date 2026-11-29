@@ -50,7 +50,7 @@ public sealed partial class RouterCore
 
     private bool TryFailHostedQueuedRequest(QueuedRequest request, ConfigurationGeneration generation)
     {
-        if (!generation.HasHostedForwarder || request.Ticket.OwnedPolicy is not null ||
+        if (!generation.HasHostedForwarder || request.Ticket.OwnedPolicy is not null || request.AutomaticFit is not null ||
             request.Request.Options is { Profile: not null } or { NumericContextMinimum: not null }) return false;
         RouterRequestException? failure;
         lock (_gate)

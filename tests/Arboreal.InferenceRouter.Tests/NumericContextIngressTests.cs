@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Server;
@@ -83,6 +84,10 @@ public sealed class NumericContextIngressTests
             """;
         var engine = RouterConfigLoader.Load(text).Engines["maya"];
         Assert.Equal(new MayaContextFitDefinition(MayaContextFit.Renderer, Model, "fixture", TemplateDigest, 8), engine.MayaContextFit);
+        var native = text.Replace("deepseek-text-v1", "deepseek-native-v1", StringComparison.Ordinal);
+        Assert.Equal(MayaContextFit.NativeRenderer, RouterConfigLoader.Load(native).Engines["maya"].MayaContextFit!.Renderer);
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(native.Replace("context_reserve = 8",
+            "context_reserve = 9", StringComparison.Ordinal)));
         Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(text.Replace("127.0.0.1", "192.0.2.1", StringComparison.Ordinal)));
         Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(text.Replace("deepseek-text-v1", "unproven", StringComparison.Ordinal)));
         var unlimited = text.Replace("kind = ", "response_timeout_ms = 0\nkind = ", StringComparison.Ordinal);
@@ -120,6 +125,11 @@ public sealed class NumericContextIngressTests
     [InlineData("65536", "65536", null)]
     [InlineData("9223372036854775808", null, null)]
     [InlineData("auto", null, null)]
+    [InlineData("v2:0", null, null)]
+    [InlineData("v2:065536", null, null)]
+    [InlineData("v2:9223372036854775808", null, null)]
+    [InlineData("v2:auto", "65536", null)]
+    [InlineData("v2:auto", null, "X-Inference-Profile")]
     [InlineData("", null, null)]
     [InlineData("65536", null, "X-Inference-Profile")]
     [InlineData("65536", null, "X-Inference-Required-Context")]
@@ -250,10 +260,13 @@ public sealed class NumericContextIngressTests
     }
 
     [Theory(Timeout = 25_000)]
-    [InlineData(true, false)]
-    [InlineData(false, false)]
-    [InlineData(true, true)]
-    public async Task OwnedCountRequiresSeparateScopeAndKeepsExistingToolRestriction(bool permitCount, bool mutable)
+    [InlineData(true, false, false)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, true)]
+    [InlineData(true, true, true)]
+    public async Task OwnedCountRequiresSeparateScopeAndKeepsExistingToolRestriction(bool permitCount, bool mutable, bool automatic)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -266,6 +279,8 @@ public sealed class NumericContextIngressTests
         {
             using var call = new HttpRequestMessage(new HttpMethod(ctx.Request.Method), "http://127.0.0.1" + ctx.Request.Path);
             if (ctx.Request.Method == "POST") call.Content = new StreamContent(ctx.Request.Body);
+            if (ctx.Request.Headers.TryGetValue(MayaContextFit.NativeHeader, out var proof))
+                call.Headers.Add(MayaContextFit.NativeHeader, proof.ToString());
             using var reply = await bridge.SendAsync(call, ctx.RequestAborted);
             ctx.Response.StatusCode = (int)reply.StatusCode;
             ctx.Response.ContentType = reply.Content.Headers.ContentType?.ToString();
@@ -273,7 +288,8 @@ public sealed class NumericContextIngressTests
         });
         await upstream.StartAsync(ct);
         var endpoint = new Uri(upstream.Urls.Single() + "/v1");
-        var config = MakeConfig(backend, enrolled: true, endpoint, owned: true);
+        var config = MakeConfig(backend, enrolled: true, endpoint, owned: true, automatic: automatic);
+        var floor = automatic ? "v2:auto" : "65536";
         var directory = Directory.CreateTempSubdirectory("air-numeric-policy-");
         try
         {
@@ -295,7 +311,7 @@ public sealed class NumericContextIngressTests
             http.DefaultRequestHeaders.Add("X-Fixture-Caller", "yes");
             // The owned transport validates the original private dialect before resolution.
             const string plain = """{"model":"alias","messages":[{"role":"user","content":"hello"}],"max_tokens":1,"reasoning_effort":"none"}""";
-            using var tools = Request(plain.Insert(1, Tools), ["65536"]);
+            using var tools = Request(plain.Insert(1, Tools), [floor]);
             using var disallowed = await http.SendAsync(tools, ct);
             Assert.Equal(HttpStatusCode.Forbidden, disallowed.StatusCode);
             Assert.Empty(backend.CountBodies);
@@ -304,11 +320,17 @@ public sealed class NumericContextIngressTests
             // Wait for an independently reported serving window before requesting a ready resident.
             var router = app.Services.GetRequiredService<RouterCore>();
             Assert.True(await router.CurrentGeneration.Engines["maya"].ProbeHealthOnceAsync(ct));
-            using var request = Request(plain, ["65536"]);
+            using var request = Request(plain, [floor]);
             using var response = await http.SendAsync(request, ct);
             var allowed = permitCount && !mutable;
             Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, response.StatusCode);
-            if (allowed) Assert.Equal(Assert.Single(backend.CountBodies), Assert.Single(backend.InferenceBodies));
+            if (allowed)
+            {
+                var sent = Assert.Single(backend.InferenceBodies);
+                Assert.Equal(automatic ? 2 : 1, backend.CountBodies.Count);
+                Assert.All(backend.CountBodies, body => Assert.Equal(body, sent));
+                if (automatic) Assert.Single(backend.NativePlans);
+            }
             else
             {
                 Assert.Empty(backend.CountBodies);
@@ -327,7 +349,8 @@ public sealed class NumericContextIngressTests
     public void RefusesUnqualifiedRenderShapes(string find, string replace) => Assert.Throws<RouterRequestException>(() =>
         MayaContextFit.ReadOutputLimit(Encoding.UTF8.GetBytes(Chat.Replace(find, replace, StringComparison.Ordinal))));
 
-    internal static RouterConfig MakeConfig(HttpMessageHandler backend, bool enrolled, Uri? endpoint = null, bool owned = false, int responseTimeout = 600_000, int streamBuffer = 0) => new()
+    internal static RouterConfig MakeConfig(HttpMessageHandler backend, bool enrolled, Uri? endpoint = null, bool owned = false,
+        int responseTimeout = 600_000, int streamBuffer = 0, bool automatic = false) => new()
     {
         Listen = "http://127.0.0.1:0",
         DefaultModel = Model,
@@ -345,7 +368,8 @@ public sealed class NumericContextIngressTests
                 Health = new HealthProbeDefinition { Path = "/props", ContextPath = "default_generation_settings.n_ctx", IntervalMs = 60_000 },
                 ModelsEndpoint = "/v1/models",
                 ResponseTimeoutMs = responseTimeout,
-                MayaContextFit = enrolled ? new(MayaContextFit.Renderer, Model, "fixture", TemplateDigest, 8) : null,
+                MayaContextFit = enrolled ? new(automatic ? MayaContextFit.NativeRenderer : MayaContextFit.Renderer,
+                    Model, "fixture", TemplateDigest, 8) : null,
                 Catalog = new Dictionary<string, EngineModelDefinition>
                 {
                     [Model] = new() { Name = Model, Aliases = ["alias"] },
@@ -354,7 +378,7 @@ public sealed class NumericContextIngressTests
         },
     };
 
-    private static HttpRequestMessage Request(string body, string[]? floor = null)
+    internal static HttpRequestMessage Request(string body, string[]? floor = null)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, "/v1/chat/completions")
         {
@@ -367,45 +391,93 @@ public sealed class NumericContextIngressTests
     internal sealed class MayaFixture : HttpMessageHandler
     {
         public int Count { get; init; } = 33;
+        public int Window { get; init; } = 98_304;
+        public int Hidden { get; init; } = 17;
         public string ResidentModel { get; init; } = Model;
         public string? Condition { get; init; }
         public bool HoldCount { get; init; }
+        public int? HoldCountAt { get; init; }
+        public bool HoldInference { get; init; }
+        public volatile bool NotReady;
         public TaskCompletionSource CountEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseCount { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CountCancelled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource InferenceEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReleaseInference { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ConcurrentQueue<byte[]> CountBodies { get; } = new();
         public ConcurrentQueue<byte[]> InferenceBodies { get; } = new();
+        public ConcurrentQueue<string> NativePlans { get; } = new();
+        public ConcurrentQueue<string> ReadsAfterFinalCount { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            if (request.Method == HttpMethod.Get && CountBodies.Count >= 2) ReadsAfterFinalCount.Enqueue(request.RequestUri!.AbsolutePath);
             string json;
             switch (request.RequestUri!.AbsolutePath)
             {
                 case "/v1/models":
+                    if (NotReady)
+                        return new(HttpStatusCode.ServiceUnavailable);
                     json = Condition == "roster-change" && !CountBodies.IsEmpty
-                        ? """{"data":[{"id":"unverified","status":{"value":"loaded"},"meta":{"n_ctx":98304}}]}"""
-                        : """{"data":[{"id":"fixture-model","status":{"value":"loaded"},"meta":{"n_ctx":98304}}]}""";
+                        ? $$"""{"data":[{"id":"unverified","status":{"value":"loaded"},"meta":{"n_ctx":{{Window}} } }]}"""
+                        : $$"""{"data":[{"id":"fixture-model","status":{"value":"loaded"},"meta":{"n_ctx":{{Window}} } }]}""";
                     break;
                 case "/health":
-                    json = """{"model":"fixture-model","status":"ok","version":"fixture","max_context":98304}""";
+                    json = $$"""{"model":"fixture-model","status":"ok","version":"fixture","max_context":{{Window}} }""";
                     break;
                 case "/props":
                     var template = Condition == "renderer" || Condition == "renderer-change" && !CountBodies.IsEmpty ? "wrong" : "fixture-template";
-                    json = $$"""{"model_alias":"fixture-model","default_generation_settings":{"n_ctx":98304},"total_slots":1,"chat_template":"{{template}}"}""";
+                    json = $$"""{"model_alias":"fixture-model","default_generation_settings":{"n_ctx":{{Window}} },"total_slots":1,"chat_template":"{{template}}"}""";
                     break;
                 case "/api/tokens":
-                    CountBodies.Enqueue(await request.Content!.ReadAsByteArrayAsync(cancellationToken));
-                    CountEntered.TrySetResult();
-                    if (HoldCount)
+                case "/api/request-fit":
+                    var bytes = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+                    CountBodies.Enqueue(bytes);
+                    if (HoldCount || HoldCountAt == CountBodies.Count)
                     {
+                        CountEntered.TrySetResult();
                         try { await ReleaseCount.Task.WaitAsync(cancellationToken); }
                         finally { if (cancellationToken.IsCancellationRequested) CountCancelled.TrySetResult(); }
                     }
+                    if (request.RequestUri.AbsolutePath == "/api/request-fit")
+                    {
+                        if (Condition == "native-invalid")
+                            return new(HttpStatusCode.BadRequest) { Content = new StringContent(
+                                """{"error":{"code":"invalid_request_fit","message":"private upstream detail"}}""",
+                                Encoding.UTF8, "application/json") };
+                        using var body = JsonDocument.Parse(bytes);
+                        var max = body.RootElement.TryGetProperty("max_tokens", out var number) ? number.GetInt32() :
+                            body.RootElement.GetProperty("max_completion_tokens").GetInt32();
+                        var total = Count + max + Hidden + 8;
+                        var digest = Condition == "native-body" ? new string('0', 64) : Convert.ToHexStringLower(SHA256.HashData(bytes));
+                        var plan = Condition == "native-drift" && CountBodies.Count == 2 ? new string('b', 64) : new string('a', 64);
+                        var fit = (total <= Window) != (Condition == "native-fits") ? "true" : "false";
+                        var required = Condition == "native-total" ? total + 1 : total;
+                        json = $$"""
+                            {"format":"maya-deepseek-fit-v1","model":"fixture-model","request_sha256":"{{digest}}",
+                             "template_sha256":"{{TemplateDigest.ToLowerInvariant()}}","input_tokens":{{Count}},
+                             "output_tokens":{{max}},"hidden_growth":{{Hidden}},"native_slack":8,"required_context":{{required}},
+                             "max_context":{{Window}},"fits":{{fit}},"plan":"{{plan}}"}
+                            """;
+                        break;
+                    }
                     var approximate = Condition == "approximate" ? "true" : "false";
-                    json = $$"""{"tokens":{{Count}},"images":0,"max_context":98304,"approximate":{{approximate}}}""";
+                    json = $$"""{"tokens":{{Count}},"images":0,"max_context":{{Window}},"approximate":{{approximate}}}""";
                     break;
                 case "/v1/chat/completions":
-                    InferenceBodies.Enqueue(await request.Content!.ReadAsByteArrayAsync(cancellationToken));
+                    var inference = await request.Content!.ReadAsByteArrayAsync(cancellationToken);
+                    InferenceBodies.Enqueue(inference);
+                    InferenceEntered.TrySetResult();
+                    if (HoldInference) await ReleaseInference.Task.WaitAsync(cancellationToken);
+                    if (request.Headers.TryGetValues(MayaContextFit.NativeHeader, out var tokens))
+                    {
+                        NativePlans.Enqueue(tokens.Single());
+                        using var body = JsonDocument.Parse(inference);
+                        if (body.RootElement.TryGetProperty("stream", out var stream) && stream.ValueKind == JsonValueKind.True)
+                            return new(HttpStatusCode.OK) { Content = new StringContent(
+                                "data: {\"model\":\"fixture-model\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"fixture response\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n",
+                                Encoding.UTF8, "text/event-stream") };
+                    }
                     json = """{"choices":[{"message":{"content":"fixture response"}}]}""";
                     break;
                 default:

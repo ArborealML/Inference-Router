@@ -78,6 +78,8 @@ an authenticating TLS proxy or an enrolled protected listener. See the
 
 ### In progress
 
+On an enrolled warm Maya DeepSeek text route, the v2 API supports automatic context fit and explicit token floors. The router measures the queued request before dispatch. Cold counting and installed Pi v2 support are pending. [Context fit](SPEC.md#numeric-context-fit-for-enrolled-maya)
+
 The protected router can use authenticated host managers, fixed-placement
 ingresses and a single writer with durable ticket and use records. Those paths
 require independent authority and confinement evidence on the installed
