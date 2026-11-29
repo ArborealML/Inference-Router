@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.203)
+Status: draft, continuously revised (v0.12.204)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.204 — restore the four-page terminal monitor, live ordinary thread previews and optional request metadata. Owned listeners and forwarders exclude unscoped preview capture and inspection (§§6.1, 10–11).
 - v0.12.203 — let operators force literal outbound inference headers on ordinary forward-only engines and enrolled direct chat providers. Bind commercial declarations to the protected enrollment and keep headers confined to the configured destination (§7).
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
@@ -4849,6 +4850,26 @@ TASK-11 tracks the richer ticket fields, event coverage and status rates propose
 views, along with a feed heartbeat, a bounded recent-request journal and deliberate admin
 schema and casing work (§15.1). The current feed supports filtering and reconnect with the
 exclusive cursor described above.
+
+### Thread previews and request inspection
+
+The ordinary listener exposes `GET /admin/thread-previews`. It returns the latest admitted
+streamed chat for each of up to 64 recent threads in `Threads`. Optional `ticket` selects
+one preview detail; otherwise the newest row supplies it. The detail keeps up to 2,048 UTF-16
+code units from the last user message and a 16 KiB UTF-8 tail of assistant text. Complete SSE
+events contribute reply text while the original client bytes continue unchanged. The view
+tracks queued, executing and terminal states, carries no request bodies or credentials,
+and is held in memory. The response uses `Cache-Control: no-store`. Only trusted operators
+with access to the ordinary admin listener should inspect it.
+
+On the ordinary listener, `GET /admin/status?requests=1` adds current assigned requests
+and eligible unassigned queue entries to engine rows. Per-ticket and opt-in status records
+carry bounded title/tmux labels, requested exact profile, dispatched profile when observed
+and the requested context. Display labels are accepted as one percent-encoded value of
+up to 1,536 characters and decoded to at most 128 characters without control or format
+characters. They do not affect routing. Owned listeners retain their existing scoped
+status and ticket views. Owned inference does not capture thread previews or ordinary
+labels, and owned listeners and forwarders deny the unscoped preview endpoint.
 
 ## 11. CLI
 
