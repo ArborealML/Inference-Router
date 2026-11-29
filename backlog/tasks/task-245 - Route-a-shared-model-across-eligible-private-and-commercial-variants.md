@@ -1,7 +1,7 @@
 ---
 id: TASK-245
 title: Route a shared model across eligible private and commercial variants
-status: Preparing
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:47:00Z'
@@ -30,3 +30,9 @@ A shared model request can match a private quant-qualified model and a commercia
 <!-- SECTION:PLAN:BEGIN -->
 Trace shared and exact names through discovery, placement, protected admission and payload construction. Reproduce the live catalog shape with synthetic private and commercial endpoints in both orders. Exercise sensitive, capacity-limited, budget-exhausted and authorized funded requests. Reuse the existing authorities for policy, capacity and spend.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+A local-first fixture with an 8,192-token quant rejected a 16,384-token request although the hosted route advertised 1,048,576. Reversing engine declaration order returned success. A protected request with enrolled equivalence returned policy_route_denied before placement. An exact-quant control reached only the intended private engine.
+<!-- SECTION:NOTES:END -->
