@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.241)
+Status: draft, continuously revised (v0.12.242)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.242 — anchor and preserve the ordered workstation sensitivity operation history (§§5.6.2, 11, 14).
 
 - v0.12.241 — retry durable workstation sensitivity approvals on the active writer lease (§§5.6.2, 14).
 
@@ -3162,18 +3164,38 @@ operation eligible for redelivery. An acknowledgment committed before reply
 loss ends delivery even when the writer never receives that reply. Exact
 replay returns the already committed outcome without changing policy revision.
 A stale unapplied approval is ineligible.
-The workstation writer submits exact group snapshot evidence with each head
-advance. The authority records the confirmed policy revision and level under
-the same group lock that decides approval. A change from sensitive to
-insensitive must contain the exact lowering operation and grant in its
-digest-verified mutation journal. The authority matches that mutation to its
-approved intent and the anchored predecessor policy revision before it commits
-the new head and application receipt together. Acknowledgment requires that
-durable application receipt. Changes to the attempt journal can advance its
-sequence while leaving the policy revision eligible for approval.
-Initial group publication requires the enrolled fresh or legacy sensitivity.
-Caller activation requires both the digest-verified root association and its
-matching confirmed initial group policy revision.
+The workstation writer submits the exact group snapshot on each advance.
+The authority verifies the raw head digest, store, owner, group and bound
+session. It publishes the head, effective policy, versioned operation count
+and typed history fingerprint together under the group lock that decides
+approval. A new group starts with the enrolled fresh or legacy sensitivity and
+an empty history. Each successor preserves the exact ordered prefix and
+appends at most one operation, with a unique case-sensitive operation ID. The
+128-operation cap allows exact replay and attempt bookkeeping at capacity.
+
+An unchanged history permits changes to the attempt journal while keeping
+the effective sensitivity and policy revision. An escalation can raise
+sensitivity and advance that revision once, with zero to 128 possible exposures.
+An escalation that starts and ends sensitive records its outcome at the
+existing revision with zero exposures. Escalations carry an empty grant.
+A lowering requires a sensitive predecessor, a single revision increment,
+zero exposures and an exact independently approved, unapplied intent. The
+authority publishes the application receipt with the new head. The exact
+receipt permits acknowledgment without changing history. Approval binds to the
+policy revision, so bookkeeping and same-state escalation preserve eligibility.
+Exact retries retain the operation's original result and report the current
+policy separately. Caller activation still requires the digest-verified root
+association and matching confirmed initial group policy revision.
+
+The version 1 history fingerprint hashes the ordered typed records with SHA-256.
+It starts with the ASCII bytes `AIR workstation group operation history`, NUL,
+`v1`, NUL. Each record contributes a one-byte ASCII operation ID length and
+the ID bytes, signed big-endian 64-bit expected and resulting revisions, a
+signed big-endian 32-bit possible exposure count, one lowering byte (zero or
+one), and the 16 grant bytes in network order. Omitted lowering and grant
+fields use zero and the empty UUID. The independent raw head digest still
+covers the exact snapshot bytes.
+
 Protected launcher and human authentication belong to the installation. The
 ordinary router, Pi and its tools receive only their scoped operations.
 
@@ -5333,6 +5355,24 @@ directory with mode `0710` allows a provisioned group to reach the socket.
 The installer owns socket startup and boot ordering. The Unix socket path is
 at most 107 UTF-8 bytes.
 
+An authority upgraded from an enrollment without history anchors refuses
+normal startup until every persisted group has an anchor. For offline
+maintenance, stop the workstation writer and authority and let the existing
+writer lease expire. Copy the writer's matching `policy.<group>.confirmed`
+or `policy.<group>.proposed` bytes to a separate root-owned mode `0700`
+directory. Preserve the names and use mode `0600` regular files with one link.
+Run `air serve --workstation-policy-authority DIRECTORY --anchor-history PREIMAGE_DIRECTORY`
+as root. This command holds the existing exclusive authority lock and starts
+no listener. It checks the already recorded head digest and the scoped
+history before atomically adding the anchor for each group. It accepts the
+matching proposed bytes when the confirmed file is absent or differs from
+the recorded head. Already anchored groups need no copy, and maintenance
+can be repeated after a partial run. If neither file matches, recover the
+exact accepted bytes before serving. An old accepted history can establish the
+baseline for future comparisons. It cannot establish that earlier operations
+had independent human approval. Upgrade the writer and authority together,
+since an older authority cannot read the new persisted schema.
+
 `air serve --workstation-policy-control RUNTIME_DIRECTORY ACTION` and the
 authority confirm the OS root identity of their socket peer. The command exposes
 four named actions. `fresh OWNER SESSION` and `migrate OWNER SESSION` take the four
@@ -6557,6 +6597,13 @@ actual provider's admission contract.
   acknowledgment commits. Apply and acknowledge approved changes across two
   groups, including progress in one while the failed group waits. Recover and
   replay the committed lowering, then reopen after acknowledgment.
+- **Workstation operation history** is covered by `WorkstationPolicyStateTests`.
+  Submit valid next-head digests with deleted, inserted, reordered and edited
+  operation records. Confirm rejection with the head, effective policy and
+  approval intact. Append the approved lowering and replay its exact result.
+  Test 128 records, competing bookkeeping advances, and retirement at capacity.
+  Refuse missing or changed legacy bytes and anchor matching confirmed or
+  proposed bytes. Reopen both stores before acknowledging the committed lowering.
 - **Workstation approval delivery** is covered by `WorkstationApprovalDeliveryTests`.
   Rotate due approvals across groups, keep the exact selection until completion,
   and fill and drain the 4,096-slot mailbox. Check deferral for queued and

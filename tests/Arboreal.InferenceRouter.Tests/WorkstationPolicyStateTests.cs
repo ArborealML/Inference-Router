@@ -5,7 +5,7 @@ using Arboreal.InferenceRouter.Server.Commissioning;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class WorkstationPolicyStateTests
+public sealed partial class WorkstationPolicyStateTests
 {
     private const string PrivateEngine = "fixture-private";
 
@@ -348,15 +348,21 @@ public sealed class WorkstationPolicyStateTests
                 Assert.True(await authority.ApproveLoweringAsync(intent, ct));
                 Assert.False(await authority.AcknowledgeLoweringAsync(intent, ct));
                 var freshHead = Assert.IsType<OwnedPolicyHead>(await authority.ReadAsync(policy.Identity, fresh.Owner, freshGroup.Group, ct));
-                var lowerFresh = new OwnedPolicyStore.GroupSnapshot(1, policy.Identity, freshHead.Revision + 1,
-                    freshGroup with { Revision = raised.Revision + 1, Sensitive = false }, [], []);
+                var saved = await ReadHistorySnapshotAsync(routerPath, freshGroup.Group, ct);
+                var lowerFresh = saved with
+                {
+                    Sequence = freshHead.Revision + 1,
+                    Policy = saved.Policy with { Revision = raised.Revision + 1, Sensitive = false },
+                };
                 var mutation = new OwnedPolicyStore.MutationRecord(intent.Operation, raised.Revision, raised.Revision + 1, 0,
                     Lowered: true, Grant: grant);
                 Assert.False(await SubmitAsync(authority, lowerFresh, freshHead, ct));
-                Assert.False(await SubmitAsync(authority, lowerFresh with { Operations = [mutation with { Operation = "forged" }] }, freshHead, ct));
-                Assert.False(await SubmitAsync(authority, lowerFresh with { Operations = [mutation with { Grant = Guid.NewGuid() }] }, freshHead, ct));
-                Assert.False(await SubmitAsync(authority, lowerFresh with { Operations = [mutation with { ExpectedRevision = raised.Revision - 1 }] },
-                    freshHead, ct));
+                Assert.False(await SubmitAsync(authority, lowerFresh with
+                    { Operations = [.. saved.Operations, mutation with { Operation = "forged" }] }, freshHead, ct));
+                Assert.False(await SubmitAsync(authority, lowerFresh with
+                    { Operations = [.. saved.Operations, mutation with { Grant = Guid.NewGuid() }] }, freshHead, ct));
+                Assert.False(await SubmitAsync(authority, lowerFresh with
+                    { Operations = [.. saved.Operations, mutation with { ExpectedRevision = raised.Revision - 1 }] }, freshHead, ct));
                 Assert.Equal(freshHead, await authority.ReadAsync(policy.Identity, fresh.Owner, freshGroup.Group, ct));
             }
             var approval = new VerifiedHumanSensitivityApproval(intent.PolicyStore, intent.Owner, intent.Group,

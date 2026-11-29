@@ -59,7 +59,7 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
     private long? _closedAt;
     private int _inFlight;
 
-    internal static async Task<int> RunAsync(string directory, bool initialize, CancellationToken ct)
+    internal static async Task<int> RunAsync(string directory, bool initialize, CancellationToken ct, string? preimageDirectory = null)
     {
         if (!OperationHeadLinux.Supported || OperationHeadLinux.EffectiveUid() != 0) throw Unavailable();
         var (enrollment, certificate) = ProtectedServingFiles.Read(directory, read =>
@@ -70,14 +70,28 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
             return (enrolled, identity);
         });
         using (certificate)
-        using (var state = await WorkstationPolicyState.OpenAsync(directory, enrollment.Domain, enrollment.HumanLoweringGrant,
-            initialize, ct).ConfigureAwait(false))
         {
             if (certificate.GetCertHashString(HashAlgorithmName.SHA256) == enrollment.WriterLeafSha256) throw Unavailable();
-            if (initialize) return 0;
+            Func<string, bool, byte[]?>? readLegacy = null;
+            if (preimageDirectory is not null)
+            {
+                _ = ProtectedServingFiles.Read(preimageDirectory, static _ => true);
+                readLegacy = (group, proposed) => ReadLegacyPreimage(preimageDirectory, group, proposed);
+            }
+            using var state = await WorkstationPolicyState.OpenAsync(directory, enrollment.Domain, enrollment.HumanLoweringGrant,
+                initialize, ct, readLegacy).ConfigureAwait(false);
+            if (initialize || readLegacy is not null) return 0;
             await new WorkstationPolicyService(enrollment, state).ServeAsync(certificate, ct).ConfigureAwait(false);
             return 0;
         }
+    }
+
+    internal static byte[]? ReadLegacyPreimage(string directory, string group, bool proposed)
+    {
+        var name = "policy." + group + (proposed ? ".proposed" : ".confirmed");
+        if (!File.Exists(Path.Combine(directory, name))) return null;
+        try { return ProtectedServingFiles.Read(directory, read => read(name)); }
+        catch (Exception error) when (error is IOException or InvalidOperationException) { return null; }
     }
 
     internal async Task ServeAsync(X509Certificate2 certificate, CancellationToken ct, Action? listeningForTests = null)

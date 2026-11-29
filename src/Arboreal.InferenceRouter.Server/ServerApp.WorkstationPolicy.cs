@@ -50,9 +50,10 @@ public static partial class ServerApp
         if (!OperatingSystem.IsLinux() || args is not [_, { Length: > 0 } directory, ..] ||
             !ProtectedIngressStartup.IsCanonicalPath(directory) || args is not
             ([WorkstationAuthorityOption or WorkstationWriterOption, _] or
-             [WorkstationAuthorityOption or WorkstationWriterOption, _, "--initialize"] or [WorkstationControlOption, _, ..]))
+             [WorkstationAuthorityOption or WorkstationWriterOption, _, "--initialize"] or
+             [WorkstationAuthorityOption, _, "--anchor-history", { Length: > 0 }] or [WorkstationControlOption, _, ..]))
         {
-            Console.Error.WriteLine("Usage on Linux x64: serve --workstation-policy-authority DIRECTORY [--initialize], serve --workstation-policy-writer DIRECTORY [--initialize], or serve --workstation-policy-control RUNTIME_DIRECTORY ACTION.");
+            Console.Error.WriteLine("Usage on Linux x64: serve --workstation-policy-authority DIRECTORY [--initialize | --anchor-history PREIMAGE_DIRECTORY], serve --workstation-policy-writer DIRECTORY [--initialize], or serve --workstation-policy-control RUNTIME_DIRECTORY ACTION.");
             return 2;
         }
         using var stop = new CancellationTokenSource();
@@ -64,7 +65,8 @@ public static partial class ServerApp
             {
                 WorkstationControlOption => await RunWorkstationControlAsync(directory, args[2..], stop.Token).ConfigureAwait(false),
                 WorkstationWriterOption => await WorkstationPolicyWriter.RunAsync(directory, args.Length == 3, stop.Token).ConfigureAwait(false),
-                _ => await WorkstationPolicyService.RunAsync(directory, args.Length == 3, stop.Token).ConfigureAwait(false),
+                _ => await WorkstationPolicyService.RunAsync(directory, args.Length == 3, stop.Token,
+                    preimageDirectory: args.Length == 4 ? args[3] : null).ConfigureAwait(false),
             };
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { return 0; }
