@@ -266,12 +266,15 @@ public sealed partial class RouterCore
         PrefixAwareScheduler.RouteFit fit, int ordinal, long groupRevision, ExactTicketAdmission.TuningAdvice tuning, bool fullThread)
     {
         var model = request.Ticket.Model;
+        if (fullThread && request.AutomaticFit is not null)
+            return SupportsNumericCandidate(engine, model, request.Ticket.OwnedPolicy, automatic: true)
+                ? new(ordinal, 0, Tuning: tuning) : null;
         if (!fit.CanServeModel || engine.DirectChat is { } paid && request.CommercialService?.ContainsKey(paid) != true)
             return null;
         if (request.Request.Options?.Profile is not null &&
             !PrefixAwareScheduler.FitsRequiredProfile(request, fit.NamedProfile?.Profile)) return null;
         if (fit.HostedModelWindows && fit.ActiveContextWindow > 0 && fit.ActiveContextWindow < request.RequiredContextTokens) return null;
-        if (!fit.HostedModelWindows && request.Request.Options?.Profile is null && request.RequiredContextTokens > 0 &&
+        if (request.AutomaticFit is null && !fit.HostedModelWindows && request.Request.Options?.Profile is null && request.RequiredContextTokens > 0 &&
             (fit.PreferredProfile is null || fit.ActiveContextWindow < request.RequiredContextTokens) &&
             fit.ServingProfiles.Count > 0 && PrefixAwareScheduler.SmallestFittingProfile(fit.ServingProfiles, request.RequiredContextTokens) is null)
             return null;

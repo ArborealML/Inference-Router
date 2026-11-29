@@ -101,6 +101,18 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         }
     }
 
+    internal Lease? TryReserveResidentRead(QueuedRequest request, EngineRuntime engine)
+    {
+        lock (_gate)
+        {
+            if (ProbeUnderGate(request, engine, null, false) != Availability.Warm) return null;
+            var lease = new Lease(this, request, engine, null, false, default);
+            _uses.Add(lease);
+            Interlocked.Increment(ref _revision);
+            return lease;
+        }
+    }
+
     private Task<EngineRuntime.ObservedSwitchResult> Prepare(Lease owner, CancellationToken stop)
     {
         lock (_gate)

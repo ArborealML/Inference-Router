@@ -112,6 +112,15 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
                 engine.DispatchObservation, engine.NamedProfile, engine.ManagedResident, engine.ManagedColdProfiles,
                 engine.DefaultProfile, engine.HostedModelWindows, engine.PreferredProfile, engine.PreferredColdTarget), config) is { } target)
                 routes.Add(new(engine, target, AffinityScore(engine) - BusyScore(engine, request, config)));
+        if (request.AutomaticFit is not null)
+        {
+            routes.Sort(static (a, b) =>
+            {
+                var window = a.Engine.ActiveContextWindow.CompareTo(b.Engine.ActiveContextWindow);
+                return window != 0 ? window : string.CompareOrdinal(a.Engine.Name, b.Engine.Name);
+            });
+            return routes;
+        }
         if (request.PreferredProfile is not null)
         {
             // A known fitting ordinary resident wins over a legacy cold preference, even while its lanes are full.
@@ -169,6 +178,7 @@ public sealed class PrefixAwareScheduler : IRequestScheduler
         if ((!engine.Healthy && !engine.CanLoad) || engine.Switching || !engine.CanServeModel) return null;
         var model = request.Ticket.Model;
         var loaded = engine.Healthy && engine.LoadedModels.Contains(model, StringComparer.OrdinalIgnoreCase);
+        if (request.AutomaticFit is not null) return loaded ? new(false, null) : null;
         if (request.Request.Options?.NumericContextMinimum is { } floor)
         {
             if (loaded && engine.ActiveContextWindow >= floor && engine.Observation.Capability.Serving.TotalSlots > 0)

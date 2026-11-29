@@ -22,6 +22,7 @@ relative to the checkout unless the example specifies an absolute path.
 - v0.12.202 — dispatch ordinary hosted requests using the selected model's advertised serving window and an explicit shared concurrency bound. Surface unusable configuration and advertised overlimit without an upstream send (§§5.5, 6, 7.6).
 - v0.12.201 — add the read-only Pi `/sensitivity` command for the current session’s bound AIR policy group (§13.2).
 - v0.12.200 — make Pi context choices numeric windows. Ordinary selections send a token minimum and reuse fitting AIR residents independently of slot count. Restore saved named selections as windows and retain the opt-in separate floor preview (§13.2).
+- v0.12.199 — add versioned automatic context fit for qualified warm Maya DeepSeek residents. Measure the original queued body before selecting a route, then verify the selected worker's fresh body-bound plan before the inference POST. Preserve the protected request's deadline and cancel outstanding speculative reads at queue exit (§§6, 7.6, 10, 14).
 - v0.12.197 — expose the active Pi session’s verified read-only sensitivity through the extension bus and scoped AIR status (§13.2).
 - v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
 - v0.12.195 — configure each managed host’s authenticated operation budget. Keep immutable activation and dispatch cutoffs through recovery and include the selected host’s policy in Tune measurements (§§7, 11.3, 12.1).
@@ -3729,6 +3730,17 @@ accepts an explicit floor for chat completions. Catalog responses carry
 A client must observe that header at its actual ingress, since an older forwarder can strip
 the request header. Wire support is independent of route enrollment and availability.
 
+For automatic fit, send `X-Inference-Context: v2:auto` or `X-Inference-Context: v2:<tokens>`.
+The second form uses the same positive ASCII-decimal grammar. Both reject duplicates
+and conflicts with named profiles or legacy context headers. The version is part of the
+value, so a decimal-only parser refuses it. A current protected forwarder relays the
+value unchanged. An authorized catalog model on an enrolled engine has
+`ContextProtocol: "numeric-fit-v2"`. The field describes route enrollment. A
+warm resident still has to qualify on each request. The catalog keeps its v1 protocol
+header. Clients require that header at their actual ingress as well as the model's v2
+field. A relay built before it forwarded context headers can relay catalog JSON
+without relaying the required request header.
+
 A candidate requires an explicitly enrolled loopback Maya endpoint and current model,
 window, slot, version and template evidence. An owned request also requires current Chat
 and Tokenize authority for the same destination under a fixed policy snapshot. Mutable
@@ -4533,7 +4545,7 @@ tokens on that path and separate workload qualification.
 #### Numeric context fit for enrolled Maya
 
 The optional per-engine `maya_context_fit` table enrolls one canonical catalog `model`
-on a literal loopback `/v1` endpoint. It requires `renderer = "deepseek-text-v1"`,
+on a literal loopback `/v1` endpoint. The decimal-floor preview uses `renderer = "deepseek-text-v1"`,
 the exact renderer `version` and `template_sha256`, and an explicit integer
 `context_reserve` of at least eight tokens. Enrollment identifies the specific
 DeepSeek text rendering and output-limit behavior. A local managed enrollment also
@@ -4570,6 +4582,40 @@ the existing lifecycle checks. It then counts on the newly verified resident. If
 count proves that this resident is too small, the original fails before generation.
 Automatic escalation for rendered demand and coordination with Docker writers outside
 AIR's lifecycle group require separate authority.
+
+For v2, set `renderer = "deepseek-native-v1"` and `context_reserve = 8`.
+The request requires one choice and one explicit positive output cap. Maya's native
+`/api/request-fit` renderer qualifies text, tool history, forced tools and thinking
+under its own supported request shapes. Protected ingress continues to apply its
+existing text workload restrictions and requires current Chat and Tokenize grants to
+the same enrolled destination. The same exclusions for remote, journal-fenced and
+commercial routes apply.
+
+AIR projects the authorized canonical model and stream mode once. Each eligible warm
+resident independently measures the resulting bytes outside the scheduler lock and
+under the earlier remaining queue or engine cutoff. A managed local resident is held
+by a read lease during this operation. Unmeasured requests cannot compete for an engine
+slot or start a lifecycle transition. Native proof requires the reported identity,
+body and template digests, exact output cap, nonnegative hidden growth, eight native
+slack tokens and consistent arithmetic and fit verdict for the verified window.
+The greater of the resulting total and the optional floor is the route's demand.
+A busy fitting resident remains eligible for its existing window. AIR considers ready
+proven routes by smallest fitting window, then engine name, and respects physical
+capacity. An unproved cold route cannot start. A portable cold counter and promotion
+using qualified cross-recipe evidence require separate work.
+
+After selecting and reserving a fitting resident, AIR requires a fresh matching plan
+for the same bytes and worker, then attaches it as `X-Maya-Request-Fit` to the single
+inference POST. The backend revalidates the plan at its native generation boundary.
+The original protected ingress deadline still limits the fresh proof and the final
+handoff. AIR rechecks it before each exchange so a late timer cannot grant a send.
+If both cutoffs have elapsed, the earlier protected or engine deadline determines
+the result independently of which timer callback ran first.
+Taking or settling an original ticket cancels any unfinished speculative proof.
+Its read lease and capacity retire when that proof's physical exchange stops.
+Policy, deadline, worker or receipt changes fail without inference replay. Tests cover
+frozen buffered and streaming bytes, inconsistent arithmetic, stale plans, cold
+refusal and the existing private scope boundary.
 
 ### 7.7 Runtime configuration reload
 
@@ -4739,6 +4785,13 @@ Status: **0 warnings / 0 errors with warnings-as-errors, and an AOT publish with
 `[SuppressMessage]` sites are the only suppressions.
 
 ## 10. Observability
+
+An automatic context-fit ticket can wait with `context_fit_pending` while AIR
+measures eligible residents. Once a selected worker's bound proof passes,
+`RequiredContext` reports that route's measured demand with the optional floor.
+`AllocatedContext`, `PhysicalSlots` and `AdmissionTarget` separately report
+the window, physical parallelism and router admission limit. Receipt tokens
+and prompt bytes stay outside the read models.
 
 On commercial compositions, `/admin/status`, `air status` and `air top`
 report aggregate configured caps, reserved, possible and unknown attempts, cooling,
@@ -5976,6 +6029,13 @@ enriched with `air:{engine,profile,availability,loaded}`; the stable `air_error`
 and cohort/residency hysteresis in the scheduler (§12.3 hook).
 
 ## 14. Testing & acceptance
+
+- **Automatic Maya fit** (`AutomaticContextFitTests`, `NumericContextIngressTests`,
+  `DockerResidentAdoptionTests`): use ordinary and scoped chat ingress. Compare
+  the two measured bodies to the one upstream POST in buffered and both
+  streaming modes. Exercise late and contradictory receipts, queue expiry
+  during a held measurement, another fitting resident at full slot occupancy,
+  and a managed resident both before and after verified adoption.
 
 - **Configured direct chat** (`DirectChatTransportTests`): parse both formats and disabled
   examples. Use one router with two loopback provider definitions, inspect first-write
