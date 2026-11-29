@@ -44,7 +44,7 @@ dotnet run --project src/Arboreal.InferenceRouter.Cli -- serve -c router.example
 
 The `config` command validates the file offline. Keep its output private if you
 configured internal addresses, credential-file locations or lifecycle
-arguments. The second starts AIR at the sample's loopback address. Check the
+arguments. The second starts AIR at the sample's loopback address. On Linux, it returns once the user service is listening. Use `air stop` for graceful shutdown or `air stop --force` to kill the service. Use `serve --foreground` when running under another supervisor. Check the
 models reported by your backends before sending requests.
 
 ```bash
