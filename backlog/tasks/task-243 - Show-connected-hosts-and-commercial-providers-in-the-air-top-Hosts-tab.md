@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T03:34:00Z'
-updated_date: '2026-11-29T14:51:00Z'
+updated_date: '2026-11-29T15:26:00Z'
 labels: []
 milestone: m-15
 dependencies:
@@ -38,5 +38,5 @@ Add Hosts as a fifth selectable table using the existing status poll. Return a s
 <!-- SECTION:NOTES:BEGIN -->
 Pulled forward as the next monitor feature. Ordinary status exposes engine health and capacity but no physical host ID. The deployment includes remote engines reached over loopback and an ordinary commercial endpoint. The client cannot group them correctly from addresses. Deployment of the separate host manager and protected commercial routing can proceed independently.
 
-The review submission requires owner reauthentication. Keep the prepared mixed-fleet plan for resubmission.
+The mixed-fleet plan has been submitted for independent review. The live thread handoff frees the monitor implementation slot.
 <!-- SECTION:NOTES:END -->
