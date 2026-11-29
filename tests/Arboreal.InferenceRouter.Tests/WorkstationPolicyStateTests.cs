@@ -6,6 +6,8 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed class WorkstationPolicyStateTests
 {
+    private const string PrivateEngine = "fixture-private";
+
     [Fact(Timeout = 20000)]
     public async Task PinnedWorkstationWriterUsesAuthoritySocketForScopesAndApprovedOperations()
     {
@@ -23,7 +25,7 @@ public sealed class WorkstationPolicyStateTests
             using var authorityIdentity = DirectChatTransportTests.CreateExternalLeaf(ca, "fixture-authority");
             using var writerIdentity = DirectChatTransportTests.CreateExternalLeaf(ca, "fixture-writer");
             using var wrongIdentity = DirectChatTransportTests.CreateExternalLeaf(ca, "fixture-other");
-            var enrollment = new WorkstationPolicyEnrollment(1, Guid.NewGuid(), "owner", new('A', 64),
+            var enrollment = new WorkstationPolicyEnrollment(1, Guid.NewGuid(), "owner", PrivateEngine, new('A', 64),
                 writerIdentity.GetCertHashString(HashAlgorithmName.SHA256), Guid.NewGuid(), runtime.FullName, 1000);
             Assert.True(enrollment.IsValid());
             var peer = new CommercialAuthorityPeer(Path.Combine(runtime.FullName, WorkstationPolicyService.SocketName),
@@ -44,6 +46,7 @@ public sealed class WorkstationPolicyStateTests
                     Assert.Null(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Read, ct));
                     var early = Assert.IsType<VerifiedInferenceScope>(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Bootstrap, ct));
                     Assert.True(early.Permits(OwnedInferencePermission.CreateRoot));
+                    Assert.Equal([PrivateEngine], early.Allow);
                     using var policy = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(Path.Combine(directory.FullName, "policy"),
                         authority, authority, initialize: true, ct);
                     var group = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(early, null, true, ct));
@@ -51,6 +54,7 @@ public sealed class WorkstationPolicyStateTests
                     var read = Assert.IsType<VerifiedInferenceScope>(await authority.VerifyWorkstationCallerAsync(caller.Proofs.Read, ct));
                     Assert.Equal(group.Group, read.ExistingGroup);
                     Assert.False(read.Permits(OwnedInferencePermission.EscalateSensitivity));
+                    Assert.Equal([PrivateEngine], read.Allow);
                     var raised = await policy.EscalateAsync(group, "raise", group.Revision, ct);
                     var intent = new CommercialSensitivityIntent(policy.Identity, enrollment.HumanLoweringGrant, group.Owner, group.Group,
                         "lower", raised.Revision, Sensitive: false);
@@ -109,15 +113,17 @@ public sealed class WorkstationPolicyStateTests
                 Assert.True(await authority.BindCallerAsync(legacy, ct));
                 Assert.False(await authority.BindCallerAsync(legacy with { Kind = WorkstationConversationKind.Fresh }, ct));
                 Assert.False(await authority.BindCallerAsync(legacy with { Session = Guid.NewGuid() }, ct));
-                Assert.Null(authority.FindCaller(fresh.Proofs.Inference)?.Scope(fresh.Proofs.Inference));
+                Assert.Null(authority.FindCaller(fresh.Proofs.Inference)?.Scope(fresh.Proofs.Inference, PrivateEngine));
 
                 using var policy = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(routerPath, authority, authority, initialize: true, ct);
-                var freshLauncher = Assert.IsType<VerifiedInferenceScope>(authority.FindCaller(fresh.Proofs.Bootstrap)?.Scope(fresh.Proofs.Bootstrap));
-                var legacyLauncher = Assert.IsType<VerifiedInferenceScope>(authority.FindCaller(legacy.Proofs.Bootstrap)?.Scope(legacy.Proofs.Bootstrap));
+                var freshLauncher = Assert.IsType<VerifiedInferenceScope>(authority.FindCaller(fresh.Proofs.Bootstrap)?.Scope(fresh.Proofs.Bootstrap, PrivateEngine));
+                var legacyLauncher = Assert.IsType<VerifiedInferenceScope>(authority.FindCaller(legacy.Proofs.Bootstrap)?.Scope(legacy.Proofs.Bootstrap, PrivateEngine));
                 freshGroup = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(freshLauncher, null, true, ct));
                 legacyGroup = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(legacyLauncher, null, true, ct));
                 Assert.False(freshGroup.Sensitive);
                 Assert.True(legacyGroup.Sensitive);
+                Assert.Equal([PrivateEngine], freshGroup.Allow);
+                Assert.Equal([PrivateEngine], legacyGroup.Allow);
                 Assert.NotEqual(freshGroup.Group, legacyGroup.Group);
                 Assert.True(await authority.ConfirmCallerAsync(fresh.Session, policy.Identity, fresh.Owner, freshGroup.Group, ct));
                 Assert.True(await authority.ConfirmCallerAsync(legacy.Session, policy.Identity, legacy.Owner, legacyGroup.Group, ct));
@@ -141,7 +147,7 @@ public sealed class WorkstationPolicyStateTests
             Assert.Equal(new WorkstationLowering(intent, Approved: true), Assert.Single(recovered.ReadLowerings()));
             using var reopened = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(routerPath, recovered, recovered, cancellationToken: ct);
             var prior = Assert.IsType<OwnedPolicyGroup>(await reopened.ResolveAsync(
-                Assert.IsType<VerifiedInferenceScope>(recovered.FindCaller(fresh.Proofs.Read)?.Scope(fresh.Proofs.Read)), freshGroup.Group, false, ct));
+                Assert.IsType<VerifiedInferenceScope>(recovered.FindCaller(fresh.Proofs.Read)?.Scope(fresh.Proofs.Read, PrivateEngine)), freshGroup.Group, false, ct));
             Assert.True(prior.Sensitive);
             Assert.Equal(intent.ExpectedRevision, prior.Revision);
             var applied = await reopened.LowerAsync(prior, new(intent.PolicyStore, intent.Owner, intent.Group,
@@ -159,13 +165,14 @@ public sealed class WorkstationPolicyStateTests
         {
             AssertScope(caller.Proofs.Read, OwnedInferencePermission.Read);
             AssertScope(caller.Proofs.Escalation, OwnedInferencePermission.EscalateSensitivity);
-            AssertScope(caller.Proofs.Inference, OwnedInferencePermission.Inference | OwnedInferencePermission.Cancel);
+            AssertScope(caller.Proofs.Inference, OwnedInferencePermission.Inference);
 
             void AssertScope(string proof, OwnedInferencePermission permission)
             {
-                var scope = Assert.IsType<VerifiedInferenceScope>(authority.FindCaller(proof)?.Scope(proof));
+                var scope = Assert.IsType<VerifiedInferenceScope>(authority.FindCaller(proof)?.Scope(proof, PrivateEngine));
                 Assert.Equal(group.Group, scope.ExistingGroup);
                 Assert.Equal(permission, scope.Permissions);
+                Assert.Equal([PrivateEngine], scope.Allow);
             }
         }
     }

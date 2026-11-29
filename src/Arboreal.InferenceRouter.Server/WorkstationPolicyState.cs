@@ -30,16 +30,16 @@ internal sealed record WorkstationCaller(Guid Session, string Owner, Workstation
         Proofs is not null && Proofs.IsValid() && Kind is WorkstationConversationKind.Fresh or WorkstationConversationKind.Legacy &&
         (Group is null || Guid.TryParseExact(Group, "N", out var parsed) && parsed.ToString("N") == Group);
 
-    internal VerifiedInferenceScope? Scope(string digest)
+    internal VerifiedInferenceScope? Scope(string digest, string privateEngine)
     {
         if (digest == Proofs.Bootstrap)
             return new(Owner, OwnedInferencePermission.CreateRoot | OwnedInferencePermission.Read,
-                newRootIntent: Session.ToString("N"), newRootSensitive: Kind == WorkstationConversationKind.Legacy);
+                newRootIntent: Session.ToString("N"), allow: [privateEngine], newRootSensitive: Kind == WorkstationConversationKind.Legacy);
         if (Group is null) return null;
         var permission = digest == Proofs.Inference
-            ? OwnedInferencePermission.Inference | OwnedInferencePermission.Cancel
+            ? OwnedInferencePermission.Inference
             : digest == Proofs.Read ? OwnedInferencePermission.Read : OwnedInferencePermission.EscalateSensitivity;
-        return new(Owner, permission, existingGroup: Group);
+        return new(Owner, permission, existingGroup: Group, allow: [privateEngine]);
     }
 }
 

@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.227)
+Status: draft, continuously revised (v0.12.228)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.228 — bind workstation caller scopes to the enrolled private engine and restrict the inference credential to generation (§5.6.2).
 
 - v0.12.227 — add a stock independent workstation policy authority and OS-controlled scoped caller enrollment (§§5.6.2, 11, 14).
 
@@ -3084,7 +3086,9 @@ A trusted launcher enrolls an exact conversation identity with four distinct
 proof digests. The bootstrap proof allows binding that stable root. The read,
 escalation and inference proofs become usable only after the bound policy group
 is independently confirmed. The three session proofs carry only their scoped
-operations, and the inference proof includes cancellation of its own requests.
+operations. All session scopes and the durable root carry the exact independently
+enrolled private engine allow-list. Stream disconnect cancels its own request.
+Explicit ticket deletion requires a separate authorization.
 A trusted fresh launch starts insensitive. An explicit legacy migration with
 no existing verified association starts sensitive. Repeating a recorded
 association preserves its classification and group. A copied transcript or
@@ -5152,7 +5156,7 @@ blank authority state once. Without `--initialize` the same role serves the
 enrolled Unix socket. The root-owned authority directory uses mode `0700`,
 with fixed regular `0600` files `authority.json`, `authority-certificate.pem`
 and `authority-key.pem`. The [enrollment record](src/Arboreal.InferenceRouter.Server/WorkstationPolicyService.cs)
-specifies the domain, owner, exact writer manifest and TLS leaf digest, lowering
+specifies the domain, owner, private engine, writer manifest and TLS leaf digest, lowering
 grant, lease duration and canonical runtime directory. A root-owned runtime
 directory with mode `0710` allows a provisioned group to reach the socket.
 The installer owns socket startup and boot ordering. The Unix socket path is

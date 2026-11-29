@@ -394,8 +394,9 @@ internal sealed class CommercialAuthorityClient : IOwnedPolicyHeadAuthority, IOw
         if (_workstationIdentity is null) throw Unavailable();
         var reply = Require(await CallAsync(Request(CommercialAuthorityOperation.VerifyWorkstationCaller) with
             { CallerProofSha256 = digest }, ct).ConfigureAwait(false));
+        if (reply.WorkstationPrivateEngine is not { } engine || !OwnedPrivatePolicy.IsIdentifier(engine)) throw Unavailable();
         return reply.WorkstationCaller is { } caller && caller.IsValid() && caller.Proofs.Digests().Contains(digest, StringComparer.Ordinal)
-            ? caller.Scope(digest) : null;
+            ? caller.Scope(digest, engine) : null;
     }
 
     internal async ValueTask<bool> ConfirmWorkstationCallerAsync(Guid conversation, Guid store, string owner, string group, CancellationToken ct)

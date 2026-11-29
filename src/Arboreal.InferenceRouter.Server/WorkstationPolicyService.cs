@@ -13,11 +13,11 @@ using Arboreal.InferenceRouter.Server.Commissioning;
 
 namespace Arboreal.InferenceRouter.Server;
 
-internal sealed record WorkstationPolicyEnrollment(int Version, Guid Domain, string Owner, string WriterManifest,
+internal sealed record WorkstationPolicyEnrollment(int Version, Guid Domain, string Owner, string PrivateEngine, string WriterManifest,
     string WriterLeafSha256, Guid HumanLoweringGrant, string RuntimeDirectory, int LeaseMs)
 {
     internal bool IsValid() => Version == 1 && Domain != Guid.Empty && OwnedPrivatePolicy.IsIdentifier(Owner) &&
-        OperationHeadProtocol.IsCanonicalDigest(WriterManifest) && OperationHeadProtocol.IsCanonicalDigest(WriterLeafSha256) &&
+        OwnedPrivatePolicy.IsIdentifier(PrivateEngine) && OperationHeadProtocol.IsCanonicalDigest(WriterManifest) && OperationHeadProtocol.IsCanonicalDigest(WriterLeafSha256) &&
         HumanLoweringGrant != Guid.Empty && ProtectedIngressStartup.IsCanonicalPath(RuntimeDirectory) &&
         LeaseMs is >= 500 and <= 10_000;
 }
@@ -245,7 +245,8 @@ internal sealed class WorkstationPolicyService(WorkstationPolicyEnrollment enrol
                 CommercialAuthorityOperation.AdvanceGroup when request.Owner is { } owner && request.Group is { } group && request.ProposedPolicy is { } next =>
                     reply with { Accepted = await state.CompareAndCommitAsync(request.PolicyStore, owner, group, request.PreviousPolicy, next, ct).ConfigureAwait(false) },
                 CommercialAuthorityOperation.VerifyWorkstationCaller when OperationHeadProtocol.IsCanonicalDigest(request.CallerProofSha256) =>
-                    reply with { Accepted = true, WorkstationCaller = state.FindCaller(request.CallerProofSha256!) },
+                    reply with { Accepted = true, WorkstationCaller = state.FindCaller(request.CallerProofSha256!),
+                        WorkstationPrivateEngine = enrollment.PrivateEngine },
                 CommercialAuthorityOperation.ConfirmWorkstationCaller when request.Owner is { } owner && request.Group is { } group =>
                     reply with { Accepted = await state.ConfirmCallerAsync(request.Conversation, request.PolicyStore, owner, group, ct).ConfigureAwait(false) },
                 CommercialAuthorityOperation.RequestSensitivityLowering when request.SensitivityIntent is { } intent && IsEnrolled(intent) =>

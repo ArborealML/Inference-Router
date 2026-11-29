@@ -51,7 +51,8 @@ internal sealed record CommercialAuthorityReply(int Version, CommercialAuthority
     bool ProvisionSpend = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SubscriptionIngress[]? PendingSubscriptions = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] SignedManagerWriterGrant[]? ManagerGrants = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkstationCaller? WorkstationCaller = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] WorkstationCaller? WorkstationCaller = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WorkstationPrivateEngine = null)
 {
     internal bool Matches(CommercialAuthorityRequest request) => Version == CommercialAuthorityRequest.CurrentVersion &&
         Domain == request.Domain && Manifest == request.Manifest && Nonce == request.Nonce && Operation == request.Operation &&
