@@ -1,11 +1,11 @@
 ---
 id: TASK-188
 title: Make the Pi extension that runs be the Pi extension that is reviewed
-status: To Do
+status: Preparing
 assignee:
-  - '@claire'
+  - '@gpt-6.2-sol-release'
 created_date: '2026-11-25T10:50:00Z'
-updated_date: '2026-11-28T23:57:00Z'
+updated_date: '2026-11-29T01:40:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -29,7 +29,5 @@ The launcher selects an installed AIR entry for Pi and its subagents. The tracke
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-At eaa31f6 the generated entry was 36,193 bytes, SHA-256 9a9285b64b08c96dd0742a88f91c752f48b7fd3874f014bb109f59ff1f57e134. The on-disk launcher target was 40,499 bytes, SHA-256 885191605d54da2e9f2ff2459a2a664390c9b90b350267f9b24737095001a2e7. None of the 26 distinct entry bundles reconstructed from reachable AIR revisions matched. The installed entry also changes thread metadata, priority, output limits and near-window warnings. Qualify these behaviors when reconciling the copies. Two fresh Pi RPC tests passed using the generated bundle. Both failed with a copy of the installed entry because it omitted the exact profile header. The tests exercised a held tool with queued follow-up and manual compaction against a loopback router. The production launch remains unverified.
-
-The current installed entry was reconstructed as two editable source files. Running the tracked assembler on them reproduced all 40,499 bytes and the recorded 88519160 digest. A fresh isolated Pi process confirmed preferred four-lane profile, 262144-token floor, high priority and 65536-token DeepSeek output. Tracked main sent an exact four-lane profile and capped output at 8192 on the same fixture. Preserve installed behavior when reconciling the sources.
+The installed 40,499-byte entry matched its byte-exact reconstruction (SHA-256 885191605d54da2e9f2ff2459a2a664390c9b90b350267f9b24737095001a2e7). The 56,123-byte entry generated from 6565573 differs. A fresh comparison on the same 262144-token window found identical outgoing body limits in both bundles: DeepSeek 65536 and Qwen 32768. Main sent an exact four-lane name and the installed bundle sent a preferred name that AIR does not consume. TASK-184 removes both from ordinary Pi requests. Compare priority, session-local warnings and fresh launcher identity before replacing the installed artifact.
 <!-- SECTION:NOTES:END -->
