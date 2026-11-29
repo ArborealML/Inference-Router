@@ -1,11 +1,11 @@
 ---
 id: TASK-233
 title: Manage the existing Bonsai peer through the standalone host manager
-status: Preparing
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T00:24:00Z'
+updated_date: '2026-11-29T00:39:00Z'
 labels: []
 milestone: m-6
 dependencies: []
@@ -29,7 +29,7 @@ The primary router can already stream from the peer’s running Bonsai through a
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Start with the exact running HIP llama-server and its source. Compare accepted-connection, queue, cancellation, slot release and HIP completion points against existing AIR broker support. Use the smallest supported integration that binds these events to an original request. Qualify the change off-host before a bounded cutover, then exercise the two ingresses in the cluster qualification.
+Use the existing socket identity, task registration and terminal receipt from the threaded adapter. In the measured single-slot HIP fork, bind the original task before posting and claim it before slot selection changes prompt cache. Retain a cancellation tombstone across the popped, yielded and reposted task. Record every batch contribution by original ID, including prefill without output. Join the owning HIP scheduler with synchronization trimming disabled before slot reset or a deferred successor wake. Explicitly stop the HTTP reader before seal. Refuse ambiguous completion. Build against the pinned source and qualify normal delivery, pre-slot cancellation and both orders of descriptor closure and physical retirement. Keep the existing peer resident available through preparation.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes

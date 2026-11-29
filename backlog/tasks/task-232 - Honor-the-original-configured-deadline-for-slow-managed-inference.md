@@ -1,11 +1,11 @@
 ---
 id: TASK-232
 title: Configure managed operation timeouts per host
-status: Ready for Review
+status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-28T22:21:00Z'
-updated_date: '2026-11-29T00:30:00Z'
+updated_date: '2026-11-29T00:47:00Z'
 labels: []
 milestone: m-18
 dependencies: []
@@ -16,7 +16,7 @@ ordinal: 231000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The owner requires an operator setting on each managed host for activation and inference. The writer currently imposes a fixed two-minute operation deadline on both model activation and inference. The standalone manager cancels in-flight work when that deadline expires. On the measured peer the 27B backend took about 268 seconds from input preparation to a ready roster. The Flash backend took 272.5 seconds from a ready roster to its original completed response. The same requests can exceed the manager cap even when their configured budgets and original ticket permit them.
+Wake when TASK-124 records the installed peer’s slow original requests through physical completion. Configurable operation budgets for each managed host have landed.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -24,7 +24,7 @@ The owner requires an operator setting on each managed host for activation and i
 - [ ] #1 A valid slow activation or dispatch can finish within its approved configuration and original writer deadline, including through forwarded ingress. The short transport setup timeouts remain separately bounded.
 - [ ] #2 The selected host’s configured operation timeout and any earlier caller or ticket deadline apply. Recovery and retries cannot extend the original deadline, repeat physical work or free an unresolved use.
 - [ ] #3 Test activation and dispatch around the former two-minute limit. For each original peer request, record the offer, original cutoff, readiness, first output and conclusive physical retirement.
-- [ ] #4 Load two distinct host budgets from operator configuration. Changing one host changes only its activation, inference and Tune limits. Support values above five minutes without a hidden global cap. Document units, default and an example.
+- [x] #4 Load two distinct host budgets from operator configuration. Changing one host changes only its activation, inference and Tune limits. Support values above five minutes without a hidden global cap. Document units, default and an example.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -38,5 +38,5 @@ Preserve the original ingress cutoff in Tune and bind the selected host policy i
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [previous hosted failure](https://github.com/ArborealML/Inference-Router/actions/runs/46201638922/job/141154950694) and [board run](https://github.com/ArborealML/Inference-Router/actions/runs/46203419122/job/141160600246) observed a second readiness poll at expiry. The correction passed 49 focused cases and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46202752461/job/141158448011). The [per-host timeout fix](https://github.com/ArborealML/Inference-Router/pull/135) now bounds upload and delivery by the original lease, cleans up abandoned durable admission and releases every dequeued byte exactly once. Independent review cleared a5061fc, which passed 118 focused Release tests. With publication held, the client received the complete 408 without a ticket header; releasing publication settled the flush false and returned all credits. Integrate the newer main documentation and qualify hosted CI.
+The [per-host configuration](https://github.com/ArborealML/Inference-Router/pull/135) merged at 167e970 after [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46206726340). The prior [main failure](https://github.com/ArborealML/Inference-Router/actions/runs/46206574804) at 71bec40 observed an extra readiness poll at expiry. The merged correction bounds upload and delivery by the lease and releases each byte once. The independent review and 118 focused Release cases covered the held-publication cutoff. Record original peer operation timing and terminal evidence through TASK-124.
 <!-- SECTION:NOTES:END -->

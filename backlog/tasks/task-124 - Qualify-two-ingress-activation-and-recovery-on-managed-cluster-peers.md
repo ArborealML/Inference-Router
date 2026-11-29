@@ -5,7 +5,7 @@ status: Preparing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-18T20:32:00Z'
-updated_date: '2026-11-28T23:45:00Z'
+updated_date: '2026-11-29T00:47:00Z'
 labels: []
 milestone: m-6
 dependencies:
@@ -17,7 +17,6 @@ dependencies:
   - TASK-228
   - TASK-229
   - TASK-233
-  - TASK-232
 ordinal: 122000
 ---
 

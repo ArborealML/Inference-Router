@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-29T00:22:00Z'
+updated_date: '2026-11-29T00:46:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -17,7 +17,7 @@ ordinal: 176000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Review corrections are underway for restoring preview state. Pi separates its conversation and compaction ceiling, an intentional per-request minimum and actual request fit. AIR owns physical parallelism. Numeric ingress and verified installed parity precede general rollout.
+Pi separates its conversation and compaction ceiling, an intentional request minimum and the capacity AIR selects. AIR owns physical parallelism. An explicit-floor preview is under integration; automatic fit and verified installation remain open.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -39,5 +39,5 @@ Reuse catalog/session controls and existing tracked extension; use current/priva
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [explicit-floor preview](https://github.com/ArborealML/Inference-Router/pull/138) at 247568e passed 28 Pi fixture tests, five catalog cases and five numeric cases on the installer-generated extension. It separates a 1M ceiling from a 64K minimum. Initial review found that a saved explicit floor can dispatch after the opt-in is removed. Refuse that dispatch until the user clears or reenables the selection. Preserve legacy routing otherwise. Full no-floor automatic fit and release remain open.
+The [explicit-floor preview](https://github.com/ArborealML/Inference-Router/pull/138) at 651cff4 passed 32 Pi loopback tests including both sensitivity extension load orders, plus 115 router tests. A 1M conversation ceiling can accompany a 64K intentional minimum. Restoring a saved opt-in selection with preview disabled refuses before sending. Stream buffering preserves the count deadline. The deployed client still needs verified no-floor automatic fit and installation.
 <!-- SECTION:NOTES:END -->
