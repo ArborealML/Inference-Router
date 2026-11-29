@@ -1,7 +1,7 @@
 ---
 id: TASK-208
 title: Linearize sensitivity escalation and human declassification
-status: Preparing
+status: Blocked
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
@@ -17,7 +17,7 @@ ordinal: 208000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implement durable autonomous escalation and privileged revision-bound de-escalation plus the final send-authorization ordering. AIR verifies a scoped privilege; the external human control/sandbox layer establishes and protects it. Do not implement human authentication or sandboxing.
+The owner’s source assignment in TASK-246 is needed to resume implementation. Implement durable autonomous escalation and privileged revision-bound de-escalation plus the final send-authorization ordering. AIR verifies a scoped privilege; the external human control/sandbox layer establishes and protects it. Do not implement human authentication or sandboxing.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

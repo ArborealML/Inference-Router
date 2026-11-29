@@ -1,7 +1,7 @@
 ---
 id: TASK-245
 title: Route a shared model across eligible private and commercial variants
-status: In Progress
+status: Blocked
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:47:00Z'
@@ -15,7 +15,7 @@ ordinal: 244000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-A shared model request can match a private quant-qualified model and a commercial upstream ID. Preserve both identities. Apply the existing sensitivity, capacity, model-equivalence and budget rules to eligible destinations. Reordering engines must preserve the outcome. The live catalog exposed an absent context window for the commercial row although the provider reported one.
+The owner’s source assignment in TASK-246 is needed to resume implementation. A shared model request can match a private quant-qualified model and a commercial upstream ID. Preserve both identities. Apply the existing sensitivity, capacity, model-equivalence and budget rules to eligible destinations. Reordering engines must preserve the outcome. The live catalog exposed an absent context window for the commercial row although the provider reported one.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
