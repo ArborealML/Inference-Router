@@ -473,12 +473,14 @@ class TurnSelectionTest(unittest.TestCase):
             pi.prompt("/fixture-reload")
             pi.prompt("/context")
             self.assertTrue(any("observed window 32768" in event.get("message", "") for event in pi.seen))
+            self.assertEqual("off", pi.send("get_state")["thinkingLevel"])
             pi.prompt("One resident fits the saved minimum")
             pi.settled()
             posts = router.snapshot()
             self.assertEqual(1, len(posts))
             post, = posts
             self.assertEqual("65536", post["context"])
+            self.assertNotIn("reasoning_effort", post["body"])
             self.assertIsNone(post["profile"])
             self.assertIsNone(post["preferred"])
 
