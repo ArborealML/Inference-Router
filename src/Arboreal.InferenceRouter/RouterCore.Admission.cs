@@ -196,7 +196,9 @@ public sealed partial class RouterCore
         var displayId = threadId;
         if (policy is not null && threadId is not null) threadId = ScopedThreadKey(policy.Key, threadId);
         var opts = request.Options;
-        var explicitContext = opts?.RequiredContext ?? 0;
+        var numeric = opts?.NumericContextMinimum is not null;
+        var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
+        if (numeric) MayaContextFit.ValidateBody(request);
         var promptChars = PromptCharsProbe(request.Body);
         var createdAt = _clock.GetUtcNow();
         var timestamp = ReadQueueTimestamp();
@@ -221,7 +223,8 @@ public sealed partial class RouterCore
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
             var required = request.Tuning?.RequiredContext ?? (opts?.Profile is not null ? Math.Max(estimated, explicitContext)
                 : explicitContext > 0 ? explicitContext : estimated);
-            var commercialService = ReadCommercialService(generation, model, request, estimated, policy);
+            var commercialService = numeric ? null : ReadCommercialService(generation, model, request, estimated, policy);
+            if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy);
             var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
                 generation.Engines.Values.Any(e => e.DirectChat is not null && e.DeclaresModel(model) &&
                     (policy is null || AllowsOwnedRoute(policy, e))) &&
@@ -231,7 +234,7 @@ public sealed partial class RouterCore
                 (policy is null || AllowsOwnedRoute(policy, engine)) &&
                 engine.GetProfile(model, profile) is { } tier && tier.MaxContext >= required && SupportsNamedEngineProfile(engine, model, tier));
             var hopeless = CapabilityScan.DefinitelyHopeless(generation.Capabilities, model);
-            var noFit = policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler
+            var noFit = !numeric && policy is null && !hopeless && explicitContext > 0 && _scheduler is PrefixAwareScheduler
                 ? LargestInsufficientConfiguredTier(generation, model, explicitContext)
                 : null;
             BeforeEnqueueCommitForTests?.Invoke();

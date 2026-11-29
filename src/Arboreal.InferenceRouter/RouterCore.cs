@@ -287,6 +287,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (state != TicketState.Queued || !ReferenceEquals(Volatile.Read(ref t.DispatchWait)?.Report, wait)) wait = null;
             var upstream = state is TicketState.Completed or TicketState.Cancelled or TicketState.Failed
                 ? t.StreamObservation : null;
+            var numericFit = Volatile.Read(ref t.ContextFit);
             var effective = t.OwnedPolicy is { } admitted ? _ownedPolicy?.Store.ReadEffectivePolicy(admitted.Key) : null;
             return new TicketSnapshot
             {
@@ -315,6 +316,10 @@ public sealed partial class RouterCore : IInferenceRouter
                     2 => true,
                     _ => null,
                 },
+                RequiredContext = numericFit?.Required,
+                AllocatedContext = numericFit?.Window,
+                PhysicalSlots = numericFit?.Lanes,
+                AdmissionTarget = numericFit?.AdmissionTarget,
                 DestinationTrust = t.OwnedPolicy is null ? null : SelectedDestinationTrust(t.Engine, t.SelectedCommercial),
                 CommercialMayHaveSent = t.CommercialMayHaveSent ? true : null,
                 CommercialEvidence = t.CommercialEvidence,
@@ -617,6 +622,8 @@ public sealed partial class RouterCore : IInferenceRouter
         // candidate can serve or activate. They must not displace an actual route awaiting capacity.
         var refuseCold = _admission is not null && _hostManager is null || routes is null || routes.TrueForAll(route => route.Target.SwitchRequired &&
             !HasLifecycleRoute(request, generation.Engines[route.Engine.Name]));
+        var numericHasReadyRoute = request.Request.Options?.NumericContextMinimum is not null &&
+            routes?.Exists(static route => !route.Target.SwitchRequired) == true;
         var routeCount = routes?.Count ?? 1;
         var spendRefusals = 0;
         for (var routeIndex = 0; routeIndex < routeCount; routeIndex++)
@@ -633,6 +640,11 @@ public sealed partial class RouterCore : IInferenceRouter
             var candidate = selection.Request;
             var engine = generation.Engines[selection.Decision.Engine!];
             var info = routes is null ? Array.Find(infos, item => item.Name == engine.Name)! : routes[routeIndex].Engine;
+            if (numericHasReadyRoute && selection.Decision.SwitchRequired)
+            {
+                evaluation.Record(info, "skipped", new("context_fit_resident_preferred", engine.Name));
+                continue;
+            }
             if (!refuseCold && selection.Decision.SwitchRequired && !HasLifecycleRoute(candidate, engine))
             {
                 var noLifecycle = new Blocker("engine_lifecycle_unavailable", engine.Name);
@@ -1462,6 +1474,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var group = LocalGroup(engine.Name);
         var named = candidate.Request.Options?.Profile;
         var serving = observation.Capability.Serving;
+        if (candidate.Request.Options?.NumericContextMinimum is not null && !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy))
+            return new(profile, group, new("context_fit_unavailable", engine.Name));
         if (candidate.Ticket.CommercialPreparation is { } metered && !ReferenceEquals(metered.Engine, engine))
             return new(profile, group, new("commercial_spend_preparing"));
         if (engine.DirectChat is { } provider && ProbeCommercial(candidate, provider) is { } commercial)
@@ -1542,6 +1556,8 @@ public sealed partial class RouterCore : IInferenceRouter
         var capability = observation.Capability;
         var model = request.Ticket.Model;
         var group = LocalGroup(engine.Name);
+        var numeric = request.Request.Options?.NumericContextMinimum is not null;
+        var numericEligible = !numeric || SupportsNumericCandidate(engine, model, request.Ticket.OwnedPolicy);
         var managed = _hostManager?.Owns(engine.Name) == true;
         var resident = managed ? _hostManager!.Admission.ReadManagedResident(engine.Name) : null;
         PrefixAwareScheduler.NamedRoute? named = null;
@@ -1555,7 +1571,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     : engine.MatchesNamedResident(model, profile, capability));
             else named = new(null, false);
         }
-        return new(capability.Healthy, capability.SwitchingToward is not null, engine.CanServeModel(model, capability),
+        return new(capability.Healthy, capability.SwitchingToward is not null, numericEligible && engine.CanServeModel(model, capability),
             group is not null || managed && CanSwitchEngine(engine, model),
             request.Request.Options?.Profile is not null && CanSwitchEngine(engine, model),
             (group is null || group.IsResident(engine.Name, model)) && (!managed || resident is not null)
@@ -1968,6 +1984,18 @@ public sealed partial class RouterCore : IInferenceRouter
         async Task<HttpResponseMessage> ForwardAsync(HttpRequestMessage request)
         {
             var ticket = candidate.Ticket;
+            if (candidate.Request.Options?.NumericContextMinimum is { } floor)
+            {
+                if (!SupportsNumericCandidate(engine, ticket.Model, ticket.OwnedPolicy) || suffix != "chat/completions" || request.Content is null)
+                    throw MayaContextFit.Unavailable();
+                var frozen = await request.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                var fit = await engine.ProveMayaFitAsync(ticket.Model, floor, frozen, ticket.OwnedPolicy, candidate.LocalLease, ct)
+                    .ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                RequireOwnedDispatchRoute(candidate, engine);
+                if (!engine.HasCurrentMayaFit(ticket.Model, fit, candidate.LocalLease)) throw MayaContextFit.Unavailable();
+                Volatile.Write(ref ticket.ContextFit, fit);
+            }
             engine.ObserveFirstForward(proof, ticket.Model, ct);
             if (RecordWriterDirectUse(ticket, engine.Name, request.RequestUri!, body) is not null)
             {
@@ -1984,7 +2012,8 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             try
             {
-                return await engine.InferenceHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var client = candidate.Request.Options?.NumericContextMinimum is null ? engine.InferenceHttp : engine.MayaFitHttp;
+                return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             }
             catch (Exception error) when (error is HttpRequestException or IOException && !ct.IsCancellationRequested)
             {
@@ -2649,6 +2678,14 @@ public sealed record TicketSnapshot
     public bool? Sensitive { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? DestinationTrust { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? RequiredContext { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public long? AllocatedContext { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? PhysicalSlots { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? AdmissionTarget { get; init; }
 }
 
 public interface IInferenceRouter : IAsyncDisposable

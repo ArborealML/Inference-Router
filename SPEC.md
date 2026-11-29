@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.193)
+Status: draft, continuously revised (v0.12.196)
 Target: .NET 11 (10 acceptable; 11 SDK 11.0.100 installed), Native AOT everywhere.
 Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 `~/src/arboreal/inference-router`. Working notes live in `.local/`, which is gitignored.
 
 ## 0. Revision log
 
+- v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding (§6, §7.6).
 - v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
@@ -3674,6 +3675,21 @@ carries its ticket id back on the response as `X-Inference-Ticket`, which is how
 `GET|DELETE /admin/tickets/{id}` (watch / cancel) without scraping the event stream. Body-only
 callers use request-scoped admission and the configured default priority.
 
+`X-Inference-Context: <tokens>` independently opts into exact numeric context fit. Supply one
+positive ASCII decimal integer within the signed 64-bit range, without a sign, whitespace or
+leading zeros. A present named profile or legacy context header conflicts with this mode. A
+malformed value or unqualified request shape returns 400 `invalid_context`. The current mode
+accepts an explicit floor for chat completions. Catalog responses carry
+`X-Air-Context-Protocol: numeric-floor-v1`, including over supporting protected forwarders.
+A client must observe that header at its actual ingress, since an older forwarder can strip
+the request header. Wire support is independent of route enrollment and availability.
+
+A candidate requires an explicitly enrolled loopback Maya endpoint and current model,
+window, slot, version and template evidence. An owned request also requires current Chat
+and Tokenize authority for the same destination. The protected text dialect remains
+in effect. This increment excludes remotely managed, journal-fenced and commercial
+routes. Ordinary requests without the numeric header use the existing routing rules.
+
 `X-Inference-Priority` carries one value, and the whole value has to match the grammar: one of the five
 class names `background`, `low`, `normal`, `high`, `interactive` written in lowercase exactly as spelled
 here, optionally followed by `:` and a sub-priority written as one to three ASCII decimal digits — unsigned,
@@ -4338,6 +4354,43 @@ settings and host fit require separate qualification. With the pinned Maya eight
 reserve, nominal 96k leaves 98,296 usable tokens and 32,760 output tokens after a
 65,536-token rendered prompt. The literal full split needs at least 98,312 nominal
 tokens on that path and separate workload qualification.
+
+#### Numeric context fit for enrolled Maya
+
+The optional per-engine `maya_context_fit` table enrolls one canonical catalog `model`
+on a literal loopback `/v1` endpoint. It requires `renderer = "deepseek-text-v1"`,
+the exact renderer `version` and `template_sha256`, and an explicit integer
+`context_reserve` of at least eight tokens. Enrollment identifies the specific
+DeepSeek text rendering and output-limit behavior. A local managed enrollment also
+needs a router-owned Docker lifecycle group and a pinned image.
+
+The first qualified request shape accepts text strings or typed text parts, a positive
+integer `max_tokens` or `max_completion_tokens`, and explicit thinking off.
+Ordinary requests can declare function tool schemas. Assistant/tool history, force
+choices, media, thinking and unsupported renderer options require further renderer
+evidence. Native loop-guard behavior remains in effect. Maya's current token-count
+API omits the generation handler's shared defaults, history rewrite, forced prefill
+and thinking continuation. An `approximate: false` count is insufficient for those shapes.
+
+With a reserved candidate, AIR counts the same projected body bytes it will send for
+inference. It checks the model list, health and template before and after the count and
+requires a nonapproximate text count for the observed window. A local Docker candidate
+also holds its resident lease and verifies the launch observation across the count.
+The required window is the greater of the explicit floor and the rendered input count
+plus the enforced output cap and configured reserve. Generation proceeds only while
+the resident evidence remains current and fits that sum. A too-small proven window
+returns `context_does_not_fit`. Missing or changed proof returns `context_fit_unavailable`.
+Both cases refuse inference without retry. The optional scoped ticket fields
+`RequiredContext`, `AllocatedContext`, `PhysicalSlots` and `AdmissionTarget` describe
+the qualified attempt.
+
+A warm verified resident can fit a floor without matching a named tier. If fitting
+residents are busy, numeric routing waits or uses an independently eligible ready route.
+A permitted local cold activation uses the smallest configured floor-fitting tier and
+the existing lifecycle checks. It then counts on the newly verified resident. If the
+count proves that this resident is too small, the original fails before generation.
+Automatic escalation for rendered demand and coordination with Docker writers outside
+AIR's lifecycle group require separate authority.
 
 ### 7.7 Runtime configuration reload
 

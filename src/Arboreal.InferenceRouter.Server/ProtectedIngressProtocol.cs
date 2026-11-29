@@ -16,9 +16,12 @@ internal static class ProtectedIngressProtocol
     internal const string RefusalVersion = "1";
     internal const string Group = "X-Inference-Policy-Group";
     internal const string Ticket = "X-Inference-Ticket";
+    internal const string NumericContext = "X-Inference-Context";
+    internal const string ContextProtocol = "X-Air-Context-Protocol";
+    internal const string ContextVersion = "numeric-floor-v1";
     internal static readonly string[] RequestHeaders = [Group, "X-Inference-Thread", "X-Inference-Priority",
-        "X-Inference-Profile", "X-Inference-Required-Context", "Last-Event-ID"];
-    internal static readonly string[] ResponseHeaders = [Group, Ticket, "Cache-Control"];
+        "X-Inference-Profile", "X-Inference-Required-Context", NumericContext, "Last-Event-ID"];
+    internal static readonly string[] ResponseHeaders = [Group, Ticket, ContextProtocol, "Cache-Control"];
 
     internal static bool IsInference(HttpRequest request) => HttpMethods.IsPost(request.Method) &&
         request.Path.Value is "/v1/chat/completions" or "/v1/completions" && !request.QueryString.HasValue;

@@ -20,6 +20,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     private readonly SwitchAttemptHistory _switchHistory;
     private long _switchSequence;
     private readonly HttpClient _http;
+    private readonly HttpClient? _mayaFitHttp;
+    private readonly HttpClientHandler? _mayaFitHandler;
+    private readonly OwnedPrivatePolicy? _mayaOwnedPolicy;
     private readonly bool _ownedPrivateTransport;
     private readonly HttpMessageHandler? _ownedHandler;   // disposed with the client
     private readonly string? _apiKey;
@@ -180,6 +183,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             ownedPrivateTransport || handler is not null)
             throw new RouterConfigException("Owned private destinations require the qualified router transport.");
         _ownedPrivateTransport = ownedPrivateTransport;
+        _mayaOwnedPolicy = ownedPolicy;
         DirectChat = directChat;
         var manager = hostEnrollment?.Manager;
         localManaged |= manager?.OwnsCommissioned(def.Name) == true;
@@ -249,6 +253,16 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
         _http.BaseAddress = def.Endpoint;
         _http.Timeout = TimeSpan.FromMilliseconds(Timeout.Infinite); // long streams; per-request CTS applies
+        if (def.MayaContextFit is not null && !ownedPrivateTransport && handler is null && directChat is null)
+        {
+            _mayaFitHandler = new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                UseCookies = false,
+            };
+            _mayaFitHttp = new HttpClient(_mayaFitHandler, disposeHandler: false) { Timeout = Timeout.InfiniteTimeSpan };
+        }
         ResponseTimeout = def.ResponseTimeoutMs <= 0
             ? null
             : TimeSpan.FromMilliseconds(def.ResponseTimeoutMs);
@@ -2442,8 +2456,16 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     private void CloseHttp()
     {
-        try { _http.Dispose(); }
-        finally { _ownedHandler?.Dispose(); }
+        try
+        {
+            _http.Dispose();
+            _mayaFitHttp?.Dispose();
+        }
+        finally
+        {
+            _ownedHandler?.Dispose();
+            _mayaFitHandler?.Dispose();
+        }
     }
 
     public bool HasCapacity => Inflight < EffectiveSlotLimit(Capability);
@@ -2479,6 +2501,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal HttpClient InferenceHttp => _hostEnrollment?.Manager is null ? _http :
         throw new InvalidOperationException("This runtime uses the enrolled issuer for upstream requests.");
+    internal HttpClient MayaFitHttp => _mayaFitHttp ?? InferenceHttp;
     public string? ApiKey => _apiKey;
 
     internal void Emit(string kind, string? model = null, string? reason = null, double? value = null)

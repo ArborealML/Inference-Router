@@ -88,6 +88,7 @@ public sealed record RouterRequestOptions
     /// <summary>Context tokens this request needs. When absent the router estimates from prompt
     /// chars (scheduler.chars_per_token_estimate); a value above the active window escalates.</summary>
     public long? RequiredContext { get; init; }
+    internal long? NumericContextMinimum { get; init; }
     /// <summary>The exact configured serving profile requested by this caller.</summary>
     public string? Profile { get; init; }
 }
@@ -106,6 +107,7 @@ public sealed class RouterTicket
     }
 
     public string Id { get; }
+    internal MayaFitEvidence? ContextFit;
     public string ThreadId { get; }
     internal string? ScopedThreadKey { get; init; }
     internal bool AcceptedByQueue { get; set; }
