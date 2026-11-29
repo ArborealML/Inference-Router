@@ -122,7 +122,7 @@ class RouterHandler(BaseHTTPRequestHandler):
         users = [message_text(message["content"]) for message in messages if message["role"] == "user"]
         last_user = users[-1] if users else None
         count = self.server.record({
-            "template": body.get("chat_template_kwargs", {}),
+            "body": body, "template": body.get("chat_template_kwargs", {}),
             "progress": body.get("return_progress"), "usage_stats": body.get("stream_options", {}).get("continuous_usage_stats"),
             "path": self.path, "model": body.get("model"), "user": last_user, "users": users,
             "thread": self.headers["X-Inference-Thread"], "profile": self.headers["X-Inference-Profile"],
@@ -240,7 +240,7 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None, numeric_preview=False, session=None):
+def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
             "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 10, "provider": {"maxRetries": 0}},
@@ -250,6 +250,9 @@ def pi_session(router, compaction=None, numeric_preview=False, session=None):
         env = {**os.environ, "PI_CODING_AGENT_DIR": directory, "PI_OFFLINE": "1",
                "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1",
                "PI_AIR_FIXTURE_EXTENSION": entry}
+        wire_file = Path(directory) / "wire-capabilities.json"
+        wire_file.write_text(json.dumps({"engines": capabilities or {}}))
+        env["PI_AIR_WIRE_CAPABILITIES_FILE"] = str(wire_file)
         env.pop("AIR_API_KEY", None)
         env.pop("PI_AIR_NUMERIC_CONTEXT_PREVIEW", None)
         if numeric_preview:
@@ -541,6 +544,76 @@ class TurnSelectionTest(unittest.TestCase):
             pi.wait(lambda e: e.get("notifyType") == "error" and "switch_failed" in e.get("message", ""))
             self.assertFalse(any(e.get("notifyType") == "error" and "Cancelled" in e.get("message", "")
                                  for e in pi.seen))
+
+    def test_qualified_hosted_wire_across_turn_retry_and_auxiliary(self):
+        deepseek = "deepseek-fast"
+        glm = "glm-5.3-flash"
+        def offer(model, aliases=()):
+            return {"Id": model, "Aliases": list(aliases), "DefaultProfile": "standard",
+                    "Profiles": [{"Name": "standard", "MaxContext": 65536, "MaxSlots": 1}]}
+        caps = {"gateway": {"dialect": "openai", "models": {
+            deepseek: {"reasoningEfforts": ["none", "low", "high", "max"]},
+            glm: {"reasoningEfforts": ["low", "high", "max"], "optionalParameters": ["temperature"]},
+            "child.fixture": {"reasoningEfforts": ["high"]},
+        }}}
+        with FakeRouter().running() as router:
+            router.engines_override = [{"Name": "gateway", "Models": [offer(deepseek), offer(glm), offer("child.fixture")]},
+                                       {"Name": "maya", "Models": [offer(MODELS[0])]}]
+            with pi_session(router, capabilities=caps) as pi:
+                for model, levels in [(deepseek, ["off", "low", "high", "max"]), (glm, ["low", "high", "max"])]:
+                    pi.model(model)
+                    self.assertEqual(levels, pi.send("get_available_thinking_levels")["levels"])
+                    pi.send("set_thinking_level", level="high")
+                    pi.prompt("check hosted effort")
+                    pi.settled()
+                    body = router.snapshot()[-1]["body"]
+                    self.assertEqual("high", body["reasoning_effort"])
+                    self.assertEqual(model, body["model"])
+                    self.assertTrue(body["tools"])
+                    self.assertFalse(set(body) - {"model", "messages", "stream", "max_tokens", "tools", "reasoning_effort",
+                                                  *(["temperature"] if model == glm else [])})
+                pi.model(deepseek)
+                pi.send("set_thinking_level", level="high")
+                pi.hold("start Hy4")
+                router.release_held_response.set()
+                pi.prompt("/fixture-registry same-session")
+                pi.prompt("/fixture-release")
+                pi.settled()
+                captures = router.snapshot()[2:]
+                self.assertEqual([deepseek, "child.fixture", deepseek, deepseek], [p["model"] for p in captures])
+                for post in captures:
+                    self.assertNotIn("chat_template_kwargs", post["body"])
+                    self.assertNotIn("return_progress", post["body"])
+                    self.assertNotIn("temperature", post["body"])
+                    if post["model"] == deepseek:
+                        self.assertEqual("high", post["body"]["reasoning_effort"])
+                self.assertTrue(captures[-1]["has_tool_result"])
+
+            for hosts, private in [(["maya"], True), (["gateway", "maya"], False), (["unknown"], False)]:
+                with self.subTest(hosts=hosts):
+                    router.engines_override = [{"Name": host, "Models": [offer(glm)]} for host in hosts]
+                    router.engines_override.append({"Name": "strata", "Models": [offer(MODELS[0])]})
+                    with pi_session(router, capabilities=caps) as pi:
+                        pi.send("set_thinking_level", level="high")
+                        self.assertEqual("high", pi.send("get_state")["thinkingLevel"])
+                        pi.model(glm)
+                        if private:
+                            pi.send("set_thinking_level", level="high")
+                        else:
+                            self.assertEqual(["off"], pi.send("get_available_thinking_levels")["levels"])
+                        before = len(router.snapshot())
+                        pi.prompt("check common request body")
+                        pi.settled()
+                        self.assertEqual(before + 1, len(router.snapshot()))
+                        body = router.snapshot()[-1]["body"]
+                        self.assertEqual("check common request body", router.snapshot()[-1]["user"])
+                        self.assertEqual(glm, body["model"])
+                        self.assertEqual(private, "chat_template_kwargs" in body)
+                        self.assertEqual(private, "return_progress" in body)
+                        self.assertNotIn("reasoning_effort", body)
+                        if private:
+                            self.assertEqual({"enable_thinking": True, "preserve_thinking": True,
+                                              "reasoning_effort": "high"}, body["chat_template_kwargs"])
 
     def test_installed_model_reasoning_lists(self):
         groups = [

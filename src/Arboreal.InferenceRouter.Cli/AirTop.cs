@@ -9,6 +9,11 @@ internal sealed class AirTop(RouterMonitor monitor)
     private string? _queue;
     private MonitorGauges? _lastGauges;
     private TopRow[] _gaugeRows = [];
+    private TopTable _engines = new(EngineHeaders, []);
+    private TopTable _queues = new(QueueHeaders, []);
+    private static readonly string[] EngineHeaders = ["Engine", "State", "In flight", "Profile", "Loaded model", "Switch target", "Context", "Slots"];
+    private static readonly string[] QueueHeaders = ["Model", "Queued"];
+    private static readonly string[] EventHeaders = ["UTC", "Event", "Engine", "Ticket", "Model"];
     private TopFrame? _frame;
     private long _revision = -1;
     private long _second = -1;
@@ -37,14 +42,14 @@ internal sealed class AirTop(RouterMonitor monitor)
 
         using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
         using var http = new HttpClient(handler) { BaseAddress = uri };
-        using var client = new RouterMonitor(http);
+        using var client = new RouterMonitor(http, includeRequests: true);
         using var lifetime = new CancellationTokenSource();
         client.Follow(ticket);
         var top = new AirTop(client);
         var work = client.RunAsync(lifetime.Token);
         try
         {
-            TopScreen.Run(top.Read, top.Open, top.Back);
+            TopScreen.Run(top.Read, top.Open, top.Back, ticket is not null, client.WatchPreviews);
         }
         finally
         {
@@ -108,6 +113,8 @@ internal sealed class AirTop(RouterMonitor monitor)
         {
             _lastGauges = state.Gauges;
             _gaugeRows = GaugeRows(_lastGauges);
+            _engines = new(EngineHeaders, _gaugeRows.Where(row => row.Queue is null).ToArray());
+            _queues = new(QueueHeaders, _gaugeRows.Where(row => row.Queue is not null).ToArray());
         }
         var rows = new List<TopRow>();
         var scope = state.TicketId is { } ticket ? "ticket " + Text(ticket) :
@@ -119,7 +126,8 @@ internal sealed class AirTop(RouterMonitor monitor)
             string key = entry.Number.ToString(CultureInfo.InvariantCulture);
             if (entry.Event is not { } e)
             {
-                rows.Add(new("event/" + key, "History", entry.Boundary ?? "", entry.Boundary ?? ""));
+                rows.Add(new("event/" + key, "History", entry.Boundary ?? "", entry.Boundary ?? "",
+                    Cells: ["—", entry.Boundary ?? "Feed boundary", "", "", ""]));
                 continue;
             }
             if (state.TicketId is { } selected && !string.Equals(selected, e.TicketId, StringComparison.Ordinal)) continue;
@@ -129,10 +137,40 @@ internal sealed class AirTop(RouterMonitor monitor)
             rows.Add(new("event/" + key, "Activity", summary,
                 FormattableString.Invariant($"{e.Timestamp:O}  {Text(e.Kind)}\nTicket {Text(e.TicketId)}   Thread {Text(e.ThreadId)}\nEngine {Text(e.Engine)}   Model {Text(e.Model)}\nReason {Text(e.Reason, 1600)}") +
                     (e.QueueDispatch is { } observation ? FormatDispatch(observation, historical: true) : ""),
-                Ticket: e.TicketId));
+                Ticket: e.TicketId, Cells: [when, Text(e.Kind), Text(e.Engine), Text(e.TicketId), Text(e.Model)]));
         }
-        _frame = new("AIR | " + status + " | Enter open · Esc back · q quit", new TopRows(followed, _gaugeRows, rows.ToArray()));
+        var history = rows.ToArray();
+        _frame = new("AIR | " + status, new TopRows(followed, _gaugeRows, history), _engines, _queues,
+            new TopTable(EventHeaders, history[1..]),
+            FormattableString.Invariant($"History · {scope} · {state.History.Length} retained · {state.Evicted} evicted"),
+            followed?.Detail, state.TicketId is not null || _queue is not null, ThreadTable(state.Previews), state.PreviewError);
         return _frame;
+    }
+
+    private static TopTable ThreadTable(ThreadPreviewSnapshot? previews)
+    {
+        var rows = new List<TopRow>();
+        foreach (var row in previews?.Threads ?? [])
+        {
+            var title = Text(row.Title ?? row.ThreadId);
+            var detail = previews?.Detail is { } d && d.TicketId == row.TicketId
+                ? $"User\n{PreviewText(d.User)}\n\nAssistant\n{PreviewText(d.Reply)}" : "Loading preview…";
+            rows.Add(new(row.ThreadId, "Thread", title, detail,
+                PreviewTicket: row.TicketId, Cells: [title, Text(row.Model), Text(row.State)]));
+        }
+        return new(["Thread", "Model", "State"], rows.ToArray());
+    }
+
+    private static string PreviewText(string? value) => string.IsNullOrEmpty(value) ? "—" :
+        string.Join('\n', value.Split('\n').Select(line => line.Length == 0 ? "" : Text(line, 16385)));
+
+    private static string RequestDetail(TicketSnapshot ticket)
+    {
+        var phase = ticket.Engine is null ? "Queued (unassigned)" : Text(ticket.State);
+        var profile = ticket.ExactProfile is { } exact ? "exact " + Text(exact)
+            : ticket.PreferredProfile is { } preferred ? "preferred " + Text(preferred) : "automatic";
+        return $"\n{Text(ticket.Id)}  {phase}  {Text(ticket.Model)}  {profile}  required {Count(ticket.RequiredContext ?? 0)}" +
+            $"  dispatched {Text(ticket.DispatchedProfile)}\n  Thread {Text(ticket.ThreadId)}  Title {Text(ticket.ThreadTitle)}  tmux {Text(ticket.TmuxSession)}";
     }
 
     private static TopRow[] GaugeRows(MonitorGauges? gauges)
@@ -161,13 +199,19 @@ internal sealed class AirTop(RouterMonitor monitor)
                 var label = engine.Healthy ? "healthy" : "unhealthy";
                 var summary = FormattableString.Invariant($"{Text(engine.Engine)}  {label}  inflight {engine.Inflight}  loaded {loaded}");
                 if (engine.SwitchingToward is not null) summary += "  target " + Text(engine.SwitchingToward);
+                var phase = engine.SwitchingToward is not null ? "Switching" : engine.Inflight > 0 ? "Busy" :
+                    engine.Healthy ? "Ready" : "Unavailable";
                 rows.Add(new("engine/" + engine.Engine, "Engine", summary,
                     summary + $"\nSwitch target {Text(engine.SwitchingToward)}\nReported profile {Text(engine.ActiveProfile)}" +
-                    $"   Context {Count(engine.ActiveContextWindow)}   Slots {Count(engine.ActiveSlots)}"));
+                    $"   Context {Count(engine.ActiveContextWindow)}   Slots {Count(engine.ActiveSlots)}" +
+                    string.Concat((engine.Requests ?? []).Select(RequestDetail)),
+                    Cells: [Text(engine.Engine), phase, engine.Inflight.ToString(CultureInfo.InvariantCulture), Text(engine.ActiveProfile),
+                        loaded, Text(engine.SwitchingToward), Count(engine.ActiveContextWindow), Count(engine.ActiveSlots)]));
             }
             foreach (var (model, depth) in gauges.QueueDepths.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.Ordinal))
                 rows.Add(new("queue/" + model, "Queue", FormattableString.Invariant($"{Text(model)}  {depth} queued"),
-                    "Global queue depth from status. Enter filters observed activity for " + Text(model), Queue: model));
+                    "Global queue depth from status. Enter filters observed activity for " + Text(model), Queue: model,
+                    Cells: [Text(model), depth.ToString(CultureInfo.InvariantCulture)]));
         }
         return rows.ToArray();
     }

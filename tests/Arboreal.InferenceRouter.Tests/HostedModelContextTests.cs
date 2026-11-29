@@ -117,6 +117,27 @@ public sealed class HostedModelContextTests
         }
     }
 
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task InvalidLegacyPreferenceFailsBeforeAnySend(bool bothHeaders)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        using var provider = new HostedHandler();
+        var config = Config(Engine("host", rowPath: true, parallelism: 1, tiers: true), _ => provider);
+        await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], configOverride: config);
+        await app.StartAsync(ct);
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var request = Request(WideModel, "invalid legacy preference", 8192);
+        request.Headers.Add("X-Inference-Preferred-Profile", bothHeaders ? "256k-8" : "256k-8,1m-1");
+        if (bothHeaders) request.Headers.Add("X-Inference-Profile", "1m-1");
+        using var response = await http.SendAsync(request, ct);
+        await AssertError(response, HttpStatusCode.BadRequest, "invalid_profile", [], ct);
+        Assert.Equal(0, provider.CompletionCalls);
+        Assert.False(response.Headers.Contains("X-Inference-Ticket"));
+    }
+
     [Fact(Timeout = 20_000)]
     public async Task DiscoveryOnlyRowsLeaveThePositiveNameBoundLegacyGaugeUsable()
     {

@@ -272,6 +272,7 @@ public sealed partial class RouterCore
             !PrefixAwareScheduler.FitsRequiredProfile(request, fit.NamedProfile?.Profile)) return null;
         if (fit.HostedModelWindows && fit.ActiveContextWindow > 0 && fit.ActiveContextWindow < request.RequiredContextTokens) return null;
         if (!fit.HostedModelWindows && request.Request.Options?.Profile is null && request.RequiredContextTokens > 0 &&
+            (fit.PreferredProfile is null || fit.ActiveContextWindow < request.RequiredContextTokens) &&
             fit.ServingProfiles.Count > 0 && PrefixAwareScheduler.SmallestFittingProfile(fit.ServingProfiles, request.RequiredContextTokens) is null)
             return null;
         if (!fit.HostedModelWindows && fit.ActiveContextWindow > 0 && fit.ActiveContextWindow < request.ExplicitContextMinimum)

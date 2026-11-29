@@ -121,11 +121,18 @@ public static class RouterConfigLoader
                 {
                     DockerTargetPlans.CheckTargetDeclarationsToml(document);
                     if (document.TryGetValue("host", out var host)) CheckManagedHost(ConfigDeclaration.Read(host));
-                    if (document.TryGetValue("commercial_provider", out var commercial))
-                        DirectChatProvider.CheckDeclaration(ConfigDeclaration.Read(commercial));
+                    var seenCommercial = false;
                     foreach (var section in document)
-                        if (section.Key.Equals("engine", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (section.Key.Equals("commercial_provider", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (seenCommercial) throw new RouterConfigException("duplicate commercial_provider configuration");
+                            DirectChatProvider.CheckDeclaration(ConfigDeclaration.Read(section.Value));
+                            seenCommercial = true;
+                        }
+                        else if (section.Key.Equals("engine", StringComparison.OrdinalIgnoreCase))
                             CheckEngineInferenceHeaders(ConfigDeclaration.Read(section.Value));
+                    }
                     onToml?.Invoke(document);
                 }
                 dto = TomlSerializer.Deserialize(text, ConfigTomlContext.Default.ConfigDto)

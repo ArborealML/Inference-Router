@@ -44,6 +44,7 @@ installer and use `/reload` in Pi.
 - **Require a minimum window** with `/context floor 64k`. The floor is independent of the ceiling and persists per session branch and model. Use `/context floor off` to resume ordinary AIR routing. The current floor contract applies to the enrolled DeepSeek text shape described in the [router specification](../../SPEC.md#numeric-context-fit-for-enrolled-maya). A listener without numeric support cannot receive an explicit floor.
 - **Change the next turn** with `/model` or `/context`. A turn captures its model, ceiling, context minimum or floor, and priority. Tool continuations and retries inherit the capture. A direct registry call uses its own invocation selection, and summaries keep their own thread identity. A queued follow-up uses the selection when Pi starts it. Selecting and queueing are local operations.
 - **Fit the transcript** before downsizing. If the transcript and output reserve exceed the ceiling, use `/compact` before lowering it. Pi can reduce the output limit and add a compaction notice when the local budget has room for that notice. The backend still qualifies the original numeric request under its own render and fit contract.
+- **Check sensitivity** with `/sensitivity`. It shows the confirmed level and policy revision for the AIR policy group bound to the current Pi session. An unbound session or an unavailable confirmation displays `unknown`. Policy changes require separate AIR authorization.
 - **Set the request priority** with `/priority normal`, `/priority high` or `/priority low`. Use `/priority default` to defer to the router’s configured priority. The session saves the choice for its branch.
 - **Follow a request** in the Pi footer or with `/air-status`. The extension reads the ticket returned by the original inference response. While the displayed ticket is queued, the composer shows **Waiting**. Dispatch restores Pi’s usual working indicator. The footer clears when the stream ends. Pi shows the result in the transcript, and the command can read the latest ticket on this branch after completion. `/air-cancel` aborts this session’s active inference connection. If several calls overlap on one branch, run `/air-cancel` to list their IDs and use `/air-cancel ID` for the intended call. Pi’s ordinary abort also propagates to AIR.
 
@@ -54,6 +55,20 @@ The extension uses read-only admin discovery and ticket snapshots. Pi streams th
 Run the catalog checks with `node --test tools/pi-air/catalog.test.mjs`. With Pi 1.3 on the path, `python3 tools/pi-air/test_prompt_budget.py` verifies a same-session extension upgrade and that a new prompt exceeding the selected window reaches the user as an error before an inference or automatic compaction request reaches the loopback fixture.
 
 `python3 tools/pi-air/test_turn_selection.py` checks the request model and captured context during a held tool call, retry, queued follow-up, and cancellation. It also checks child-session attribution, direct registry calls with the caller's thread and cancellation, threshold and retention settings for automatic compaction, and separate routing for manual and automatic summaries.
+
+## Configure request fields for an AIR route
+
+Pi uses standard OpenAI chat fields for a model that can route to an unknown or hosted engine. The common request keeps the transcript, tools and output limit. A route only receives a top-level `reasoning_effort` when every candidate supports that field and value. This check includes candidate aliases and applies to retries, summary requests and direct registry calls. Existing qualified local engines retain their chat template and native progress fields when all candidate engines support them.
+
+Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json`, or set `PI_AIR_WIRE_CAPABILITIES_FILE` to another path. Use the exact engine and canonical model names from AIR's catalog. Enter only capabilities confirmed by the upstream. Run `/reload` in Pi to load changes.
+
+```json
+{"engines":{"example-hosted":{"dialect":"openai","models":{
+  "example-model":{"reasoningEfforts":["none","low","high","max"],"optionalParameters":["temperature","response_format"]}
+}}}}
+```
+
+`none` enables the Pi off choice. An empty effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. Set an engine's `dialect` to `llama` or `hyper` only for a qualified local adapter. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST.
 
 ## Read current session sensitivity from another extension
 

@@ -332,7 +332,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         throw new InvalidOperationException("The engine has no local lifecycle provider.");
     internal LifecycleTarget LocalTarget(string model, ServingProfile? profile) =>
         new(Name, model, profile, _catalog[model]);
-    internal void WithdrawLocalResident() => PublishUnknown();
+    internal void WithdrawLocalResident(bool stoppedPeer = false) => PublishUnknown(clearWatch: stoppedPeer);
 
     public string Name => _def.Name;
     public EngineDefinition Definition => _reloadSource?.Observe().Engines[Name] ?? _def;
@@ -555,7 +555,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// engine, so its account cannot be stale relative to a poll that happened to start earlier. Fencing it
     /// would let a quiet poll drop the one publication that says the engine is no longer what it reported.
     /// Do not "finish the fencing" here — fence a *probe*, never a switch exit.</para></summary>
-    private EngineCapability PublishUnknown()
+    private EngineCapability PublishUnknown(bool clearWatch = false)
     {
         while (true)
         {
@@ -565,7 +565,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             // claim as the author — a *provenance-only* change, which still has to advance `Version` or a reader
             // could not tell the two states apart (AC #8).
             if (!cur.Healthy && !cur.HealthFromClaim && cur.ModelContextWindows.IsEmpty && cur.Serving == default &&
-                cur.SwitchProof is null && cur.NativeWatch?.Health != NativeLaunchHealth.Eligible)
+                cur.SwitchProof is null && cur.NativeWatch?.Health != NativeLaunchHealth.Eligible &&
+                (!clearWatch || cur.NativeWatch is null))
                 return cur;
             var next = cur with
             {
@@ -575,7 +576,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                 ModelContextWindows = EngineCapability.NoModelContextWindows,
                 Serving = default,
                 SwitchProof = null,
-                NativeWatch = UnknownNativeWatch(cur.NativeWatch),
+                NativeWatch = clearWatch ? null : UnknownNativeWatch(cur.NativeWatch),
             };
             if (Interlocked.CompareExchange(ref _cap, next, cur) == cur) return next;
         }
@@ -700,6 +701,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
     }
 
+    internal Action? AfterHealthRoundForTests { get; set; }
+
     internal async Task<bool> ProbeHealthOnceAsync(CancellationToken ct)
     {
         if (DirectChat is not null) return !Volatile.Read(ref _stopped);
@@ -714,9 +717,10 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         {
             if (ReloadableExternal) return PublishExternalProbe(capBefore, null, default, ex, withdraw: false);
             if (Volatile.Read(ref _stopped)) return false;
-            Emit("engine.health", reason: WireText.Bound(ex.Message, ProviderReasonChars), value: 0);
+            EmitHealth(reason: WireText.Bound(ex.Message, ProviderReasonChars), value: 0);
             return true;
         }
+        finally { AfterHealthRoundForTests?.Invoke(); }
     }
 
     private async Task<bool> ProbeHealthAsync(EngineCapability capBefore, CancellationToken loopToken)
@@ -725,7 +729,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             return UsesVllmArgv
                 ? await ProbeManagedProfileAsync(capBefore, watch, native, loopToken).ConfigureAwait(false)
                 : await ProbeTrackedNativeAsync(capBefore, watch, native, loopToken).ConfigureAwait(false);
-        if (UsesVllmArgv) return !Volatile.Read(ref _stopped);
+        // The local group inventories and adopts an existing resident on admission.
+        if (UsesVllmArgv || (_def.LifecycleGroup is not null && _lifecycle?.NativeProvider is not null))
+            return !Volatile.Read(ref _stopped);
 
         // The loop token stops new rounds. An admitted round retains its own timeout and
         // publication fences, including when the loop is cancelled while /models is in flight.
@@ -763,7 +769,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         if (ReloadableExternal) return PublishExternalProbe(capBefore, observation, serving, error: null, withdraw: false);
         PublishProbeResult(capBefore, observation, serving);
         if (Volatile.Read(ref _stopped)) return false;
-        Emit("engine.health", value: observation.LoadedModels.Count);
+        EmitHealth(value: observation.LoadedModels.Count);
         return true;
     }
 
@@ -1843,6 +1849,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                     return;
                 }
             }
+            if (state.LocalOwner is { } owner) owner.Request.Ticket.CompletedSwitchSteps = 3;
             timing.TryStartStage(SwitchStage.Readiness);
             var readiness = lifecycle.Readiness(target);
             if (UsesVllmArgv)
@@ -2389,13 +2396,14 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     internal bool RequestedProfileReady(QueuedRequest candidate)
     {
         var named = candidate.Request.Options?.Profile;
-        if (named is null && !UsesVllmArgv && _hostEnrollment?.Manager is null) return true;
+        if (!candidate.HasProfileSelection && !UsesVllmArgv && _hostEnrollment?.Manager is null) return true;
         var cap = Capability;
         if (UsesVllmArgv && cap.NativeWatch is not { Health: NativeLaunchHealth.Eligible, ServingProcess: not null })
             return false;
-        var exact = named is null ? null : GetProfile(candidate.Ticket.Model, named);
-        var window = named is null && !UsesVllmArgv ? candidate.ExplicitContextMinimum : candidate.RequiredContextTokens;
-        return (named is null || exact is not null && MatchesNamedResident(candidate.Ticket.Model, exact, cap)) &&
+        var exact = named is null ? candidate.PreferredColdTarget : GetProfile(candidate.Ticket.Model, named);
+        var window = !candidate.HasProfileSelection && !UsesVllmArgv
+            ? candidate.ExplicitContextMinimum : candidate.RequiredContextTokens;
+        return (named is null && exact is null || exact is not null && MatchesNamedResident(candidate.Ticket.Model, exact, cap)) &&
             ReadyIn(cap, candidate.Ticket.Model, window, exact);
     }
 
@@ -2494,6 +2502,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
     }
 
+    internal bool AllowsLegacyPreferredProfile => _hostEnrollment is null && DirectChat is null && !UsesHostedModelWindows;
     internal bool IsHostedForwarder => _hostedForwarder;
     internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;
     internal bool HasDeclaredCatalog => _catalog.Count != 0;
@@ -2591,6 +2600,20 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         throw new InvalidOperationException("This runtime uses the enrolled issuer for upstream requests.");
     internal HttpClient MayaFitHttp => _mayaFitHttp ?? InferenceHttp;
     public string? ApiKey => _apiKey;
+
+    private readonly Lock _healthEventGate = new();
+    private (long Version, string? Reason, double Value)? _lastHealthEvent;
+
+    private void EmitHealth(double value, string? reason = null)
+    {
+        lock (_healthEventGate)
+        {
+            var observation = (Capability.Version, reason, value);
+            if (_lastHealthEvent == observation) return;
+            _lastHealthEvent = observation;
+        }
+        Emit("engine.health", reason: reason, value: value);
+    }
 
     internal void Emit(string kind, string? model = null, string? reason = null, double? value = null)
         // The pieces of a reason are capped piece by piece at the sentence sites, so the part that distinguishes it

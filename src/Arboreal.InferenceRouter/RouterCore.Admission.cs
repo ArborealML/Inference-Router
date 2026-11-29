@@ -199,8 +199,10 @@ public sealed partial class RouterCore
         var opts = request.Options;
         var numeric = opts?.NumericContextMinimum is not null;
         var explicitContext = opts?.NumericContextMinimum ?? opts?.RequiredContext ?? 0;
+        if (policy is null && !numeric && request.Tuning is null && opts is { Profile: not null, PreferredProfile: not null })
+            throw new RouterRequestException("invalid_profile", "Choose either an exact or a preferred profile.");
         if (numeric) MayaContextFit.ValidateBody(request);
-        var promptChars = PromptCharsProbe(request.Body);
+        var promptChars = PromptCharsProbe(request.Body, request.Stream && policy is null && Previews is not null, out var preview);
         var createdAt = _clock.GetUtcNow();
         var timestamp = ReadQueueTimestamp();
         var queueTime = opts?.MaxQueueTime ?? QueuedRequest.DefaultQueueTime;
@@ -273,6 +275,11 @@ public sealed partial class RouterCore
                 var ticket = new RouterTicket(ticketId, diagnosticThreadId, model, createdAt)
                 {
                     IsStateless = threadId is null,
+                    ThreadTitle = policy is null ? opts?.ThreadTitle : null,
+                    TmuxSession = policy is null ? opts?.TmuxSession : null,
+                    RequestedProfile = policy is null ? opts?.Profile : null,
+                    RequestedPreferredProfile = policy is null && !numeric && request.Tuning is null ? opts?.PreferredProfile : null,
+                    ReportedRequestContext = policy is null && required > 0 ? required : null,
                     OwnedPolicy = policy,
                     WriterDeadline = admission?.Deadline,
                     TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,
@@ -332,6 +339,7 @@ public sealed partial class RouterCore
                             if (_writerJournal is not null) ticket.WriterAdmission = new(TaskCreationOptions.RunContinuationsAsynchronously);
                             ticket.ExecCts = new CancellationTokenSource();
                             lock (_ticketGate) _tickets.Add(ticket.Id, ticket);
+                            if (preview is not null) Previews?.Start(ticket, preview);
                         }
                         else
                         {
