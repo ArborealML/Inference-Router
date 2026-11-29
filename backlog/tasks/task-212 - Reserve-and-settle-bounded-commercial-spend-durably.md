@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T16:21:00Z'
+updated_date: '2026-11-29T05:06:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -50,5 +50,5 @@ Exercise the existing dispatcher, protected HTTP writer and scoped read models w
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Durable accounting](https://github.com/ArborealML/Inference-Router/pull/108) merged after 170 integrated checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164690178). Under a controlled writer grant, tests show atomic shared reservations, revocation at first write, independent progress, retained exposure and no replay after restart. Review at e172877 led to idempotent historical receipts, independent physical retirement during billing disputes and durable stricter rate holds across aliases after lost acknowledgments. PR 110 exposed scoped account totals on the wire. The CLI renderers consume them, but ordinary status and monitor clients still need a verified scope transport. Deployment must establish real singleton and account authority.
+[Durable accounting](https://github.com/ArborealML/Inference-Router/pull/108) passed 170 integrated checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164690178). Review at e172877 added idempotent receipts, independent physical retirement and durable rate holds across aliases. PR 110 exposed scoped totals; monitor and CLI need verified scope transport. Deployment requires singleton and account authority. Protected reasoning returned 400 commercial_charge_unbounded; tool schemas and tool-result history returned 403 policy_capability_unavailable. Funded text succeeded without extra upstream requests.
 <!-- SECTION:NOTES:END -->

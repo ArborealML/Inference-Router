@@ -5,7 +5,7 @@ status: Blocked
 assignee:
   - '@claire'
 created_date: '2026-11-29T04:06:00Z'
-updated_date: '2026-11-29T04:10:00Z'
+updated_date: '2026-11-29T05:05:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -15,7 +15,7 @@ ordinal: 245000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The current source implementers reached their model usage limit. The owner can authorize the integration coordinator to take the shared-model, sensitivity and Threads preview source worktrees or retain the current assignment until it resumes. Reply in the existing direct message with 'take them' or 'wait' (about one minute). The existing tests, review requirements and deployment ownership still apply.
+Source implementers reached their usage limit. Authorize the integration coordinator to take the Hosts tab first and then the shared-model, sensitivity and Threads changes, or retain the assignments until implementation capacity returns. Reply in the existing direct message with “take them” or “wait” (about one minute). Existing review, verification and deployment requirements apply.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
