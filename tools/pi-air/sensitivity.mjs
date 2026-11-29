@@ -24,6 +24,22 @@ const isPolicyStoreId = value => typeof value === "string" && /^[a-f0-9]{8}-(?:[
 const isSensitivityGroup = value => typeof value === "string" && /^[a-f0-9]{32}$/.test(value);
 const terminalOff = /^\/(?:sensitive|sensitivity) +(off|insensitive)$/;
 
+function isScopedCatalog(snapshot) {
+    const name = value => typeof value === "string" && value.length !== 0;
+    const arrayOf = (value, test) => Array.isArray(value) && value.every(test);
+    const tokens = value => Number.isInteger(value) && value > 0;
+    return name(snapshot?.Instance) && Number.isSafeInteger(snapshot.Generation) && snapshot.Generation > 0 &&
+        typeof snapshot.DefaultModel === "string" && arrayOf(snapshot.Engines, engine =>
+            name(engine?.Name) && arrayOf(engine.Models, row =>
+                name(row?.Id) && arrayOf(row.Aliases, alias => typeof alias === "string") &&
+                arrayOf(row.Profiles, profile => name(profile?.Name) && tokens(profile.MaxContext) && tokens(profile.MaxSlots)) &&
+                (row.LogicalSelectors === undefined || arrayOf(row.LogicalSelectors, name)) &&
+                (row.DefaultProfile == null || typeof row.DefaultProfile === "string") &&
+                (row.ObservedContextWindow === undefined || tokens(row.ObservedContextWindow)) &&
+                (row.ConfiguredContextWindow === undefined || tokens(row.ConfiguredContextWindow)) &&
+                (row.ContextProtocol === undefined || name(row.ContextProtocol))));
+}
+
 async function readSensitivityFile(path, maximum, secret) {
     if (typeof path !== "string" || !isAbsoluteSensitivityPath(path) || typeof process.getuid !== "function")
         throw new Error("Invalid sensitivity file");
@@ -786,6 +802,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             throw new Error("AIR catalog scope is unavailable");
         signal.throwIfAborted();
         const reply = await requestScopedPolicy(binding, proof, ca, signal, {catalog: true});
+        if (!isScopedCatalog(reply)) throw new Error("Invalid scoped AIR catalog");
         if (key !== JSON.stringify(await resolveBinding(session)) || proof !== await readScopedProof(binding.proofPath) ||
             ca !== (binding.caPath && await readSensitivityFile(binding.caPath, 64 * 1024, false)))
             throw new Error("AIR catalog scope changed");

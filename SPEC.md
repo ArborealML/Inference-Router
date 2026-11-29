@@ -6315,7 +6315,8 @@ A bound session reads the catalog from its authenticated group origin using the
 read proof. A reader can see eligible commercial placements when enrolled for
 commercial access. Pi clears the picker on a session change and withdraws all AIR
 rows when the bound catalog cannot be verified or read. A successful fresh scoped
-read restores eligible rows. Inference still requires its separately scoped inference proof.
+read with a valid catalog body restores eligible rows. An unusable success body follows
+the same withdrawal rule. Inference still requires its separately scoped inference proof.
 
 With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can
 set a local-only ceiling. `/context floor <tokens>` persists an independent hard floor for that

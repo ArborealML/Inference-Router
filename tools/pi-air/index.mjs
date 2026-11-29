@@ -220,7 +220,7 @@ export default async function air(pi) {
                 clearCatalog();
             });
             if (!current()) return;
-            if (scoped) {
+            if (scoped !== undefined) {
                 const snapshot = JSON.stringify(scoped);
                 if (scopedCatalog === snapshot) return;
                 const next = parseCatalog(scoped, wireCapabilities);

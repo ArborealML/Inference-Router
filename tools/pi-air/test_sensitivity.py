@@ -105,7 +105,9 @@ class StatusHandler(BaseHTTPRequestHandler):
             if self.server.catalog_denied or proof != f"Bearer {PROOF}" or group != GROUP:
                 self.send_error(403)
                 return
-            payload = json.dumps(self.server.catalog).encode()
+            payload = self.server.catalog
+            if not isinstance(payload, bytes):
+                payload = json.dumps(payload).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(payload)))
@@ -337,6 +339,14 @@ class SessionSensitivityTest(unittest.TestCase):
             protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
             saved = directory / "session.jsonl"
             with ScopedStatus(directory).running() as status, FakeRouter().running() as ordinary:
+                ordinary_reads = []
+
+                class CatalogTrace(RouterHandler):
+                    def do_GET(self):
+                        ordinary_reads.append(self.path)
+                        super().do_GET()
+
+                ordinary.RequestHandlerClass = CatalogTrace
                 env = {"PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
                        "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
                        "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
@@ -385,6 +395,22 @@ class SessionSensitivityTest(unittest.TestCase):
                     pi.prompt("Use the scoped shared model")
                     pi.settled()
                     self.assertEqual(["private-shared"], [request[3]["model"] for request in status.chats])
+
+                    authorized = status.catalog
+                    malformed_row = {**authorized, "Engines": [{"Name": "scope", "Models": [
+                        {"Id": "invalid", "Aliases": "one", "Profiles": []}]}]}
+                    baseline = list(ordinary_reads)
+                    for bad in (None, False, "", [], b"{", malformed_row):
+                        with self.subTest(scoped_payload=bad):
+                            before = len(status.catalog_reads)
+                            status.catalog = bad
+                            pi.prompt("/sensitive off")
+                            wait_for_picker(pi, lambda models: not models)
+                            self.assertGreater(len(status.catalog_reads), before)
+                            self.assertEqual(baseline, ordinary_reads)
+                            status.catalog = authorized
+                            pi.prompt("/sensitive off")
+                            wait_for_picker(pi, lambda models: {"fixture-paid", "private-shared"} <= models)
 
                     status.catalog_denied = True
                     wait_for_picker(pi, lambda models: not models)
