@@ -76,7 +76,7 @@ function observeSpeed(req, chunk, now) {
 }
 
 export default async function air(pi) {
-    attachSessionSensitivity(pi);
+    const captureSensitivityGuard = attachSessionSensitivity(pi);
     const base = process.env.PI_AIR_BASE_URL;
     if (!base) return;
     const url = new URL(base);
@@ -202,6 +202,9 @@ export default async function air(pi) {
                 return;
             }
             await pi.setModel(updated);
+        } else {
+            // Reload can restore the new model definition while retaining the previous turn's level.
+            pi.setThinkingLevel(pi.getThinkingLevel());
         }
     }
 
@@ -341,6 +344,7 @@ export default async function air(pi) {
         if (mainRequest) preparedMessages = undefined;
         const summary = summaries.get(options.signal);
         const requestBranch = mainRequest ? branch : summary?.branch;
+        const sendScoped = captureSensitivityGuard(sameSession || Boolean(summary && summary.branch === branch));
         if (requestBranch && requestBranch !== branch) throw new Error("AIR session branch changed before dispatch.");
         const thread = options.sessionId;
         if (!thread) throw new Error("AIR needs a Pi session identity");
@@ -456,7 +460,7 @@ export default async function air(pi) {
                 init.signal?.throwIfAborted();
                 if (JSON.stringify(wire) !== JSON.stringify(catalog.models.get(requestModel.id)?.wire))
                     throw new Error("AIR model routing capabilities changed. Retry with the current model.");
-                const response = await underlying(input, {...init, headers, redirect: "error"});
+                const response = await sendScoped(input, {...init, headers, redirect: "error"}, underlying);
                 const ticket = response.headers.get("X-Inference-Ticket");
                 if (response.ok && response.headers.get(costProtocol) === costVersion && airTicket.test(ticket)) costTicket = ticket;
                 protectedTicket = headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
