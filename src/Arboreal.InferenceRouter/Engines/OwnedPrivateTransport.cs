@@ -113,7 +113,6 @@ internal sealed class OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRun
     HttpMessageHandler inner) : DelegatingHandler(inner)
 {
     internal static readonly HttpRequestOptionsKey<bool> ServiceProbe = new("AIR enrolled private service probe");
-    internal static readonly HttpRequestOptionsKey<OwnedTicketPolicy> MayaFitProbe = new("AIR enrolled Maya context fit probe");
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
@@ -129,10 +128,6 @@ internal sealed class OwnedPrivateTransport(OwnedPrivatePolicy policy, EngineRun
                 await after(attempt).ConfigureAwait(false);
                 if (!attempt.Matches(engine, request)) throw Refuse();
             }
-        }
-        else if (request.Options.TryGetValue(MayaFitProbe, out var fitPolicy))
-        {
-            if (!policy.AllowsMayaFit(fitPolicy, engine.Name) || !MayaContextFit.IsQualifiedProbe(request, engine.Definition)) throw Refuse();
         }
         else if (!policy.Store.Available || request.Method != HttpMethod.Get || request.Content is not null ||
             !request.Options.TryGetValue(ServiceProbe, out var trustedProbe) || !trustedProbe ||

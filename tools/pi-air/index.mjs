@@ -87,7 +87,7 @@ export default async function air(pi) {
     let numericAvailable = false;
     let choices = new Map();
     let budgetRefused = false;
-    let priority = "normal";
+    let priority;
     let workingLabel;
     const runningTools = new Set();
     let speedRequest;
@@ -129,9 +129,10 @@ export default async function air(pi) {
     function resolveSelection(model, choice) {
         const row = catalog.models.get(model.id);
         const profile = row && tier(row, choice?.profile);
-        const capacity = choice?.ceiling ?? (profile && (profile.window || observedWindow(row, engines)));
+        const optedIn = numericPreview && choice?.numeric;
+        const capacity = (optedIn ? choice.ceiling : null) ?? (profile && (profile.window || observedWindow(row, engines)));
         const floor = choice?.floor;
-        const contextMode = floor != null ? "floor" : choice?.numeric ? "ordinary" : "legacy";
+        const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : optedIn ? "ordinary" : "legacy";
         return {model, profile, capacity, maxTokens: capacity && outputBudget(capacity, model.id), floor, contextMode, priority};
     }
 
@@ -160,7 +161,7 @@ export default async function air(pi) {
 
     function definition(row) {
         const choice = selected(row.id);
-        return piModel(row, choice?.ceiling ?? choice?.profile, engines);
+        return piModel(row, (numericPreview ? choice?.ceiling : null) ?? choice?.profile, engines);
     }
 
     async function publish() {
@@ -269,6 +270,8 @@ export default async function air(pi) {
         const captured = mainRequest ? turnSelection : undefined;
         const selection = captured ?? summary?.selection ?? resolveSelection(model, choice);
         const {model: requestModel, profile: target, capacity, maxTokens, floor, contextMode} = selection;
+        if (contextMode === "preview-disabled")
+            throw new Error("A saved AIR context floor is active. Use /context floor off or restart Pi with the numeric context preview enabled.");
         if (contextMode === "legacy" && !target) throw new Error("AIR selection was removed. Choose an available /model or /context default.");
         if (!capacity) throw new Error("AIR has no configured or observed context budget for " + requestModel.id);
         // The new prompt and tool definitions can arrive after /context validated the prior turn.
@@ -367,7 +370,8 @@ export default async function air(pi) {
                     if (target.name) headers.set("X-Inference-Profile", target.name);
                     headers.set("X-Inference-Required-Context", String(capacity));
                 }
-                headers.set("X-Inference-Priority", selection.priority);
+                if (selection.priority && (requestBranch || sameSession && !headers.has("X-Inference-Priority")))
+                    headers.set("X-Inference-Priority", selection.priority);
                 if (!auth) headers.delete("authorization");
                 init.signal?.throwIfAborted();
                 const response = await underlying(input, {...init, headers, redirect: "error"});
@@ -462,21 +466,22 @@ export default async function air(pi) {
         budgetRefused = false;
         turnSelection = undefined;
         choices = new Map();
-        priority = "normal";
+        priority = undefined;
         for (const entry of ctx.sessionManager.getBranch()) {
             if (entry.type !== "custom") continue;
             if (entry.customType === entryType && typeof entry.data?.model === "string") {
                 const {model, profile, ceiling, floor} = entry.data;
                 if (entry.data.kind === "numeric-v1") {
                     const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
-                    choices.set(model, {numeric: true, ceiling: count(ceiling), floor: count(floor)});
+                    choices.set(model, {numeric: true, profile: choices.get(model)?.profile, ceiling: count(ceiling), floor: count(floor)});
                 } else if (typeof profile === "string" || profile === null) {
                     choices.set(model, {profile});
                 }
             }
             // The last appended priority wins so a mid-session change survives a branch rebuild.
-            else if (entry.customType === priorityType && priorityValues.includes(entry.data?.priority))
-                priority = entry.data.priority;
+            else if (entry.customType === priorityType &&
+                     (entry.data?.priority === null || priorityValues.includes(entry.data?.priority)))
+                priority = entry.data.priority ?? undefined;
         }
         await publish();
     }
@@ -611,6 +616,15 @@ export default async function air(pi) {
             const command = args.trim();
             const current = selected(row.id);
             const requestsFloor = /^floor(?: |$)/.test(command);
+            if (!numericPreview && current?.floor != null) {
+                if (command !== "floor off")
+                    return notify("A saved AIR context floor is active. Use /context floor off or re-enable the preview.", "warning");
+                const profile = current.profile ?? null;
+                choices.set(row.id, {profile});
+                pi.appendEntry(entryType, {model: row.id, profile});
+                await publish();
+                return notify("Saved AIR floor cleared. This model uses its legacy context selection.");
+            }
             if (!numericPreview && requestsFloor)
                 return notify("The numeric floor preview requires PI_AIR_NUMERIC_CONTEXT_PREVIEW=1.", "warning");
             if (!numericPreview || !numericAvailable && !current?.numeric && !requestsFloor)
@@ -648,7 +662,7 @@ export default async function air(pi) {
                 ceiling = value;
             }
             const choice = {ceiling: ceiling ?? null, floor};
-            choices.set(row.id, {numeric: true, ...choice});
+            choices.set(row.id, {numeric: true, profile: current?.profile, ...choice});
             pi.appendEntry(entryType, {model: row.id, kind: "numeric-v1", ...choice});
             await publish();
             notify(row.id + " · Pi ceiling " + (resolveSelection(model, choice).capacity || "unknown") + " · AIR floor " + (floor ?? "off"));
@@ -656,14 +670,14 @@ export default async function air(pi) {
     pi.registerCommand("priority", {description: "Show or set this session’s AIR request priority",
         handler: async args => {
             const name = args.trim().toLowerCase();
+            const options = ["default", ...priorityValues];
             if (!name)
-                return notify("AIR priority: " + priority + " (unset behaves as normal) · available: " +
-                    priorityValues.join(", "));
-            if (!priorityValues.includes(name))
-                return notify("Unknown AIR priority. Available: " + priorityValues.join(", "), "warning");
-            priority = name;
-            pi.appendEntry(priorityType, {priority});
-            notify("AIR priority · " + priority);
+                return notify("AIR priority · " + (priority ?? "router default") + " · available " + options.join(", "));
+            if (!options.includes(name))
+                return notify("Unknown AIR priority. Available " + options.join(", "), "warning");
+            priority = name === "default" ? undefined : name;
+            pi.appendEntry(priorityType, {priority: priority ?? null});
+            notify("AIR priority · " + (priority ?? "router default"));
         }});
     pi.registerCommand("air-status", {description: "Show this session’s latest AIR ticket",
         handler: async args => {

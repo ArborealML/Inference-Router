@@ -230,7 +230,7 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None, numeric_preview=False):
+def pi_session(router, compaction=None, numeric_preview=False, session=None):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
             "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 10, "provider": {"maxRetries": 0}},
@@ -241,12 +241,14 @@ def pi_session(router, compaction=None, numeric_preview=False):
                "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1",
                "PI_AIR_FIXTURE_EXTENSION": entry}
         env.pop("AIR_API_KEY", None)
-        env["PI_AIR_NUMERIC_CONTEXT_PREVIEW"] = "1" if numeric_preview else "0"
+        env.pop("PI_AIR_NUMERIC_CONTEXT_PREVIEW", None)
+        if numeric_preview:
+            env["PI_AIR_NUMERIC_CONTEXT_PREVIEW"] = "1"
         args = ["pi", "--no-extensions", "-e", entry, "-e", str(ROOT / "turn-fixture.mjs"),
-                "--mode", "rpc", "--tools", "fixture_hold", "--no-session", "--provider", "air",
-                "--model", MODELS[0]]
+                "--mode", "rpc", "--tools", "fixture_hold", "--provider", "air", "--model", MODELS[0]]
+        args.extend(["--no-session"] if session is None else ["--session", str(session)])
         with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              text=True, env=env, cwd=directory) as process:
+                              text=True, env=env, cwd=session.parent if session else directory) as process:
             pi = Pi(process)
             try:
                 yield pi
@@ -270,7 +272,7 @@ class NumericContextTest(unittest.TestCase):
             pi.prompt("Send one independent floor")
             pi.settled()
             self.assertEqual([None, "65536"], [post["floor"] for post in router.snapshot()])
-            self.assertEqual(["normal", "high"], [post["priority"] for post in router.snapshot()])
+            self.assertEqual([None, "high"], [post["priority"] for post in router.snapshot()])
             self.assertEqual([32768, 32768], [post["output_limit"] for post in router.snapshot()])
             for request in router.snapshot():
                 self.assertIsNone(request["profile"])
@@ -293,6 +295,45 @@ class NumericContextTest(unittest.TestCase):
             first, second = router.snapshot()
             self.assertEqual(("wide", "131072"), (first["profile"], first["context"]))
             self.assertEqual((None, None), (second["profile"], second["context"]))
+
+    def test_saved_floor_blocks_when_preview_is_removed_until_explicitly_cleared(self):
+        with tempfile.TemporaryDirectory() as directory, FakeRouter(numeric=True).running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, numeric_preview=True, session=session) as pi:
+                pi.prompt("/context 1m")
+                pi.prompt("/context floor 64k")
+                pi.prompt("With preview")
+                pi.settled()
+                thread = pi.send("get_state")["sessionId"]
+            with pi_session(router, session=session) as pi:
+                self.assertEqual(thread, pi.send("get_state")["sessionId"])
+                pi.prompt("/context narrow")
+                pi.prompt("Requires an explicit decision")
+                error = pi.wait(lambda e: e["type"] == "message_end" and e["message"].get("stopReason") == "error")
+                self.assertIn("A saved AIR context floor is active", error["message"]["errorMessage"])
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()))
+                pi.prompt("/context floor off")
+                pi.prompt("Restored legacy selection")
+                pi.settled()
+            first, second = router.snapshot()
+            self.assertEqual("65536", first["floor"])
+            self.assertIsNone(second["floor"])
+            self.assertEqual(("standard", "65536"), (second["profile"], second["context"]))
+
+    def test_saved_ceiling_alone_does_not_activate_preview_when_disabled(self):
+        with tempfile.TemporaryDirectory() as directory, FakeRouter(numeric=True).running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, numeric_preview=True, session=session) as pi:
+                pi.prompt("/context 1m")
+                pi.prompt("Numeric ceiling only")
+                pi.settled()
+            with pi_session(router, session=session) as pi:
+                pi.prompt("Legacy ceiling restored")
+                pi.settled()
+            first, second = router.snapshot()
+            self.assertEqual((None, None, None), (first["profile"], first["context"], first["floor"]))
+            self.assertEqual(("standard", "65536", None), (second["profile"], second["context"], second["floor"]))
 
     def test_unadvertised_ingress_cannot_receive_numeric_request(self):
         with FakeRouter(numeric=True).running() as router, pi_session(router, numeric_preview=True) as pi:
@@ -328,6 +369,22 @@ class NumericContextTest(unittest.TestCase):
             for summary in posts[4:]:
                 self.assertNotEqual(posts[0]["thread"], summary["thread"])
                 self.assertTrue(summary["summary"])
+
+
+    def test_priority_preserves_registry_override_and_other_session_default(self):
+        with FakeRouter(numeric=True).running() as router, pi_session(router) as pi:
+            pi.prompt("/priority high")
+            pi.hold("interrupt Hy4")
+            router.release_held_response.set()
+            pi.prompt("/fixture-registry caller-priority")
+            pi.prompt("/fixture-child inherited")
+            pi.prompt("/fixture-release")
+            pi.settled()
+            pi.prompt("/priority default")
+            pi.prompt("Ordinary configured priority")
+            pi.settled()
+            posts = router.snapshot()
+            self.assertEqual(["high", "interactive:3", None, "high", None], [post["priority"] for post in posts])
 
 
     def test_discovery_alone_keeps_default_profile_dispatch(self):

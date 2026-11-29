@@ -1825,21 +1825,22 @@ public sealed partial class RouterCore : IInferenceRouter
                     // which is disarmed when the request ends or when the engine delivers what it owed.
                     using var gate = new ResponseGate(responseTimeout.Value, ResponseTimeoutClockForTests);
                     var delay = Task.Delay(Timeout.Infinite, gate.Token);
-                    var send = SendAsync(engine, body, suffix, candidate, servingProof, cts.Token);
+                    var send = SendAsync(engine, body, suffix, candidate, servingProof, cts.Token, gate);
                     HttpResponseMessage? res = null;
                     bool silent;
                     try
                     {
                         if (await Task.WhenAny(send, delay).ConfigureAwait(false) == send)
                         {
-                            res = await send.ConfigureAwait(false);
                             try
                             {
+                                res = await send.ConfigureAwait(false);
                                 await FinishWithResponseAsync(engine, candidate, res, upstreamModel, choices, gate,
                                     executionToken, cts.Token).ConfigureAwait(false);
                                 silent = false;
                             }
-                            catch (Exception) when (gate.Tripped && !cts.IsCancellationRequested)
+                            catch (Exception) when (gate.Tripped && !cts.IsCancellationRequested &&
+                                (res is not null || candidate.Request.Options?.NumericContextMinimum is not null))
                             {
                                 // The gate tripped while the body was still owed. The caller did not go
                                 // away and the engine is not unreachable: it answered and then stalled.
@@ -1879,9 +1880,7 @@ public sealed partial class RouterCore : IInferenceRouter
                         }
 
                         ticket.ObserveStreamRefusal();
-                        Fail(ticket, "engine_timeout",
-                            $"engine {WireText.Ident(engine.Name)} sent no response to {WireText.Ident(ticket.Model)} within " +
-                            $"{responseTimeout.Value.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)} ms");
+                        Fail(ticket, "engine_timeout", ResponseTimeoutMessage(engine, ticket, responseTimeout.Value));
                         return;
                     }
                 }
@@ -1968,8 +1967,13 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private async Task<HttpResponseMessage> SendAsync(
-        EngineRuntime engine, byte[] body, string suffix, QueuedRequest candidate, SwitchServingProof? proof, CancellationToken ct)
+        EngineRuntime engine, byte[] body, string suffix, QueuedRequest candidate, SwitchServingProof? proof,
+        CancellationToken ct, ResponseGate? gate = null)
     {
+        var floor = candidate.Request.Options?.NumericContextMinimum;
+        using var fitLifetime = floor is not null && gate is not null
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token) : null;
+        var forwardToken = fitLifetime?.Token ?? ct;
         RequireOwnedDispatchRoute(candidate, engine);
         if (UsesOwnedJournal(candidate.Ticket, engine))
         {
@@ -1981,17 +1985,27 @@ public sealed partial class RouterCore : IInferenceRouter
         using var direct = MakeUpstreamRequest(engine, body, suffix, candidate.Ticket);
         return await ForwardAsync(direct).ConfigureAwait(false);
 
+        void RequireFitTime()
+        {
+            ct.ThrowIfCancellationRequested();
+            if (gate?.HasElapsed == true)
+                throw new RouterRequestException("engine_timeout",
+                    ResponseTimeoutMessage(engine, candidate.Ticket, engine.ResponseTimeout!.Value));
+            forwardToken.ThrowIfCancellationRequested();
+        }
+
         async Task<HttpResponseMessage> ForwardAsync(HttpRequestMessage request)
         {
             var ticket = candidate.Ticket;
-            if (candidate.Request.Options?.NumericContextMinimum is { } floor)
+            if (floor is { } minimum)
             {
                 if (!SupportsNumericCandidate(engine, ticket.Model, ticket.OwnedPolicy) || suffix != "chat/completions" || request.Content is null)
                     throw MayaContextFit.Unavailable();
-                var frozen = await request.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
-                var fit = await engine.ProveMayaFitAsync(ticket.Model, floor, frozen, ticket.OwnedPolicy, candidate.LocalLease, ct)
-                    .ConfigureAwait(false);
-                ct.ThrowIfCancellationRequested();
+                RequireFitTime();
+                var frozen = await request.Content.ReadAsByteArrayAsync(forwardToken).ConfigureAwait(false);
+                var fit = await engine.ProveMayaFitAsync(ticket.Model, minimum, frozen, ticket.OwnedPolicy, candidate.LocalLease,
+                    RequireFitTime, forwardToken).ConfigureAwait(false);
+                RequireFitTime();
                 RequireOwnedDispatchRoute(candidate, engine);
                 if (!engine.HasCurrentMayaFit(ticket.Model, fit, candidate.LocalLease)) throw MayaContextFit.Unavailable();
                 Volatile.Write(ref ticket.ContextFit, fit);
@@ -2012,8 +2026,9 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             try
             {
-                var client = candidate.Request.Options?.NumericContextMinimum is null ? engine.InferenceHttp : engine.MayaFitHttp;
-                return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
+                if (floor is not null) RequireFitTime();
+                return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);
             }
             catch (Exception error) when (error is HttpRequestException or IOException && !ct.IsCancellationRequested)
             {
@@ -2141,12 +2156,26 @@ public sealed partial class RouterCore : IInferenceRouter
     /// <see cref="Tripped"/> is what tells "the engine went quiet" apart from "we let the timer go" —
     /// and a caller's own cancellation lives on a different token entirely, which is what keeps a client
     /// that hangs up reported as cancelled.</summary>
+    private static string ResponseTimeoutMessage(EngineRuntime engine, RouterTicket ticket, TimeSpan duration) =>
+        $"engine {WireText.Ident(engine.Name)} sent no response to {WireText.Ident(ticket.Model)} within " +
+        $"{duration.TotalMilliseconds.ToString(CultureInfo.InvariantCulture)} ms";
+
     private sealed class ResponseGate : IDisposable
     {
         private readonly CancellationTokenSource _cts;
+        private readonly TimeProvider _clock;
+        private readonly long _started;
+        private readonly TimeSpan _duration;
         private int _passed;
 
-        public ResponseGate(TimeSpan dueIn, TimeProvider clock) => _cts = new CancellationTokenSource(dueIn, clock);
+        public ResponseGate(TimeSpan dueIn, TimeProvider clock)
+        {
+            _clock = clock;
+            _started = clock.GetTimestamp();
+            _duration = dueIn;
+            _cts = new CancellationTokenSource(dueIn, clock);
+        }
+        public bool HasElapsed => _clock.GetElapsedTime(_started) >= _duration;
         public CancellationToken Token => _cts.Token;
         public void Pass() { Interlocked.Exchange(ref _passed, 1); _cts.Cancel(); }
         public bool Tripped => Volatile.Read(ref _passed) == 0 && _cts.IsCancellationRequested;

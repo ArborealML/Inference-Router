@@ -85,6 +85,10 @@ public sealed class NumericContextIngressTests
         Assert.Equal(new MayaContextFitDefinition(MayaContextFit.Renderer, Model, "fixture", TemplateDigest, 8), engine.MayaContextFit);
         Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(text.Replace("127.0.0.1", "192.0.2.1", StringComparison.Ordinal)));
         Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(text.Replace("deepseek-text-v1", "unproven", StringComparison.Ordinal)));
+        var unlimited = text.Replace("kind = ", "response_timeout_ms = 0\nkind = ", StringComparison.Ordinal);
+        var failure = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(unlimited));
+        Assert.Contains("positive response_timeout_ms", failure.Message, StringComparison.Ordinal);
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.LoadForReload(unlimited, "router.toml"));
     }
 
     [Fact(Timeout = 20_000)]
@@ -140,14 +144,16 @@ public sealed class NumericContextIngressTests
     [Theory(Timeout = 20_000)]
     [InlineData("approximate", true, true)]
     [InlineData("renderer-change", true, true)]
+    [InlineData("roster-change", true, true)]
     [InlineData("renderer", true, false)]
     [InlineData("enrollment", false, false)]
+    [InlineData("unbounded", true, false)]
     public async Task RefusalDoesNotFallBackToTheLegacyPath(string condition, bool enrolled, bool counted)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = timeout.Token;
         using var backend = new MayaFixture { Condition = condition };
-        await using var app = ServerApp.Build([], configPath: null, configOverride: MakeConfig(backend, enrolled));
+        await using var app = ServerApp.Build([], configPath: null, configOverride: MakeConfig(backend, enrolled, responseTimeout: condition == "unbounded" ? 0 : 600_000));
         await app.StartAsync(ct);
         using var transport = new SocketsHttpHandler { UseProxy = false };
         using var http = new HttpClient(transport, disposeHandler: false) { BaseAddress = new Uri(app.Urls.Single()) };
@@ -210,10 +216,43 @@ public sealed class NumericContextIngressTests
         }
     }
 
-    [Theory(Timeout = 25_000)]
-    [InlineData(true)]
+    [Theory(Timeout = 20_000)]
     [InlineData(false)]
-    public async Task OwnedCountRequiresSeparateScopeAndKeepsExistingToolRestriction(bool permitCount)
+    [InlineData(true)]
+    public async Task CountReturningAtCutoffCannotSendEvenWithDelayedTimer(bool stream)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        using var backend = new MayaFixture { HoldCount = true };
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        await using var app = ServerApp.Build([], configPath: null,
+            configOverride: MakeConfig(backend, enrolled: true, responseTimeout: 30_000));
+        await app.StartAsync(ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        router.ResponseTimeoutClockForTests = clock;
+        Assert.True(await router.Engines["maya"].ProbeHealthOnceAsync(ct));
+        using var transport = new SocketsHttpHandler { UseProxy = false };
+        using var http = new HttpClient(transport, disposeHandler: false) { BaseAddress = new Uri(app.Urls.Single()) };
+        var body = stream ? Chat.Replace("\"stream\":false", "\"stream\":true", StringComparison.Ordinal) : Chat;
+        using var request = Request(body, ["65536"]);
+        var pending = http.SendAsync(request, ct);
+        await backend.CountEntered.Task.WaitAsync(ct);
+        clock.AdvanceTo(30_000, fireTimers: false);
+        backend.ReleaseCount.TrySetResult();
+        using var response = await pending.WaitAsync(ct);
+        var output = await response.Content.ReadAsStringAsync(ct);
+        Assert.Equal(stream ? HttpStatusCode.OK : HttpStatusCode.GatewayTimeout, response.StatusCode);
+        Assert.Contains("engine_timeout", output, StringComparison.Ordinal);
+        if (stream) Assert.Single(output.Split('\n'), line => line == "data: [DONE]");
+        Assert.Single(backend.CountBodies);
+        Assert.Empty(backend.InferenceBodies);
+    }
+
+    [Theory(Timeout = 25_000)]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task OwnedCountRequiresSeparateScopeAndKeepsExistingToolRestriction(bool permitCount, bool mutable)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
@@ -237,8 +276,11 @@ public sealed class NumericContextIngressTests
         var directory = Directory.CreateTempSubdirectory("air-numeric-policy-");
         try
         {
-            using var store = await OwnedPolicyStore.OpenAsync(Path.Combine(directory.FullName, "policy"),
-                new OwnedPrivatePolicyTests.Authority(), initialize: true, ct);
+            var path = Path.Combine(directory.FullName, "policy");
+            var authority = new OwnedPrivatePolicyTests.Authority();
+            using var store = mutable
+                ? await OwnedPolicyStore.OpenWithGroupAuthorityAsync(path, authority, new OwnedPrivatePolicyTests.GroupAuthority(), initialize: true, ct)
+                : await OwnedPolicyStore.OpenAsync(path, authority, initialize: true, ct);
             var permissions = PrivateDestinationCapability.Chat |
                 (permitCount ? PrivateDestinationCapability.Tokenize : PrivateDestinationCapability.None);
             var composition = new OwnedPrivateServerComposition(store, [new("maya", endpoint, "/v1/models", "/props", permissions)],
@@ -263,8 +305,9 @@ public sealed class NumericContextIngressTests
             Assert.True(await router.CurrentGeneration.Engines["maya"].ProbeHealthOnceAsync(ct));
             using var request = Request(plain, ["65536"]);
             using var response = await http.SendAsync(request, ct);
-            Assert.Equal(permitCount ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, response.StatusCode);
-            if (permitCount) Assert.Equal(Assert.Single(backend.CountBodies), Assert.Single(backend.InferenceBodies));
+            var allowed = permitCount && !mutable;
+            Assert.Equal(allowed ? HttpStatusCode.OK : HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            if (allowed) Assert.Equal(Assert.Single(backend.CountBodies), Assert.Single(backend.InferenceBodies));
             else
             {
                 Assert.Empty(backend.CountBodies);
@@ -337,7 +380,9 @@ public sealed class NumericContextIngressTests
             switch (request.RequestUri!.AbsolutePath)
             {
                 case "/v1/models":
-                    json = """{"data":[{"id":"fixture-model","status":{"value":"loaded"},"meta":{"n_ctx":98304}}]}""";
+                    json = Condition == "roster-change" && !CountBodies.IsEmpty
+                        ? """{"data":[{"id":"unverified","status":{"value":"loaded"},"meta":{"n_ctx":98304}}]}"""
+                        : """{"data":[{"id":"fixture-model","status":{"value":"loaded"},"meta":{"n_ctx":98304}}]}""";
                     break;
                 case "/health":
                     json = """{"model":"fixture-model","status":"ok","version":"fixture","max_context":98304}""";

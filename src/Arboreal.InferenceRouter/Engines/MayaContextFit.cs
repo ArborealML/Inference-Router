@@ -108,9 +108,9 @@ internal sealed record MayaFitEvidence(EngineCapability Capability, long Require
 public sealed partial class EngineRuntime
 {
     internal async Task<MayaFitEvidence> ProveMayaFitAsync(string model, long floor, ReadOnlyMemory<byte> body,
-        OwnedTicketPolicy? owned, LocalLifecycleGroup.Lease? lease, CancellationToken ct)
+        OwnedTicketPolicy? owned, LocalLifecycleGroup.Lease? lease, Action requireTime, CancellationToken ct)
     {
-        if (_def.MayaContextFit is not { Renderer: MayaContextFit.Renderer } enrollment || model != enrollment.Model) throw MayaContextFit.Unavailable();
+        if (ResponseTimeout is null || _def.MayaContextFit is not { Renderer: MayaContextFit.Renderer } enrollment || model != enrollment.Model) throw MayaContextFit.Unavailable();
         var output = MayaContextFit.ReadOutputLimit(body);
         var capability = Capability;
         var window = capability.Serving.WindowFor(model);
@@ -119,6 +119,7 @@ public sealed partial class EngineRuntime
         try
         {
             if (!HasCurrentMayaFit(model, fit, lease)) throw MayaContextFit.Unavailable();
+            requireTime();
             await VerifyMayaNativeResidentAsync(capability.NativeWatch, ct).ConfigureAwait(false);
             await CheckRosterAsync().ConfigureAwait(false);
             await CheckServingAsync().ConfigureAwait(false);
@@ -130,7 +131,9 @@ public sealed partial class EngineRuntime
                 !result.TryGetProperty("approximate", out var approximate) || approximate.ValueKind != JsonValueKind.False)
                 throw MayaContextFit.Unavailable();
 
+            await CheckRosterAsync().ConfigureAwait(false);
             await CheckServingAsync().ConfigureAwait(false);
+            requireTime();
             await VerifyMayaNativeResidentAsync(capability.NativeWatch, ct).ConfigureAwait(false);
             if (!HasCurrentMayaFit(model, fit, lease)) throw MayaContextFit.Unavailable();
             if (tokens > long.MaxValue - output - enrollment.ContextReserve)
@@ -191,13 +194,13 @@ public sealed partial class EngineRuntime
                 request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
             }
             if (_apiKey is not null) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
-            if (owned is not null) request.Options.Set(OwnedPrivateTransport.MayaFitProbe, owned);
             if (!MayaContextFit.IsQualifiedProbe(request, _def)) throw MayaContextFit.Unavailable();
             // Rendering shares the owning request's response budget. The small identity
             // reads use the engine's configured health-probe limit as well.
             using var discovery = payload.IsEmpty ? CancellationTokenSource.CreateLinkedTokenSource(ct) : null;
             discovery?.CancelAfter(_def.Health?.TimeoutMs ?? 5000);
             var token = discovery?.Token ?? ct;
+            requireTime();
             using var response = await MayaFitHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentType?.MediaType != "application/json" ||
                 response.Content.Headers.ContentLength > MayaContextFit.MaximumReplyBytes)

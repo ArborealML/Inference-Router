@@ -3686,7 +3686,9 @@ the request header. Wire support is independent of route enrollment and availabi
 
 A candidate requires an explicitly enrolled loopback Maya endpoint and current model,
 window, slot, version and template evidence. An owned request also requires current Chat
-and Tokenize authority for the same destination. The protected text dialect remains
+and Tokenize authority for the same destination under a fixed policy snapshot. Mutable
+owned-policy journals need a durable auxiliary-use grant before they can count.
+The protected text dialect remains
 in effect. This increment excludes remotely managed, journal-fenced and commercial
 routes. Ordinary requests without the numeric header use the existing routing rules.
 
@@ -4362,7 +4364,11 @@ on a literal loopback `/v1` endpoint. It requires `renderer = "deepseek-text-v1"
 the exact renderer `version` and `template_sha256`, and an explicit integer
 `context_reserve` of at least eight tokens. Enrollment identifies the specific
 DeepSeek text rendering and output-limit behavior. A local managed enrollment also
-needs a router-owned Docker lifecycle group and a pinned image.
+needs a router-owned Docker lifecycle group and a pinned image. Enrollment requires a
+positive engine `response_timeout_ms`, which bounds count and inference preparation
+under the owning request budget. Every request-derived count and the inference handoff
+check the monotonic cutoff as well as cancellation. A count returning at that cutoff
+cannot authorize generation.
 
 The first qualified request shape accepts text strings or typed text parts, a positive
 integer `max_tokens` or `max_completion_tokens`, and explicit thinking off.
@@ -5569,9 +5575,14 @@ persists an independent hard floor for that branch and model. `/context floor of
 returns to ordinary AIR routing. Discovery preserves existing profile selection and its
 legacy wire behavior. Switching to numeric controls requires a manual context choice.
 A recognized legacy profile can supply the initial local ceiling for that choice.
+Reopening an explicit floor with the preview disabled refuses requests for that model
+until the caller clears the floor or enables the preview. A saved preview ceiling
+without an explicit floor leaves legacy routing in effect while the preview is disabled.
 
 Pi captures the model, ceiling, explicit floor, output cap and priority at a turn's
-start. Routine completions, direct registry calls and summaries use the same final
+start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
+is retained, and a different session does not inherit the active session’s choice.
+Routine completions, direct registry calls and summaries use the same final
 HTTP projection. For a numeric request, Pi removes inherited physical or legacy
 context headers and checks the current catalog response from the same ingress before
 sending an explicit floor. It refuses before inference when the capability response

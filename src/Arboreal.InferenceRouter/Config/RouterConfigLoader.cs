@@ -440,7 +440,7 @@ public static class RouterConfigLoader
             ModelsEndpoint = e.ModelsEndpoint ?? "/models",
             ModelsContextWindowPath = e.ModelsContextWindowPath,
             LoadedRequiresStatusLoaded = e.LoadedRequiresStatusLoaded ?? false,
-            MayaContextFit = ParseMayaContextFit(e.MayaContextFit, name, kind, endpoint, owner, e.LifecycleGroup, docker, catalog),
+            MayaContextFit = ParseMayaContextFit(e.MayaContextFit, name, kind, endpoint, owner, e.LifecycleGroup, docker, catalog, responseTimeoutMs),
             Capabilities = capabilities,
             Catalog = catalog,
             Remote = e.Remote ?? false,
@@ -461,9 +461,11 @@ public static class RouterConfigLoader
 
     private static MayaContextFitDefinition? ParseMayaContextFit(MayaContextFitDto? fit, string name, EngineKind kind,
         Uri endpoint, EngineLifecycleOwner owner, string? group, DockerLifecycleConfig? docker,
-        IReadOnlyDictionary<string, EngineModelDefinition> catalog)
+        IReadOnlyDictionary<string, EngineModelDefinition> catalog, int responseTimeoutMs)
     {
         if (fit is null) return null;
+        if (responseTimeoutMs <= 0)
+            throw new RouterConfigException($"engine.{name}.maya_context_fit requires a positive response_timeout_ms.");
         if (kind != EngineKind.OpenAiCompatible || !OwnedPrivatePolicy.IsPrivateLiteral(endpoint) ||
             endpoint.AbsolutePath is not ("/v1" or "/v1/") ||
             owner != EngineLifecycleOwner.External && !(owner == EngineLifecycleOwner.Router && group is not null && docker?.ImageIdentity is not null) ||

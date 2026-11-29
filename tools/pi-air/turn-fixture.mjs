@@ -115,11 +115,13 @@ async function runChild(ctx, mode) {
 
 async function runRegistryCall(args, ctx) {
     if (!ctx.signal) throw new Error("The parent tool is not held");
-    const sessionId = args.trim() === "same-session" ? ctx.sessionManager.getSessionId() : undefined;
+    const mode = args.trim();
+    const sessionId = ["same-session", "caller-priority"].includes(mode) ? ctx.sessionManager.getSessionId() : undefined;
+    const headers = mode === "caller-priority" ? {"X-Inference-Priority": "interactive:3"} : undefined;
     const model = ctx.modelRegistry.find("air", "child.fixture");
     const result = await ctx.modelRegistry.streamSimple(model, {
         messages: [{role: "user", content: "direct registry call", timestamp: Date.now()}],
-    }, {sessionId, signal: ctx.signal, onPayload: payload => payload}).result();
+    }, {sessionId, signal: ctx.signal, headers, onPayload: payload => payload}).result();
     ctx.ui.notify("Registry call " + result.stopReason + (result.errorMessage ? ": " + result.errorMessage : ""));
 }
 

@@ -3,7 +3,7 @@ namespace Arboreal.InferenceRouter;
 public sealed partial class RouterCore
 {
     private bool SupportsNumericCandidate(EngineRuntime engine, string model, OwnedTicketPolicy? policy) =>
-        _writerJournal is null && engine.DirectChat is null && engine.Definition.MayaContextFit is { Renderer: MayaContextFit.Renderer } enrollment &&
+        _writerJournal is null && engine.ResponseTimeout is not null && engine.DirectChat is null && engine.Definition.MayaContextFit is { Renderer: MayaContextFit.Renderer } enrollment &&
         enrollment.Model == model &&
         OwnedPrivatePolicy.IsPrivateLiteral(engine.Definition.Endpoint) && engine.Definition.Endpoint.AbsolutePath is "/v1" or "/v1/" &&
         _hostManager?.Owns(engine.Name) != true && (policy is null || _ownedPolicy?.AllowsMayaFit(policy, engine.Name) == true);
