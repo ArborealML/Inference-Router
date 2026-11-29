@@ -52,6 +52,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal Action<string, EngineRuntime.SwitchOutcome>? AfterModelReadinessForTests;
     internal Action<RouterTicket>? BeforeAdmissionCommitForTests;
     internal Action<RouterTicket>? BeforeQueueTakeForTests;
+    internal Action<RouterTicket>? BeforeAutomaticFitSendForTests;
     internal Action<RouterTicket>? BeforeSelectedExecutionForTests;
     internal Action<RouterTicket>? BeforeAdmissionPreparationForTests;
     internal Action<bool>? BeforeDispatchParkForTests;
@@ -608,6 +609,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     continue;
                 }
 
+                if (!PrepareAutomaticFit(request, round[index].Queue, generation)) continue;
                 var transition = DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through);
                 if (transition == DispatchResult.Dispatched)
                 {
@@ -718,6 +720,9 @@ public sealed partial class RouterCore : IInferenceRouter
             }
 
             var requiredWindow = EngineRuntime.RequiredWindow(probe.Profile, candidate.ExplicitContextMinimum);
+            if (candidate.AutomaticFit is not null &&
+                ReadAutomaticFit(candidate, engine, observed.Capability, generation) is { } fitted)
+                requiredWindow = fitted.Required;
             var preference = ReadPreferredProfile(candidate, engine, observed.Capability);
             if (preference is not null) requiredWindow = Math.Max(requiredWindow, candidate.RequiredContextTokens);
             var needsCurrentObservation = !UsesExactAdmission(engine) && routes is not null || comparison is not null || requiredWindow > 0 ||
@@ -974,7 +979,8 @@ public sealed partial class RouterCore : IInferenceRouter
             bool Competes(QueuedRequest earlier)
             {
                 var competes = _scheduler is not PrefixAwareScheduler
-                    ? IsPendingAndThreadAdmissible(earlier)
+                    ? IsPendingAndThreadAdmissible(earlier) && (earlier.AutomaticFit is null ||
+                        ReadAutomaticFit(earlier, engine, engine.Capability, generation) is not null)
                     : claim is null ? CanCompeteFor(earlier, candidate, engine, generation, ref predecessorRoutes)
                     : ExactPredecessorCompetes(earlier, candidate, engine, generation);
                 if (competes) predecessor = earlier;
@@ -1008,6 +1014,8 @@ public sealed partial class RouterCore : IInferenceRouter
                     return new(TakeResult.RouteChanged);
                 var probe = ProbeRoute(candidate, engine, selection.Decision, observation, generation);
                 if (probe.Blocker is { } unavailable) return new(TakeResult.Ineligible, FinalBlocker: unavailable);
+                var fitted = candidate.AutomaticFit is null ? null : ReadAutomaticFit(candidate, engine, observation.Capability, generation);
+                if (candidate.AutomaticFit is not null && fitted is null) return new(TakeResult.RouteChanged);
 
                 var takenAt = _clock.GetTimestamp();
                 if (resourceAware && (!engine.IsDispatchObservationCurrent(observation) || !PredecessorRoutesAreCurrent(predecessorRoutes)))
@@ -1066,6 +1074,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     return RemoveTerminalCandidate(queue, index, candidate, end);
                 }
                 RemoveDispatchCandidate(queue, index, candidate);
+                candidate.SelectedFit = fitted;
 
                 candidate.UsesPreferredProfile = preferred is not null;
                 candidate.PreferredColdTarget = preferredCold;
@@ -1267,6 +1276,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private static void ClearQueuedScheduling(RouterTicket ticket)
     {
+        ticket.AutomaticPreparationEnded?.TrySetResult();
         Volatile.Write(ref ticket.DispatchWait, null);
         RetireLocalDrain(ticket);
     }
@@ -1543,7 +1553,11 @@ public sealed partial class RouterCore : IInferenceRouter
         var preferred = ReadPreferredProfile(candidate, engine, observation.Capability);
         var useProfileGuard = named is not null || preferred is not null;
         var serving = observation.Capability.Serving;
-        if (candidate.Request.Options?.NumericContextMinimum is not null && !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy))
+        if (candidate.AutomaticFit is not null && (target.SwitchRequired ||
+                !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy, automatic: true) ||
+                ReadAutomaticFit(candidate, engine, observation.Capability, generation) is null) ||
+            candidate.AutomaticFit is null && candidate.Request.Options?.NumericContextMinimum is not null &&
+                !SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy))
             return new(profile, group, new("context_fit_unavailable", engine.Name));
         if (candidate.Ticket.CommercialPreparation is { } metered && !ReferenceEquals(metered.Engine, engine))
             return new(profile, group, new("commercial_spend_preparing"));
@@ -1633,8 +1647,10 @@ public sealed partial class RouterCore : IInferenceRouter
         var capability = observation.Capability;
         var model = request.Ticket.Model;
         var group = LocalGroup(engine.Name);
-        var numeric = request.Request.Options?.NumericContextMinimum is not null;
-        var numericEligible = !numeric || SupportsNumericCandidate(engine, model, request.Ticket.OwnedPolicy);
+        var automatic = request.AutomaticFit is not null;
+        var numeric = automatic || request.Request.Options?.NumericContextMinimum is not null;
+        var numericEligible = !numeric || SupportsNumericCandidate(engine, model, request.Ticket.OwnedPolicy, automatic) &&
+            (!automatic || ReadAutomaticFit(request, engine, capability, CurrentGeneration) is not null);
         var managed = _hostManager?.Owns(engine.Name) == true;
         var resident = managed ? _hostManager!.Admission.ReadManagedResident(engine.Name) : null;
         PrefixAwareScheduler.NamedRoute? named = null;
@@ -1654,7 +1670,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var coldTarget = preferred is not null && EngineRuntime.UniqueNamedProfile(profiles, preferred) is { } configured &&
             engine.SupportsNamedProfile(model, configured) ? configured : null;
         return new(capability.Healthy, capability.SwitchingToward is not null, numericEligible && engine.CanServeModel(model, capability),
-            group is not null || managed && CanSwitchEngine(engine, model),
+            !automatic && (group is not null || managed && CanSwitchEngine(engine, model)),
             (request.Request.Options?.Profile is not null || preferred is not null) && CanSwitchEngine(engine, model),
             (group is null || group.IsResident(engine.Name, model)) && (!managed || resident is not null)
                 ? capability.ModelRoster : [],
@@ -1743,6 +1759,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var ended = false;
         var optInOwnsInvocation = false;
         var lateForwardOwnsLocalLease = false;
+        bool? writerWinsAnswerPhase = null;
         var journalOwned = UsesOwnedJournal(ticket, engine);
         void DecrementOnce()
         {
@@ -1865,8 +1882,9 @@ public sealed partial class RouterCore : IInferenceRouter
                     return;
                 }
                 var upstreamModel = engine.CanonicalModel(ticket.Model) ?? ticket.Model;
-                var choices = ticket.PrivatePreparation?.ExpectedChoices ?? 0;
-                var body = journalOwned ? [] : ModelRewriter.Rewrite(candidate.Request.Body, upstreamModel, candidate.Request.Stream, out choices);
+                var choices = candidate.AutomaticFit?.Choices ?? ticket.PrivatePreparation?.ExpectedChoices ?? 0;
+                var body = journalOwned ? [] : candidate.AutomaticFit?.Body ??
+                    ModelRewriter.Rewrite(candidate.Request.Body, upstreamModel, candidate.Request.Stream, out choices);
                 var suffix = CompletionSuffix(candidate);
 
                 if (invocation is not null)
@@ -1912,7 +1930,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     // delay, Task.WhenAny would report the delay as the winner, and a caller who hung up
                     // would be answered `engine_timeout` instead of `cancelled`. It runs on its own source,
                     // which is disarmed when the request ends or when the engine delivers what it owed.
-                    using var gate = new ResponseGate(responseTimeout.Value, ResponseTimeoutClockForTests);
+                    using var gate = new ResponseGate(responseTimeout.Value, ResponseTimeoutClockForTests, AutomaticWriterBudget(candidate));
                     var delay = Task.Delay(Timeout.Infinite, gate.Token);
                     var send = SendAsync(engine, body, suffix, candidate, servingProof, cts.Token, gate);
                     HttpResponseMessage? res = null;
@@ -1928,8 +1946,9 @@ public sealed partial class RouterCore : IInferenceRouter
                                     executionToken, cts.Token).ConfigureAwait(false);
                                 silent = false;
                             }
-                            catch (Exception) when (gate.Tripped && !cts.IsCancellationRequested &&
-                                (res is not null || candidate.Request.Options?.NumericContextMinimum is not null))
+                            catch (Exception error) when (error is not RouterRequestException { Code: "deadline_exceeded" } &&
+                                gate.Tripped && !cts.IsCancellationRequested &&
+                                (res is not null || candidate.AutomaticFit is not null || candidate.Request.Options?.NumericContextMinimum is not null))
                             {
                                 // The gate tripped while the body was still owed. The caller did not go
                                 // away and the engine is not unreachable: it answered and then stalled.
@@ -1945,6 +1964,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     }
                     finally
                     {
+                        writerWinsAnswerPhase = AutomaticWriterDeadlineWins(candidate, gate);
                         gate.Dispose();      // always disarm: no pending timer outlives the request
                         _ = delay.ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
                         res?.Dispose();
@@ -1959,12 +1979,20 @@ public sealed partial class RouterCore : IInferenceRouter
                     if (silent)
                     {
                         cts.Cancel();          // release the connection to the engine that never answered
-                        if (execCts.IsCancellationRequested || _shutdownToken.IsCancellationRequested)
+                        if (execCts.IsCancellationRequested || _shutdownToken.IsCancellationRequested ||
+                            candidate.AutomaticFit is not null && candidate.CallerToken.IsCancellationRequested &&
+                            !AutomaticWriterDeadlineElapsed(candidate))
                         {
                             // Somebody upstream gave up before the ceiling did, and their reason is the
                             // honest one: a request the caller abandoned stays `cancelled` even when the
                             // engine's handler ignored the cancellation we sent and the ceiling fired first.
                             Fail(ticket, "cancelled", "cancelled");
+                            return;
+                        }
+                        if (writerWinsAnswerPhase == true)
+                        {
+                            var expired = ProtectedFitDeadline();
+                            Fail(ticket, expired.Code, expired.Message);
                             return;
                         }
 
@@ -2000,7 +2028,15 @@ public sealed partial class RouterCore : IInferenceRouter
 
         void ReportExecutionFailure(Exception error)
         {
-            if (error is OperationCanceledException) Fail(ticket, "cancelled", "cancelled");
+            if (candidate.AutomaticFit is not null && (execCts.IsCancellationRequested || _shutdownToken.IsCancellationRequested) &&
+                error is OperationCanceledException or RouterRequestException { Code: "deadline_exceeded" })
+                Fail(ticket, "cancelled", "cancelled");
+            else if (error is OperationCanceledException && (writerWinsAnswerPhase ?? AutomaticWriterDeadlineElapsed(candidate)))
+            {
+                var expired = ProtectedFitDeadline();
+                Fail(ticket, expired.Code, expired.Message);
+            }
+            else if (error is OperationCanceledException) Fail(ticket, "cancelled", "cancelled");
             else if (error is RouterRequestException refusal) Fail(ticket, refusal.Code, refusal.Message);
             else Fail(ticket, "engine_unreachable", engine.DirectChat is not null ? "the configured chat exchange failed" :
                 OwnedPolicyEnabled ? "the private upstream exchange failed" : error.Message);
@@ -2059,9 +2095,16 @@ public sealed partial class RouterCore : IInferenceRouter
         EngineRuntime engine, byte[] body, string suffix, QueuedRequest candidate, SwitchServingProof? proof,
         CancellationToken ct, ResponseGate? gate = null)
     {
-        var floor = candidate.Request.Options?.NumericContextMinimum;
+        var automatic = candidate.AutomaticFit;
+        var floor = automatic is null ? candidate.Request.Options?.NumericContextMinimum : candidate.ExplicitContextMinimum;
+        var writerBudget = AutomaticWriterBudget(candidate);
+        using var writerCutoff = writerBudget is { } remaining
+            ? new CancellationTokenSource(remaining <= TimeSpan.Zero ? TimeSpan.Zero : remaining, _clock)
+            : null;
         using var fitLifetime = floor is not null && gate is not null
-            ? CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token) : null;
+            ? writerCutoff is null ? CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token)
+                : CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token, writerCutoff.Token)
+            : null;
         var forwardToken = fitLifetime?.Token ?? ct;
         RequireOwnedDispatchRoute(candidate, engine);
         if (UsesOwnedJournal(candidate.Ticket, engine))
@@ -2071,12 +2114,18 @@ public sealed partial class RouterCore : IInferenceRouter
                 throw new RouterRequestException("policy_route_denied", "the owned private route preparation is no longer eligible");
             return await ForwardAsync(attempt.Request).ConfigureAwait(false);
         }
-        using var direct = MakeUpstreamRequest(engine, body, suffix, candidate.Ticket);
-        return await ForwardAsync(direct).ConfigureAwait(false);
+        using var direct = MakeUpstreamRequest(engine, body, suffix, candidate.Ticket, freezeBody: automatic is not null);
+        try { return await ForwardAsync(direct).ConfigureAwait(false); }
+        catch (OperationCanceledException) when (WriterFitExpired()) { throw ProtectedFitDeadline(); }
+
+        bool WriterFitExpired() =>
+            (writerCutoff?.IsCancellationRequested == true || AutomaticWriterDeadlineElapsed(candidate)) &&
+            (gate?.HasElapsed != true || gate.WriterDeadlineFirst);
 
         void RequireFitTime()
         {
-            ct.ThrowIfCancellationRequested();
+            if (WriterFitExpired()) throw ProtectedFitDeadline();
+            if (!AutomaticWriterDeadlineElapsed(candidate)) ct.ThrowIfCancellationRequested();
             if (gate?.HasElapsed == true)
                 throw new RouterRequestException("engine_timeout",
                     ResponseTimeoutMessage(engine, candidate.Ticket, engine.ResponseTimeout!.Value));
@@ -2086,18 +2135,43 @@ public sealed partial class RouterCore : IInferenceRouter
         async Task<HttpResponseMessage> ForwardAsync(HttpRequestMessage request)
         {
             var ticket = candidate.Ticket;
+            MayaFitEvidence? bound = null;
             if (floor is { } minimum)
             {
-                if (!SupportsNumericCandidate(engine, ticket.Model, ticket.OwnedPolicy) || suffix != "chat/completions" || request.Content is null)
+                if (!SupportsNumericCandidate(engine, ticket.Model, ticket.OwnedPolicy, automatic is not null) ||
+                    suffix != "chat/completions" || request.Content is null)
                     throw MayaContextFit.Unavailable();
                 RequireFitTime();
-                var frozen = await request.Content.ReadAsByteArrayAsync(forwardToken).ConfigureAwait(false);
-                var fit = await engine.ProveMayaFitAsync(ticket.Model, minimum, frozen, ticket.OwnedPolicy, candidate.LocalLease,
-                    RequireFitTime, forwardToken).ConfigureAwait(false);
+                var selected = candidate.SelectedFit;
+                if (automatic is not null && (selected?.NativePlan is null || !engine.HasCurrentMayaFit(ticket.Model, selected, candidate.LocalLease)))
+                    throw MayaContextFit.Unavailable();
+                var frozen = automatic?.Body ?? await request.Content.ReadAsByteArrayAsync(forwardToken).ConfigureAwait(false);
+                if (automatic is not null) await engine.EnterMayaPlanAsync(forwardToken).ConfigureAwait(false);
+                MayaFitEvidence fit;
+                try
+                {
+                    fit = await engine.ProveMayaFitAsync(ticket.Model, minimum, frozen, ticket.OwnedPolicy, candidate.LocalLease,
+                        RequireFitAuthority, forwardToken, automatic, selected?.Capability).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (automatic is not null)
+                    {
+                        engine.ExitMayaPlan();
+                        SignalDispatch();
+                    }
+                }
                 RequireFitTime();
                 RequireOwnedDispatchRoute(candidate, engine);
                 if (!engine.HasCurrentMayaFit(ticket.Model, fit, candidate.LocalLease)) throw MayaContextFit.Unavailable();
-                Volatile.Write(ref ticket.ContextFit, fit);
+                if (automatic is not null)
+                {
+                    if (fit.NativePlan is not { } plan || selected!.NativePlan != plan || selected.Required != fit.Required)
+                        throw MayaContextFit.Unavailable();
+                    request.Headers.Add(MayaContextFit.NativeHeader, plan);
+                    bound = fit;
+                }
+                Volatile.Write(ref ticket.ContextFit, automatic is null ? fit : fit with { NativePlan = null });
             }
             engine.ObserveFirstForward(proof, ticket.Model, ct);
             if (RecordWriterDirectUse(ticket, engine.Name, request.RequestUri!, body) is not null)
@@ -2116,7 +2190,14 @@ public sealed partial class RouterCore : IInferenceRouter
             try
             {
                 var client = floor is null ? engine.InferenceHttp : engine.MayaFitHttp;
-                if (floor is not null) RequireFitTime();
+                if (bound is not null)
+                {
+                    BeforeAutomaticFitSendForTests?.Invoke(ticket);
+                    RequireFitAuthority();
+                    if (!engine.HasCurrentMayaFit(ticket.Model, bound, candidate.LocalLease)) throw MayaContextFit.Unavailable();
+                    RequireFitTime();
+                }
+                else if (floor is not null) RequireFitTime();
                 if (candidate.UsesPreferredProfile && !engine.RequestedProfileReady(candidate))
                     throw EngineRuntime.ProfileNoLongerReady();
                 if (candidate.Request.Options?.Profile is null)
@@ -2127,6 +2208,17 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 candidate.Ticket.ObserveStreamRefusal();
                 throw;
+            }
+        }
+
+        void RequireFitAuthority()
+        {
+            RequireFitTime();
+            if (automatic is not null)
+            {
+                RequireOwnedDispatchRoute(candidate, engine);
+                if (!SupportsNumericCandidate(engine, candidate.Ticket.Model, candidate.Ticket.OwnedPolicy, automatic: true))
+                    throw MayaContextFit.Unavailable();
             }
         }
     }
@@ -2265,14 +2357,16 @@ public sealed partial class RouterCore : IInferenceRouter
         private readonly TimeSpan _duration;
         private int _passed;
 
-        public ResponseGate(TimeSpan dueIn, TimeProvider clock)
+        public ResponseGate(TimeSpan dueIn, TimeProvider clock, TimeSpan? writerBudget = null)
         {
             _clock = clock;
             _started = clock.GetTimestamp();
             _duration = dueIn;
             _cts = new CancellationTokenSource(dueIn, clock);
+            WriterDeadlineFirst = writerBudget <= dueIn;
         }
-        public bool HasElapsed => _clock.GetElapsedTime(_started) >= _duration;
+        public bool HasElapsed => Volatile.Read(ref _passed) == 0 && _clock.GetElapsedTime(_started) >= _duration;
+        public bool WriterDeadlineFirst { get; }
         public CancellationToken Token => _cts.Token;
         public void Pass() { Interlocked.Exchange(ref _passed, 1); _cts.Cancel(); }
         public bool Tripped => Volatile.Read(ref _passed) == 0 && _cts.IsCancellationRequested;

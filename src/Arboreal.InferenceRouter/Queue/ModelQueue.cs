@@ -13,12 +13,14 @@ public sealed class QueuedRequest
     internal bool ReservedProfileUse { get; set; }
     internal ServingProfile? PreferredColdTarget { get; set; }
     internal bool HasProfileSelection => Request.Options?.Profile is not null || UsesPreferredProfile;
-    internal string? PreferredProfile => Ticket.OwnedPolicy is null && Request.Tuning is null &&
+    internal string? PreferredProfile => Ticket.OwnedPolicy is null && Request.Tuning is null && AutomaticFit is null &&
         Request.Options?.NumericContextMinimum is null ? Request.Options?.PreferredProfile : null;
 
     internal bool RequiresExactProfile(ServingProfile? selected) => Request.Options?.Profile is not null ||
         PreferredColdTarget is not null && PreferredColdTarget == selected;
     internal LocalLifecycleGroup.Lease? LocalLease { get; set; }
+    internal AutomaticMayaFit? AutomaticFit { get; init; }
+    internal MayaFitEvidence? SelectedFit { get; set; }
     public required RouterTicket Ticket { get; init; }
     public required InferenceRequest Request { get; init; }
     internal string? OriginalModel { get; init; }

@@ -17,6 +17,7 @@ public class FakeEngineHandler : HttpMessageHandler
     public bool HoldCompletions { get; set; }
     internal Action? AfterHeldCompletionEnteredForTests { get; set; }
     internal Action<string>? CaptureCompletionBodyForTests { private get; set; }
+    internal Func<string, CancellationToken, Task>? BeforeCompletionForTests { private get; set; }
     internal Action? AfterHeldCompletionCancellationForTests { get; set; }
     /// <summary>A wedged backend: the connection is accepted and then nothing is ever written. The only
     /// way out for either side is cancellation, which is what the per-engine response cap provides.</summary>
@@ -129,6 +130,7 @@ public class FakeEngineHandler : HttpMessageHandler
             var body = ReadBody(request);
             CaptureCompletionBodyForTests?.Invoke(body);
             var tag = ExtractFirstContent(body);
+            if (BeforeCompletionForTests is { } beforeCompletion) await beforeCompletion(tag, cancellationToken).ConfigureAwait(false);
             if (NeverAnswersCompletions)
             {
                 await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);

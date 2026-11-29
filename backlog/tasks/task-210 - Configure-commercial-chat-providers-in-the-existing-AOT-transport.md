@@ -25,7 +25,7 @@ One protected writer now serves managed private requests and permitted metered r
 <!-- AC:BEGIN -->
 - [x] #1 Two disabled-by-default example provider definitions load through the same AOT binary with configured origin, credential reference, model mapping, capabilities, price and cap.
 - [x] #2 Explicit model equivalence and required parameter semantics are checked; backup substitution is disabled where required and actual served identity is verified.
-- [ ] #3 Standard usage and errors need no mappings; typed header/JSON scalar, units, timestamp and finite code overrides cover demonstrated cases only.
+- [ ] #3 Standard usage needs no mapping. Provider configuration maps demonstrated response header or JSON fields to usage, errors and reported charges with explicit currency, units and provenance. Missing or malformed values stay unknown.
 - [ ] #4 Credentials stay outside definitions/logs, redirects disabled by default, outbound headers allowlisted; validated reload freezes admitted configuration and revalidates revocations.
 - [x] #5 Observe terminal usage, actual model, error versus sentinel and first semantic output separately; byte relay and legacy completions remain compatible.
 - [x] #6 Tests cover malformed mapping, missing/invalid/zero, overflow, bounds and same-binary smoke; SPEC §§5–7, 9–10, 14 and README distinguish implemented from planned.
@@ -50,5 +50,5 @@ Qualify the published writer and forwarder with a separate shipped manager, cont
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Combined routing](https://github.com/ArborealML/Inference-Router/pull/122) and [successor retirement](https://github.com/ArborealML/Inference-Router/pull/124) landed. Hosted checks observed a metered HTTPS fixture answering while a manager was busy, then a private successor answering while the metered stream stayed active. Restart transferred metered retirement and fenced stale operations. The same suite passed private-only forwarding. [Stock results](https://github.com/ArborealML/Inference-Router/actions/runs/46199485563)
+[Combined routing](https://github.com/ArborealML/Inference-Router/pull/122) and [successor retirement](https://github.com/ArborealML/Inference-Router/pull/124) landed. Hosted checks verified overlapping private and metered inference in both directions. Restart transferred metered retirement and fenced stale operations. The same suite passed private-only forwarding. [Stock results](https://github.com/ArborealML/Inference-Router/actions/runs/46199485563)
 <!-- SECTION:NOTES:END -->

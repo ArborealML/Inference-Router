@@ -31,6 +31,10 @@ public sealed class DockerResidentAdoptionTests
     [InlineData("numeric", 0, true)]
     [InlineData("numeric-cold", 0, true)]
     [InlineData("numeric-drift", 0, false)]
+    [InlineData("native-fit-warm", 0, true)]
+    [InlineData("native-fit-cold", 0, false)]
+    [InlineData("native-fit-drift", 0, false)]
+    [InlineData("native-fit-loser", 0, true)]
     [InlineData("retained-exited", 1, true)]
     [InlineData("retained-created", 1, true)]
     [InlineData("settings", 1, true)]
@@ -50,7 +54,8 @@ public sealed class DockerResidentAdoptionTests
         const string model = "test-model";
         const string oldId = DockerLifecycleProviderTests.FullPeerId;
         var newId = new string('d', 64);
-        var numeric = scenario.StartsWith("numeric", StringComparison.Ordinal);
+        var automatic = scenario.StartsWith("native-fit", StringComparison.Ordinal);
+        var numeric = automatic || scenario.StartsWith("numeric", StringComparison.Ordinal);
         var profile = numeric ? new ServingProfile { Name = "wide", MaxContext = 98_304 } : null;
         var docker = DockerLifecycleProviderTests.Cfg(removeStopped: false, waitTimeoutMs: 2000);
         var definition = new EngineDefinition
@@ -58,7 +63,8 @@ public sealed class DockerResidentAdoptionTests
             Name = "strata", Lifecycle = EngineLifecycleKind.Docker, LifecycleOwner = EngineLifecycleOwner.Router,
             LifecycleGroup = "shared", Endpoint = new Uri(numeric ? "http://127.0.0.1:18021/v1" : "http://localhost:18021/v1"), Docker = docker,
             ModelsEndpoint = numeric ? "/v1/models" : "/models",
-            MayaContextFit = numeric ? new(MayaContextFit.Renderer, model, "fixture", NumericContextIngressTests.TemplateDigest, 8) : null,
+            MayaContextFit = numeric ? new(automatic ? MayaContextFit.NativeRenderer : MayaContextFit.Renderer,
+                model, "fixture", NumericContextIngressTests.TemplateDigest, 8) : null,
             Health = numeric ? new HealthProbeDefinition { Path = "/props", ContextPath = "default_generation_settings.n_ctx" } : null,
             Catalog = new Dictionary<string, EngineModelDefinition>
             {
@@ -68,7 +74,9 @@ public sealed class DockerResidentAdoptionTests
         using var request = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var backend = new FakeEngineHandler { LoadedModels = [model], NCtx = 4096,
             ModelsStatus = scenario == "readiness" ? 503 : 200 };
-        using var maya = new NumericContextIngressTests.MayaFixture { ResidentModel = model };
+        var losingFit = scenario == "native-fit-loser";
+        using var maya = new NumericContextIngressTests.MayaFixture { ResidentModel = model, HoldCountAt = losingFit ? 1 : null };
+        using var fast = new NumericContextIngressTests.MayaFixture { ResidentModel = model, Window = 131_072, HoldCountAt = 1, NotReady = true };
         using var daemon = new FakeDockerDaemonHandler();
         using var provider = new DockerLifecycleProvider(docker, "strata", daemon, localManaged: true);
         var image = docker.ImageIdentity!;
@@ -86,7 +94,7 @@ public sealed class DockerResidentAdoptionTests
         if (scenario is "settings" or "failed-start" or "failed-readiness") config["Cmd"] = new JsonArray("stale");
         var current = oldId;
         var inspections = 0;
-        var state = scenario switch { "numeric-cold" => "absent", "retained-exited" => "exited", "retained-created" => "created", _ => "running" };
+        var state = scenario switch { "numeric-cold" or "native-fit-cold" => "absent", "retained-exited" => "exited", "retained-created" => "created", _ => "running" };
         var creates = 0;
         var inventories = 0;
         var preflightCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -120,7 +128,7 @@ public sealed class DockerResidentAdoptionTests
                 sample["HostConfig"] = host.DeepClone();
                 if (scenario == "foreign") sample["Config"]!["Labels"]!["arboreal.router"] = "another-router";
                 if (scenario == "unstable") sample["RestartCount"] = ++inspections;
-                if (scenario == "numeric-drift" && !maya.CountBodies.IsEmpty) sample["RestartCount"] = 1;
+                if (scenario is "numeric-drift" or "native-fit-drift" && !maya.CountBodies.IsEmpty) sample["RestartCount"] = 1;
                 if (scenario == "cancel") request.Cancel();
                 return (HttpStatusCode.OK, sample.ToJsonString());
             }
@@ -154,8 +162,16 @@ public sealed class DockerResidentAdoptionTests
             }
             return (HttpStatusCode.NotFound, "{}");
         };
-        var settings = new RouterConfig { AutoSwitch = true, Engines = new Dictionary<string, EngineDefinition>
-            { ["strata"] = definition }, HttpHandlerFactory = _ => numeric ? maya : backend };
+        var engines = new Dictionary<string, EngineDefinition> { ["strata"] = definition };
+        if (losingFit)
+            engines.Add("fast", new EngineDefinition
+            {
+                Name = "fast", Endpoint = new Uri("http://127.0.0.1:9/v1"),
+                Catalog = definition.Catalog, Health = definition.Health, ModelsEndpoint = definition.ModelsEndpoint,
+                MayaContextFit = definition.MayaContextFit,
+            });
+        var settings = new RouterConfig { AutoSwitch = true, Engines = engines,
+            HttpHandlerFactory = def => def.Name == "fast" ? fast : numeric ? maya : backend };
         if (scenario is "expired" or "expired-preflight")
         {
             settings.Scheduler.SwitchWaitTimeoutMs = 200;
@@ -172,12 +188,55 @@ public sealed class DockerResidentAdoptionTests
             };
         }
         await using var router = new RouterCore(settings, scheduler: null, events: null, clock: TimeProvider.System,
-            lifecycleFactory: _ => provider);
+            lifecycleFactory: def => def.Name == "strata" ? provider : null!);
         var engine = router.Engines["strata"];
         Assert.True(await engine.ProbeHealthOnceAsync(request.Token));
         Assert.True(await engine.ProbeHealthOnceAsync(request.Token));
         Assert.Empty(backend.SeenRoutes);
         router.Start();
+        if (losingFit)
+        {
+            var initial = await Enqueue(prime: true);
+            await initial.CompletionTask.WaitAsync(request.Token);
+            fast.NotReady = false;
+            Assert.True(await router.Engines["fast"].ProbeHealthOnceAsync(request.Token));
+            var original = await Enqueue();
+            await maya.CountEntered.Task.WaitAsync(request.Token);
+            await fast.CountEntered.Task.WaitAsync(request.Token);
+            var local = router.Engines["strata"];
+            var group = router.LocalGroup("strata")!;
+            var ticket = new RouterTicket("drain", "other", model, DateTimeOffset.UtcNow);
+            var drain = new QueuedRequest
+            {
+                Ticket = ticket, Thread = new RouterThread("other", ThreadPriority.Normal(), 1, null),
+                Request = new InferenceRequest { Model = model, Body = ReadOnlyMemory<byte>.Empty, Options = new() },
+                PriorityNode = new(ticket, ThreadPriority.Normal(), 1), EnqueuedSeq = 1, PromptChars = 0,
+            };
+            Assert.Equal(LocalLifecycleGroup.Availability.Draining, group.Probe(drain, local, null, switchRequired: true));
+            Assert.True(group.TryStartDrain(drain, local, null, switchRequired: true, group.Revision));
+            fast.ReleaseCount.TrySetResult();
+            await original.CompletionTask.WaitAsync(request.Token);
+            Assert.Equal("fast", original.Engine);
+            await maya.CountCancelled.Task.WaitAsync(TimeSpan.FromSeconds(2), request.Token);
+            await EventuallyAsync(() => group.IsIdle, TimeSpan.FromSeconds(2), request.Token);
+            Assert.Equal(LocalLifecycleGroup.Availability.Cold, group.Probe(drain, local, null, switchRequired: true));
+            var lease = Assert.IsType<LocalLifecycleGroup.Lease>(group.TryReserve(drain, local, null, switchRequired: true,
+                default, group.Revision));
+            Assert.True(lease.Cold);
+            lease.Release();
+            Assert.Single(maya.InferenceBodies); // The priming inference was the only application POST here.
+            Assert.Single(fast.InferenceBodies);
+            Assert.Equal(2, fast.CountBodies.Count);
+            Assert.DoesNotContain(daemon.Requests, path => !path.StartsWith("GET", StringComparison.Ordinal));
+            return;
+        }
+        if (scenario is "native-fit-warm" or "native-fit-drift")
+        {
+            var initial = await Enqueue(prime: true);
+            await initial.CompletionTask.WaitAsync(request.Token);
+            Assert.Single(maya.InferenceBodies);
+            maya.InferenceBodies.Clear();
+        }
         var first = await Enqueue();
         if (completes)
         {
@@ -186,8 +245,13 @@ public sealed class DockerResidentAdoptionTests
             if (numeric)
             {
                 Assert.Equal(2, maya.InferenceBodies.Count);
-                Assert.Equal(2, maya.CountBodies.Count);
-                Assert.Equal(maya.CountBodies.ToArray(), maya.InferenceBodies.ToArray());
+                Assert.Equal(automatic ? 4 : 2, maya.CountBodies.Count);
+                if (automatic)
+                {
+                    Assert.Equal(2, maya.NativePlans.Count);
+                    Assert.All(maya.CountBodies, body => Assert.Equal(maya.InferenceBodies.First(), body));
+                }
+                else Assert.Equal(maya.CountBodies.ToArray(), maya.InferenceBodies.ToArray());
                 Assert.Equal(98_304L, router.TryGetTicket(first.Id)?.AllocatedContext);
             }
             else Assert.Equal(2, backend.CompletionCalls);
@@ -199,7 +263,7 @@ public sealed class DockerResidentAdoptionTests
             if (numeric)
             {
                 Assert.Equal("context_fit_unavailable", first.ErrorCode);
-                Assert.Single(maya.CountBodies);
+                Assert.Equal(scenario == "native-fit-cold" ? 0 : 1, maya.CountBodies.Count);
                 Assert.Empty(maya.InferenceBodies);
             }
             if (scenario is "failed-start" or "preflight")
@@ -219,13 +283,21 @@ public sealed class DockerResidentAdoptionTests
             path.Contains($"/{oldId}/stop?", StringComparison.Ordinal)));
         Assert.Equal(expectedStops * 3 + (scenario == "failed-start" ? 3 : scenario == "numeric-cold" ? 2 : 0), daemon.Requests.Count(path => !path.StartsWith("GET", StringComparison.Ordinal)));
 
-        async Task<RouterTicket> Enqueue() => await router.EnqueueAsync("client", new InferenceRequest
+        async Task<RouterTicket> Enqueue(bool prime = false) => await router.EnqueueAsync("client", new InferenceRequest
         {
             Model = model,
             Body = numeric
                 ? """{"model":"test-model","messages":[{"role":"user","content":"hello"}],"max_tokens":1,"reasoning_effort":"none"}"""u8.ToArray()
                 : """{"model":"test-model","messages":[{"role":"user","content":"hello"}]}"""u8.ToArray(),
-            Options = new() { NumericContextMinimum = numeric ? 65_536 : null },
+            Options = new() { NumericContextMinimum = numeric && !automatic ? 65_536 : null,
+                AutomaticContextFit = automatic && !prime, RequiredContext = prime ? 65_536 : null },
         }, request.Token);
+    }
+
+    private static async Task EventuallyAsync(Func<bool> condition, TimeSpan timeout, CancellationToken ct)
+    {
+        using var bound = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        bound.CancelAfter(timeout);
+        while (!condition()) await Task.Delay(10, bound.Token);
     }
 }
