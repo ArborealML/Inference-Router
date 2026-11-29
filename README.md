@@ -78,6 +78,8 @@ an authenticating TLS proxy or an enrolled protected listener. See the
 
 ### In progress
 
+The native Strata HIP and llama-server Vulkan adapters associate worker completion with the original request. Physical qualification under the host manager is in progress. [Backend adapters](tools/serving-terminal/README.md)
+
 The protected router can use authenticated host managers, fixed-placement
 ingresses and a single writer with durable ticket and use records. Those paths
 require independent authority and confinement evidence on the installed

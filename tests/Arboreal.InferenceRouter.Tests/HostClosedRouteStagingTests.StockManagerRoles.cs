@@ -97,7 +97,14 @@ public sealed partial class HostClosedRouteStagingTests
     public Task StockProcessPreservesUnconfirmedManagerUseAcrossRestart(string executable) =>
         WithStockManagerRolesAsync(executable, crashDuringUse: true);
 
-    private async Task WithStockManagerRolesAsync(string executable, bool crashDuringUse)
+    [StockProcessTheory(Timeout = 165_000)]
+    [InlineData("air", "fd-first")]
+    [InlineData("air", "native-first")]
+    [InlineData("air", "cancel")]
+    public Task StockProcessSeparatesTerminalPrerequisitesForTheOriginalSuccessor(string executable, string cut) =>
+        WithStockManagerRolesAsync(executable, crashDuringUse: false, terminalCut: cut);
+
+    private async Task WithStockManagerRolesAsync(string executable, bool crashDuringUse, string? terminalCut = null)
     {
         Assert.True(OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64);
         Assert.Equal(0U, HeadReadV1Tests.EffectiveUid());
@@ -165,7 +172,12 @@ public sealed partial class HostClosedRouteStagingTests
                 Assert.Equal(1, await duplicate.WaitForExitAsync(duplicateDeadline.Token));
             }
 
-            var bodyA = StockBody(first.A, "held-original");
+            var cancelIncumbent = terminalCut == "cancel";
+            var incumbentTerminal = cancelIncumbent ? "request.cancelled" : "request.completed";
+            var markerFile = new FileInfo(first.ReceiptsA + ".terminal-cut");
+            if (terminalCut is not null)
+                await WritePrivateAsync(markerFile.DirectoryName!, markerFile.Name, [], BackendUid, ct);
+            var bodyA = StockBody(first.A, terminalCut is null ? "held-original" : "terminal-cut-" + terminalCut, stream: cancelIncumbent);
             using var replyA = await PostStockAsync(http, first.A, bodyA, ct);
             var ticketA = Assert.Single(replyA.Headers.GetValues("X-Inference-Ticket"));
             if (!replyA.IsSuccessStatusCode)
@@ -174,7 +186,14 @@ public sealed partial class HostClosedRouteStagingTests
                     first.ReadBroker, first.Daemon);
                 throw new Xunit.Sdk.XunitException(FormattableString.Invariant($"The standalone incumbent returned {(int)replyA.StatusCode}. {evidence}"));
             }
-            await ValidateStockBufferedAsync(replyA, first.A.Key.Model, ct);
+            Task? incumbentStream = null;
+            if (cancelIncumbent)
+            {
+                var prefix = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                incumbentStream = ValidateStockStreamAsync(replyA, first.A.Key.Model, prefix, ct, expectCancelled: true);
+                if (await Task.WhenAny(prefix.Task, incumbentStream).WaitAsync(ct) == incumbentStream) await incumbentStream;
+            }
+            else await ValidateStockBufferedAsync(replyA, first.A.Key.Model, ct);
             var initialBroker = await ReadStockBrokerAsync(first, record => HasIssuedUse(record, ticketA),
                 "anchored incumbent application use", ct, firstManager, router);
             var aUse = RequireIssuedApplication(initialBroker.Record, ticketA, first.A.Target, bodyA, first.Initial.Identity);
@@ -197,6 +216,37 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Empty(first.Daemon.Effects);
             Assert.Empty(File.ReadAllLines(first.ReceiptsB));
             Assert.False(firstPayload.Task.IsCompleted);
+
+            if (cancelIncumbent)
+            {
+                using var cancelled = await http.DeleteAsync("/admin/tickets/" + ticketA, ct);
+                Assert.Equal(HttpStatusCode.NoContent, cancelled.StatusCode);
+                await incumbentStream!.WaitAsync(ct);
+            }
+
+            string? heldEvidence = null;
+            if (terminalCut is not null)
+            {
+                await WaitAsync(() => new FileInfo(markerFile.FullName).Length > 0, "controlled terminal prerequisite", ct, firstManager, router);
+                using var marker = JsonDocument.Parse(await File.ReadAllBytesAsync(markerFile.FullName, ct));
+                var cut = marker.RootElement;
+                var accepted = Assert.IsType<ServingHostAcceptedSocket>(aUse.Accepted);
+                var fdHeld = terminalCut == "native-first";
+                Assert.Equal(aUse.Id, cut.GetProperty("Use").GetGuid());
+                Assert.Equal(accepted.AcceptedInode, cut.GetProperty("Inode").GetUInt64());
+                Assert.Equal(accepted.AcceptedCookie, cut.GetProperty("Cookie").GetUInt64());
+                Assert.Equal(fdHeld ? "native-sent" : "fd-closed", cut.GetProperty("Stage").GetString());
+                var descriptor = FormattableString.Invariant($"socket:[{accepted.AcceptedInode}]");
+                var peerDescriptors = Directory.EnumerateFileSystemEntries(FormattableString.Invariant($"/proc/{accepted.Request.Handler.ProcessId}/fd"));
+                Assert.Equal(fdHeld, peerDescriptors.Any(path => new FileInfo(path).LinkTarget == descriptor));
+                var held = await ReadStockBrokerAsync(first, record => FindDispatch(record, ticketA) is
+                        { Retirement: ManagerRetirement.Pending } && HasIssuedUse(record, ticketA),
+                    "the original use is still issued while one prerequisite is held", ct, firstManager, router);
+                Assert.Equal(aUse, RequireIssuedApplication(held.Record, ticketA, first.A.Target, bodyA, first.Initial.Identity));
+                Assert.True(held.Record.Close is { Conclusive: false });
+                Assert.False(File.Exists(first.Release));
+                heldEvidence = FormattableString.Invariant($"mode=controlled cut={terminalCut} use={aUse.Id} socket_inode={accepted.AcceptedInode} held_revision={held.Record.Revision} expected_fd_held={fdHeld} retirement=pending");
+            }
 
             var crash = crashDuringUse ? await RestartWithUnconfirmedUseAsync() : null;
             await using var recoveringManager = crash?.Restarted;
@@ -224,7 +274,7 @@ public sealed partial class HostClosedRouteStagingTests
             await WaitAsync(() => second.ReadBroker()?.Record.ManagerOperations?.Records.SingleOrDefault(disposition =>
                     disposition.Offer == independentOffer) is { IsSettled: true, Retirement: ManagerRetirement.Retired },
                 "independent operation retirement before releasing the first domain", ct, secondManager, router);
-            var independentCutoff = await AssertRequestDispositionsAsync(http, ticketA, independentTicket, ct);
+            var independentCutoff = await AssertRequestDispositionsAsync(http, ticketA, independentTicket, ct, incumbentTerminal);
             Assert.Empty(second.Daemon.Effects);
             Assert.Empty(first.Daemon.Effects);
             Assert.False(firstPayload.Task.IsCompleted);
@@ -287,12 +337,14 @@ public sealed partial class HostClosedRouteStagingTests
             ValidateReceipt(first.ReceiptsB, bodyB, finalBackend, bUse);
             await File.WriteAllBytesAsync(first.ReleaseSuccessor, [], ct);
             await streamed.WaitAsync(ct);
-            var cutoff = await AssertRequestDispositionsAsync(http, ticketA, ticketB, ct);
+            var cutoff = await AssertRequestDispositionsAsync(http, ticketA, ticketB, ct, incumbentTerminal);
 
             var splitHead = await ReadStockBrokerAsync(first, record => FindDispatch(record, ticketB) is
                 { Delivery: ManagerDelivery.Delivered, Retirement: ManagerRetirement.Retired, IsSettled: true },
                 "anchored successor delivery and physical retirement", ct, firstManager, router);
             var completed = Assert.IsType<ManagerDisposition>(FindDispatch(splitHead.Record, ticketB));
+            if (terminalCut is not null)
+                Assert.Equal(ManagerRetirement.Retired, FindDispatch(splitHead.Record, ticketA)?.Retirement);
             var activation = Assert.Single(splitHead.Record.ManagerOperations!.Records, state =>
                 state.Offer.Kind == ManagerOfferKind.Activate && state.Effect == ManagerEffect.Ready).Offer;
             Assert.Equal(ticketB, activation.Ticket);
@@ -313,7 +365,7 @@ public sealed partial class HostClosedRouteStagingTests
             Assert.Equal(splitHead.Digest, reopened.Digest);
             Assert.Single(File.ReadAllLines(first.ReceiptsB));
             Assert.Equal(StockExpectedEffects, first.Daemon.Effects);
-            await File.WriteAllLinesAsync(Path.Combine(artifacts, "manager-roles.proof"),
+            await File.WriteAllLinesAsync(Path.Combine(artifacts, terminalCut is null ? "manager-roles.proof" : $"terminal-{terminalCut}.proof"),
             [
                 "router " + router.Identity(0), "manager_a " + firstIdentity,
                 "manager_b " + secondManager.Identity(0), "reopened_a " + restarted.Identity(0),
@@ -322,6 +374,7 @@ public sealed partial class HostClosedRouteStagingTests
                 "successor " + Assert.Single(File.ReadAllLines(first.ReceiptsB)),
                 "independent " + Assert.Single(File.ReadAllLines(second.ReceiptsA)),
                 "effects_a=" + string.Join(',', first.Daemon.Effects) + " effects_b=0 disposition=delivered_and_retired replay=0",
+                heldEvidence ?? "mode=controlled",
                 "activation " + DescribeHostBudget(activation) + " ready=true",
                 "successor_dispatch " + DescribeHostBudget(completed.Offer) + " first_output=true physical_retirement=true",
                 "independent_dispatch " + DescribeHostBudget(independentOffer) + " physical_retirement=true",
@@ -461,13 +514,13 @@ public sealed partial class HostClosedRouteStagingTests
         while (true)
         {
             try { await manager.RequireRunningAsync("authenticated manager readiness"); }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException error)
             {
                 var broker = ReadStockDiagnostic(() => host.ReadBroker()?.Record is { } record
                     ? FormattableString.Invariant($"revision={record.Revision}/open={record.Open}/manager_bound={record.ManagerOperations is not null}/probes={record.Uses.Count(use => use.Phase == ServingBrokerUsePhase.ProbeCompleted)}")
                     : null);
                 var checkpoint = ReadStockDiagnostic(() => HostEffectCheckpoint.ReadInstalledState(host.Seed.CheckpointPath).Phase.ToString());
-                throw new Xunit.Sdk.XunitException($"The manager exited before authenticated readiness. expected_accepting={accepts} checkpoint={checkpoint} broker={broker}");
+                throw new Xunit.Sdk.XunitException($"The manager exited before authenticated readiness. expected_accepting={accepts} checkpoint={checkpoint} broker={broker} {error.Message}");
             }
             if (await control.ReadInventoryAsync(ct) is { } inventory && inventory.AcceptingOperations == accepts &&
                 (inventory.Route is not null) == accepts) return inventory;

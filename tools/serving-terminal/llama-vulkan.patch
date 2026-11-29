@@ -1,0 +1,307 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1,4 +1,5 @@
+ #include "server-context.h"
++#include "air_native_terminal.hpp"
+ #include <atomic>
+ #include <thread>
+ #include "base64.hpp"
+@@ -674,10 +675,24 @@
+                 prompt_clear();
+             }
+
++            const auto native_use = task->native_use;
++            const int native_id = task->id;
+             callback_on_reset(*this);
+
+             reset();
+
++            if (native_use) {
++                try {
++                    // The compute owner has joined each yielded batch. Reset and all
++                    // enqueue-capable cleanup precede this wait and the slot handoff.
++                    llama_synchronize(ctx_tgt);
++                    if (ctx_dft) llama_synchronize(ctx_dft);
++                    native_use->released(native_id);
++                } catch (...) {
++                    native_use->fail();
++                    throw;
++                }
++            }
+             callback_on_release(id);
+         }
+     }
+@@ -3050,6 +3065,7 @@
+                         break;
+                     }
+
++                    const auto native_use = task.native_use;
+                     if (task.is_parent()) {
+                         // try getting free slots for all child tasks
+                         size_t n_child_tasks = task.child_tasks.size();
+@@ -3059,13 +3075,23 @@
+                             queue_tasks.defer(std::move(task));
+                             break;
+                         }
++                        if (native_use) {
++                            std::vector<int> child_ids;
++                            for (const auto & child : task.child_tasks) child_ids.push_back(child.id);
++                            if (!native_use->start(id_task, child_ids)) break;
++                        }
+                         if (!launch_slots_with_parent_task(*slot, child_slots, std::move(task))) {
++                            if (native_use) native_use->fail();
+                             SRV_ERR("failed to launch slot with parent task, id_task = %d\n", id_task);
+                             break; // drop the task
+                         }
+-                    } else if (!launch_slot_with_task(*slot, std::move(task))) {
+-                        SRV_ERR("failed to launch slot with task, id_task = %d\n", id_task);
+-                        break; // drop the task
++                    } else {
++                        if (native_use && !native_use->start(id_task, {})) break;
++                        if (!launch_slot_with_task(*slot, std::move(task))) {
++                            if (native_use) native_use->fail();
++                            SRV_ERR("failed to launch slot with task, id_task = %d\n", id_task);
++                            break; // drop the task
++                        }
+                     }
+
+                     if (params_base.cache_idle_slots) {
+@@ -4682,8 +4708,15 @@
+         }
+
+         bool has_output = false;
++        const bool report_native_use = air_terminal::endpoint() != nullptr;
+         for (int i = off; i < off + batch.view.size(); ++i) {
+             has_output |= batch.tokens[i].output;
++            if (report_native_use) {
++                const auto id_slot = batch.tokens[i].id_slot;
++                GGML_ASSERT(id_slot >= 0 && static_cast<size_t>(id_slot) < slots.size());
++                const auto & slot = slots[id_slot];
++                if (slot.task && slot.task->native_use) slot.task->native_use->submitted(slot.task->id);
++            }
+         }
+
+         // yield to the queue, so we can still handle metrics tasks while decoding
+@@ -5391,7 +5424,11 @@
+             tasks.push_back(std::move(task));
+         }
+
+-        rd.post_tasks(std::move(tasks), chat_session);
++        if (req.native_use && (ctx_server.mctx != nullptr || !files.empty() || tasks.size() != 1 || tasks[0].is_parent())) {
++            res->error(format_error_response("commissioned serving requires single-choice text chat", ERROR_TYPE_NOT_SUPPORTED));
++            return res;
++        }
++        rd.post_tasks(std::move(tasks), chat_session, false, req.native_use);
+     } catch (const std::exception & e) {
+         res->error(format_error_response(e.what(), ERROR_TYPE_INVALID_REQUEST));
+         return res;
+diff --git a/tools/server/server-http.cpp b/tools/server/server-http.cpp
+--- a/tools/server/server-http.cpp
++++ b/tools/server/server-http.cpp
+@@ -1,6 +1,7 @@
+ #include "common.h"
+ #include "http.h"
+ #include "server-http.h"
++#include "air_native_terminal.hpp"
+ #include "server-common.h"
+ #include "ui.h"
+
+@@ -110,6 +111,10 @@
+ };
+
+ bool server_http_context::init(const common_params & params) {
++    if (air_terminal::endpoint() && (params.n_parallel != 1 || std::getenv("GGML_VK_SERIALIZE_SUBMISSIONS"))) {
++        SRV_ERR("%s", "AIR native terminal requires the enrolled single-lane Vulkan recipe\n");
++        return false;
++    }
+     const gcp_params gcp;
+
+     path_prefix = params.api_prefix;
+@@ -330,6 +335,11 @@
+
+     // register server middlewares
+     srv->set_pre_routing_handler([&params, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
++        if (air_terminal::endpoint() && (!air_terminal::request_kind(req.method, req.path) ||
++                req.get_header_value("Connection") != "close")) {
++            res.status = 403;
++            return httplib::Server::HandlerResponse::Handled;
++        }
+         if (params.cors_credentials && params.cors_origins == "*") {
+             // special case: echo back the Origin header to allow any origin to access the server with credentials
+             res.set_header("Access-Control-Allow-Origin", req.get_header_value("Origin"));
+@@ -633,6 +643,16 @@
+ // using unique_ptr for request to allow safe capturing in lambdas
+ using server_http_req_ptr = std::unique_ptr<server_http_req>;
+
++static bool begin_air_use(const httplib::Request & req, httplib::Response & res, server_http_req & request) {
++    const auto * path = air_terminal::endpoint();
++    if (!path) return true;
++    request.native_use = air_terminal::use::begin(static_cast<int>(req.accepted_socket), path,
++        air_terminal::request_kind(req.method, req.path));
++    if (request.native_use) return true;
++    res.status = 503;
++    return false;
++}
++
+ static void process_handler_response(server_http_req_ptr && request, server_http_res_ptr & response, httplib::Response & res) {
+     if (response->is_stream()) {
+         res.status = response->status;
+@@ -662,6 +682,7 @@
+         const auto on_complete = [request = q_ptr, response = r_ptr](bool) mutable {
+             response->on_complete();
+             response.reset();
++            if (request->native_use) request->native_use->seal();
+             request.reset();
+         };
+         res.set_chunked_content_provider(content_type, chunked_content_provider, on_complete);
+@@ -670,6 +691,7 @@
+         set_headers(res, response->headers);
+         res.set_content(response->data, response->content_type);
+         response->on_complete();
++        if (request->native_use) request->native_use->seal();
+     }
+ }
+
+@@ -685,6 +707,7 @@
+             {},
+             req.is_connection_closed
+         });
++        if (!begin_air_use(req, res, *request)) return;
+         server_http_res_ptr response = handler(*request);
+         process_handler_response(std::move(request), response, res);
+     };
+@@ -736,6 +759,7 @@
+             std::move(files),
+             req.is_connection_closed
+         });
++        if (!begin_air_use(req, res, *request)) return;
+         server_http_res_ptr response = handler(*request);
+         process_handler_response(std::move(request), response, res);
+     };
+diff --git a/tools/server/server-http.h b/tools/server/server-http.h
+--- a/tools/server/server-http.h
++++ b/tools/server/server-http.h
+@@ -11,6 +11,7 @@
+ #include <unordered_map>
+
+ struct common_params;
++namespace air_terminal { class use; }
+
+ // generator-like API for HTTP response generation
+ // this object response with one of the 2 modes:
+@@ -54,6 +55,7 @@
+     std::string body;
+     std::map<std::string, uploaded_file> files; // used for file uploads (form data)
+     const std::function<bool()> & should_stop;
++    std::shared_ptr<air_terminal::use> native_use = {};
+
+     std::string get_param(const std::string & key, const std::string & def = "") const {
+         auto it = params.find(key);
+diff --git a/tools/server/server-queue.cpp b/tools/server/server-queue.cpp
+--- a/tools/server/server-queue.cpp
++++ b/tools/server/server-queue.cpp
+@@ -1,5 +1,6 @@
+ #include "server-task.h"
+ #include "server-queue.h"
++#include "air_native_terminal.hpp"
+
+ #include "log.h"
+
+@@ -523,9 +524,23 @@
+     queue_tasks.post(std::move(task), front);
+ }
+
+-void server_response_reader::post_tasks(std::vector<server_task> && tasks, const common_chat_session & session, bool front) {
++void server_response_reader::post_tasks(std::vector<server_task> && tasks, const common_chat_session & session, bool front,
++                                       std::shared_ptr<air_terminal::use> use) {
+     GGML_ASSERT(id_tasks.empty() && "post_tasks() can only be called once per reader");
+     id_tasks = server_task::get_list_id(tasks);
++    if (use) {
++        std::vector<int> ids;
++        for (auto & task : tasks) {
++            task.native_use = use;
++            ids.push_back(task.id);
++            for (auto & child : task.child_tasks) {
++                child.native_use = use;
++                ids.push_back(child.id);
++            }
++        }
++        use->register_legs(ids);
++        native_use = std::move(use);
++    }
+     states.reserve(tasks.size());
+     size_t index = 0;
+     for (auto & task : tasks) {
+@@ -601,6 +616,8 @@
+ }
+
+ void server_response_reader::stop() {
++    // Keep a cancelled leg marked even when the yielded worker has temporarily popped it.
++    if (native_use) native_use->cancel_pending();
+     queue_results.remove_waiting_task_ids(id_tasks);
+     if (has_next() && !cancelled) {
+         // if tasks is not finished yet, cancel them
+diff --git a/tools/server/server-queue.h b/tools/server/server-queue.h
+--- a/tools/server/server-queue.h
++++ b/tools/server/server-queue.h
+@@ -207,6 +207,7 @@
+     size_t received_count = 0;
+     bool cancelled = false;
+     int polling_interval_seconds;
++    std::shared_ptr<air_terminal::use> native_use;
+
+     // tracking generation state and partial tool calls
+     // only used by streaming completions
+@@ -225,7 +226,8 @@
+
+     // if front = true, the task will be posted to the front of the queue (high priority)
+     void post_task(server_task && task, bool front = false);
+-    void post_tasks(std::vector<server_task> && tasks, const common_chat_session & session = {}, bool front = false);
++    void post_tasks(std::vector<server_task> && tasks, const common_chat_session & session = {}, bool front = false,
++                    std::shared_ptr<air_terminal::use> use = {});
+     bool has_next() const;
+
+     // return nullptr if should_stop() is true before receiving a result
+diff --git a/tools/server/server-task.h b/tools/server/server-task.h
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -12,6 +12,8 @@
+ #include "server-common.h"
+ #include "mtmd-helper.h"
+
++
++namespace air_terminal { class use; }
+
+ enum server_task_type {
+     SERVER_TASK_TYPE_COMPLETION,
+@@ -176,6 +178,7 @@
+     // temporary store of child tasks for scheduling
+     // note: accessing to elements is invalid after the task is moved to server_slot
+     std::vector<server_task> child_tasks;
++    std::shared_ptr<air_terminal::use> native_use;
+     // if set on a parent, the children have their own prompt and only share its first n_tokens_shared tokens
+     int32_t n_tokens_shared = 0;
+
+diff --git a/vendor/cpp-httplib/httplib.cpp b/vendor/cpp-httplib/httplib.cpp
+--- a/vendor/cpp-httplib/httplib.cpp
++++ b/vendor/cpp-httplib/httplib.cpp
+@@ -10387,6 +10387,7 @@
+
+   // Setup `is_connection_closed` method
+   auto sock = strm.socket();
++  req.accepted_socket = sock;
+   req.is_connection_closed = [sock]() {
+     return !detail::is_socket_alive(sock);
+   };
+diff --git a/vendor/cpp-httplib/httplib.h b/vendor/cpp-httplib/httplib.h
+--- a/vendor/cpp-httplib/httplib.h
++++ b/vendor/cpp-httplib/httplib.h
+@@ -1830,6 +1830,7 @@
+   Match matches;
+   std::unordered_map<std::string, std::string> path_params;
+   std::function<bool()> is_connection_closed = []() { return true; };
++  socket_t accepted_socket = INVALID_SOCKET;
+
+   // for client
+   std::vector<std::string> accept_content_types;

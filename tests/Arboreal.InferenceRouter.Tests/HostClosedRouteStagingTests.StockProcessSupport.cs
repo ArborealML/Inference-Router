@@ -116,13 +116,13 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     private static async Task ValidateStockStreamAsync(HttpResponseMessage response, string expectedModel,
-        TaskCompletionSource firstPayload, CancellationToken ct)
+        TaskCompletionSource firstPayload, CancellationToken ct, bool expectCancelled = false)
     {
         using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct));
         var data = new List<string>();
         var chunks = 0;
         var terminals = 0;
-        while (await reader.ReadLineAsync(ct) is { } line)
+        while (await ReadLineAsync() is { } line)
         {
             if (line.Length != 0)
             {
@@ -154,7 +154,13 @@ public sealed partial class HostClosedRouteStagingTests
         }
         Assert.Empty(data);
         Assert.Equal(1, chunks);
-        Assert.Equal(1, terminals);
+        Assert.Equal(expectCancelled ? 0 : 1, terminals);
+
+        async ValueTask<string?> ReadLineAsync()
+        {
+            try { return await reader.ReadLineAsync(ct); }
+            catch (IOException) when (expectCancelled && firstPayload.Task.IsCompletedSuccessfully) { return null; }
+        }
     }
 
     private static async Task<string> DescribeStockTransitionAsync(HttpClient http, string ticket, StockSeed seed,
@@ -234,7 +240,7 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     private static async Task<long> AssertRequestDispositionsAsync(HttpClient http, string incumbent, string successor,
-        CancellationToken ct)
+        CancellationToken ct, string incumbentTerminal = "request.completed")
     {
         var marker = "stock-proof-cutoff-" + Guid.NewGuid().ToString("N");
         using var replay = await http.GetAsync("/admin/events?since=0", HttpCompletionOption.ResponseHeadersRead, ct);
@@ -252,8 +258,8 @@ public sealed partial class HostClosedRouteStagingTests
             if (kind == "thread.registered" && row.GetProperty("ThreadId").ValueEquals(marker))
             {
                 Assert.True(markerSent);
-                a.Verify();
-                b.Verify();
+                a.Verify(incumbentTerminal);
+                b.Verify("request.completed");
                 return row.GetProperty("Seq").GetInt64();
             }
 
@@ -287,11 +293,11 @@ public sealed partial class HostClosedRouteStagingTests
             }
         }
 
-        internal void Verify()
+        internal void Verify(string expectedTerminal)
         {
             Assert.Equal(1, _queued);
             Assert.Equal(1, _selected);
-            Assert.Equal("request.completed", Assert.Single(Terminals));
+            Assert.Equal(expectedTerminal, Assert.Single(Terminals));
         }
     }
 
