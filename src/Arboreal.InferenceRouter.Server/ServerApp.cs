@@ -691,7 +691,7 @@ public static partial class ServerApp
         "deadline_exceeded" => 408,
         "cancelled" => 499,
         RouterCore.WriterAuthorityUnavailable or "policy_authority_unavailable" => 503,
-        "switch_failed" or "model_unavailable" or "context_fit_unavailable" or "hosted_context_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
+        "switch_failed" or "model_unavailable" or "scheduler_invalid_selection" or "context_fit_unavailable" or "hosted_context_unavailable" or "commercial_transport_unavailable" or "commercial_provider_unavailable" or "commercial_spend_authority_unavailable" or "commercial_spend_reconciliation_required" => 503,
         "commercial_identity_timeout" or "commercial_stream_idle_timeout" or "commercial_stream_deadline" => 504,
         "commercial_identity_invalid" or "commercial_exchange_failed" or "commercial_provider_authorization" => 502,
         "engine_error" or "engine_unreachable" => 502,
@@ -724,14 +724,14 @@ public static partial class ServerApp
                     foreach (var model in e.Definition.Catalog.Values.Where(model => router.CanSeeOwnedModel(e.Name, model.Name))
                         .OrderBy(static model => model.Name, StringComparer.Ordinal).Take(128))
                         WriteModel(WireText.Ident(model.Name), e.Name, created: 0,
-                            RouterCore.ObservedModelContextWindow(e, capability, model.Name),
+                            RouterCore.ReadScopedModelWindow(e, capability, model.Name),
                             e.DirectChat?.Models.GetValueOrDefault(model.Name)?.MaxContext);
                     continue;
                 }
                 var roster = capability.ModelRoster;
                 var created = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 foreach (var model in roster)
-                    WriteModel(model, e.Name, created, RouterCore.ObservedModelContextWindow(e, capability, model),
+                    WriteModel(model, e.Name, created, RouterCore.ReadOrdinaryModelWindow(generation, e, capability, model),
                         e.DirectChat?.Models.GetValueOrDefault(model)?.MaxContext);
                 foreach (var model in e.Definition.Catalog.Keys.Except(roster, StringComparer.OrdinalIgnoreCase))
                     WriteModel(model, e.Name, created, window: null, e.DirectChat?.Models.GetValueOrDefault(model)?.MaxContext);
@@ -792,7 +792,7 @@ public static partial class ServerApp
                             ? model.ServingProfiles[0].Name : null), model.ServingProfiles,
                         router.HasAutomaticContextFit(generation, engine.Name, model.Name, owned?.Group, owned?.Scope)
                             ? ProtectedIngressProtocol.AutomaticContextVersion : null,
-                        owned?.Group is not null ? RouterCore.ObservedModelContextWindow(runtime, observation, model.Name) : null,
+                        owned?.Group is not null ? RouterCore.ReadScopedModelWindow(runtime, observation, model.Name) : null,
                         runtime.DirectChat?.Models.GetValueOrDefault(model.Name)?.MaxContext, selectors);
                 }).ToArray());
             }).ToArray();

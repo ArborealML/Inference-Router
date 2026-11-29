@@ -64,7 +64,10 @@ public sealed partial class RouterCore
     {
         if (logical is null)
         {
-            foreach (var engine in generation.Engines.Values) yield return new(engine, model);
+            var exact = generation.ExactNames.ContainsKey(model);
+            foreach (var engine in generation.Engines.Values)
+                if (!exact || CanForwardExactModel(engine, model))
+                    yield return new(engine, model);
             yield break;
         }
         // A reload may remove a candidate. Its replacement must never change a queued request's identity.
@@ -72,4 +75,7 @@ public sealed partial class RouterCore
             if (ReferenceEquals(generation.Engines.GetValueOrDefault(route.Engine.Name), route.Engine))
                 yield return route;
     }
+
+    private static bool CanForwardExactModel(EngineRuntime engine, string model) =>
+        string.Equals(engine.CanonicalModel(model) ?? model, model, StringComparison.OrdinalIgnoreCase);
 }

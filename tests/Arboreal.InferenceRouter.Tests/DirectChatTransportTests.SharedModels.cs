@@ -14,6 +14,118 @@ namespace Arboreal.InferenceRouter.Tests;
 public sealed partial class DirectChatTransportTests
 {
     [Theory(Timeout = 20_000)]
+    [InlineData(false, "one", null, true)]
+    [InlineData(true, "one", "quant", true)]
+    [InlineData(true, "one", null, false)]
+    [InlineData(true, "one", "unlisted", false)]
+    [InlineData(false, "missing", null, false)]
+    [InlineData(false, null, null, false)]
+    public async Task CustomSchedulerResolvesOnlyOneEligibleConcretePlacement(bool sameEngine, string? engine, string? variant,
+        bool dispatches)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        using var one = new FakeEngineHandler { LoadedModels = sameEngine ? ["quant", "hosted"] : ["quant"] };
+        using var two = new FakeEngineHandler { LoadedModels = ["hosted"] };
+        var config = RouterConfigLoader.Load("auto_switch = false\n" +
+            ConfigReloadWireTests.External("one", sameEngine ? ["quant", "hosted"] : ["quant"]) +
+            (sameEngine ? "" : ConfigReloadWireTests.External("two", "hosted")) +
+            SharedDeclaration(Placement("one", "quant"), Placement(sameEngine ? "one" : "two", "hosted")));
+        config.HttpHandlerFactory = candidate => candidate.Name == "one" ? one : two;
+        await using var router = new RouterCore(config, new LegacyRoutePicker(engine, variant));
+        await ConfigReloadWireTests.ProbeAllAsync(router, ct);
+        var ticket = await router.EnqueueAsync("fixture", SharedRequest(), ct);
+        router.TryDispatchOnce();
+        if (dispatches)
+        {
+            await ticket.CompletionTask.WaitAsync(ct);
+            Assert.Equal("quant", router.TryGetTicket(ticket.Id)?.ModelVariant);
+            Assert.Equal(1, one.CompletionCalls);
+        }
+        else if (engine is null)
+        {
+            Assert.Equal(TicketState.Queued, ticket.State);
+            Assert.True(router.TryCancel(ticket.Id));
+            await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+        }
+        else
+        {
+            var refusal = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+            Assert.Equal("scheduler_invalid_selection", refusal.Code);
+            Assert.Equal(0, one.CompletionCalls);
+        }
+        Assert.Equal(0, two.CompletionCalls);
+    }
+
+    [Fact]
+    public async Task ExactRequestCannotUseAnEngineRemappingItsReportedId()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        using var remapped = new FakeEngineHandler { LoadedModels = ["hosted", "quant"] };
+        using var exact = new FakeEngineHandler { LoadedModels = ["hosted"] };
+        var config = RouterConfigLoader.Load("auto_switch = false\n" +
+            ConfigReloadWireTests.External("alias", "quant") + "aliases = [\"hosted\"]\n" +
+            ConfigReloadWireTests.External("exact", "hosted"));
+        config.HttpHandlerFactory = engine => engine.Name == "alias" ? remapped : exact;
+        await using var router = new RouterCore(config, new LegacyRoutePicker("alias", null));
+        await ConfigReloadWireTests.ProbeAllAsync(router, ct);
+        var ticket = await router.EnqueueAsync("fixture", new InferenceRequest
+        {
+            Model = "hosted", Body = Encoding.UTF8.GetBytes(Request("hosted")), Options = new RouterRequestOptions(),
+        }, ct);
+        router.TryDispatchOnce();
+        var refusal = await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+        Assert.Equal("scheduler_invalid_selection", refusal.Code);
+        Assert.Equal(0, remapped.CompletionCalls + exact.CompletionCalls);
+    }
+
+    [Fact]
+    public async Task QueuedSharedRequestOnlyAppearsOnItsFittingPlacements()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        using var narrow = new FakeEngineHandler { LoadedModels = ["quant"], NCtx = 8192 };
+        using var wide = new FakeEngineHandler { LoadedModels = ["hosted"], NCtx = 1048576 };
+        using var unrelated = new FakeEngineHandler { LoadedModels = ["other"], NCtx = 1048576 };
+        var config = RouterConfigLoader.Load("auto_switch = false\n" +
+            ConfigReloadWireTests.External("narrow", "quant") + ConfigReloadWireTests.External("wide", "hosted") +
+            ConfigReloadWireTests.External("unrelated", "other") + SharedDeclaration(Placement("narrow", "quant"), Placement("wide", "hosted")));
+        config.HttpHandlerFactory = engine => engine.Name switch { "narrow" => narrow, "wide" => wide, _ => unrelated };
+        await using var router = new RouterCore(config);
+        await ConfigReloadWireTests.ProbeAllAsync(router, ct);
+        var ticket = await router.EnqueueAsync("fixture", SharedRequest(16384), ct);
+
+        var status = router.GetStats(includeRequests: true).Engines;
+        var wideStatus = Assert.Single(status, row => row.Engine == "wide");
+        var request = Assert.Single(wideStatus.Requests!);
+        Assert.Equal(ticket.Id, request.Id);
+        Assert.Equal("shared", request.Model);
+        Assert.Null(request.ModelVariant);
+        Assert.All(status.Where(row => row.Engine != "wide"), row => Assert.Empty(row.Requests!));
+        Assert.Equal(0, narrow.CompletionCalls + wide.CompletionCalls + unrelated.CompletionCalls);
+        Assert.True(router.TryCancel(ticket.Id));
+        await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+    }
+
+    private static InferenceRequest SharedRequest(long? minimum = null) => new()
+    {
+        Model = "shared", Body = Encoding.UTF8.GetBytes(Request("shared")),
+        Options = new RouterRequestOptions { RequiredContext = minimum },
+    };
+
+    private static string SharedDeclaration(string first, string second) => $$"""
+        [logical_model.shared]
+        placements = [{{first}}, {{second}}]
+        """;
+
+    private sealed class LegacyRoutePicker(string? engine, string? variant) : IRequestScheduler
+    {
+        public SchedulerDecision SelectNext(QueuedRequest request, SchedulerView view, RouterConfig config) =>
+            engine is null ? SchedulerDecision.Wait("fixture") : new() { Engine = engine, ConcreteModel = variant };
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData(false, "shared", "local-quant", "hosted-id")]
     [InlineData(true, "other", "second-quant", "second-host")]
     public async Task SharedModelPlacesOneRequestByItsConcreteWindow(bool reverse, string shared, string quant, string hosted)

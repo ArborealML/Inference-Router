@@ -7,7 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.240 — explicitly enroll exact engine and model placements for a shared request selector, with per-variant fit, scoped discovery and correlated dispatch (§5.7, §6, §7).
+- v0.12.240 — explicitly enroll exact engine and model placements for a shared request selector, with per-variant fit, correlated dispatch, scoped discovery and withdrawal of unavailable Pi picker rows (§§5.5, 5.7, 6, 7, 13.2).
 
 - v0.12.239 — add the ordinary Hosts inventory and terminal tab with execution provenance, manager link and per-engine observations (§§7, 10–11, 14).
 
@@ -2497,6 +2497,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   it rechecks earlier live, published contenders for the same engine, declared lifecycle group or
   limiting thread cap in the captured outer order and current inner order. A caller-supplied
   scheduler and the offline injected sender retain the first thread-admissible cut within a model.
+  A custom scheduler can name an engine alone when the request view has one placement on it.
+  For several placements on that engine it supplies the exact concrete model from the same view.
+  A decision with no engine waits. A missing or ambiguous placement settles the request with
+  `scheduler_invalid_selection` (HTTP 503).
   A priority update can change that live predecessor order during a round. A measured switch comparison
   also revalidates the captured pending-priority revision before taking its selected ticket.
 - A local group can explicitly accept a drain intent for one queued ticket when its active uses
@@ -3657,10 +3661,14 @@ OpenAI-compatible (path-for-verbatim):
   describe their own route candidate. A row with unknown or ambiguous window evidence omits the
   member. This includes aliases and repeated case-equivalent IDs anywhere in an engine's
   observation, including rows filtered out of the loaded roster. A row also omits the member if
-  either request canonicalization or forwarding on that engine would select a different model.
+  forwarding on that engine would select a different model. Ordinary discovery retains its
+  conservative first-declaration alias collision handling. An explicitly enrolled concrete shared
+  placement can report its own matching model row through a global spelling collision.
   A historical row can remain listed after its proof has
   been withdrawn. The response uses `Cache-Control: no-store`. A window describes the last
   accepted observation for the named engine and grants no admission or engine reservation.
+- `GET /admin/status?requests=1` lists a queued shared request under engines with a fitting
+  placement from its admitted candidate set. A dispatched request appears under its selected engine.
 - Errors: engine errors proxied with status preserved; router errors use
   OpenAI error JSON shape with `code` values: `model_unavailable`,
   `engine_unreachable`, `queue_overflow`, `deadline_exceeded`,
@@ -6305,7 +6313,9 @@ Pi lists explicitly marked selectors alongside their exact model IDs. It uses th
 visible placements to find selectable context windows and common request controls.
 A bound session reads the catalog from its authenticated group origin using the
 read proof. A reader can see eligible commercial placements when enrolled for
-commercial access. Inference still requires its separately scoped inference proof.
+commercial access. Pi clears the picker on a session change and withdraws all AIR
+rows when the bound catalog cannot be verified or read. A successful fresh scoped
+read restores eligible rows. Inference still requires its separately scoped inference proof.
 
 With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can
 set a local-only ceiling. `/context floor <tokens>` persists an independent hard floor for that

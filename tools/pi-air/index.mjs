@@ -152,6 +152,7 @@ export default async function air(pi) {
             {timeout: 500, maxBuffer: 4096}, (error, stdout) => resolve(error ? undefined : stdout.trim()));
     }) : undefined;
     let catalog, etag, scopedCatalog, ctx, lifetime, branch, latest, turnSelection;
+    let scopedDiscovery = false, catalogRead = 0, catalogFeed, loadingCatalog;
     let engines = [];
     let numericAvailable = false;
     let choices = new Map();
@@ -209,21 +210,35 @@ export default async function air(pi) {
 
     async function refresh(signal) {
         const owner = branch;
+        const read = ++catalogRead;
+        const current = () => owner === branch && read === catalogRead && !signal?.aborted;
         const options = {signal: boundedSignal(signal)};
-        const scoped = await readScopedCatalog?.(options.signal);
-        if (owner !== branch) return;
-        if (scoped) {
-            const snapshot = JSON.stringify(scoped);
-            if (scopedCatalog === snapshot) return;
-            const next = parseCatalog(scoped, wireCapabilities);
-            scopedCatalog = snapshot;
-            catalog = next;
-            engines = [];
-            etag = undefined;
-            numericAvailable = false;
-            await publish();
-            return;
+        try {
+            const scoped = await readScopedCatalog?.(options.signal, () => {
+                if (!current() || scopedDiscovery) return;
+                scopedDiscovery = true;
+                clearCatalog();
+            });
+            if (!current()) return;
+            if (scoped) {
+                const snapshot = JSON.stringify(scoped);
+                if (scopedCatalog === snapshot) return;
+                const next = parseCatalog(scoped, wireCapabilities);
+                scopedCatalog = snapshot;
+                catalog = next;
+                catalogFeed?.abort();
+                await publish();
+                return;
+            }
+        } catch (error) {
+            if (current()) {
+                scopedDiscovery = true;
+                clearCatalog();
+                catalogFeed?.abort();
+            }
+            throw error;
         }
+        scopedDiscovery = false;
         const result = await admin("catalog", {...options, headers: etag ? {"If-None-Match": etag} : {}});
         let next = catalog;
         if (result.status !== 304) {
@@ -236,7 +251,7 @@ export default async function air(pi) {
             if (status.ok) live = (await status.json()).Engines;
         } catch { /* Catalog entries remain usable without observed residency. */ }
         signal?.throwIfAborted();
-        if (owner !== branch) return;
+        if (!current()) return;
         const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
         const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable || next !== catalog ||
             JSON.stringify(live) !== JSON.stringify(engines);
@@ -253,10 +268,22 @@ export default async function air(pi) {
         return piModel(row, numericPreview && choice?.numeric ? choice.ceiling : choice?.window, engines);
     }
 
-    async function publish() {
+    function registerCatalog() {
         const models = Array.from(catalog.models.values(), definition);
         pi.registerProvider("air", {baseUrl: base, apiKey: auth ? "$AIR_API_KEY" : "air-local-noauth",
             authHeader: !!auth, api: "openai-completions", models, streamSimple});
+    }
+
+    function clearCatalog() {
+        catalog = {models: new Map(), defaultId: ""};
+        scopedCatalog = etag = undefined;
+        engines = [];
+        numericAvailable = false;
+        registerCatalog();
+    }
+
+    async function publish() {
+        registerCatalog();
         const current = ctx?.model;
         if (current?.provider !== "air" || !ctx.isIdle()) return;
         const updated = ctx.modelRegistry.find("air", current.id);
@@ -611,12 +638,13 @@ export default async function air(pi) {
         const kinds = ["catalog.changed", "engine.switch_started", "engine.switch_completed",
             "engine.switch_failed", "engine.health", "engine.profile", "engine.registered"];
         while (!signal.aborted) {
-            if (scopedCatalog !== undefined) {
+            if (scopedDiscovery) {
                 try { await refresh(signal); } catch { /* Recheck the bound catalog on the next pass. */ }
                 await delay(3000, undefined, {signal}).catch(() => {});
                 continue;
             }
             const connection = new AbortController();
+            catalogFeed = connection;
             const observing = AbortSignal.any([connection.signal, signal]);
             let dirty = false, running, timer;
             const reconcile = async () => {
@@ -656,6 +684,7 @@ export default async function air(pi) {
             } catch { /* Reconcile the current snapshot on reconnect, including after router restarts. */ }
             finally {
                 connection.abort();
+                if (catalogFeed === connection) catalogFeed = undefined;
                 clearTimeout(timer);
                 await running;
             }
@@ -676,16 +705,13 @@ export default async function air(pi) {
         choices = new Map();
         priority = undefined;
         const origin = branch;
-        if (scopedCatalog !== undefined) {
-            scopedCatalog = undefined;
-            catalog = {models: new Map(), defaultId: ""};
-        }
+        catalogFeed?.abort();
+        scopedDiscovery = false;
+        clearCatalog();
+        loadingCatalog = origin;
         try { await refresh(origin.signal); }
-        catch {
-            if (origin !== branch) return;
-            // The prior branch's protected offers cannot be reused after a failed read.
-            catalog = {...catalog, models: new Map([...catalog.models].filter(([, model]) => !model.logical))};
-        }
+        catch { /* An unavailable catalog stays empty until a fresh read succeeds. */ }
+        finally { if (loadingCatalog === origin) loadingCatalog = undefined; }
         if (origin !== branch) return;
         const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
         const entries = ctx.sessionManager.getBranch();
@@ -739,7 +765,7 @@ export default async function air(pi) {
     });
     pi.on("session_tree", async (_event, context) => bind(context));
     pi.events.on(sensitivityRefreshEvent, () => {
-        if (branch && scopedCatalog !== undefined) void refresh(branch.signal).catch(() => {});
+        if (branch && loadingCatalog !== branch) void refresh(branch.signal).catch(() => {});
     });
     pi.on("session_shutdown", () => {
         lifetime?.abort();

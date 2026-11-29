@@ -757,7 +757,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             return {};
         }
     });
-    async function readCatalog(requestSignal) {
+    async function readCatalog(requestSignal, onScoped) {
         const session = active;
         if (!session) return undefined;
         const binding = await resolveBinding(session);
@@ -768,6 +768,13 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             return undefined;
         }
         const scope = policyScope(binding);
+        onScoped();
+        if (session.transport && session.transport !== scope) throw new Error("AIR catalog scope is unavailable");
+        if (!session.transport) {
+            session.transport = scope;
+            session.ordinary.abort();
+            remember(session);
+        }
         const key = JSON.stringify(binding);
         const ca = binding.caPath && await readSensitivityFile(binding.caPath, 64 * 1024, false);
         const [proof, inference, escalation] = await Promise.all([
@@ -775,7 +782,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             binding.escalationPath && readScopedProof(binding.escalationPath),
         ]);
         if (proof === inference || proof === escalation || proof === process.env.AIR_API_KEY ||
-            session.transport && session.transport !== scope || key !== JSON.stringify(await resolveBinding(session)))
+            key !== JSON.stringify(await resolveBinding(session)))
             throw new Error("AIR catalog scope is unavailable");
         signal.throwIfAborted();
         const reply = await requestScopedPolicy(binding, proof, ca, signal, {catalog: true});

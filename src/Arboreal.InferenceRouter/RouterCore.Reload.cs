@@ -9,6 +9,21 @@ public sealed partial class RouterCore
     {
         internal Dictionary<string, string> ExactNames { get; } = BuildExactNames(settings);
         internal Dictionary<string, string?> Aliases { get; } = BuildAliases(settings);
+        internal Dictionary<string, string> ModelListNames { get; } = BuildModelListNames(settings);
+
+        private static Dictionary<string, string> BuildModelListNames(RouterConfig config)
+        {
+            var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var engine in config.Engines.Values)
+                foreach (var (name, model) in engine.Catalog)
+                {
+                    names.TryAdd(name, name);
+                    foreach (var alias in model.Aliases) names.TryAdd(alias, name);
+                }
+            foreach (var provider in config.CommercialProviders.Values.Where(static provider => provider.Enabled))
+                foreach (var name in provider.Models.Keys) names.TryAdd(name, name);
+            return names;
+        }
 
         private static Dictionary<string, string> BuildExactNames(RouterConfig config)
         {

@@ -250,17 +250,23 @@ public sealed partial class RouterCore : IInferenceRouter
         lock (_gate)
         {
             TicketSnapshot[]? requests = null;
+            Dictionary<string, QueuedRequest>? shared = null;
             if (includeRequests)
             {
                 string[] ids;
                 lock (_ticketGate) ids = [.. _tickets.Values.Where(t => !t.IsTerminal && t.OwnedPolicy is null).Select(t => t.Id)];
                 requests = [.. ids.Select(id => TryGetTicket(id, null, includeCost: false)).OfType<TicketSnapshot>()
                     .Where(t => t.State is "Queued" or "WaitingForModel" or "Executing")];
+                if (requests.Length != 0)
+                    shared = _queues.Values.SelectMany(static queue => queue.CaptureRound().Requests)
+                        .Where(static request => request.LogicalIntent is not null && request.Ticket.OwnedPolicy is null)
+                        .ToDictionary(static request => request.Ticket.Id, StringComparer.Ordinal);
             }
             var generation = CurrentGeneration;
             var engines = generation.Engines.Values.Select(e =>
             {
-                var cap = e.Capability;
+                var observation = e.ReadDispatchObservation();
+                var cap = observation.Capability;
                 return new EngineStats
                 {
                     Engine = e.Name,
@@ -270,11 +276,13 @@ public sealed partial class RouterCore : IInferenceRouter
                     SwitchingToward = cap.SwitchingToward,
                     ActiveProfile = cap.Serving.Profile,
                     ActiveContextWindow = cap.Serving.ContextWindow,
-                    ObservedModelWindows = cap.Healthy && cap.SwitchingToward is null && cap.ModelContextWindows.Count != 0
-                        ? cap.ModelContextWindows : null,
+                    ObservedModelWindows = ReadOrdinaryModelWindows(generation, e, cap),
                     ActiveSlots = cap.Serving.TotalSlots,
                     Requests = requests?.Where(t => t.Engine == e.Name ||
-                        t.Engine is null && e.CanServeModel(t.Model, cap) && CanFitStatusRequest(e, cap, t)).ToArray(),
+                        t.Engine is null && (shared?.GetValueOrDefault(t.Id) is { } queued
+                            ? SharedStatusFits(queued, e, observation, generation)
+                            : (!generation.ExactNames.ContainsKey(t.Model) || CanForwardExactModel(e, t.Model)) &&
+                              e.CanServeModel(t.Model, cap) && CanFitStatusRequest(e, cap, t))).ToArray(),
                 };
             }).ToArray();
             var queues = _workstationRoute is null ? _queues.Values.ToDictionary(q => q.Model, q => q.Depth, StringComparer.Ordinal) :
@@ -290,6 +298,13 @@ public sealed partial class RouterCore : IInferenceRouter
             };
         }
     }
+
+    private bool SharedStatusFits(QueuedRequest request, EngineRuntime engine, EngineRuntime.DispatchObservation observation,
+        ConfigurationGeneration generation) =>
+        ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent).Any(route =>
+            ReferenceEquals(route.Engine, engine) &&
+            (engine.DirectChat is null || request.CommercialService?.ContainsKey(route) == true) &&
+            PrefixAwareScheduler.DescribeTarget(request, ReadRouteFit(request, engine, observation, route.Model), generation.Settings) is not null);
 
     private static bool CanFitStatusRequest(EngineRuntime engine, EngineCapability capability, TicketSnapshot ticket)
     {
@@ -668,11 +683,30 @@ public sealed partial class RouterCore : IInferenceRouter
         evaluation.Routes = infos;
         var routes = _scheduler is PrefixAwareScheduler ? PrefixAwareScheduler.RankRoutes(request, infos, generation.Settings) : null;
         SchedulerDecision? custom = null;
+        EngineRuntimeInfo? customRoute = null;
         if (routes is null)
         {
             var selectable = Array.Exists(infos, static route => route.TuningBlocked)
                 ? infos.Where(static route => !route.TuningBlocked).ToArray() : infos;
             custom = _scheduler.SelectNext(request, new SchedulerView(selectable, _clock.GetUtcNow()), generation.Settings);
+            if (custom.Engine is { } name)
+            {
+                customRoute = ResolveSchedulerRoute(selectable, name, custom.ConcreteModel, request.Ticket.Model);
+                if (customRoute is null)
+                {
+                    const string code = "scheduler_invalid_selection";
+                    lock (_gate)
+                    {
+                        if (!ReferenceEquals(generation, CurrentGeneration)) return DispatchResult.StateChanged;
+                        if (ReadQueueEnd(request) is not null || ClaimQueuedEnd(request.Ticket, code) != QueueEndClaim.Removed)
+                            return DispatchResult.Parked;
+                    }
+                    SettleQueueEnd(request.Ticket, code, request.QueueTime,
+                        "the scheduler selected an unavailable or ambiguous model placement");
+                    return DispatchResult.StateChanged;
+                }
+                custom = custom with { Engine = customRoute.Name, ConcreteModel = customRoute.ConcreteModel };
+            }
         }
         if (custom is { Engine: null })
         {
@@ -713,9 +747,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
             var candidate = selection.Request;
             var engine = generation.Engines[selection.Decision.Engine!];
-            var info = routes is null ? Array.Find(infos, item => item.Name == engine.Name &&
-                item.ConcreteModel == selection.Decision.ConcreteModel) : routes[routeIndex].Engine;
-            if (info is null) continue;
+            var info = customRoute ?? routes![routeIndex].Engine;
             var model = selection.Model;
             if (numericHasReadyRoute && selection.Decision.SwitchRequired)
             {
@@ -846,6 +878,19 @@ public sealed partial class RouterCore : IInferenceRouter
             (newlyPreparing is null || !PublishPreparingWait(round[index].Queue, request, generation, newlyPreparing)))
             PublishDispatchWait(round[index].Queue, request, advisoryBlocker ?? DescribeUnavailable(infos, request), evaluation, generation);
         return routeChanged ? DispatchResult.StateChanged : DispatchResult.Parked;
+    }
+
+    private static EngineRuntimeInfo? ResolveSchedulerRoute(EngineRuntimeInfo[] selectable, string engine, string? variant, string model)
+    {
+        EngineRuntimeInfo? selected = null;
+        foreach (var route in selectable)
+        {
+            if (!route.Name.Equals(engine, StringComparison.OrdinalIgnoreCase) ||
+                variant is not null && variant != (route.ConcreteModel ?? model)) continue;
+            if (selected is not null) return null;
+            selected = route;
+        }
+        return selected;
     }
 
     private AdmissionTake TryAdmit(QueueRound[] round, int index, Selection selection, EngineRuntime engine,
@@ -1331,8 +1376,8 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         if (claim.Resident is not null) return VerifiedCapacityFits(claim, capability, requiredWindow);
         if (claim.SwitchRequired) return admission.Window(claim) >= requiredWindow;
-        return capability.ModelRoster.Contains(claim.Ticket.Model, StringComparer.OrdinalIgnoreCase) &&
-            capability.Serving.WindowFor(claim.Ticket.Model) >= requiredWindow;
+        return capability.ModelRoster.Contains(claim.Target.Model, StringComparer.OrdinalIgnoreCase) &&
+            capability.Serving.WindowFor(claim.Target.Model) >= requiredWindow;
     }
 
     private static bool VerifiedCapacityFits(ExactTicketAdmission.Claim claim, EngineCapability capability,
@@ -2687,11 +2732,34 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private string NewTicketId() => $"t{Interlocked.Increment(ref _seq):x8}-{Random.Shared.Next(0xffff):x4}";
 
-    internal static long? ObservedModelContextWindow(EngineRuntime engine, EngineCapability capability, string model)
+    internal static long? ReadOrdinaryModelWindow(ConfigurationGeneration generation, EngineRuntime engine,
+        EngineCapability capability, string model)
+    {
+        if (!capability.Healthy || capability.SwitchingToward is not null ||
+            !capability.ModelContextWindows.TryGetValue(model, out var window) || !CanForwardExactModel(engine, model)) return null;
+        if (!generation.ModelListNames.TryGetValue(model, out var spelling) ||
+            spelling.Equals(model, StringComparison.OrdinalIgnoreCase)) return window;
+        // Keep the legacy collision suppression for ordinary rows. Explicit placements
+        // can expose their own evidence because they bind both the engine and concrete model.
+        var placement = new ModelPlacement(engine.Name, engine.CanonicalModel(model) ?? model);
+        return generation.Settings.LogicalModels.Values.Any(selector => selector.Placements.Contains(placement)) ? window : null;
+    }
+
+    private static IReadOnlyDictionary<string, long>? ReadOrdinaryModelWindows(ConfigurationGeneration generation,
+        EngineRuntime engine, EngineCapability capability)
+    {
+        Dictionary<string, long>? windows = null;
+        foreach (var (model, _) in capability.ModelContextWindows)
+            if (ReadOrdinaryModelWindow(generation, engine, capability, model) is { } window)
+                (windows ??= new(StringComparer.Ordinal)).Add(model, window);
+        return windows;
+    }
+
+    internal static long? ReadScopedModelWindow(EngineRuntime engine, EngineCapability capability, string model)
     {
         if (!capability.Healthy || capability.SwitchingToward is not null || engine.DirectChat is not null ||
             !capability.ModelRoster.Contains(model, StringComparer.OrdinalIgnoreCase) ||
-            !string.Equals(engine.CanonicalModel(model) ?? model, model, StringComparison.OrdinalIgnoreCase)) return null;
+            !CanForwardExactModel(engine, model)) return null;
         var tokens = engine.UsesHostedModelWindows ? engine.ReadHostedModelWindow(capability, model) : capability.Serving.WindowFor(model);
         return tokens > 0 ? tokens : null;
     }

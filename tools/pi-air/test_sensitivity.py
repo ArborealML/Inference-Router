@@ -55,6 +55,7 @@ class ScopedStatus(ThreadingHTTPServer):
         self.store = STORE
         self.requests = Queue()
         self.catalog_reads = []
+        self.catalog_denied = False
         self.catalog = {"Instance": "scoped", "Generation": 1, "DefaultModel": MODELS[0],
                         "Engines": [{"Name": "maya", "Models": [
                             {"Id": model, "DefaultProfile": "standard", "Aliases": [],
@@ -101,7 +102,7 @@ class StatusHandler(BaseHTTPRequestHandler):
         group = self.headers.get("X-Inference-Policy-Group")
         if self.path == "/admin/catalog":
             self.server.catalog_reads.append((proof == f"Bearer {PROOF}", group))
-            if proof != f"Bearer {PROOF}" or group != GROUP:
+            if self.server.catalog_denied or proof != f"Bearer {PROOF}" or group != GROUP:
                 self.send_error(403)
                 return
             payload = json.dumps(self.server.catalog).encode()
@@ -321,7 +322,7 @@ def wait_for_result(path, labels, session, result=None, after=0):
 
 
 class SessionSensitivityTest(unittest.TestCase):
-    def test_bound_catalog_selects_the_scoped_logical_model(self):
+    def test_scoped_picker_withdraws_all_rows_on_failed_bind_and_refresh(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-scoped-catalog-") as scratch:
             directory = Path(scratch)
             entry = directory / "installed.mjs"
@@ -350,13 +351,47 @@ class SessionSensitivityTest(unittest.TestCase):
                 visible = status.catalog["Engines"][0]["Models"][0]
                 visible.update({"Aliases": ["private-shared"], "LogicalSelectors": ["private-shared"],
                                 "ObservedContextWindow": 131072})
-                with pi_process(directory, env, [entry], saved) as pi:
+                status.catalog["Engines"].append({"Name": "metered-fixture", "Models": [
+                    {"Id": "fixture-paid", "Aliases": [], "Profiles": [], "ConfiguredContextWindow": 1048576}]})
+                status.catalog_denied = True
+
+                def available(pi):
+                    return {model["id"] for model in pi.send("get_available_models")["models"] if model["provider"] == "air"}
+
+                def wait_for_picker(pi, predicate):
+                    cutoff = time.monotonic() + 8
+                    while time.monotonic() < cutoff:
+                        items = available(pi)
+                        if predicate(items):
+                            return items
+                        time.sleep(0.05)
+                    raise AssertionError(f"AIR picker had {available(pi)}")
+
+                with pi_process(directory, env, [entry]) as pi:
+                    self.assertIn(MODELS[0], available(pi))
+                    self.assertFalse(pi.send("switch_session", sessionPath=str(saved))["cancelled"])
+                    self.assertEqual(session, pi.send("get_state")["sessionId"])
+                    self.assertEqual(set(), available(pi))
+                    with self.assertRaises(AssertionError):
+                        pi.model(MODELS[0])
+                    self.assertGreaterEqual(len(status.catalog_reads), 1)
+                    self.assertEqual([], status.chats)
+
+                    status.catalog_denied = False
+                    wait_for_picker(pi, lambda models: {"fixture-paid", "private-shared"} <= models)
                     pi.model("private-shared")
                     pi.prompt("/context")
                     self.assertTrue(any("private-shared · Pi ceiling" in item.get("message", "") for item in pi.seen))
                     pi.prompt("Use the scoped shared model")
                     pi.settled()
                     self.assertEqual(["private-shared"], [request[3]["model"] for request in status.chats])
+
+                    status.catalog_denied = True
+                    wait_for_picker(pi, lambda models: not models)
+                    for removed in (MODELS[0], "fixture-paid", "private-shared"):
+                        with self.assertRaises(AssertionError):
+                            pi.model(removed)
+                    self.assertGreaterEqual(len(status.catalog_reads), 3)
                     self.assertTrue(all(verified and group == GROUP for verified, group in status.catalog_reads))
                     self.assertEqual(1, len(ordinary.snapshot()))
 
