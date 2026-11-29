@@ -134,6 +134,7 @@ export default function(pi) {
     pi.on("session_start", (_event, ctx) => { holdContext = ctx; });
     pi.registerTool(hold.tool);
     pi.registerCommand("fixture-release", {handler: () => hold.release()});
+    pi.registerCommand("fixture-reload", {handler: async (_, context) => context.reload()});
     pi.registerCommand("fixture-child", {handler: (args, ctx) => runChild(ctx, args.trim())});
     pi.registerCommand("fixture-registry", {handler: runRegistryCall});
     pi.registerCommand("fixture-compaction-boundary", {handler: (_, ctx) => {

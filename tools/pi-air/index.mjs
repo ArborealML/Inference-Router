@@ -1,15 +1,25 @@
 import { estimateTokens, getPackageDir, SettingsManager, shouldCompact } from "@earendil-works/pi-coding-agent";
 import { openAICompletionsApi } from "@earendil-works/pi-ai/compat";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { contextFits, observedWindow, outputBudget, parseCatalog, piModel, requestFits, tier } from "./catalog.mjs";
+import { contextFits, contextWindows, observedWindow, outputBudget, parseCatalog, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
 
 class PermanentTicketError extends Error {}
 
+const contextWarning = "AIR reduced the output limit for this response because the context window is nearly full. Use the context-management tools available in this session to compact if appropriate. If already compacting, finish that work.";
+// Pi estimates text at four characters per token. Include the extra message framing.
+const contextWarningTokens = Math.ceil(contextWarning.length / 4) + 4;
+
 const entryType = "air-context";
+const numericHeader = "X-Inference-Context";
+const numericCapability = "X-Air-Context-Protocol";
+const numericProtocol = "numeric-floor-v1";
+const priorityValues = ["normal", "high", "low"];
+const priorityType = "air-priority";
 const ticketStates = new Set(["Queued", "WaitingForModel", "Executing", "Completed", "Cancelled", "Failed"]);
 const clean = value => String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 450);
 
@@ -65,11 +75,19 @@ export default async function air(pi) {
         throw new Error("Invalid local AIR listener");
     }
     const auth = process.env.AIR_API_KEY;
+    const numericPreview = process.env.PI_AIR_NUMERIC_CONTEXT_PREVIEW === "1";
     const adapter = openAICompletionsApi();
+    const pane = process.env.TMUX_PANE;
+    const tmuxSession = process.env.TMUX && /^%[0-9]+$/.test(pane ?? "") ? new Promise(resolve => {
+        execFile("tmux", ["display-message", "-p", "-t", pane, "#{session_name}"],
+            {timeout: 500, maxBuffer: 4096}, (error, stdout) => resolve(error ? undefined : stdout.trim()));
+    }) : undefined;
     let catalog, etag, ctx, lifetime, branch, latest, turnSelection;
     let engines = [];
+    let numericAvailable = false;
     let choices = new Map();
     let budgetRefused = false;
+    let priority = "normal";
     let workingLabel;
     const runningTools = new Set();
     let speedRequest;
@@ -87,11 +105,11 @@ export default async function air(pi) {
         const phase = runningTools.size ? "Executing Tool" : current === speedRequest && current &&
             !current.signal.aborted && !waiting && !["Completed", "Cancelled", "Failed"].includes(current.lastState)
             ? current.phase : undefined;
-        const status = phase ? snapshotText(null, {State: phase, Model: current?.model}) :
+        const status = phase && !current?.switchLabel ? snapshotText(null, {State: phase, Model: current?.model}) :
             current?.observationWarning ?? current?.text;
         const rates = speedRequest && `prefill ${speedRequest.prefill ?? "—"} · decode ${speedRequest.decode ?? "—"} tok/s`;
         ctx?.ui.setStatus("air-ticket", [rates, status].filter(Boolean).join(" · ") || undefined);
-        const label = waiting ? "Waiting" : phase;
+        const label = waiting ? "Waiting" : current?.switchLabel ?? phase;
         if (label !== workingLabel) {
             ctx?.ui.setWorkingMessage(label);
             workingLabel = label;
@@ -108,11 +126,13 @@ export default async function air(pi) {
     }
     const selected = id => choices.get(id) || null;
 
-    function resolveSelection(model, preference) {
+    function resolveSelection(model, choice) {
         const row = catalog.models.get(model.id);
-        const profile = row && tier(row, preference);
-        const capacity = profile && (profile.window || observedWindow(row, engines));
-        return {model, profile, capacity, maxTokens: capacity && outputBudget(capacity)};
+        const profile = row && tier(row, choice?.profile);
+        const capacity = choice?.ceiling ?? (profile && (profile.window || observedWindow(row, engines)));
+        const floor = choice?.floor;
+        const contextMode = floor != null ? "floor" : choice?.numeric ? "ordinary" : "legacy";
+        return {model, profile, capacity, maxTokens: capacity && outputBudget(capacity, model.id), floor, contextMode, priority};
     }
 
     async function refresh(signal) {
@@ -129,7 +149,9 @@ export default async function air(pi) {
             if (status.ok) live = (await status.json()).Engines;
         } catch { /* Catalog entries remain usable without observed residency. */ }
         signal?.throwIfAborted();
-        const changed = next !== catalog || JSON.stringify(live) !== JSON.stringify(engines);
+        const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
+        const changed = supportsNumeric !== numericAvailable || next !== catalog || JSON.stringify(live) !== JSON.stringify(engines);
+        numericAvailable = supportsNumeric;
         catalog = next;
         if (result.status !== 304) etag = result.headers.get("etag");
         engines = live;
@@ -137,7 +159,8 @@ export default async function air(pi) {
     }
 
     function definition(row) {
-        return piModel(row, selected(row.id), engines);
+        const choice = selected(row.id);
+        return piModel(row, choice?.ceiling ?? choice?.profile, engines);
     }
 
     async function publish() {
@@ -149,10 +172,10 @@ export default async function air(pi) {
         const updated = ctx.modelRegistry.find("air", current.id);
         if (!updated || !catalog.models.has(current.id)) {
             notify("AIR removed " + current.id + ". Choose an available model with /model.", "warning");
-        } else if (selected(current.id) && !tier(catalog.models.get(current.id), selected(current.id))) {
-            notify("AIR removed the selected profile " + selected(current.id) + ". Choose /context default or another profile.", "warning");
+        } else if (selected(current.id)?.profile && !tier(catalog.models.get(current.id), selected(current.id).profile)) {
+            notify("AIR removed the saved context choice. Use /context default or choose another window.", "warning");
         } else if (updated.contextWindow !== current.contextWindow || updated.maxTokens !== current.maxTokens) {
-            if (!contextFits(ctx, updated.contextWindow, current.contextWindow, () => projectedTokens(ctx))) {
+            if (!contextFits(ctx, updated.contextWindow, current.contextWindow, () => projectedTokens(ctx), updated.id)) {
                 notify("AIR reduced the window below this transcript’s budget. Select a larger profile or compact first.", "warning");
                 return;
             }
@@ -177,12 +200,19 @@ export default async function air(pi) {
         if (req.branch === branch) {
             // A manual status read and the poll may return out of order. A dispatched ticket never requeues.
             if (req.dispatched && state.State === "Queued") return false;
+            if (state.State === "WaitingForModel" && (req.outputStarted || req.lastState === "Executing")) return false;
+            const steps = state.CompletedSwitchSteps;
+            if (state.State === "WaitingForModel" && Number.isInteger(steps) && steps >= 0 && steps <= 3) {
+                req.switchSteps = Math.max(req.switchSteps ?? 0, steps);
+                const phases = ["Checking engines", "Releasing previous model", "Starting model", "Waiting for readiness"];
+                req.switchLabel = `Switching model (${req.switchSteps * 25}% of steps) · ${phases[req.switchSteps]}`;
+            } else req.switchLabel = state.State === "WaitingForModel" ? "Switching model" : undefined;
             req.lastState = state.State;
             req.missedPolls = 0;
             req.observationWarning = undefined;
             req.queued = state.State === "Queued";
             req.dispatched = !req.queued;
-            req.text = snapshotText(null, state);
+            req.text = snapshotText(null, req.switchLabel ? {...state, State: req.switchLabel} : state);
             if (currentRequests().at(-1) === req) updateTicketUI();
             if (state.State === "Failed" && state.ErrorCode && !req.reported) {
                 req.reported = true;
@@ -235,18 +265,22 @@ export default async function air(pi) {
         if (!thread) throw new Error("AIR needs a Pi session identity");
         // A child can inherit this callback from its parent without loading the extension.
         const choice = sameSession || requestBranch ? selected(model.id) : null;
+        const threadTitle = sameSession ? ctx.sessionManager.getSessionName?.() : undefined;
         const captured = mainRequest ? turnSelection : undefined;
         const selection = captured ?? summary?.selection ?? resolveSelection(model, choice);
-        const {model: requestModel, profile: target, capacity, maxTokens} = selection;
-        if (!target) throw new Error("AIR selection was removed. Choose an available /model or /context default.");
+        const {model: requestModel, profile: target, capacity, maxTokens, floor, contextMode} = selection;
+        if (contextMode === "legacy" && !target) throw new Error("AIR selection was removed. Choose an available /model or /context default.");
         if (!capacity) throw new Error("AIR has no configured or observed context budget for " + requestModel.id);
         // The new prompt and tool definitions can arrive after /context validated the prior turn.
         // Compaction and other auxiliary calls may have their own, shorter transcript.
         const estimatedInput = transcript.messages.reduce((total, message) => total + estimateTokens(message), 0);
-        const sessionTokens = mainRequest ? ctx.getContextUsage()?.tokens : undefined;
+        // CLM may project a much smaller transcript than the prior session usage.
         // Pi's agent loop carries defaults in its model, while maxTokens is a request limit.
-        const reserve = Math.min(maxTokens, options.maxTokens ?? maxTokens);
-        if (!requestFits(capacity, Math.max(estimatedInput, sessionTokens ?? 0), reserve)) {
+        const requested = Math.min(maxTokens, options.maxTokens ?? maxTokens);
+        const room = capacity - estimatedInput;
+        const warnModel = room < requested && room > contextWarningTokens;
+        const reserve = Math.min(requested, warnModel ? room - contextWarningTokens : room);
+        if (reserve < 1 || !requestFits(capacity, estimatedInput, reserve)) {
             if (mainRequest) budgetRefused = true;
             throw new Error("The estimated AIR prompt and output reserve exceed this window. Select a larger /context or use /compact.");
         }
@@ -266,10 +300,18 @@ export default async function air(pi) {
         const original = adapter.streamSimple({...requestModel, contextWindow: capacity, maxTokens}, transcript, {
             ...options, signal: req?.signal ?? options.signal, maxTokens: reserve, maxRetries: 0,
             onPayload: async (payload, providerModel) => {
-                const body = await options.onPayload?.(payload, providerModel) ?? payload;
-                if (!mainRequest) return body;
+                let body = await options.onPayload?.(payload, providerModel) ?? payload;
                 const hosts = [...(catalog.models.get(requestModel.id)?.engines ?? [])];
-                if (hosts.length && hosts.every(name => ["hyper_classic", "hyper_swift"].includes(name)))
+                const hyperQwen = hosts.length > 0 && hosts.every(name => ["hyper_classic", "hyper_swift"].includes(name));
+                if (warnModel) {
+                    // The managed Qwen template rejects late system inputs. Its generation
+                    // suffix can render the same standalone system turn after the tool results.
+                    body = hyperQwen
+                        ? {...body, chat_template_kwargs: {...body.chat_template_kwargs, air_context_warning: contextWarning}}
+                        : {...body, messages: [...body.messages, {role: "system", content: contextWarning}]};
+                }
+                if (!mainRequest) return body;
+                if (hyperQwen)
                     return {...body, stream_options: {...body.stream_options, include_usage: true, continuous_usage_stats: true}};
                 if (hosts.length && hosts.every(name => ["strata", "strata_swift", "strata_coder", "maya", "maya_xs",
                     "glm", "minimax", "hy4"].includes(name)))
@@ -292,17 +334,42 @@ export default async function air(pi) {
                 if (String(input) !== base + "/chat/completions" || init?.method?.toUpperCase() !== "POST")
                     throw new Error("Unexpected AIR inference destination");
                 const liveRow = catalog.models.get(requestModel.id);
-                const liveTier = liveRow && tier(liveRow, target.name);
-                if ((requestBranch && requestBranch !== branch) || !liveTier || liveTier.name !== target.name ||
-                    (liveTier.window || observedWindow(liveRow, engines)) !== capacity)
-                    throw new Error("AIR cannot serve the selected model or profile as captured. Check /context.");
+                if ((requestBranch && requestBranch !== branch) || !liveRow)
+                    throw new Error("AIR cannot serve the captured model. Check /model.");
+                if (contextMode === "legacy") {
+                    const liveTier = tier(liveRow, target.name);
+                    if (!liveTier || liveTier.name !== target.name || (liveTier.window || observedWindow(liveRow, engines)) !== capacity)
+                        throw new Error("AIR cannot serve the captured legacy context. Check /context.");
+                }
+                sent = true;
+                if (contextMode === "floor") {
+                    const proof = await admin("catalog", {signal: boundedSignal(init.signal),
+                        headers: etag ? {"If-None-Match": etag} : {}});
+                    const supported = (proof.ok || proof.status === 304) && proof.headers.get(numericCapability) === numericProtocol;
+                    await proof.body?.cancel();
+                    if (!supported) throw new Error("This AIR ingress cannot carry a context floor. Use /context floor off or switch AIR endpoints.");
+                    init.signal?.throwIfAborted();
+                    if (requestBranch && requestBranch !== branch) throw new Error("AIR session branch changed before dispatch.");
+                }
                 const headers = new Headers(init.headers);
                 headers.set("X-Inference-Thread", thread);
-                if (target.name) headers.set("X-Inference-Profile", target.name);
-                else headers.delete("X-Inference-Profile");
-                headers.set("X-Inference-Required-Context", String(capacity));
+                for (const [key, value] of [["X-Inference-Thread-Title", threadTitle], ["X-Inference-Tmux-Session", await tmuxSession]]) {
+                    const label = String(value ?? "").toWellFormed().replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 128).toWellFormed();
+                    if (label) headers.set(key, encodeURIComponent(label));
+                    else headers.delete(key);
+                }
+                headers.delete(numericHeader);
+                headers.delete("X-Inference-Profile");
+                headers.delete("X-Inference-Preferred-Profile");
+                headers.delete("X-Inference-Required-Context");
+                if (contextMode === "floor") headers.set(numericHeader, String(floor));
+                if (contextMode === "legacy") {
+                    if (target.name) headers.set("X-Inference-Profile", target.name);
+                    headers.set("X-Inference-Required-Context", String(capacity));
+                }
+                headers.set("X-Inference-Priority", selection.priority);
                 if (!auth) headers.delete("authorization");
-                sent = true;
+                init.signal?.throwIfAborted();
                 const response = await underlying(input, {...init, headers, redirect: "error"});
                 if (!req) return response;
                 req.ticket = response.headers.get("X-Inference-Ticket");
@@ -395,9 +462,21 @@ export default async function air(pi) {
         budgetRefused = false;
         turnSelection = undefined;
         choices = new Map();
+        priority = "normal";
         for (const entry of ctx.sessionManager.getBranch()) {
-            if (entry.type === "custom" && entry.customType === entryType)
-                choices.set(entry.data.model, entry.data.profile);
+            if (entry.type !== "custom") continue;
+            if (entry.customType === entryType && typeof entry.data?.model === "string") {
+                const {model, profile, ceiling, floor} = entry.data;
+                if (entry.data.kind === "numeric-v1") {
+                    const count = value => Number.isSafeInteger(value) && value > 0 ? value : null;
+                    choices.set(model, {numeric: true, ceiling: count(ceiling), floor: count(floor)});
+                } else if (typeof profile === "string" || profile === null) {
+                    choices.set(model, {profile});
+                }
+            }
+            // The last appended priority wins so a mid-session change survives a branch rebuild.
+            else if (entry.customType === priorityType && priorityValues.includes(entry.data?.priority))
+                priority = entry.data.priority;
         }
         await publish();
     }
@@ -422,7 +501,7 @@ export default async function air(pi) {
         if (event.message.role !== "user") return;
         const model = context.model;
         turnSelection = model?.provider === "air" ? resolveSelection(model, selected(model.id)) : undefined;
-        if (turnSelection?.profile?.name === null && turnSelection.capacity)
+        if (turnSelection?.contextMode === "legacy" && turnSelection.profile?.name === null && turnSelection.capacity)
             notify("AIR could not resolve one serving profile for " + model.id +
                 ". This turn uses automatic routing with a " + turnSelection.capacity + "-token minimum.", "warning");
     });
@@ -451,7 +530,7 @@ export default async function air(pi) {
     pi.on("session_before_compact", async (event, context) => {
         const originBranch = branch;
         const pending = context.model;
-        if (pending?.provider === "air" && (event.willRetry || (budgetRefused && event.reason !== "manual"))) {
+        if (pending?.provider === "air" && event.reason !== "manual" && (event.willRetry || budgetRefused)) {
             notify("AIR request ended. Use /compact or select a larger profile before submitting again.", "warning");
             return {cancel: true};
         }
@@ -483,47 +562,108 @@ export default async function air(pi) {
             }
             preparation.settings = settings;
         }
-        if (pending?.provider === "air" && originBranch) summaries.set(event.signal, {branch: originBranch, selection});
+        if (pending?.provider === "air" && originBranch) summaries.set(event.signal,
+            {branch: originBranch, selection: selection ?? resolveSelection(pending, selected(pending.id))});
     });
     pi.on("session_before_tree", (event, context) => {
-        if (context.model?.provider === "air" && branch) summaries.set(event.signal, {branch});
+        if (context.model?.provider === "air" && branch)
+            summaries.set(event.signal, {branch, selection: resolveSelection(context.model, selected(context.model.id))});
     });
-    pi.registerCommand("context", {description: "Show or select this AIR model’s context profile",
+    async function legacyContext(args, context, model, row, originBranch) {
+        const observed = engines.filter(e => e.Healthy && e.LoadedModels.includes(row.id)).map(e =>
+            e.Engine + ": " + (e.ActiveProfile || "unknown profile") + ", " + (e.ActiveContextWindow || "unknown") +
+            " tokens, " + (e.ActiveSlots || "unknown") + " slots");
+        const status = observed.length ? "observed " + observed.join("; ") : "configured, no observed residency";
+        const options = ["default", ...row.profiles.keys()];
+        const summary = options.map(name => {
+            const t = tier(row, name === "default" ? null : name);
+            const offers = row.profiles.get(t.name)?.map(b => b.engine + " " + b.window + " tokens/" + b.slots + " slots");
+            return name + " (" + (offers?.join(", ") || (t.window || observedWindow(row, engines) || "unknown") + " tokens") + ")";
+        });
+        const choice = selected(row.id)?.profile || "default";
+        let name = args.trim();
+        if (!name) {
+            if (context.mode !== "tui") return notify(row.id + " · selected " + choice + " · " + status + " · configured " + summary.join(", "));
+            const picked = await context.ui.select(row.id + " · selected " + choice + " · " + status, summary);
+            if (!picked) return;
+            name = options[summary.indexOf(picked)];
+        }
+        if (!options.includes(name)) return notify("Unknown AIR profile. Available: " + summary.join(", "), "warning");
+        if (originBranch !== branch || ctx?.model?.provider !== "air" ||
+            ctx.model.id !== model.id || catalog.models.get(row.id) !== row)
+            return notify("AIR selection or catalog changed while the picker was open. Open /context again.", "warning");
+        const preference = name === "default" ? null : name;
+        const next = tier(row, preference).window || observedWindow(row, engines);
+        if (!next || (context.isIdle() && !contextFits(context, next, ctx.model.contextWindow, () => projectedTokens(context), row.id)))
+            return notify("The transcript and output reserve do not fit this context. Use /compact on the current profile, then retry /context.", "warning");
+        choices.set(row.id, {profile: preference});
+        pi.appendEntry(entryType, {model: row.id, profile: preference});
+        await publish();
+        notify(row.id + " · " + name + " · " + next + " tokens");
+    }
+    pi.registerCommand("context", {description: numericPreview
+        ? "Preview a numeric context ceiling and explicit AIR floor" : "Show or select the AIR model’s context profile",
         handler: async (args, context) => {
             const originBranch = branch;
             const model = context.model;
             const row = model?.provider === "air" && catalog.models.get(model.id);
             if (!row) return notify("Select an available AIR model first.", "warning");
-            const observed = engines.filter(e => e.Healthy && e.LoadedModels.includes(row.id)).map(e =>
-                e.Engine + ": " + (e.ActiveProfile || "unknown profile") + ", " + (e.ActiveContextWindow || "unknown") +
-                " tokens, " + (e.ActiveSlots || "unknown") + " slots");
-            const status = observed.length ? "observed " + observed.join("; ") : "configured, no observed residency";
-            const options = ["default", ...row.profiles.keys()];
-            const summary = options.map(name => {
-                const t = tier(row, name === "default" ? null : name);
-                const offers = row.profiles.get(t.name)?.map(b => b.engine + " " + b.window + " tokens/" + b.slots + " slots");
-                return name + " (" + (offers?.join(", ") || (t.window || observedWindow(row, engines) || "unknown") + " tokens") + ")";
-            });
-            const choice = selected(row.id) || "default";
-            let name = args.trim();
-            if (!name) {
-                if (context.mode !== "tui") return notify(row.id + " · selected " + choice + " · " + status + " · configured " + summary.join(", "));
-                const picked = await context.ui.select(row.id + " · selected " + choice + " · " + status, summary);
-                if (!picked) return;
-                name = options[summary.indexOf(picked)];
+            const command = args.trim();
+            const current = selected(row.id);
+            const requestsFloor = /^floor(?: |$)/.test(command);
+            if (!numericPreview && requestsFloor)
+                return notify("The numeric floor preview requires PI_AIR_NUMERIC_CONTEXT_PREVIEW=1.", "warning");
+            if (!numericPreview || !numericAvailable && !current?.numeric && !requestsFloor)
+                return legacyContext(args, context, model, row, originBranch);
+
+            const known = contextWindows(row, engines);
+            const capacity = resolveSelection(model, current).capacity;
+            const live = observedWindow(row, engines);
+            let ceiling = current?.ceiling ?? (current?.profile ? tier(row, current.profile)?.window : null);
+            let floor = current?.floor ?? null;
+            let input = command;
+            if (!input) {
+                const status = row.id + " · Pi ceiling " + (capacity || "unknown") + " · AIR floor " +
+                    (floor ?? "off (ordinary routing)") + " · observed window " + (live || "unknown");
+                if (context.mode !== "tui") return notify(status + " · configured windows " + known.join(", "));
+                input = await context.ui.select(status, ["default", ...known.map(String)]);
+                if (!input) return;
             }
-            if (!options.includes(name)) return notify("Unknown AIR profile. Available: " + summary.join(", "), "warning");
             if (originBranch !== branch || ctx?.model?.provider !== "air" ||
                 ctx.model.id !== model.id || catalog.models.get(row.id) !== row)
-                return notify("AIR selection or catalog changed while the picker was open. Open /context again.", "warning");
-            const preference = name === "default" ? null : name;
-            const next = tier(row, preference).window || observedWindow(row, engines);
-            if (!next || (context.isIdle() && !contextFits(context, next, ctx.model.contextWindow, () => projectedTokens(context))))
-                return notify("The transcript and output reserve do not fit this context. Use /compact on the current profile, then retry /context.", "warning");
-            choices.set(row.id, preference);
-            pi.appendEntry(entryType, {model: row.id, profile: preference});
+                return notify("AIR selection changed while the picker was open. Open /context again.", "warning");
+
+            if (input.startsWith("floor ")) {
+                const value = input.slice(6);
+                if (value === "auto") return notify("Automatic exact fit is unavailable. Use an explicit floor or /context floor off for ordinary routing.", "warning");
+                floor = value === "off" ? null : parseContextTokens(value);
+                if (floor === undefined) return notify("Use /context floor <tokens> or /context floor off.", "warning");
+            } else {
+                const value = input === "default" ? null : parseContextTokens(input);
+                if (value === undefined || value !== null && !known.includes(value))
+                    return notify("Choose a configured window in tokens or use /context default.", "warning");
+                const next = value ?? resolveSelection(model, null).capacity;
+                if (!next || (context.isIdle() && !contextFits(context, next, model.contextWindow, () => projectedTokens(context), row.id)))
+                    return notify("The transcript and output reserve do not fit this context. Use /compact before lowering it.", "warning");
+                ceiling = value;
+            }
+            const choice = {ceiling: ceiling ?? null, floor};
+            choices.set(row.id, {numeric: true, ...choice});
+            pi.appendEntry(entryType, {model: row.id, kind: "numeric-v1", ...choice});
             await publish();
-            notify(row.id + " · " + name + " · " + next + " tokens");
+            notify(row.id + " · Pi ceiling " + (resolveSelection(model, choice).capacity || "unknown") + " · AIR floor " + (floor ?? "off"));
+        }});
+    pi.registerCommand("priority", {description: "Show or set this session’s AIR request priority",
+        handler: async args => {
+            const name = args.trim().toLowerCase();
+            if (!name)
+                return notify("AIR priority: " + priority + " (unset behaves as normal) · available: " +
+                    priorityValues.join(", "));
+            if (!priorityValues.includes(name))
+                return notify("Unknown AIR priority. Available: " + priorityValues.join(", "), "warning");
+            priority = name;
+            pi.appendEntry(priorityType, {priority});
+            notify("AIR priority · " + priority);
         }});
     pi.registerCommand("air-status", {description: "Show this session’s latest AIR ticket",
         handler: async args => {

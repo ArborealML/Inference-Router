@@ -7,7 +7,7 @@ Repository: `ArborealML/Inference-Router` on GitHub (public); local checkout
 
 ## 0. Revision log
 
-- v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding (§6, §7.6).
+- v0.12.196 — add an explicit numeric context floor for qualified local Maya text chat. Bind the outgoing body to a rendered count, a finite output allowance and a verified resident before forwarding. Pi captures a local ceiling and an optional independent floor (§6, §7.6, §13.2).
 - v0.12.193 — commission one exact first resident from an authenticated managed catalog. Anchor one launch before create, corroborate the independently held device and daemon evidence on recovery, and bind the actual listener before installing the closed broker (§12.1).
 - v0.12.192 — accept ordered DRM render-node lists with optional KFD in Docker recipes. Preserve exact create settings, adoption comparisons and generic enrollment identity (§§5.3.1, 7, 7.6).
 - v0.12.191 — scope queue advice to the original ticket's eligible destinations, fitting profile transitions and current blocking evidence. Retain historical waits, refresh equivalent current advice without repeating events, and distinguish current ticket advice from history in the monitor (§10).
@@ -5561,6 +5561,23 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
 | P10 | No Pi core patch required. Session and provider integration uses shipped extension hooks | extension loads against the supported Pi release |
 
 ### 13.2 Design (research-pass disposition)
+
+With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, Pi's `/context` command chooses a
+conversation ceiling in tokens and deduplicates equal windows across serving tiers.
+The ceiling controls local compaction and output budgeting. `/context floor <tokens>`
+persists an independent hard floor for that branch and model. `/context floor off`
+returns to ordinary AIR routing. Discovery preserves existing profile selection and its
+legacy wire behavior. Switching to numeric controls requires a manual context choice.
+A recognized legacy profile can supply the initial local ceiling for that choice.
+
+Pi captures the model, ceiling, explicit floor, output cap and priority at a turn's
+start. Routine completions, direct registry calls and summaries use the same final
+HTTP projection. For a numeric request, Pi removes inherited physical or legacy
+context headers and checks the current catalog response from the same ingress before
+sending an explicit floor. It refuses before inference when the capability response
+is absent. A summary uses its own Pi routing identity and its captured context
+selection. Clearing the floor or starting an independent invocation never replays an
+earlier request.
 
 - **Shape**: a **native Pi provider extension** (not a models.json entry alone).
   `models.json` carries URL/key, metadata overrides, and emergency static fallback;

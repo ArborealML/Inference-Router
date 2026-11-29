@@ -23,6 +23,21 @@ export function parseCatalog(snapshot) {
     return {models, defaultId: snapshot.DefaultModel};
 }
 
+export function contextWindows(model, engines) {
+    const windows = [...model.profiles.values()].flatMap(offers => offers.map(offer => offer.window));
+    const live = observedWindow(model, engines);
+    if (live) windows.push(live);
+    return [...new Set(windows)].sort((a, b) => a - b);
+}
+
+export function parseContextTokens(input) {
+    const match = /^([1-9][0-9]*)([km]?)$/i.exec(input);
+    if (!match) return undefined;
+    const scale = {k: 1024, m: 1048576}[match[2].toLowerCase()] ?? 1;
+    const tokens = Number(match[1]) * scale;
+    return positive(tokens) ? tokens : undefined;
+}
+
 export function tier(model, name) {
     if (name) {
         const budgets = model.profiles.get(name);
@@ -37,16 +52,19 @@ export function tier(model, name) {
     return {name: null, window: minimum};
 }
 
-export const outputBudget = window => Math.min(8192, Math.max(1, Math.floor(window / 4)));
+export function outputBudget(window, modelId = "") {
+    const ceiling = modelId.toLowerCase().startsWith("deepseek-") ? 65536 : 32768;
+    return Math.min(ceiling, Math.max(1, Math.floor(window / 4), window - 32768));
+}
 
 export function requestFits(window, estimatedInput, reserve = outputBudget(window)) {
     return Number.isFinite(estimatedInput) && estimatedInput + reserve <= window;
 }
 
-export function contextFits(ctx, target, current, estimate) {
+export function contextFits(ctx, target, current, estimate, modelId) {
     if (target >= current) return true;
     const usage = ctx.getContextUsage()?.tokens ?? estimate?.();
-    return requestFits(target, usage);
+    return requestFits(target, usage, outputBudget(target, modelId));
 }
 
 export function observedWindow(model, engines) {
@@ -71,13 +89,12 @@ const modelEfforts = new Map([
 ]);
 
 export function piModel(model, selected, engines) {
-    const requested = tier(model, selected);
-    const window = requested?.window || observedWindow(model, engines);
+    const window = (positive(selected) ? selected : tier(model, selected)?.window) || observedWindow(model, engines);
     const loaded = engines.filter(e => e.Healthy && e.LoadedModels.includes(model.id)).map(e => e.Engine);
     const efforts = modelEfforts.get(model.id);
     return {
         id: model.id, name: model.id + (loaded.length ? ' (loaded on ' + loaded.join(', ') + ')' : ' (configured)'),
-        contextWindow: window || 4096, maxTokens: outputBudget(window || 4096),
+        contextWindow: window || 4096, maxTokens: outputBudget(window || 4096, model.id),
         ...(efforts ? {
             thinkingLevelMap: Object.fromEntries(["minimal", "low", "medium", "high", "xhigh", "max"]
                 .map(level => [level, efforts.includes(level) ? level : null]))
