@@ -3,10 +3,12 @@ using Arboreal.InferenceRouter.Lifecycle;
 namespace Arboreal.InferenceRouter;
 
 internal sealed record RemoteHostEnrollment(ManagerAuthorityBinding Authority, IReadOnlyList<VerifiedDispatchTarget> Recipes,
-    IRemoteHostClient Client)
+    IRemoteHostClient Client, IReadOnlyDictionary<string, ExecutionHostEnrollment>? ExecutionHosts = null)
 {
     internal ExactTicketAdmission.DomainIdentity Domain => new(Authority.Domain, Authority.Generation);
 }
+
+internal sealed record HostManagerLink(Guid Manager, HostLinkObservation Observation, bool AcceptingOperations);
 
 internal interface IRemoteHostClient : IVerifiedDispatchIssuer
 {

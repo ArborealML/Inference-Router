@@ -115,6 +115,16 @@ public sealed partial class DirectChatTransportTests
         await using var app = await RouterAsync(RouterConfigLoader.Load(text), authorization, ct);
         using var handler = DirectHandler();
         using var client = ClientAt(app, handler);
+        using var status = JsonDocument.Parse(await client.GetStringAsync("/admin/status?requests=1", ct));
+        var providers = status.RootElement.GetProperty("Hosts").EnumerateArray().ToArray();
+        Assert.Equal(["another", "fixture"], providers.Select(entry => entry.GetProperty("Id").GetString()));
+        Assert.All(providers, entry =>
+        {
+            Assert.Equal("provider", entry.GetProperty("Kind").GetString());
+            Assert.Equal("provider-declaration", entry.GetProperty("Provenance").GetString());
+            Assert.False(entry.TryGetProperty("ManagerLinks", out _));
+            Assert.DoesNotContain("http", entry.GetRawText(), StringComparison.Ordinal);
+        });
         using var buffered = await SendAsync(client, Chat, Request("public"), ct);
         Assert.Equal(HttpStatusCode.OK, buffered.StatusCode);
         Assert.Equal(Standard, await buffered.Content.ReadAsStringAsync(ct));

@@ -9,6 +9,8 @@ relative to the checkout unless the example specifies an absolute path.
 
 - v0.12.241 — retry durable workstation sensitivity approvals on the active writer lease (§§5.6.2, 14).
 
+- v0.12.239 — add the ordinary Hosts inventory and terminal tab with execution provenance, manager link and per-engine observations (§§7, 10–11, 14).
+
 - v0.12.238 — reconcile an idle Pi session’s thinking level after catalog capability reload (§13.2).
 
 - v0.12.237 — project bounded provider reasoning and streamed tool calls into the ordinary Threads inspector (§§10, 11, 14).
@@ -4298,6 +4300,17 @@ on explicitly unmetered routes. An unmetered route cannot configure price or cha
 accounting. Commercial providers retain their original charging and authorization rules.
 A retained route or host declaration changed on reload requires a restart.
 
+An ordinary engine can declare a display association for the Hosts tab using
+`[engine.NAME.inventory]` or the equivalent JSON object. Set `kind` to
+`"machine"` or `"provider"` and `id` to a case-sensitive identifier of 1–96
+ASCII letters, digits, dots, underscores or hyphens. Optional `name` is the
+display label and defaults to the ID. Optional `locality` is `"local"` or
+`"remote"` relative to the router and applies to machines. Engines sharing
+an ID and kind agree on the name and locality. The declaration affects only
+the ordinary Hosts inventory. A router can reload display declarations on
+retained ordinary routes through the existing configuration reload path.
+See the [forward-only inventory fixture](samples/router.hosts-inventory.toml).
+
 When the selected host is unmetered, the completed ticket reports `Kind = "local"`
 and zero incremental microUSD, including for a remote or externally managed host.
 A metered host uses the existing receipt and tariff rules; absence of charge evidence
@@ -5273,6 +5286,38 @@ characters. They do not affect routing. Owned listeners retain their existing sc
 status and ticket views. Owned inference does not capture thread previews or ordinary
 labels, and owned listeners and forwarders deny the unscoped preview endpoint.
 
+### Host inventory
+
+Ordinary `GET /admin/status` can include a PascalCase `Hosts` array. Each row
+identifies a `Kind` (`machine`, `provider` or `unassigned`), `Provenance`,
+`Id`, display `Name`, optional `Locality` and the existing `Engines` keys.
+An ordinary client can join these keys to the same response's engine observations.
+An empty array represents a supported inventory with no rows. Scoped status
+keeps its existing fields and authorization.
+
+A trusted manager bootstrap may add `ExecutionHosts` to a manager entry.
+Each key is an engine in that entry's approved recipes. Its value supplies the
+installed physical host's `Id`, optional `Name`, and optional `Locality`.
+Records for the same machine agree on these display attributes, including
+across managers. The association survives manager generations and probe failures.
+Manager and partition IDs establish control scope and are separate from
+execution identity. Commissioned local execution is grouped under the router's
+local machine identity. Enabled direct provider declarations identify commercial
+routes by the configured provider name. Where an authoritative identity is
+unavailable, the ordinary display declaration supplies a separately namespaced
+hint. Other engines retain individual unassigned rows. Addresses and pricing
+play no role in identification.
+
+Optional `ManagerLinks` carry the last authenticated observation for each
+represented manager. `reachable` means the manager responded and accepts
+operations. `not-accepting` means it responded without accepting operations.
+`unavailable` means AIR could not obtain a valid reply. Each observation
+has `ObservedAt`, and physical reachability is unknown when the manager link
+or an engine probe is the only evidence. Provider reachability is unknown
+without a qualifying observation. Rows remain while their configured engines
+remain. Engine work, context and slots use the existing per-engine gauges.
+The response excludes connection endpoints, credentials and host capacity totals.
+
 ## 11. CLI
 
 `air serve --workstation-policy-authority DIRECTORY --initialize` provisions
@@ -5310,9 +5355,15 @@ private destination and model, and separate protected listener. The authority's
 writer manifest pins the exact enrollment bytes. The writer, authority and
 HTTPS ingress use distinct certificate identities.
 
-The terminal monitor uses a selectable table and detail pane. The table keeps the selected identity through row reordering and terminal resizing. All widgets update on the terminal event loop.
+The terminal monitor has Engines, Queues, Events, Threads and Hosts tables with a shared detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host starts at the top of its detail. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
+
+Hosts uses the existing status poll. Its detail shows per-engine models, work and
+capacity as observed, with unknown values marked explicitly. Failed ordinary
+polls retain the last permitted snapshot marked stale. A successful status without
+usable inventory replaces the previous inventory, and authorization rejection
+clears it. Thread previews are requested only while the Threads tab is visible.
 
 `air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. The selected thread shows the latest user prompt, provider reasoning, emitted tool names and argument text, and assistant output as they arrive. Tool-call previews show the provider's requested calls. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
 
@@ -6459,6 +6510,13 @@ accepted ownership, retirement before reassignment or deadline settlement, and o
 wait observation across ticket status and the feed. Commercial-provider backoff requires the
 actual provider's admission contract.
 
+- **Hosts inventory** (`HostInventoryTests`, `RemoteHostAdmissionTests`,
+  `DirectChatTransportTests` and `tools/air-top/check-navigation.py`): exercise
+  two execution machines with shared and independent manager links, explicit
+  hints, a configured provider, an unassigned route and scoped status. Select a
+  row through disconnect, reorder, resize, a stale poll and restored reachability.
+  Scroll within a host across refreshed status and verify selecting another host
+  resets its detail position.
 - **Live Threads previews** (`ThreadPreviewTests`, `StreamRelayTests` and
   `tools/air-top/check-navigation.py --relay`): hold ordinary streams after
   reasoning, tool name and argument fragments and verify the selected prompt and

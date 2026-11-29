@@ -77,6 +77,7 @@ public sealed class EngineDto
     [JsonPropertyName("response_timeout_ms")][TomlPropertyName("response_timeout_ms")] public int? ResponseTimeoutMs { get; set; }
     [JsonPropertyName("stream_idle_timeout_ms")][TomlPropertyName("stream_idle_timeout_ms")] public int? StreamIdleTimeoutMs { get; set; }
     [JsonPropertyName("remote")][TomlPropertyName("remote")] public bool? Remote { get; set; }
+    [JsonPropertyName("inventory")][TomlPropertyName("inventory")] public EngineInventoryDto? Inventory { get; set; }
     [JsonPropertyName("lifecycle_owner")][TomlPropertyName("lifecycle_owner")] public string? LifecycleOwner { get; set; }
     [JsonPropertyName("lifecycle_group")][TomlPropertyName("lifecycle_group")] public string? LifecycleGroup { get; set; }
     [JsonPropertyName("health_probe")][TomlPropertyName("health_probe")] public HealthProbeDto? HealthProbe { get; set; }
@@ -84,6 +85,14 @@ public sealed class EngineDto
     [JsonPropertyName("catalog")][TomlPropertyName("catalog")] public Dictionary<string, ModelDto>? Catalog { get; set; }
     [JsonPropertyName("lifecycle")][TomlPropertyName("lifecycle")] public string? Lifecycle { get; set; }
     [JsonPropertyName("docker")][TomlPropertyName("docker")] public DockerDto? Docker { get; set; }
+}
+
+public sealed class EngineInventoryDto
+{
+    [JsonPropertyName("kind")][TomlPropertyName("kind")] public string? Kind { get; set; }
+    [JsonPropertyName("id")][TomlPropertyName("id")] public string? Id { get; set; }
+    [JsonPropertyName("name")][TomlPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("locality")][TomlPropertyName("locality")] public string? Locality { get; set; }
 }
 
 public sealed class MayaContextFitDto

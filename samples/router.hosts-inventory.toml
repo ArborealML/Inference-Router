@@ -1,0 +1,54 @@
+# Display-only inventory for a disposable monitor fixture.
+# Every engine is forward-only. No model lifecycle commands run.
+listen = "http://127.0.0.1:8399"
+auto_switch = false
+default_model = "fixture-model"
+
+[engine.local-a]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:18021/v1"
+remote = true
+[engine.local-a.inventory]
+kind = "machine"
+id = "fixture-local"
+name = "Workbench"
+locality = "local"
+[engine.local-a.catalog.fixture-model]
+
+[engine.local-b]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:18022/v1"
+remote = true
+[engine.local-b.inventory]
+kind = "machine"
+id = "fixture-local"
+name = "Workbench"
+locality = "local"
+[engine.local-b.catalog.fixture-model]
+
+[engine.tunnel]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:18023/v1"
+remote = true
+[engine.tunnel.inventory]
+kind = "machine"
+id = "fixture-remote"
+name = "Workbench"
+locality = "remote"
+[engine.tunnel.catalog.fixture-model]
+
+[engine.legacy]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:18024/v1"
+remote = true
+[engine.legacy.inventory]
+kind = "provider"
+id = "fixture-provider"
+name = "Example provider"
+[engine.legacy.catalog.fixture-model]
+
+[engine.unknown]
+kind = "openai-compatible"
+endpoint = "http://127.0.0.1:18025/v1"
+remote = true
+[engine.unknown.catalog.fixture-model]

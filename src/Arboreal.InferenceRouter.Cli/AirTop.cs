@@ -4,7 +4,7 @@ using Arboreal.InferenceRouter.Monitoring;
 
 namespace Arboreal.InferenceRouter.Cli;
 
-internal sealed class AirTop(RouterMonitor monitor)
+internal sealed partial class AirTop(RouterMonitor monitor)
 {
     private string? _queue;
     private MonitorGauges? _lastGauges;
@@ -116,6 +116,7 @@ internal sealed class AirTop(RouterMonitor monitor)
             _engines = new(EngineHeaders, _gaugeRows.Where(row => row.Queue is null).ToArray());
             _queues = new(QueueHeaders, _gaugeRows.Where(row => row.Queue is not null).ToArray());
         }
+        RefreshHosts(state);
         var rows = new List<TopRow>();
         var scope = state.TicketId is { } ticket ? "ticket " + Text(ticket) :
             _queue is null ? "all models" : "reported model " + Text(_queue);
@@ -143,7 +144,8 @@ internal sealed class AirTop(RouterMonitor monitor)
         _frame = new("AIR | " + status, new TopRows(followed, _gaugeRows, history), _engines, _queues,
             new TopTable(EventHeaders, history[1..]),
             FormattableString.Invariant($"History · {scope} · {state.History.Length} retained · {state.Evicted} evicted"),
-            followed?.Detail, state.TicketId is not null || _queue is not null, ThreadTable(state.Previews), state.PreviewError);
+            followed?.Detail, state.TicketId is not null || _queue is not null, ThreadTable(state.Previews), state.PreviewError,
+            _hosts, _hostsMessage);
         return _frame;
     }
 
@@ -225,16 +227,16 @@ internal sealed class AirTop(RouterMonitor monitor)
                 rows.Add(new("commercial", "Commercial", summary, summary + "\n" + limits +
                     FormattableString.Invariant($"\nCooling scopes {commercial.CoolingScopes}  Observed rate scopes {commercial.ObservedRateScopes}  Uncertain rate scopes {commercial.UncertainRateScopes}  Next check ms {Count(commercial.NextRecheckMilliseconds ?? 0)}")));
             }
-            foreach (var engine in gauges.Engines.OrderByDescending(e => e.Inflight > 0 || !e.Healthy || e.SwitchingToward is not null)
+            foreach (var engine in gauges.Engines.OrderByDescending(e => e.Inflight > 0 || e.Healthy == false || e.SwitchingToward is not null)
                          .ThenBy(e => e.Engine, StringComparer.Ordinal))
             {
-                var loaded = engine.LoadedModels.Length == 0 ? "none" : string.Join(", ", engine.LoadedModels.Take(16).Select(m => Text(m)));
-                if (engine.LoadedModels.Length > 16) loaded += " …";
-                var label = engine.Healthy ? "healthy" : "unhealthy";
+                var loaded = engine.LoadedModels.IsDefault ? "unknown" : engine.LoadedModels.Length == 0 ? "none" :
+                    string.Join(", ", engine.LoadedModels.Take(16).Select(m => Text(m))) + (engine.LoadedModels.Length > 16 ? " …" : "");
+                var label = engine.Healthy switch { true => "healthy", false => "unhealthy", _ => "unknown" };
                 var summary = FormattableString.Invariant($"{Text(engine.Engine)}  {label}  inflight {engine.Inflight}  loaded {loaded}");
                 if (engine.SwitchingToward is not null) summary += "  target " + Text(engine.SwitchingToward);
                 var phase = engine.SwitchingToward is not null ? "Switching" : engine.Inflight > 0 ? "Busy" :
-                    engine.Healthy ? "Ready" : "Unavailable";
+                    engine.Healthy switch { true => "Ready", false => "Unavailable", _ => "Unknown" };
                 rows.Add(new("engine/" + engine.Engine, "Engine", summary,
                     summary + $"\nSwitch target {Text(engine.SwitchingToward)}\nReported profile {Text(engine.ActiveProfile)}" +
                     $"   Context {Count(engine.ActiveContextWindow)}   Slots {Count(engine.ActiveSlots)}" +

@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T03:47:00Z'
-updated_date: '2026-11-29T15:44:00Z'
+updated_date: '2026-11-29T16:05:00Z'
 labels: []
 dependencies:
   - TASK-240
@@ -41,4 +41,6 @@ A local-first fixture with an 8,192-token quant rejected a 16,384-token request 
 On the shipped protected writer a paying caller saw three direct commercial IDs and a private ID in /v1/models. Its /admin/catalog returned only the private ID. Pi registers its picker models from that catalog. Verify both discovery surfaces with eligible and restricted callers.
 
 Independent review confirmed the placement-order defect and the danger of a shared spelling shadowing an exact model. The plan now requires explicit shared declarations, provider plus concrete model identity throughout metering, and recovery from the recorded attempt.
+
+Both ordinary 16,384-token requests now complete through the larger placement after the exact-variant controls. Reversing and renaming the declarations previously produced 400 and 503. Protected cases remain under qualification.
 <!-- SECTION:NOTES:END -->
