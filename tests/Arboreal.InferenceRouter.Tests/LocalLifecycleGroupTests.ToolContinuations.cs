@@ -245,8 +245,7 @@ public sealed partial class LocalLifecycleGroupTests
         observer.ObserveData("""{"choices":[{"index":0,"delta":{"content":"caf"}}]}"""u8);
         observer.ObserveData("""{"choices":[{"index":0,"delta":{"content":"\u00e9 "}}]}"""u8);
         observer.ObserveData("""{"choices":[{"index":0,"delta":{"content":"☕"}}]}"""u8);
-        foreach (var frame in s_streamedToolFinish.Split('
-'))
+        foreach (var frame in s_streamedToolFinish.Split('\n'))
             if (frame.StartsWith("data: ", StringComparison.Ordinal))
                 observer.ObserveData(Encoding.UTF8.GetBytes(frame[6..]));
         observer.End(StreamInputEnd.Eof);
