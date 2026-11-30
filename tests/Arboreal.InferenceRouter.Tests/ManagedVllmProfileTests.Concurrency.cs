@@ -1,7 +1,65 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+
 namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class ManagedVllmProfileTests
 {
+    [Fact(Timeout = 30_000)]
+    public async Task ManualConcurrencyExpandsAnHttpGaugeResidentForTheOrdinaryContextHeader()
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = bound.Token;
+        var directory = Directory.CreateTempSubdirectory("air-concurrency-http-gauges-");
+        try
+        {
+            const string token = "offline-fixture-bearer";
+            using var fixture = new Fixture(adopt: true, concurrencyIncumbent: "wide", httpGauges: true);
+            await using var app = await fixture.StartHttpAsync(Path.Combine(directory.FullName, "router.toml"), token, ct);
+            using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            var router = app.Services.GetRequiredService<RouterCore>();
+            var engine = router.Engines["strata"];
+            using var opening = Completion("startup");
+            opening.Headers.Add("X-Inference-Profile", "wide");
+            using var first = await http.SendAsync(opening, ct);
+            first.EnsureSuccessStatusCode();
+            await ConfigReloadWireTests.WaitUntilAsync(() => engine.Inflight == 0, ct);
+            Assert.Equal(1_048_576, engine.ActiveContextWindow);
+            Assert.Equal(2, engine.ActiveSlots);
+            Assert.Empty(fixture.Writes);
+
+            using var selected = await http.GetAsync("/admin/concurrency", ct);
+            selected.EnsureSuccessStatusCode();
+            using var preference = new HttpRequestMessage(HttpMethod.Put, "/admin/concurrency?host=router&engine=strata");
+            preference.Headers.IfMatch.Add(selected.Headers.ETag!);
+            preference.Content = new StringContent("""{"target":100000}""", Encoding.UTF8, "application/json");
+            using var set = await http.SendAsync(preference, ct);
+            set.EnsureSuccessStatusCode();
+            using (var snapshot = JsonDocument.Parse(await set.Content.ReadAsStringAsync(ct)))
+                Assert.Equal("at_context_limit", snapshot.RootElement.GetProperty("State").GetString());
+
+            using var lowerFloor = Completion("smaller context");
+            lowerFloor.Headers.Add("X-Inference-Required-Context", "262144");
+            using var result = await http.SendAsync(lowerFloor, ct);
+            result.EnsureSuccessStatusCode();
+            Assert.Equal(262_144, engine.ActiveContextWindow);
+            Assert.Equal(4, engine.ActiveSlots);
+            Assert.Equal(3, fixture.Writes.Count);
+            Assert.Equal(2, fixture.App.CompletionCalls);
+            Assert.Equal(100_000, router.ReadConcurrency("router", "strata").Snapshot!.Desired);
+        }
+        finally { directory.Delete(recursive: true); }
+
+        static HttpRequestMessage Completion(string message) => new(HttpMethod.Post, "/v1/chat/completions")
+        {
+            Content = new StringContent($$"""{"model":"{{Model}}","messages":[{"role":"user","content":"{{message}}"}],"stream":false}""",
+                Encoding.UTF8, "application/json"),
+        };
+    }
+
     [Theory(Timeout = 30_000)]
     [InlineData("one", 262144, 1)]
     [InlineData("wide", 1048576, 2)]

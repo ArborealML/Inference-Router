@@ -4901,7 +4901,10 @@ Semantics:
   Multiple exact recipes with the same selected context and lane count defer expansion.
   The current context is the default floor. A queued smaller explicit requirement can establish
   a lower floor when all eligible queued requirements are known and no pending profile pin
-  or larger requirement blocks the transition. An empty queue retains the current context.
+  or larger requirement blocks the transition. Ordinary Pi context selections use
+  `X-Inference-Required-Context`. The opt-in Maya numeric fit protocol can require more than
+  its declared floor and therefore retains the current context during this reconciliation.
+  An empty queue retains the current context.
   AIR also applies the remembered target when an ordinary cold launch selects a context.
   Exact profile requests keep their selected recipe.
   For a physical expansion, AIR fences new admissions in the lifecycle group or standalone

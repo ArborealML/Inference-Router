@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Builder;
 
 namespace Arboreal.InferenceRouter.Tests;
 
@@ -525,6 +526,7 @@ public sealed partial class ManagedVllmProfileTests
         private readonly JsonObject _containerConfig;
         private readonly JsonNode _host;
         private readonly bool _concurrencyRecipes;
+        private readonly string _settings;
         private string _state;
         private string _containerId = Id;
         private int _inspects;
@@ -543,7 +545,8 @@ public sealed partial class ManagedVllmProfileTests
         public TaskCompletionSource StopEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseStop { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Fixture(bool adopt, int startupMs = 600000, bool equalRecipes = false, string? concurrencyIncumbent = null)
+        public Fixture(bool adopt, int startupMs = 600000, bool equalRecipes = false, string? concurrencyIncumbent = null,
+            bool httpGauges = false)
         {
             _state = adopt ? "running" : "absent";
             var settings = Settings.Replace("init = true", FormattableString.Invariant($"init = true\nwait_timeout_ms = {startupMs}"), StringComparison.Ordinal);
@@ -557,6 +560,11 @@ public sealed partial class ManagedVllmProfileTests
                     .Replace("{ name = \"three\", max_context = 524288, max_slots = 3 }",
                         """{ name = "wide", max_context = 1048576, max_slots = 2 }, { name = "four", max_context = 262144, max_slots = 4, docker = { env = ["RECIPE=four"] } }""",
                         StringComparison.Ordinal) + "\n[scheduler]\nmax_inflight_per_engine = 8\n";
+            if (httpGauges)
+                settings = settings.Replace("path = \"/v1/models\", slots_source = \"vllm_argv\"",
+                    """path = "/props", context_path = "n_ctx", slots_path = "total_slots" """.TrimEnd(), StringComparison.Ordinal)
+                    .Replace("\"MAX_SEQS={{max_slots}}\", ", "", StringComparison.Ordinal);
+            _settings = settings;
             _config = RouterConfigLoader.Load(settings);
             var model = _config.Engines["strata"];
             var config = model.Docker!;
@@ -579,6 +587,11 @@ public sealed partial class ManagedVllmProfileTests
             _host["RestartPolicy"] = new JsonObject { ["Name"] = "no", ["MaximumRetryCount"] = 0 };
             _host["LogConfig"] = new JsonObject { ["Type"] = "json-file", ["Config"] = new JsonObject() };
             if (concurrencyIncumbent == "wide") App.Window = 1_048_576;
+            if (httpGauges)
+            {
+                App.NCtx = App.Window;
+                App.TotalSlots = concurrencyIncumbent == "wide" ? 2 : 1;
+            }
             Proc.Write(Argv(concurrencyIncumbent == "wide" ? "--max-num-seqs=2\0" : "--max-num-seqs=1\0"), 200);
         }
 
@@ -600,6 +613,23 @@ public sealed partial class ManagedVllmProfileTests
             router.Engines["strata"].ReadinessClockForTests = readinessClock ?? TimeProvider.System;
             router.Start();
             return router;
+        }
+
+        public async Task<WebApplication> StartHttpAsync(string path, string token, CancellationToken ct)
+        {
+            await File.WriteAllTextAsync(path, _settings, ct);
+            var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], path, configOverride: null, TimeProvider.System,
+                lifecycleFactory: _ => _provider, httpHandlerFactoryForTests: _ => App, reloadTokenForTests: token);
+            try
+            {
+                await app.StartAsync(ct);
+                return app;
+            }
+            catch
+            {
+                await app.DisposeAsync();
+                throw;
+            }
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -647,6 +677,8 @@ public sealed partial class ManagedVllmProfileTests
                     _containerId = _containerId[0] == 'b' ? new string('c', 64) : new string('b', 64);
                     var slots = profile switch { "four" => ConcurrencySlotMismatch ? 3 : 4, "wide" => 2, _ => 1 };
                     App.Window = profile == "wide" ? 1_048_576 : 262_144;
+                    App.NCtx = App.Window;
+                    App.TotalSlots = slots;
                     Proc.Write(Argv(FormattableString.Invariant($"--max-num-seqs={slots}\0")), 300, _containerId);
                 }
                 else if (profile == "alternate")
