@@ -183,6 +183,79 @@ public sealed partial class LocalLifecycleGroupTests
         Assert.Equal([parent.Id, spare.Id, other.Id, cold.Id, child.Id], feed.Selections());
     }
 
+
+    [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationSettingsRevokeAGraceAtLiveReload()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        const string settings = """
+            auto_switch = true
+            default_model = "model"
+            [engine.model]
+            kind = "openai-compatible"
+            endpoint = "http://127.0.0.1:12750/v1"
+            lifecycle = "docker"
+            lifecycle_owner = "router"
+            lifecycle_group = "shared"
+            response_timeout_ms = 0
+            tool_continuation_grace_ms = 500
+            tool_continuation_service_budget_ms = 15000
+            [engine.model.health_probe]
+            path = "/props"
+            context_path = "n_ctx"
+            slots_path = "total_slots"
+            interval_ms = 10000
+            [engine.model.catalog.model]
+            [engine.model.docker]
+            image = "fixture"
+            router_id = "fixture"
+            """;
+        var config = RouterConfigLoader.LoadForReload(settings, "fixture.toml");
+        config.Config.HttpHandlerFactory = _ => backend;
+        await using var router = new RouterCore(config.Config, null, null, clock, lifecycleFactory: _ => new Provider(), reload: config);
+        router.Start();
+        var feed = new ContinuationFeed(router);
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+
+        var disable = settings.Replace("grace_ms = 500", "grace_ms = 0", StringComparison.Ordinal);
+        var applied = await router.ApplyConfigurationAsync(RouterConfigLoader.LoadForReload(disable, "fixture.toml"), 1, ct);
+        Assert.Equal((ConfigReloadStatus.Applied, 2L), applied);
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        peerAnswer.Release();
+        await Task.WhenAll(peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, peer.Id, child.Id], feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
+    }
+
+    [Fact]
+    public void ToolContinuationStreamMatchesDecodedTextAndCallFragments()
+    {
+        var observer = new SemanticStreamObserver(new ReadinessDeadlineTests.ManualClock(), "model", 1, observeToolContinuation: true);
+        observer.ObserveData("""{"choices":[{"index":0,"delta":{"content":"caf"}}]}"""u8);
+        observer.ObserveData("""{"choices":[{"index":0,"delta":{"content":"\u00e9 "}}]}"""u8);
+        observer.ObserveData("""{"choices":[{"index":0,"delta":{"content":"☕"}}]}"""u8);
+        foreach (var frame in s_streamedToolFinish.Split('
+'))
+            if (frame.StartsWith("data: ", StringComparison.Ordinal))
+                observer.ObserveData(Encoding.UTF8.GetBytes(frame[6..]));
+        observer.End(StreamInputEnd.Eof);
+
+        var buffered = BufferedToolFinish.Replace("\"content\":null", "\"content\":\"café ☕\"", StringComparison.Ordinal);
+        Assert.NotNull(observer.GetToolContinuationOutput());
+        Assert.Equal(ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(buffered), "model"), observer.GetToolContinuationOutput());
+    }
+
     [Fact]
     public void ToolContinuationTranscriptSupportsLargeRequestsAndCompleteParallelResults()
     {

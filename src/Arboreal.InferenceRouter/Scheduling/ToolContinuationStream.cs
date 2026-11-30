@@ -1,14 +1,16 @@
+using System.Buffers;
 using System.Text;
 using System.Text.Json;
 
 namespace Arboreal.InferenceRouter;
 
-// The upstream SSE producer owns this evidence until the response is complete.
+// The upstream SSE producer owns this evidence until the response is complete. Keep token
+// fragments in UTF-8 and interpret the assembled text only for a qualifying tool finish.
 internal sealed class ToolContinuationStream
 {
     private readonly List<CallDelta?> _calls = [];
-    private StringBuilder? _content;
-    private int _characters;
+    private ArrayBufferWriter<byte>? _content;
+    private int _bytes;
     private bool _finished;
     private bool _invalid;
 
@@ -55,12 +57,7 @@ internal sealed class ToolContinuationStream
             else if (reader.ValueTextEquals("tool_calls"u8))
             {
                 reader.Read();
-                if (sawTools) Invalidate();
-                if (!_invalid && reader.TokenType != JsonTokenType.Null)
-                {
-                    using var document = JsonDocument.ParseValue(ref reader);
-                    ObserveCalls(document.RootElement);
-                }
+                if (sawTools || !ObserveCalls(ref reader)) Invalidate();
                 sawTools = true;
             }
             else if (reader.ValueTextEquals("function_call"u8) || reader.ValueTextEquals("refusal"u8))
@@ -84,77 +81,129 @@ internal sealed class ToolContinuationStream
         {
             if (_calls[index] is not { Id: { } id, HasType: true, Name: { } name, Arguments: { } arguments })
                 return null;
-            calls[index] = new(id, name.ToString(), arguments.ToString());
+            calls[index] = new(id, Decode(name), Decode(arguments));
         }
-        return ToolContinuationTranscript.Fingerprint(_content?.ToString() ?? "", calls);
+        return ToolContinuationTranscript.Fingerprint(_content is { } content ? Decode(content) : "", calls);
     }
 
-    private void ObserveCalls(JsonElement tools)
-    {
-        if (tools.ValueKind != JsonValueKind.Array || tools.GetArrayLength() > ToolContinuationTranscript.MaxCalls)
-        {
-            Invalidate();
-            return;
-        }
+    private static string Decode(ArrayBufferWriter<byte> bytes) => Encoding.UTF8.GetString(bytes.WrittenSpan);
 
-        uint seen = 0;
-        foreach (var tool in tools.EnumerateArray())
-        {
-            if (!ToolContinuationTranscript.UniqueObject(tool) || !tool.TryGetProperty("index", out var rawIndex) ||
-                rawIndex.ValueKind != JsonValueKind.Number || !rawIndex.TryGetInt32(out int index) ||
-                index is < 0 or >= ToolContinuationTranscript.MaxCalls || (seen & (1U << index)) != 0)
-            {
-                Invalidate();
-                return;
-            }
-            seen |= 1U << index;
-            while (_calls.Count <= index) _calls.Add(null);
-            var call = _calls[index] ??= new();
-            if (tool.TryGetProperty("id", out var id) && id.ValueKind != JsonValueKind.Null)
-            {
-                if (call.Id is not null || ToolContinuationTranscript.Text(id, ToolContinuationTranscript.MaxIdLength) is not { Length: > 0 } value)
-                {
-                    Invalidate();
-                    return;
-                }
-                call.Id = value;
-            }
-            if (tool.TryGetProperty("type", out var type) && type.ValueKind != JsonValueKind.Null)
-            {
-                if (!ToolContinuationTranscript.IsText(type, "function"u8))
-                {
-                    Invalidate();
-                    return;
-                }
-                call.HasType = true;
-            }
-            if (!tool.TryGetProperty("function", out var function) || function.ValueKind == JsonValueKind.Null) continue;
-            if (!ToolContinuationTranscript.UniqueObject(function) ||
-                function.TryGetProperty("name", out var name) && !Append(name, ref call.Name, ToolContinuationTranscript.MaxNameLength) ||
-                function.TryGetProperty("arguments", out var arguments) && !Append(arguments, ref call.Arguments, ToolContinuationTranscript.MaxTextLength))
-            {
-                Invalidate();
-                return;
-            }
-        }
-    }
-
-    private bool Append(ref Utf8JsonReader reader, ref StringBuilder? buffer, int limit)
+    private bool ObserveCalls(ref Utf8JsonReader reader)
     {
         if (reader.TokenType == JsonTokenType.Null) return true;
-        return reader.TokenType == JsonTokenType.String && reader.ValueSpan.Length <= limit * 6 &&
-            Append(reader.GetString(), ref buffer, limit);
+        if (reader.TokenType != JsonTokenType.StartArray) return false;
+
+        uint seen = 0;
+        while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+        {
+            if (reader.TokenType != JsonTokenType.StartObject) return false;
+            // An index can occur anywhere in the tool object, including after its function.
+            var index = ReadCallIndex(reader);
+            if (index is < 0 or >= ToolContinuationTranscript.MaxCalls || (seen & (1U << index)) != 0) return false;
+            seen |= 1U << index;
+            while (_calls.Count <= index) _calls.Add(null);
+            if (!ObserveCall(ref reader, _calls[index] ??= new())) return false;
+        }
+        return reader.TokenType == JsonTokenType.EndArray;
     }
 
-    private bool Append(JsonElement value, ref StringBuilder? buffer, int limit) =>
-        value.ValueKind == JsonValueKind.Null || Append(ToolContinuationTranscript.Text(value, limit), ref buffer, limit);
-
-    private bool Append(string? value, ref StringBuilder? buffer, int limit)
+    private static int ReadCallIndex(Utf8JsonReader reader)
     {
-        if (value is null || value.Length > limit - (buffer?.Length ?? 0) ||
-            value.Length > ToolContinuationTranscript.MaxTextLength - _characters) return false;
-        _characters += value.Length;
-        if (value.Length != 0) (buffer ??= new()).Append(value);
+        int index = -1;
+        bool seen = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("index"u8))
+            {
+                if (seen || !reader.Read() || reader.TokenType != JsonTokenType.Number || !reader.TryGetInt32(out index))
+                    return -1;
+                seen = true;
+            }
+            else reader.Read();
+            reader.Skip();
+        }
+        return index;
+    }
+
+    private bool ObserveCall(ref Utf8JsonReader reader, CallDelta call)
+    {
+        bool sawId = false, sawType = false, sawFunction = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("id"u8))
+            {
+                reader.Read();
+                if (sawId) return false;
+                sawId = true;
+                if (reader.TokenType != JsonTokenType.Null)
+                {
+                    if (call.Id is not null || reader.TokenType != JsonTokenType.String ||
+                        reader.ValueSpan.Length is 0 or > ToolContinuationTranscript.MaxIdLength * 6 ||
+                        reader.GetString() is not { Length: > 0 and <= ToolContinuationTranscript.MaxIdLength } id)
+                        return false;
+                    call.Id = id;
+                }
+            }
+            else if (reader.ValueTextEquals("type"u8))
+            {
+                reader.Read();
+                if (sawType) return false;
+                sawType = true;
+                if (reader.TokenType != JsonTokenType.Null)
+                {
+                    if (reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("function"u8)) return false;
+                    call.HasType = true;
+                }
+            }
+            else if (reader.ValueTextEquals("function"u8))
+            {
+                reader.Read();
+                if (sawFunction || !ObserveFunction(ref reader, call)) return false;
+                sawFunction = true;
+            }
+            else reader.Read();
+            reader.Skip();
+        }
+        return reader.TokenType == JsonTokenType.EndObject;
+    }
+
+    private bool ObserveFunction(ref Utf8JsonReader reader, CallDelta call)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return true;
+        if (reader.TokenType != JsonTokenType.StartObject) return false;
+        bool sawName = false, sawArguments = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("name"u8))
+            {
+                reader.Read();
+                if (sawName || !Append(ref reader, ref call.Name, ToolContinuationTranscript.MaxNameLength)) return false;
+                sawName = true;
+            }
+            else if (reader.ValueTextEquals("arguments"u8))
+            {
+                reader.Read();
+                if (sawArguments || !Append(ref reader, ref call.Arguments, ToolContinuationTranscript.MaxTextLength)) return false;
+                sawArguments = true;
+            }
+            else reader.Read();
+            reader.Skip();
+        }
+        return reader.TokenType == JsonTokenType.EndObject;
+    }
+
+    private bool Append(ref Utf8JsonReader reader, ref ArrayBufferWriter<byte>? buffer, int limit)
+    {
+        if (reader.TokenType == JsonTokenType.Null) return true;
+        if (reader.TokenType != JsonTokenType.String) return false;
+        int encodedLength = reader.ValueSpan.Length;
+        if (encodedLength > limit - (buffer?.WrittenCount ?? 0) ||
+            encodedLength > ToolContinuationTranscript.MaxTextLength - _bytes) return false;
+        if (encodedLength == 0) return true;
+        buffer ??= new();
+        int bytes = reader.CopyString(buffer.GetSpan(encodedLength));
+        buffer.Advance(bytes);
+        _bytes += bytes;
         return true;
     }
 
@@ -162,7 +211,7 @@ internal sealed class ToolContinuationStream
     {
         internal string? Id;
         internal bool HasType;
-        internal StringBuilder? Name;
-        internal StringBuilder? Arguments;
+        internal ArrayBufferWriter<byte>? Name;
+        internal ArrayBufferWriter<byte>? Arguments;
     }
 }
