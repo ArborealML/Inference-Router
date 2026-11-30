@@ -1,11 +1,11 @@
 ---
 id: TASK-257
 title: Give fast tool continuations one bounded turn on the resident engine
-status: Testing
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-30T08:26:00Z'
-updated_date: '2026-11-30T09:10:00Z'
+updated_date: '2026-11-30T09:51:00Z'
 labels: []
 milestone: m-5
 dependencies: []
@@ -21,12 +21,12 @@ Design the ordinary local managed chat dispatch rule for a session returning too
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Only a completed chat with an unambiguous tool-call finish qualifies; invalid, incomplete, cancelled and failed streams and ordinary stops give no preference.
-- [ ] #2 Only a matching tool continuation on the same scoped thread and compatible resident claims the preference once. Stale IDs, incomplete parallel results and ordinary prompts follow normal admission.
-- [ ] #3 A higher effective priority or accepted drain wins. Spare slots and independent routes progress during grace; a requested conflicting switch can proceed at expiry.
-- [ ] #4 An eligible competitor suffers at most one preferential bypass before its normal turn. Reaching the service budget denies even the first bypass; a running generation finishes normally.
-- [ ] #5 Arrival, expiry, cancellation, reload, residency changes and shutdown cannot strand work or retain physical leases. Zero grace reproduces baseline ordering.
-- [ ] #6 Deterministic tests and paired client qualification demonstrate fast continuation, slow tool expiry, long generation yield, no starvation, multi-slot progress and model switching.
+- [x] #1 Only a completed chat with an unambiguous tool-call finish qualifies; invalid, incomplete, cancelled and failed streams and ordinary stops give no preference.
+- [x] #2 Only a matching tool continuation on the same scoped thread and compatible resident claims the preference once. Stale IDs, incomplete parallel results and ordinary prompts follow normal admission.
+- [x] #3 A higher effective priority or accepted drain wins. Spare slots and independent routes progress during grace; a requested conflicting switch can proceed at expiry.
+- [x] #4 An eligible competitor suffers at most one preferential bypass before its normal turn. Reaching the service budget denies even the first bypass; a running generation finishes normally.
+- [x] #5 Arrival, expiry, cancellation, reload, residency changes and shutdown cannot strand work or retain physical leases. Zero grace reproduces baseline ordering.
+- [x] #6 Deterministic tests and paired client qualification demonstrate fast continuation, slow tool expiry, long generation yield, no starvation, multi-slot progress and model switching.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -43,5 +43,5 @@ Design the ordinary local managed chat dispatch rule for a session returning too
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Qualifying the candidate in [PR 203](https://github.com/ArborealML/Inference-Router/pull/203). Independent reviews cover dispatch and the subsequent UTF-8 stream correction. The first candidate passed 19 focused and 93 adjacent tests including the focused cases. Two HTTP clients on a dedicated one-slot CPU engine verified fast buffered and streaming results precede the waiting peer, a 750 ms result yields, and an 18.5 second parent yields. Repeat the paired check on the final revision and check hosted CI.
+Delivered in [PR 203](https://github.com/ArborealML/Inference-Router/pull/203). [Hosted CI passed](https://github.com/ArborealML/Inference-Router/actions/runs/46392648878). All 116 focused and neighboring Release cases passed, including 42 continuation cases. Independent review confirmed release ordering, incumbent protection and the distinction between pre-settlement cancellation and a completed parent closing its connection. Native paired clients on an isolated CPU engine returned after 52 ms. Selection took under 1 ms with grace and 977 ms with grace disabled. A 751 ms return and a 21-second parent yielded. On two slots both threads ran concurrently. A conflicting model switch completed and the original returning request subsequently finished.
 <!-- SECTION:NOTES:END -->
