@@ -10,6 +10,7 @@ public sealed partial class RouterCore
     private Dictionary<object, ToolContinuationDomain>? _toolContinuationDomains;
     private ITimer? _toolContinuationTimer;
     private long _toolContinuationRevision;
+    internal Action<TimeSpan>? ToolIdleMeasuredForTests;
 
     internal sealed class ToolContinuationAttempt(ConfigurationGeneration generation, long lineage, bool serial, TimeSpan service)
     {
@@ -38,6 +39,7 @@ public sealed partial class RouterCore
         internal readonly EngineRuntime Engine = engine;
         internal readonly EngineCapability Resident = resident;
         internal readonly RouterThread Thread = parent.Thread;
+        internal readonly CancellationToken Caller = parent.CallerToken;
         internal readonly ThreadPriority? ParentPriority = parent.Request.Options?.Priority;
         internal readonly ConfigurationGeneration Generation = attempt.Generation;
         internal readonly long Lineage = attempt.Lineage;
@@ -151,10 +153,7 @@ public sealed partial class RouterCore
                 }
                 domain.ProtectedThrough = 0;
                 domain.Offer = new(key, engine, resident, request, attempt, model, service, released,
-                    TimeSpan.FromMilliseconds(definition.ToolContinuationGraceMs), evidence)
-                {
-                    IdleSince = engine.ReadDispatchObservation().HasCapacity ? released : null,
-                };
+                    TimeSpan.FromMilliseconds(definition.ToolContinuationGraceMs), evidence);
                 ToolContinuationChanged();
                 RearmToolContinuationTimer(released);
             }
@@ -166,14 +165,9 @@ public sealed partial class RouterCore
     }
 
     // Called while making ordinary engine capacity visible under the admission gate.
-    private void MarkToolContinuationCapacityReleased(QueuedRequest request, EngineRuntime engine)
+    private static void MarkToolContinuationCapacityReleased(QueuedRequest request)
     {
-        if (request.ToolContinuationAttempt is not { } attempt) return;
-        attempt.CapacityReleased = true;
-        if (!attempt.PhysicalReleased || _toolContinuationDomains?.GetValueOrDefault(ToolContinuationDomainFor(engine))?.Offer is not { } offer ||
-            !ReferenceEquals(offer.Thread, request.Thread) || offer.Lineage != attempt.Lineage) return;
-        if (offer.IdleSince is null && engine.ReadDispatchObservation().HasCapacity)
-            offer.IdleSince = _clock.GetTimestamp();
+        if (request.ToolContinuationAttempt is { } attempt) attempt.CapacityReleased = true;
     }
 
     private bool HasProtectedToolContender(object domain, long cutoff, ConfigurationGeneration generation)
@@ -186,11 +180,24 @@ public sealed partial class RouterCore
         return false;
     }
 
-    private bool HasContinuationDomainRoute(QueuedRequest request, object domain, ConfigurationGeneration generation)
+    internal bool HasContinuationDomainRoute(QueuedRequest request, object domain, ConfigurationGeneration generation)
     {
         foreach (var (engine, model) in ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent))
-            if (ReferenceEquals(domain, ToolContinuationDomainFor(engine)) && AllowsOwnedRoute(request.Ticket, engine, model) &&
-                (engine.DeclaresModel(model) || engine.CanServeModel(model))) return true;
+        {
+            if (!ReferenceEquals(domain, ToolContinuationDomainFor(engine)) || !AllowsOwnedRoute(request.Ticket, engine, model) ||
+                !engine.DeclaresModel(model) && !engine.CanServeModel(model)) continue;
+            // These checks use configured support. Current health, thread capacity, a full
+            // resident, preparation progress and drain ownership are all temporary.
+            if (request.Request.Options?.Profile is { } profile &&
+                (engine.GetProfile(model, profile) is not { } tier || tier.MaxContext < request.RequiredContextTokens ||
+                    !SupportsNamedEngineProfile(engine, model, tier))) continue;
+            if ((request.AutomaticFit is not null || request.Request.Options?.NumericContextMinimum is not null) &&
+                !SupportsNumericCandidate(engine, model, request.Ticket.OwnedPolicy, request.AutomaticFit is not null)) continue;
+            if (request.ExplicitContextMinimum > 0 && !engine.MayHaveHostedWindow(model, engine.Capability) &&
+                engine.ProfilesForModel(model) is { Count: > 0 } ladder &&
+                ladder.All(tier => tier.MaxContext < request.ExplicitContextMinimum)) continue;
+            return true;
+        }
         return false;
     }
 
@@ -204,7 +211,7 @@ public sealed partial class RouterCore
     private bool CheckToolOffer(ToolContinuationOffer offer, ToolContinuationDomain domain, long now)
     {
         var expired = _clock.GetElapsedTime(offer.Released, now) >= offer.Grace;
-        if (!expired && ReferenceEquals(CurrentGeneration, offer.Generation) &&
+        if (!expired && !offer.Caller.IsCancellationRequested && ReferenceEquals(CurrentGeneration, offer.Generation) &&
             offer.Thread.ToolContinuationLineage == offer.Lineage && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
             (offer.Domain is not LocalLifecycleGroup group || group.ReadDrainInterest().Owner is null &&
                 group.IsResident(offer.Engine.Name, offer.Model))) return true;
@@ -219,13 +226,26 @@ public sealed partial class RouterCore
         if (offer.Deferred || claimed) domain.ProtectedThrough = _seq;
         if (claimed) Interlocked.Increment(ref ToolContinuationMetrics.Claims);
         if (expired) Interlocked.Increment(ref ToolContinuationMetrics.Expiries);
-        if (offer.IdleSince is { } idle)
-        {
-            var total = _clock.GetElapsedTime(offer.Released, now);
-            var elapsed = (total < offer.Grace ? total : offer.Grace) - _clock.GetElapsedTime(offer.Released, idle);
-            if (elapsed > TimeSpan.Zero) Interlocked.Add(ref ToolContinuationMetrics.IdleTicks, elapsed.Ticks);
-        }
+        StopToolIdleMeasurement(offer, now);
         ToolContinuationChanged();
+    }
+
+    private void RecordToolDeferral(ToolContinuationOffer offer)
+    {
+        offer.Deferred = true;
+        if (offer.IdleSince is null && offer.Engine.ReadDispatchObservation().HasCapacity)
+            offer.IdleSince = _clock.GetTimestamp();
+    }
+
+    private void StopToolIdleMeasurement(ToolContinuationOffer offer, long now)
+    {
+        if (offer.IdleSince is not { } idle) return;
+        offer.IdleSince = null;
+        var total = _clock.GetElapsedTime(offer.Released, now);
+        var elapsed = (total < offer.Grace ? total : offer.Grace) - _clock.GetElapsedTime(offer.Released, idle);
+        if (elapsed <= TimeSpan.Zero) return;
+        Interlocked.Add(ref ToolContinuationMetrics.IdleTicks, elapsed.Ticks);
+        ToolIdleMeasuredForTests?.Invoke(elapsed);
     }
 
     private void ToolContinuationChanged()
@@ -240,7 +260,11 @@ public sealed partial class RouterCore
         var now = _clock.GetTimestamp();
         foreach (var (key, domain) in domains)
         {
-            if (domain.Offer is { } offer) CheckToolOffer(offer, domain, now);
+            if (domain.Offer is { } offer && CheckToolOffer(offer, domain, now) && offer.IdleSince is not null &&
+                (!offer.Engine.ReadDispatchObservation().HasCapacity || !_queues.Values.Any(queue =>
+                    queue.HasCompetitor(request => CanUseToolContinuationDomain(request, key, generation,
+                        includeDrain: true, withheld: offer)))))
+                StopToolIdleMeasurement(offer, now);
             if (domain.Offer is null && !HasProtectedToolContender(key, domain.ProtectedThrough, generation))
                 domains.Remove(key);
         }
@@ -292,7 +316,7 @@ public sealed partial class RouterCore
         offer.Child?.PriorityNode.Priority ?? offer.ParentPriority ?? offer.Thread.Priority;
 
     private bool CanUseToolContinuationDomain(QueuedRequest request, object domain, ConfigurationGeneration generation,
-        bool includeDrain)
+        bool includeDrain, ToolContinuationOffer? withheld = null)
     {
         if (!IsPendingAndThreadAdmissible(request)) return false;
         foreach (var (engine, model) in ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent))
@@ -304,7 +328,10 @@ public sealed partial class RouterCore
             if (PrefixAwareScheduler.DescribeTarget(request, fit, generation.Settings) is not { } target ||
                 target.SwitchRequired && !HasLifecycleRoute(engine, model)) continue;
             var probe = ProbeRoute(request, engine, target, observed, generation, model);
-            if (probe.Blocker is null || includeDrain && probe.Drain) return true;
+            if (probe.Blocker is not null && !(includeDrain && probe.Drain)) continue;
+            if (withheld is null || request.PriorityNode.Priority <= ToolOfferPriority(withheld) &&
+                IsLastToolContinuationLane(withheld, engine, observed, target.SwitchRequired || probe.Drain) &&
+                !MatchesToolOffer(withheld, request, engine, model, target.SwitchRequired)) return true;
         }
         return false;
     }
@@ -341,7 +368,7 @@ public sealed partial class RouterCore
             superseded = offer;
             return baseline;
         }
-        offer.Deferred = true;
+        RecordToolDeferral(offer);
         return new(baseline.Profile, baseline.Group, new("tool_continuation_grace", offer.Engine.Name));
     }
 }

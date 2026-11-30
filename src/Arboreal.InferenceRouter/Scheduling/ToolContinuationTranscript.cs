@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Unicode;
 
@@ -130,7 +131,7 @@ internal static class ToolContinuationTranscript
             else reader.Read();
             reader.Skip();
         }
-        if (ambiguous || id?.Length is not (> 0 and <= MaxIdLength)) id = null;
+        if (ambiguous || id is null || Encoding.UTF8.GetByteCount(id) is not (> 0 and <= MaxIdLength)) id = null;
         return tool;
     }
 
@@ -157,6 +158,8 @@ internal static class ToolContinuationTranscript
     internal static Output? Fingerprint(string content, Call[] calls)
     {
         var ids = new string[calls.Length];
+        int outputBytes = Encoding.UTF8.GetByteCount(content);
+        if (outputBytes > MaxTextLength) return null;
         var buffer = new ArrayBufferWriter<byte>();
         using var writer = new Utf8JsonWriter(buffer);
         writer.WriteStartArray();
@@ -164,8 +167,11 @@ internal static class ToolContinuationTranscript
         for (int index = 0; index < calls.Length; index++)
         {
             var (id, name, arguments) = calls[index];
-            if (id.Length is 0 or > MaxIdLength || name.Length is 0 or > MaxNameLength ||
-                arguments.Length is 0 or > MaxTextLength) return null;
+            int nameBytes = Encoding.UTF8.GetByteCount(name);
+            int argumentBytes = Encoding.UTF8.GetByteCount(arguments);
+            if (Encoding.UTF8.GetByteCount(id) is 0 or > MaxIdLength || nameBytes is 0 or > MaxNameLength ||
+                argumentBytes == 0 || nameBytes + argumentBytes > MaxTextLength - outputBytes) return null;
+            outputBytes += nameBytes + argumentBytes;
             ids[index] = id;
             writer.WriteStartArray();
             writer.WriteStringValue(id);
@@ -193,7 +199,7 @@ internal static class ToolContinuationTranscript
     {
         if (value.ValueKind != JsonValueKind.String) return null;
         var text = value.GetString();
-        return text?.Length <= maxLength ? text : null;
+        return text is not null && Encoding.UTF8.GetByteCount(text) <= maxLength ? text : null;
     }
 
     internal static bool UniqueObject(JsonElement element)
@@ -231,6 +237,9 @@ internal static class ToolContinuationTranscript
                 Text(callId, MaxIdLength) is not { Length: > 0 } id ||
                 !tool.TryGetProperty("type", out var type) || !IsText(type, "function"u8) ||
                 !tool.TryGetProperty("function", out var function) || !UniqueObject(function) ||
+                tool.EnumerateObject().Any(static property => !property.NameEquals("id"u8) && !property.NameEquals("type"u8) &&
+                    !property.NameEquals("index"u8) && !property.NameEquals("function"u8)) ||
+                function.EnumerateObject().Any(static property => !property.NameEquals("name"u8) && !property.NameEquals("arguments"u8)) ||
                 !function.TryGetProperty("name", out var functionName) ||
                 Text(functionName, MaxNameLength) is not { Length: > 0 } name ||
                 !function.TryGetProperty("arguments", out var functionArguments) ||

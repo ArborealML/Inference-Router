@@ -1319,7 +1319,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain) &&
                 !MatchesToolOffer(offer, earlier, engine, model, target.SwitchRequired))
             {
-                offer.Deferred = true;
+                RecordToolDeferral(offer);
                 continue;
             }
             return true;
@@ -1599,7 +1599,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (invocation is null)
                 {
                     engine.EndRequest(candidate.PromptChars);
-                    MarkToolContinuationCapacityReleased(candidate, engine);
+                    MarkToolContinuationCapacityReleased(candidate);
                 }
             }
         }

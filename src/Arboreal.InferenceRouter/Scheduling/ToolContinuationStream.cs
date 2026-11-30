@@ -139,7 +139,7 @@ internal sealed class ToolContinuationStream
                 {
                     if (call.Id is not null || reader.TokenType != JsonTokenType.String ||
                         reader.ValueSpan.Length is 0 or > ToolContinuationTranscript.MaxIdLength * 6 ||
-                        reader.GetString() is not { Length: > 0 and <= ToolContinuationTranscript.MaxIdLength } id)
+                        reader.GetString() is not { } id || Encoding.UTF8.GetByteCount(id) > ToolContinuationTranscript.MaxIdLength)
                         return false;
                     call.Id = id;
                 }
@@ -161,7 +161,8 @@ internal sealed class ToolContinuationStream
                 if (sawFunction || !ObserveFunction(ref reader, call)) return false;
                 sawFunction = true;
             }
-            else reader.Read();
+            else if (reader.ValueTextEquals("index"u8)) reader.Read();
+            else return false;
             reader.Skip();
         }
         return reader.TokenType == JsonTokenType.EndObject;
@@ -186,7 +187,7 @@ internal sealed class ToolContinuationStream
                 if (sawArguments || !Append(ref reader, ref call.Arguments, ToolContinuationTranscript.MaxTextLength)) return false;
                 sawArguments = true;
             }
-            else reader.Read();
+            else return false;
             reader.Skip();
         }
         return reader.TokenType == JsonTokenType.EndObject;
@@ -197,14 +198,33 @@ internal sealed class ToolContinuationStream
         if (reader.TokenType == JsonTokenType.Null) return true;
         if (reader.TokenType != JsonTokenType.String) return false;
         int encodedLength = reader.ValueSpan.Length;
-        if (encodedLength > limit - (buffer?.WrittenCount ?? 0) ||
-            encodedLength > ToolContinuationTranscript.MaxTextLength - _bytes) return false;
         if (encodedLength == 0) return true;
-        buffer ??= new();
-        int bytes = reader.CopyString(buffer.GetSpan(encodedLength));
-        buffer.Advance(bytes);
-        _bytes += bytes;
-        return true;
+        int remaining = Math.Min(limit - (buffer?.WrittenCount ?? 0), ToolContinuationTranscript.MaxTextLength - _bytes);
+        if (encodedLength <= remaining)
+        {
+            buffer ??= new();
+            int copied = reader.CopyString(buffer.GetSpan(encodedLength));
+            buffer.Advance(copied);
+            _bytes += copied;
+            return true;
+        }
+
+        if (!reader.ValueIsEscaped || encodedLength > remaining * 6) return false;
+        byte[]? rented = null;
+        Span<byte> scratch = encodedLength <= 256 ? stackalloc byte[encodedLength] :
+            (rented = ArrayPool<byte>.Shared.Rent(encodedLength)).AsSpan(0, encodedLength);
+        try
+        {
+            int copied = reader.CopyString(scratch);
+            if (copied > remaining) return false;
+            (buffer ??= new()).Write(scratch[..copied]);
+            _bytes += copied;
+            return true;
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<byte>.Shared.Return(rented, clearArray: true);
+        }
     }
 
     private sealed class CallDelta

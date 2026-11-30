@@ -2532,10 +2532,12 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
   requests, and external or separately commissioned routes cannot create or claim an opportunity.
 
-  Successful terminal settlement and physical cleanup must both precede reusable capacity. The
-  transport publishes the opportunity at cleanup while holding the admission gate. A producer
-  that retires before its HTTP writer confirms success releases capacity normally. AIR compares
-  the continuation again at exact take, including when it queued while the parent was still running.
+  Ordinary buffered responses and default SSE qualify from successful upstream terminal settlement
+  followed by physical cleanup. When the configured HTTP SSE delivery path confirms the writer's
+  outcome, confirmation must have settled successfully before cleanup. A producer that retires
+  first releases capacity immediately and leaves that request on ordinary scheduling. Cleanup
+  publishes an opportunity under the admission gate. Known cancellation prevents or revokes it.
+  AIR compares the continuation again at exact take, including when it queued while the parent was still running.
   The resident engine, capability and configuration must still match. The take consumes the
   opportunity once, including if the selected request later cancels. An accepted drain or
   an eligible higher-priority contender wins. Same-priority and lower-priority requests can

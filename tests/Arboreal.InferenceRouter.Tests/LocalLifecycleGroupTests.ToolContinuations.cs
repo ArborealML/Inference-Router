@@ -238,6 +238,126 @@ public sealed partial class LocalLifecycleGroupTests
         Assert.Equal(0, clock.GetTimestamp());
     }
 
+
+    [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationMeasuresIdleTimeOnlyWithDispatchableContention()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var firstAnswer = backend.Plan(BufferedToolFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+        long idleTicks = 0;
+        router.ToolIdleMeasuredForTests = duration => Interlocked.Add(ref idleTicks, duration.Ticks);
+        var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        router.AfterDispatchParkForTests = _ =>
+        {
+            if (clock.HasTimerAt(TimeSpan.FromMilliseconds(500).Ticks)) armed.TrySetResult();
+        };
+
+        var first = await QueueContinuation(router, "first", ParentMessage, ct);
+        await firstAnswer.Entered.Task.WaitAsync(ct);
+        firstAnswer.Release();
+        await first.CompletionTask.WaitAsync(ct);
+        await armed.Task.WaitAsync(ct);
+        clock.AdvanceTo(500);
+
+        var secondAnswer = backend.Plan(BufferedToolFinish);
+        var second = await QueueContinuation(router, "second", ParentMessage, ct);
+        await secondAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(0, Interlocked.Read(ref idleTicks));
+        var contender = await QueueContinuation(router, "contender", ParentMessage, ct);
+        secondAnswer.Release();
+        await second.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(contender, "tool_continuation_grace", ct);
+        clock.AdvanceTo(1_000);
+        await contender.CompletionTask.WaitAsync(ct);
+        Assert.Equal(TimeSpan.FromMilliseconds(500).Ticks, Interlocked.Read(ref idleTicks));
+    }
+
+    [Fact]
+    public async Task ToolContinuationCohortKeepsTemporaryIncapacityAndExcludesPermanentProfileMismatch()
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        await using var router = StartContinuationRouter(clock, backend);
+        var group = router.LocalGroup("model")!;
+        var generation = router.CurrentGeneration;
+        var pendingThread = new RouterThread("contender", ThreadPriority.Normal(), 1, null);
+        pendingThread.IncrementInflight();
+        Assert.Equal(pendingThread.MaxInflight, pendingThread.Inflight);
+        var ticket = new RouterTicket("candidate", "contender", "model", clock.GetUtcNow());
+
+        QueuedRequest Candidate(string? profile) => new()
+        {
+            Ticket = ticket, Thread = pendingThread, EnqueuedSeq = 1, PromptChars = 1,
+            PriorityNode = new PrioritizedRequest(ticket, pendingThread.Priority, 1),
+            Request = new InferenceRequest { Model = "model", Body = RequestBytes(ParentMessage), Options = new() { Profile = profile } },
+        };
+
+        Assert.True(router.HasContinuationDomainRoute(Candidate(profile: null), group, generation));
+        Assert.False(router.HasContinuationDomainRoute(Candidate(profile: "unconfigured"), group, generation));
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationLeavesAnOptInStreamOnOrdinaryAdmissionWhenWriterAcknowledgesAfterRelease()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(s_streamedToolFinish, stream: true);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, bufferLimit: 64 * 1024);
+        var feed = new ContinuationFeed(router);
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream: true);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        var delivery = Assert.IsType<HttpStreamDelivery>(parent.HttpDelivery);
+        var released = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        router.AfterDispatchParkForTests = _ =>
+        {
+            if (delivery.Sealed.IsCompleted && router.LocalGroup("model")!.IsIdle) released.TrySetResult();
+        };
+        parentAnswer.Release();
+        await delivery.Sealed.WaitAsync(ct);
+        await released.Task.WaitAsync(ct);
+        Assert.False(parent.CompletionTask.IsCompleted);
+        while (parent.StreamChannel!.Reader.TryRead(out var chunk)) delivery.Release(chunk.Length);
+        delivery.AcknowledgeFlush(parent.ExecCts, ct);
+
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        peerAnswer.Release();
+        await Task.WhenAll(parent.CompletionTask, peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, peer.Id, child.Id], feed.Selections());
+    }
+
+    [Theory]
+    [InlineData(256, false, true)]
+    [InlineData(257, false, false)]
+    [InlineData(4, true, false)]
+    public void ToolContinuationMatchesDecodedBoundsAndRejectsUnknownToolFields(int length, bool duplicateUnknown, bool qualifies)
+    {
+        var name = new string('a', length);
+        var escaped = string.Concat(Enumerable.Repeat(@"\u0061", length));
+        var unknown = duplicateUnknown ? "\"extension\":\"left\",\"extension\":\"right\"," : "";
+        var tool = $$$"""{"index":0,{{{unknown}}}"id":"call_0","type":"function","function":{"name":"{{{escaped}}}","arguments":"{}"}}""";
+        var observer = new SemanticStreamObserver(new ReadinessDeadlineTests.ManualClock(), "model", 1, observeToolContinuation: true);
+        observer.ObserveData(Encoding.UTF8.GetBytes("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[" + tool + "]},\"finish_reason\":\"tool_calls\"}]}"));
+        observer.ObserveData("[DONE]"u8);
+        observer.End(StreamInputEnd.Eof);
+
+        var buffered = BufferedToolFinish.Replace("\"lookup\"", "\"" + name + "\"", StringComparison.Ordinal)
+            .Replace("\"id\":\"call_0\"", unknown + "\"id\":\"call_0\"", StringComparison.Ordinal)
+            .Replace("{\\\"b\\\":2,\\\"a\\\":1}", "{}", StringComparison.Ordinal);
+        var bufferedProof = ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(buffered), "model");
+        Assert.Equal(qualifies, bufferedProof.HasValue);
+        Assert.Equal(bufferedProof, observer.GetToolContinuationOutput());
+    }
+
     [Fact]
     public void ToolContinuationStreamMatchesDecodedTextAndCallFragments()
     {
@@ -305,7 +425,7 @@ public sealed partial class LocalLifecycleGroupTests
         router.EnqueueHttpAsync(thread, new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Stream = stream, Options = new() }, ct);
 
     private static RouterCore StartContinuationRouter(ReadinessDeadlineTests.ManualClock clock, ContinuationBackend backend, int grace = 500,
-        ContinuationBackend? alternate = null, ContinuationBackend? independent = null)
+        ContinuationBackend? alternate = null, ContinuationBackend? independent = null, int bufferLimit = 0)
     {
         var definitions = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal);
         var handlers = new Dictionary<string, ContinuationBackend>(StringComparer.Ordinal);
@@ -316,6 +436,7 @@ public sealed partial class LocalLifecycleGroupTests
         {
             Engines = definitions,
             AutoSwitch = true,
+            StreamBufferLimitBytes = bufferLimit,
             Scheduler = new() { MaxInflightPerEngine = 2 },
             HttpHandlerFactory = definition => handlers[definition.Name],
         }, null, null, clock, lifecycleFactory: _ => new Provider());
