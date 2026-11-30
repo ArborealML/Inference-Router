@@ -301,7 +301,10 @@ public sealed partial class RouterCore
 
     private DispatchStamp ReadWaitScopes(QueuedRequest request, EngineRuntime engine, string model)
     {
-        if (!UsesExactAdmission(engine) && engine.DirectChat is null) return default;
+        if (!UsesExactAdmission(engine) && engine.DirectChat is null)
+            return LocalGroup(engine.Name) is not null || IsToolContinuationRoute(engine)
+                ? new(Volatile.Read(ref _toolContinuationRevision), 0, 0, 0)
+                : default;
         using var digest = new DispatchDigest();
         if (UsesExactAdmission(engine)) _admission!.AppendDispatchEvidence(digest, engine.Name, request.Ticket);
         if (engine.DirectChat is { } provider)
