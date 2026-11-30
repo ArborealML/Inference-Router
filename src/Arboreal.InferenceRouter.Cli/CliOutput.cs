@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace Arboreal.InferenceRouter.Cli;
 
-internal enum ResponseView { Models, Status, Ticket, Switch, Event, Thread }
+internal enum ResponseView { Models, Status, Ticket, Switch, Event, Thread, Concurrency }
 
 internal static class CliOutput
 {
@@ -44,6 +44,13 @@ internal static class CliOutput
                     break;
                 case ResponseView.Status:
                     Status(root);
+                    break;
+                case ResponseView.Concurrency:
+                    Console.WriteLine($"{Text(root, "Model")} on {Text(root, "Engine")} ({Text(root, "Host")})  context {Text(root, "ContextWindow")} tokens");
+                    var desired = Field(root, "Desired").ValueKind == JsonValueKind.Null ? "default" : Text(root, "Desired");
+                    Console.WriteLine($"Desired target {desired}  effective {Text(root, "Effective")}  attainable lanes {Text(root, "AttainableLanes")}  observed physical lanes {Text(root, "PhysicalLanes")}");
+                    var state = Text(root, "State");
+                    Console.WriteLine(state == "at_context_limit" ? $"Limited to {Text(root, "PhysicalLanes")} at this context." : $"State {state}");
                     break;
                 case ResponseView.Event:
                     var fields = root.EnumerateObject().Where(p => p.Name is not "Timestamp" and not "Kind" &&

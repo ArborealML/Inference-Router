@@ -9,7 +9,7 @@ namespace Arboreal.InferenceRouter.Server;
 
 public static partial class ServerApp
 {
-    private sealed class FileReloadEndpoint(string path, string credential, string startupInstance)
+    private sealed partial class FileReloadEndpoint(string path, string credential, string startupInstance)
     {
         private readonly byte[] _credential = SHA256.HashData(Encoding.UTF8.GetBytes(credential));
         private readonly string _instance = startupInstance;

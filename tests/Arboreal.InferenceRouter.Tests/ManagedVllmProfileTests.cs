@@ -6,10 +6,11 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Builder;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class ManagedVllmProfileTests
+public sealed partial class ManagedVllmProfileTests
 {
     private const string Model = "fixture-model";
     private const string Id = DockerLifecycleProviderTests.FullPeerId;
@@ -492,6 +493,8 @@ public sealed class ManagedVllmProfileTests
     private sealed class AppHandler : FakeEngineHandler
     {
         private int _reads;
+        private int _observedHttpLanes;
+        public int ObservedHttpLanes => Volatile.Read(ref _observedHttpLanes);
         public int FailAfterRead { get; set; } = int.MaxValue;
         public int Window { get; set; } = 262144;
         public string? Roster { get; set; }
@@ -502,6 +505,8 @@ public sealed class ManagedVllmProfileTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.AbsolutePath == "/props")
+                Volatile.Write(ref _observedHttpLanes, TotalSlots);
             if (request.RequestUri!.AbsolutePath != "/v1/models") return await base.SendAsync(request, ct);
             var call = Interlocked.Increment(ref _reads);
             if (call == 1)
@@ -524,6 +529,8 @@ public sealed class ManagedVllmProfileTests
         private readonly DockerLifecycleProvider _provider;
         private readonly JsonObject _containerConfig;
         private readonly JsonNode _host;
+        private readonly bool _concurrencyRecipes;
+        private readonly string _settings;
         private string _state;
         private string _containerId = Id;
         private int _inspects;
@@ -534,6 +541,8 @@ public sealed class ManagedVllmProfileTests
         public AppHandler App { get; } = new();
         public FakeEngineHandler NextApp { get; } = new() { LoadedModels = ["next"], TotalSlots = 2 };
         public bool HoldStop { get; set; }
+        public bool ConcurrencySlotMismatch { get; set; }
+        public Func<CancellationToken, Task>? BeforeInspectForTests { get; set; }
         public bool UnsupportedWrapper { get; set; }
         public int ChangeGenerationAtInspect { get; set; } = int.MaxValue;
         public string InspectedPidMode { get; set; } = "";
@@ -541,7 +550,8 @@ public sealed class ManagedVllmProfileTests
         public TaskCompletionSource StopEntered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource ReleaseStop { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        public Fixture(bool adopt, int startupMs = 600000, bool equalRecipes = false)
+        public Fixture(bool adopt, int startupMs = 600000, bool equalRecipes = false, string? concurrencyIncumbent = null,
+            bool httpGauges = false)
         {
             _state = adopt ? "running" : "absent";
             var settings = Settings.Replace("init = true", FormattableString.Invariant($"init = true\nwait_timeout_ms = {startupMs}"), StringComparison.Ordinal);
@@ -549,6 +559,20 @@ public sealed class ManagedVllmProfileTests
                 "{ name = \"one\", max_context = 262144, max_slots = 1 }, { name = \"three\", max_context = 524288, max_slots = 3 }",
                 """{ name = "one", max_context = 262144, max_slots = 1, aliases = ["one-alias"], docker = { env = ["RECIPE=one"] } }, { name = "alternate", max_context = 262144, max_slots = 1, docker = { env = ["RECIPE=alternate"] } }""",
                 StringComparison.Ordinal);
+            _concurrencyRecipes = concurrencyIncumbent is not null;
+            if (concurrencyIncumbent is not null)
+                settings = settings.Replace("default_profile = \"one\"", $"default_profile = \"{concurrencyIncumbent}\"", StringComparison.Ordinal)
+                    .Replace("{ name = \"three\", max_context = 524288, max_slots = 3 }",
+                        """{ name = "wide", max_context = 1048576, max_slots = 2 }, { name = "four", max_context = 262144, max_slots = 4, docker = { env = ["RECIPE=four"] } }""",
+                        StringComparison.Ordinal) + "\n[scheduler]\nmax_inflight_per_engine = 8\n";
+            if (_concurrencyRecipes)
+                settings = settings.Replace("[engine.strata.catalog.fixture-model]",
+                    "[engine.strata.catalog.fixture-model]\naliases = [\"fixture-alias\"]", StringComparison.Ordinal);
+            if (httpGauges)
+                settings = settings.Replace("path = \"/v1/models\", slots_source = \"vllm_argv\"",
+                    """path = "/props", context_path = "n_ctx", slots_path = "total_slots" """.TrimEnd(), StringComparison.Ordinal)
+                    .Replace("\"MAX_SEQS={{max_slots}}\", ", "", StringComparison.Ordinal);
+            _settings = settings;
             _config = RouterConfigLoader.Load(settings);
             var model = _config.Engines["strata"];
             var config = model.Docker!;
@@ -570,10 +594,16 @@ public sealed class ManagedVllmProfileTests
             _host["NanoCpus"] = 0;
             _host["RestartPolicy"] = new JsonObject { ["Name"] = "no", ["MaximumRetryCount"] = 0 };
             _host["LogConfig"] = new JsonObject { ["Type"] = "json-file", ["Config"] = new JsonObject() };
-            Proc.Write(Argv("--max-num-seqs=1\0"), 200);
+            if (concurrencyIncumbent == "wide") App.Window = 1_048_576;
+            if (httpGauges)
+            {
+                App.NCtx = App.Window;
+                App.TotalSlots = concurrencyIncumbent == "wide" ? 2 : 1;
+            }
+            Proc.Write(Argv(concurrencyIncumbent == "wide" ? "--max-num-seqs=2\0" : "--max-num-seqs=1\0"), 200);
         }
 
-        public RouterCore Start(TimeProvider? readinessClock = null)
+        public RouterCore Start(TimeProvider? readinessClock = null, AdmissionConcurrency? concurrency = null, TimeProvider? routerClock = null)
         {
             _config.Engines = new Dictionary<string, EngineDefinition>(_config.Engines, StringComparer.Ordinal)
             {
@@ -586,11 +616,28 @@ public sealed class ManagedVllmProfileTests
                 },
             };
             _config.HttpHandlerFactory = def => def.Name == "strata" ? App : NextApp;
-            var router = new RouterCore(_config, null, null, TimeProvider.System,
-                lifecycleFactory: def => def.Name == "strata" ? _provider : new NextProvider());
+            var router = new RouterCore(_config, null, null, routerClock ?? TimeProvider.System,
+                lifecycleFactory: def => def.Name == "strata" ? _provider : new NextProvider(), concurrency: concurrency);
             router.Engines["strata"].ReadinessClockForTests = readinessClock ?? TimeProvider.System;
             router.Start();
             return router;
+        }
+
+        public async Task<WebApplication> StartHttpAsync(string path, string token, CancellationToken ct)
+        {
+            await File.WriteAllTextAsync(path, _settings, ct);
+            var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], path, configOverride: null, TimeProvider.System,
+                lifecycleFactory: _ => _provider, httpHandlerFactoryForTests: _ => App, reloadTokenForTests: token);
+            try
+            {
+                await app.StartAsync(ct);
+                return app;
+            }
+            catch
+            {
+                await app.DisposeAsync();
+                throw;
+            }
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -613,6 +660,7 @@ public sealed class ManagedVllmProfileTests
             }
             if (path.EndsWith($"/{_containerId}/json", StringComparison.Ordinal))
             {
+                if (BeforeInspectForTests is { } beforeInspect) await beforeInspect(ct);
                 var restarted = Interlocked.Increment(ref _inspects) >= ChangeGenerationAtInspect;
                 var inspect = JsonNode.Parse(DockerLifecycleProviderTests.NativeContainerInspect(_containerId, Model, "one", state: _state,
                     running: _state == "running", restarts: restarted ? 1 : 0))!;
@@ -632,7 +680,17 @@ public sealed class ManagedVllmProfileTests
                 var created = JsonNode.Parse(LastCreate)!.AsObject();
                 _containerConfig["Labels"] = created["Labels"]!.DeepClone();
                 _containerConfig["Env"] = created["Env"]!.DeepClone();
-                if (created["Labels"]![DockerLifecycleProvider.LabelProfile]!.GetValue<string>() == "alternate")
+                var profile = created["Labels"]![DockerLifecycleProvider.LabelProfile]!.GetValue<string>();
+                if (_concurrencyRecipes)
+                {
+                    _containerId = _containerId[0] == 'b' ? new string('c', 64) : new string('b', 64);
+                    var slots = profile switch { "four" => ConcurrencySlotMismatch ? 3 : 4, "wide" => 2, _ => 1 };
+                    App.Window = profile == "wide" ? 1_048_576 : 262_144;
+                    App.NCtx = App.Window;
+                    App.TotalSlots = slots;
+                    Proc.Write(Argv(FormattableString.Invariant($"--max-num-seqs={slots}\0")), 300, _containerId);
+                }
+                else if (profile == "alternate")
                 {
                     _containerId = new string('b', 64);
                     Proc.Write(Argv("--max-num-seqs=1\0"), 300, _containerId);

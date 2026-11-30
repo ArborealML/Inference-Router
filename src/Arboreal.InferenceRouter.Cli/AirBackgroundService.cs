@@ -58,7 +58,8 @@ internal static class AirBackgroundService
             "--expand-environment=no", "--property=TimeoutStartSec=90s", "--unit=" + Unit,
             "--working-directory=" + Environment.CurrentDirectory })
             start.ArgumentList.Add(argument);
-        foreach (var name in new[] { "ARBOREAL_ROUTER_RELOAD_TOKEN", "ARBOREAL_ROUTER_TARGET_RESET_ENABLED", "ASPNETCORE_URLS" })
+        foreach (var name in new[] { "ARBOREAL_ROUTER_RELOAD_TOKEN", "ARBOREAL_ROUTER_TARGET_RESET_ENABLED",
+                     "ARBOREAL_ROUTER_CONCURRENCY_FILE", "ASPNETCORE_URLS" })
             if (Environment.GetEnvironmentVariable(name) is not null) start.ArgumentList.Add("--setenv=" + name);
         start.ArgumentList.Add("--");
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Unable to locate AIR executable.");

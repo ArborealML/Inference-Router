@@ -136,6 +136,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         /// rather than a model load; carries "profile:<name>" for observability.</summary>
         public string? Profile;
         public LocalLifecycleGroup.Lease? LocalOwner;
+        public ConcurrencyResize? ConcurrencyResize;
         public InProcessHostManager.Transition? HostTransition;
         public LocalLifecycleGroup.Lease? AdoptionOwner => LocalOwner?.Adopt is null ? null : LocalOwner;
         public LegacyReadinessObservation? AdoptionProbe;
@@ -182,7 +183,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                            IEngineLifecycleProvider? lifecycle, Action? dispatchHint, HostEngineEnrollment? hostEnrollment,
                            TimeProvider? clock = null, ReloadConfiguration? reloadSource = null, bool localManaged = false,
                            OwnedPrivatePolicy? ownedPolicy = null, DirectChatProvider? directChat = null,
-                           bool sharedOwnedTransport = false)
+                           bool sharedOwnedTransport = false, (AdmissionConcurrency Store, string Host)? concurrency = null)
     {
         var ownedPrivateTransport = ownedPolicy is not null && !sharedOwnedTransport;
         if (sharedOwnedTransport && (ownedPolicy is null || config.OwnedPrivatePolicy || handler is not null ||
@@ -219,6 +220,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             def.Docker is { } docker)
             _nativeQuarantine = new(docker, _runtimeEpoch);
         _def = def;
+        _concurrency = concurrency;
         _reloadSource = reloadSource;
         _catalog = def.Catalog.ToDictionary(entry => entry.Key, entry => CopyCatalogEntry(entry.Value), StringComparer.Ordinal);
         _events = events;
@@ -416,8 +418,18 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// failed before a switch proved the engine cannot withdraw that proof either.</summary>
     private void PublishProbeResult(EngineCapability expected, ModelsObservation observation, ServingCapacity serving)
     {
-        if (Volatile.Read(ref _stopped)) return;
-        var current = Capability;
+        EngineCapability current;
+        EngineCapability? next = null;
+        lock (_transitionGate)
+        {
+            if (_stopped) return;
+            current = Capability;
+            if (ReferenceEquals(current, expected) && current.SwitchingToward is null)
+            {
+                next = WithModelsObservation(expected, observation, serving);
+                Volatile.Write(ref _cap, next);
+            }
+        }
         if (!ReferenceEquals(current, expected) || current.SwitchingToward is not null)
         {
             if (IsIncumbentClaim(expected))
@@ -425,8 +437,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             return;
         }
 
-        var next = WithModelsObservation(expected, observation, serving);
-        if (!ReferenceEquals(expected, next) && ReferenceEquals(Interlocked.CompareExchange(ref _cap, next, expected), expected))
+        if (next is not null && !ReferenceEquals(expected, next))
             NotifyServingChange(expected.Serving, next.Serving);
     }
 
@@ -438,8 +449,18 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// last actually reported stay as history; only the entitlement to use them moves.</summary>
     private void PublishProbeFailure(EngineCapability expected)
     {
-        if (Volatile.Read(ref _stopped)) return;
-        var current = Capability;
+        EngineCapability current;
+        EngineCapability? next = null;
+        lock (_transitionGate)
+        {
+            if (_stopped) return;
+            current = Capability;
+            if (ReferenceEquals(current, expected) && current.SwitchingToward is null && expected.Healthy)
+            {
+                next = WithoutProbeProof(expected);
+                Volatile.Write(ref _cap, next);
+            }
+        }
         if (!ReferenceEquals(current, expected) || current.SwitchingToward is not null)
         {
             if (IsIncumbentClaim(expected))
@@ -447,10 +468,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             return;
         }
 
-        if (!expected.Healthy) return;
-        var unknown = WithoutProbeProof(expected);
-        if (ReferenceEquals(Interlocked.CompareExchange(ref _cap, unknown, expected), expected))
-            NotifyServingChange(expected.Serving, unknown.Serving);
+        if (next is not null)
+            NotifyServingChange(expected.Serving, next.Serving);
     }
 
     private static EngineCapability WithoutProbeProof(EngineCapability current) => current with
@@ -583,9 +602,9 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// Do not "finish the fencing" here — fence a *probe*, never a switch exit.</para></summary>
     private EngineCapability PublishUnknown(bool clearWatch = false)
     {
-        while (true)
+        lock (_transitionGate)
         {
-            var cur = Volatile.Read(ref _cap);
+            var cur = Capability;
             // Health already false is not always nothing to publish. While a claim is in flight the bit says that
             // claim authored the unknown health, and a switch exit that lays hands on the engine supersedes that
             // claim as the author — a *provenance-only* change, which still has to advance `Version` or a reader
@@ -604,7 +623,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                 SwitchProof = null,
                 NativeWatch = clearWatch ? null : UnknownNativeWatch(cur.NativeWatch),
             };
-            if (Interlocked.CompareExchange(ref _cap, next, cur) == cur) return next;
+            Volatile.Write(ref _cap, next);
+            return next;
         }
     }
 
@@ -624,7 +644,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// the exact <paramref name="expected"/> snapshot still holds the evidence the readiness
     /// question was just answered on. What follows is a mutation of the engine, so its previous answer has to stop
     /// being claimed at the moment the mutation is <i>decided</i>, not after it turns out to have failed. Returns
-    /// false when it did not claim. Ordinary probes can publish without the transition gate. If a poll proves
+    /// false when it did not claim. If a poll proves
     /// the requested model before the claim, the caller can use that proof on its next attempt (§5.5).</summary>
     private bool TryPublishSwitchStarted(string model, EngineCapability expected)
     {
@@ -1225,7 +1245,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     internal async Task<ObservedSwitchResult> EnsureLoadedAsync(
         string model, ServingProfile? profileOverride, TimeSpan timeout, SwitchQueueTiming? queue, CancellationToken ct,
         long explicitContextMinimum = 0, LocalLifecycleGroup.Lease? localOwner = null, bool exactProfile = false,
-        InProcessHostManager.Transition? hostTransition = null)
+        InProcessHostManager.Transition? hostTransition = null, ConcurrencyResize? concurrencyResize = null)
     {
         if (Volatile.Read(ref _stopped) || Volatile.Read(ref _retiring)) return new(SwitchResult.RouterStopped);
         var canonical = CanonicalModel(model) ?? model;
@@ -1305,6 +1325,10 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                         return UnclaimedWaitExpired(ct);
 
                     state = _switchState;
+                    if (concurrencyResize is { } resize &&
+                        (state.Model is not null || !ReferenceEquals(Capability, resize.Incumbent) ||
+                         Inflight != 0 || _inferenceUses != 0 || _namedUses != 0))
+                        return new(SwitchResult.Failed(SwitchReason.SwitchError));
                     if (state.Model is null)
                     {
                         // An active claim takes precedence over the optimistic offer. An idle attempt can publish
@@ -1344,6 +1368,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                                     Model = canonical,
                                     Profile = profileOverride?.Name,
                                     LocalOwner = localOwner,
+                                    ConcurrencyResize = concurrencyResize,
                                     HostTransition = hostTransition,
                                     ExactProfile = exact,
                                     RequiredWindow = requiredWindow,
@@ -1405,7 +1430,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                             // transaction runs, and a request that hangs up must not be able to abort it halfway
                             // through a model load.
                             CancellationToken.None);
-                        if (localOwner is not null || hostTransition is not null) localTransaction = transaction;
+                        if (localOwner is not null || hostTransition is not null || concurrencyResize is not null)
+                            localTransaction = transaction;
 #pragma warning restore IDISP013
                     }
                     catch (Exception)
@@ -1792,7 +1818,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         var lifecycle = _lifecycle!;
         var timing = state.Timing!;
         var nativeTransaction = false;
-        var authorityToken = state.LocalOwner?.MutationToken ?? state.HostTransition?.Cancellation;
+        var authorityToken = state.LocalOwner?.MutationToken ?? state.HostTransition?.Cancellation ?? state.ConcurrencyResize?.Cancellation;
         using var ownerLifetime = authorityToken is { } authority
             ? CancellationTokenSource.CreateLinkedTokenSource(ct, authority) : null;
         var operation = ownerLifetime?.Token ?? ct;
@@ -1830,7 +1856,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
                 report = await lifecycle.SwitchWithReportAsync(target, timing, state.IncumbentProof?.SwitchProof,
                     observeLaunch: true, operation, state.LocalOwner,
                     state.AdoptionOwner is null || UsesVllmArgv ? null : token => ProbeAdoptionAsync(state, target, token),
-                    verifyAdoptedProfileAfterClaim: UsesVllmArgv)
+                    verifyAdoptedProfileAfterClaim: UsesVllmArgv, concurrencyResize: state.ConcurrencyResize)
                     .ConfigureAwait(false);
             }
             if (!report.RefusedBeforeMutation) state.AdoptionProbe = null;
@@ -1862,7 +1888,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             {
                 if (launched.NativeLaunch is { } launch)
                 {
-                    if (!RecordPendingNativeLaunch(state, launch, report.Baseline)) return;
+                    if (!RecordPendingNativeLaunch(state, launch, report.Baseline, reused: report.RefusedBeforeMutation)) return;
                     if (report.Baseline.Status != NativeContainerStatus.Running)
                     {
                         await FinishNativeFailureAsync(state, "Docker did not confirm the exact started container.",
@@ -2612,13 +2638,13 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     {
         var capability = Capability;
         return ReferenceEquals(capability, expected.Capability) && capability.Version == expected.Capability.Version &&
-            Inflight == expected.Inflight;
+            Inflight == expected.Inflight && EffectiveSlotLimit(capability) == expected.SlotLimit;
     }
 
     /// <summary>Admission ceiling: the tighter of the configured max_inflight_per_engine and the
     /// slots the engine currently advertises (profile switches change the advertised count).
     /// Unknown advertised slots → configured ceiling alone.</summary>
-    private int EffectiveSlotLimit(EngineCapability cap)
+    internal int OrdinarySlotLimit(EngineCapability cap)
     {
         var ceiling = UsesHostedModelWindows && _hostedParallelism is { } parallelism
             ? Math.Min(_maxInflight, parallelism) : _maxInflight;
