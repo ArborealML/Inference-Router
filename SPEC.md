@@ -1,11 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.246)
+Status: draft, continuously revised (v0.12.247)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
+
+- v0.12.247 — preserve and verify DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
 
 - v0.12.246 — display binary effective Pi session sensitivity and keep it on while protected authority is unavailable (§13.2).
 
@@ -6507,6 +6509,31 @@ earlier request.
 When Pi reloads a model with different reasoning capabilities, it reconciles the idle session’s
 thinking level with the refreshed model before sending another turn. Explicit unsupported request
 controls still fail before dispatch.
+
+**DeepSeek effort history.** An ordinary Pi agent request uses this dialect when every
+candidate placement for its request spelling, including aliases, explicitly declares
+`effortHistory: "deepseek-v1"` under its exact model and a `llama` engine dialect.
+Pi keeps the native request-level thinking controls and adds
+`chat_template_kwargs.air_effort_history: "v1"`. The first known effort, and each change
+thereafter, appears as a standalone system message immediately before the affected assistant
+or the next generation. The exact numeric content is
+`Reasoning Effort: N (range 1-100, the higher the value, the more thorough the reasoning)\n\n`.
+Low, high and max mean 50, 75 and 100. Off uses `Reasoning Effort: off\n\n` and keeps the
+native request-level `enable_thinking: false` when the upcoming response is off.
+A continuation marker follows the complete tool result group. A context warning at the same
+boundary precedes the effort marker.
+
+Pi builds markers anew from the active projected transcript. For an assistant from the same
+AIR model, it uses `providerThinkingLevel` first, then `thinkingLevel`. An older retained
+assistant can use a saved thinking setting from before that response began if Pi can identify
+its original record on the active branch. Unknown historical effort has no marker. A retry keeps the pending
+response's original effective level even if the user changes their setting. After the response,
+Pi persists that effective level in the assistant's native provider metadata for future replay.
+Summaries, direct provider calls, inherited callbacks, protected writer requests and explicit
+numeric floors keep their existing wire dialect. Pi refuses dispatch if the candidate wire
+capabilities change, or a payload hook changes the captured model, native thinking controls,
+or the effort markers and their message or tool-result boundaries. Other payload fields can
+still be changed by hooks.
 
 The private Pi writer enrollment accepts the observed Pi streaming envelope with user
 text parts, bounded text reasoning history, matched function call and tool result

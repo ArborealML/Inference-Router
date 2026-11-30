@@ -8,9 +8,10 @@ function heldTool(onHold) {
             name: "fixture_hold",
             label: "Hold",
             description: "Wait for the fixture to release the result",
-            parameters: {type: "object", properties: {}},
-            async execute(_id, _args, signal) {
+            parameters: {type: "object", properties: {immediate: {type: "boolean"}}},
+            async execute(_id, args, signal) {
                 signal?.throwIfAborted();
+                if (args.immediate) return {content: [{type: "text", text: "Immediate result"}]};
                 await new Promise((resolve, reject) => {
                     const abort = () => reject(signal.reason);
                     signal?.addEventListener("abort", abort, {once: true});
@@ -28,7 +29,7 @@ function heldTool(onHold) {
 }
 
 async function runChild(ctx, mode) {
-    const inherit = mode === "inherited";
+    const inherit = mode === "inherited" || mode === "inherited-effort";
     const capped = mode === "capped";
     const reuseLoopOptions = mode === "registry-options";
     const settingsManager = SettingsManager.inMemory({
@@ -36,7 +37,8 @@ async function runChild(ctx, mode) {
     });
     const agentDir = process.env.PI_CODING_AGENT_DIR;
     const modelRuntime = await ModelRuntime.create();
-    const model = ctx.modelRegistry.find("air", capped || reuseLoopOptions ? "hy4.fixture" : "child.fixture");
+    const childModel = mode === "inherited-effort" ? ctx.model.id : "child.fixture";
+    const model = ctx.modelRegistry.find("air", capped || reuseLoopOptions ? "hy4.fixture" : childModel);
     const ready = Promise.withResolvers();
     const hold = heldTool(ready.resolve);
     if (inherit) modelRuntime.registerProvider("air", ctx.modelRegistry.getRegisteredProviderConfig("air"));
@@ -130,6 +132,32 @@ export default function(pi) {
     pi.on("context_with_system", ({messages}) => {
         if (messages[0]?.role === "system")
             return {messages: [{...messages[0]}, ...messages.slice(1)]};
+    });
+    let payloadChange;
+    pi.registerCommand("fixture-change-payload", {handler: mode => { payloadChange = mode; }});
+    pi.on("before_provider_request", ({payload}) => {
+        const change = payloadChange;
+        payloadChange = undefined;
+        if (change === "model") return {...payload, model: "unqualified.fixture"};
+        if (change === "effort") return {...payload, chat_template_kwargs: {...payload.chat_template_kwargs,
+            reasoning_effort: "max"}};
+        if (change === "temperature") return {...payload, temperature: 0.25};
+        if (!change) return;
+        const {messages} = payload;
+        const marker = message => message.role === "system" && message.content.startsWith("Reasoning Effort: ");
+        const first = messages.findIndex(marker);
+        if (change === "drop-marker") messages.splice(first, 1);
+        if (change === "rewrite-marker") messages[first].content = "Reasoning Effort: off\n\n";
+        if (change === "move-marker") messages.push(...messages.splice(first, 1));
+        if (change === "move-inside-results") {
+            const last = messages.findLastIndex(marker);
+            const [pending] = messages.splice(last, 1);
+            messages.splice(messages.findIndex(message => message.role === "tool") + 1, 0, pending);
+        }
+        if (change === "swap-tool-ids") {
+            const [firstResult, secondResult] = messages.filter(message => message.role === "tool");
+            [firstResult.tool_call_id, secondResult.tool_call_id] = [secondResult.tool_call_id, firstResult.tool_call_id];
+        }
     });
     let holdContext;
     const hold = heldTool(() => holdContext.ui.notify("Tool held"));

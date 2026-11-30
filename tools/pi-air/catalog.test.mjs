@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {contextFits, contextWindows, hasFittingWindow, observedWindow, openAIWireBody, parseCatalog, piModel, requestFits, tier} from "./catalog.mjs";
+import {contextFits, contextWindows, hasFittingWindow, observedWindow, openAIWireBody, parseCatalog, parseWireCapabilities, piModel, requestFits, tier} from "./catalog.mjs";
 
 const engine = (name, window, defaultProfile = "short") => ({Name: name, Models: [{
     Id: "example", Aliases: ["ex"], DefaultProfile: defaultProfile, Profiles: [
@@ -56,6 +56,29 @@ test("shared wire capability includes offers matching a canonical spelling throu
     const row = model(local, remote);
     assert.equal(row.wire.template, false);
     assert.equal(row.wire.progress, false);
+});
+
+test("DeepSeek effort history requires explicit support on every matching local placement", () => {
+    const primary = engine("maya", 32768);
+    const backup = engine("strata", 32768);
+    backup.Models[0].Id = "other-quant";
+    backup.Models[0].Aliases = ["EXAMPLE"];
+    const snapshot = {Engines: [primary, backup]};
+    const offer = {effortHistory: "deepseek-v1"};
+    const dialects = {maya: {dialect: "llama", models: {example: offer}}, strata: {dialect: "llama"}};
+    const read = () => parseCatalog(snapshot, parseWireCapabilities({engines: dialects})).models.get("example");
+    assert.equal(read().wire.effortHistory, false);
+    dialects.strata.models = {"other-quant": offer};
+    const optedIn = read();
+    assert.equal(optedIn.wire.effortHistory, true);
+    assert.deepEqual(piModel(optedIn, null, []).thinkingLevelMap,
+        {minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max"});
+    dialects.strata.models = {"other-quant": {effortHistory: "unknown"}};
+    assert.throws(read, /Invalid Pi model wire capabilities/);
+    dialects.strata = {dialect: "openai", models: {"other-quant": offer}};
+    assert.throws(read, /Invalid Pi model wire capabilities/);
+    dialects.strata = {dialect: "openai"};
+    assert.equal(read().wire.effortHistory, false);
 });
 
 test("explicit selectors expose only their visible variant windows", () => {

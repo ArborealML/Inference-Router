@@ -73,6 +73,22 @@ Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json
 
 `none` enables the Pi off choice. An empty effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. Set an engine's `dialect` to `llama` or `hyper` only for a qualified local adapter. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST. For providers with a final usage frame, `stream_options` requests `include_usage: true` when every candidate route declares support. Hosted estimates use AIR's confirmed per-model rates and their recorded timestamp. Protected cost attribution uses the session’s enrolled HTTPS origin and dedicated policy-group read proof.
 
+For a local DeepSeek renderer that implements effort history v1, declare the capability
+on every eligible placement of the model, including routes reached through aliases.
+
+```json
+{"engines":{"example-local":{"dialect":"llama","models":{
+  "deepseek-model":{"effortHistory":"deepseek-v1"}
+}}}}
+```
+
+Pi places the first known effort and later changes at their assistant boundaries while
+sending the current setting in the usual template controls. It reconstructs those markers
+from the projected conversation when you resume or fork. Ordinary agent replies and tool
+continuations can use v1. Protected writer requests, explicit numeric floors, summaries
+and direct or inherited provider calls use the existing wire format. Remove the capability
+and reload Pi to return ordinary agent requests to the existing format.
+
 ## Read current session sensitivity from another extension
 
 An external operator can authorize a saved Pi session to read one existing AIR policy group.

@@ -1,5 +1,6 @@
 """Check AIR turn selection with the installed Pi and a loopback router fixture."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -15,6 +16,10 @@ import unittest
 ROOT = Path(__file__).resolve().parent
 WINDOWS = {"compact": 8192, "narrow": 32768, "standard": 65536, "wide": 131072}
 MODELS = ["hy4.fixture", "qwen.fixture", "child.fixture", "mixed.fixture", "qwen-3.8-27b"]
+DEEPSEEK = "deepseek-v4.1-flash-1017-maya-xs-v2"
+EFFORT_TOOLS = "Call two tools and retry the continuation"
+EFFORT_HISTORY = {"maya": {"dialect": "llama", "models": {DEEPSEEK: {"effortHistory": "deepseek-v1"}}}}
+
 LARGE_PROMPT = "Large input " + "x" * 35000
 CAP_PROMPT = "Start capped turn"
 CAP_FIT_PROMPT = "Near window with cap " + "x" * 26000
@@ -114,7 +119,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw_body = self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.loads(raw_body)
         messages = body.get("messages", [])
         summary = any(message["role"] == "system" and
                       message_text(message["content"]).startswith("You are a context summarization assistant.")
@@ -122,7 +128,7 @@ class RouterHandler(BaseHTTPRequestHandler):
         users = [message_text(message["content"]) for message in messages if message["role"] == "user"]
         last_user = users[-1] if users else None
         count = self.server.record({
-            "body": body, "template": body.get("chat_template_kwargs", {}),
+            "body": body, "raw_body": raw_body, "template": body.get("chat_template_kwargs", {}),
             "progress": body.get("return_progress"), "usage_stats": body.get("stream_options", {}).get("continuous_usage_stats"),
             "path": self.path, "model": body.get("model"), "user": last_user, "users": users,
             "thread": self.headers["X-Inference-Thread"], "profile": self.headers["X-Inference-Profile"],
@@ -134,10 +140,17 @@ class RouterHandler(BaseHTTPRequestHandler):
         if self.path != "/v1/chat/completions":
             self.send_error(404)
             return
-        if (last_user in {"start Hy4", CAP_PROMPT} and count == 2) or (summary and self.server.retry_summaries and count == 1):
+        if (last_user in {"start Hy4", CAP_PROMPT, EFFORT_TOOLS} and count == 2) or (summary and self.server.retry_summaries and count == 1):
             self.write_response(503, "application/json", b'{"error":{"message":"fixture overloaded"}}')
             return
-        if last_user in HELD_PROMPTS and count == 1:
+        if last_user == EFFORT_TOOLS and count == 1:
+            delta = {"role": "assistant", "tool_calls": [
+                {"index": i, "id": "call_effort_" + str(i), "type": "function",
+                 "function": {"name": "fixture_hold", "arguments": json.dumps({"immediate": i == 1})}}
+                for i in range(2)
+            ]}
+            finish = "tool_calls"
+        elif last_user in HELD_PROMPTS and count == 1:
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "call_fixture", "type": "function",
                 "function": {"name": "fixture_hold", "arguments": "{}"},
@@ -240,10 +253,10 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None):
+def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
-            "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 10, "provider": {"maxRetries": 0}},
+            "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": retry_delay_ms, "provider": {"maxRetries": 0}},
             "compaction": compaction or {"enabled": False},
         }))
         entry = os.environ.get("AIR_PI_TEST_ENTRY", str(ROOT / "index.mjs"))
@@ -267,6 +280,279 @@ def pi_session(router, compaction=None, numeric_preview=False, session=None, cap
                 yield pi
             finally:
                 pi.close()
+
+
+class EffortHistoryTest(unittest.TestCase):
+    @staticmethod
+    def model(model_id, aliases=()):
+        return {"Id": model_id, "Aliases": list(aliases), "DefaultProfile": "standard",
+                "Profiles": [{"Name": "standard", "MaxContext": 65536, "MaxSlots": 2}]}
+
+    def router(self, **kwargs):
+        router = FakeRouter(**kwargs)
+        router.engines_override = [{"Name": "maya", "Models": [self.model(MODELS[0]), self.model(DEEPSEEK)]}]
+        return router
+
+    def run_prompt(self, pi, prompt):
+        pi.prompt(prompt)
+        pi.settled()
+
+    def markers(self, post):
+        messages = post["body"]["messages"]
+        return [(i, message["content"]) for i, message in enumerate(messages)
+                if message["role"] == "system" and message["content"].startswith("Reasoning Effort: ")]
+
+    def expect_markers(self, post, *expected):
+        self.assertEqual("v1", post["template"].get("air_effort_history"))
+        messages = post["body"]["messages"]
+        self.assertEqual(list(expected), [
+            (message_text(messages[i - 1]["content"]), content)
+            for i, content in self.markers(post)
+        ])
+
+    @staticmethod
+    def marker(budget):
+        return f"Reasoning Effort: {budget} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
+
+    def test_stock_pi_records_only_the_first_boundary_and_effort_transitions(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            for prompt, level in [("one", "high"), ("two", "high"), ("three", "max"), ("four", "max")]:
+                pi.send("set_thinking_level", level=level)
+                self.run_prompt(pi, prompt)
+            one, two, three, four = router.snapshot()
+            high = ("one", self.marker(75))
+            maximum = ("three", self.marker(100))
+            for post, scalar, markers in [(one, "high", [high]), (two, "high", [high]),
+                                          (three, "max", [high, maximum]), (four, "max", [high, maximum])]:
+                self.expect_markers(post, *markers)
+                self.assertEqual(scalar, post["template"]["reasoning_effort"])
+            for earlier, later in [(one, two), (three, four)]:
+                prefix = earlier["body"]["messages"]
+                self.assertEqual(prefix, later["body"]["messages"][:len(prefix)])
+
+    def test_parallel_tool_results_and_retry_keep_the_effective_effort(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY, retry_delay_ms=800) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            pi.hold(EFFORT_TOOLS)
+            pi.send("set_thinking_level", level="max")
+            pi.prompt("/fixture-release")
+            pi.wait(lambda event: event["type"] == "auto_retry_start")
+            pi.send("set_thinking_level", level="off")
+            pi.settled()
+            self.run_prompt(pi, "Now off")
+            first, continuation, retry, last = router.snapshot()
+            initial = (EFFORT_TOOLS, self.marker(75))
+            self.expect_markers(first, initial)
+            self.assertEqual(continuation["raw_body"], retry["raw_body"])
+            self.assertEqual("max", retry["template"]["reasoning_effort"])
+            messages = retry["body"]["messages"]
+            position, marker = self.markers(retry)[-1]
+            self.assertEqual(self.marker(100), marker)
+            self.assertEqual(2, len(self.markers(retry)))
+            self.assertEqual(["assistant", "tool", "tool", "system"],
+                             [message["role"] for message in messages[position - 3:position + 1]])
+            self.assertEqual(["call_effort_0", "call_effort_1"],
+                             [message["tool_call_id"] for message in messages[position - 2:position]])
+            previous = message_text(messages[position - 1]["content"])
+            self.expect_markers(last, initial, (previous, self.marker(100)), ("Now off", "Reasoning Effort: off\n\n"))
+            self.assertIs(last["template"]["enable_thinking"], False)
+            self.assertNotIn("reasoning_effort", last["template"])
+
+    def test_resume_and_fork_keep_only_projected_history_with_known_effort(self):
+        with tempfile.TemporaryDirectory() as directory, self.router().running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                for prompt, level in [("unknown old turn", "high"), ("legacy setting", "low"), ("abandoned branch", "max")]:
+                    pi.send("set_thinking_level", level=level)
+                    self.run_prompt(pi, prompt)
+            entries = [json.loads(line) for line in session.read_text().splitlines()]
+            assistants = [entry for entry in entries if entry.get("message", {}).get("role") == "assistant"]
+            self.assertEqual(["high", "low", "max"], [entry["message"].get("providerThinkingLevel") for entry in assistants])
+            for entry in entries[:entries.index(assistants[0])]:
+                if entry["type"] == "thinking_level_change":
+                    entry.update(type="custom", customType="fixture-unknown-setting", data={})
+                    del entry["thinkingLevel"]
+            for old in assistants[:2]:
+                old["message"].pop("providerThinkingLevel")
+                old["message"].pop("thinkingLevel")
+            # Capture a projected content edit before the fork point. The older assistant
+            # now lacks both native metadata and raw object identity in the prepared request.
+            fork_entry = next(entry for entry in entries if entry.get("message", {}).get("role") == "user" and
+                              message_text(entry["message"]["content"]) == "abandoned branch")
+            edit = {"type": "context_edit", "id": "ed17ed17", "parentId": fork_entry["parentId"],
+                    "timestamp": fork_entry["timestamp"], "targetId": assistants[1]["id"],
+                    "replacement": {"content": [{"type": "text", "text": "retained edit"}]}}
+            late_setting = {"type": "thinking_level_change", "id": "1a7e1a7e", "parentId": assistants[1]["parentId"],
+                            "timestamp": fork_entry["timestamp"], "thinkingLevel": "high"}
+            entries.insert(entries.index(assistants[1]), late_setting)
+            assistants[1]["parentId"] = late_setting["id"]
+            entries.insert(entries.index(fork_entry), edit)
+            fork_entry["parentId"] = edit["id"]
+            session.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="max")
+                self.run_prompt(pi, "Resumed")
+                resumed = router.snapshot()[-1]
+                self.expect_markers(resumed, ("legacy setting", self.marker(50)), ("abandoned branch", self.marker(100)))
+                self.assertIn({"role": "assistant", "content": "retained edit"}, resumed["body"]["messages"])
+                pi.send("fork", entryId=fork_entry["id"])
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                self.run_prompt(pi, "Forked")
+                forked = router.snapshot()[-1]
+                self.expect_markers(forked, ("legacy setting", self.marker(50)), ("Forked", self.marker(75)))
+                self.assertNotEqual(resumed["thread"], forked["thread"])
+                self.assertNotIn("abandoned branch", forked["users"])
+                self.assertIn("unknown old turn", forked["users"])
+
+    def test_retained_legacy_effort_survives_large_compacted_ancestry_and_clock_reordering(self):
+        with tempfile.TemporaryDirectory() as directory, self.router().running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                self.run_prompt(pi, "Seed the saved session")
+            entries = [json.loads(line) for line in session.read_text().splitlines()]
+            assistant = next(entry["message"].copy() for entry in reversed(entries)
+                             if entry.get("message", {}).get("role") == "assistant")
+            assistant.pop("thinkingLevel", None)
+            assistant.pop("providerThinkingLevel", None)
+            epoch = 1900000000
+
+            def append(kind, seconds, **data):
+                entry_id = f"{len(entries) + 0x10000000:08x}"
+                entries.append({"type": kind, "id": entry_id, "parentId": entries[-1]["id"],
+                                "timestamp": datetime.fromtimestamp(epoch + seconds, timezone.utc).isoformat(), **data})
+                return entry_id
+
+            for i in range(16000):
+                append("thinking_level_change", 100 + i, thinkingLevel="high" if i % 2 else "max")
+                append("message", 100 + i, message={**assistant, "timestamp": (epoch + i + 100) * 1000})
+            # Later branch entries can have earlier clocks. Equal timestamps prefer the
+            # later setting, and settings made during the response are skipped.
+            for level, seconds in [("high", 60), ("high", 30), ("low", 30), ("max", 80)]:
+                append("thinking_level_change", seconds, thinkingLevel=level)
+            retained = append("message", 40, message={"role": "user", "content": "Retained user", "timestamp": (epoch + 40) * 1000})
+            append("message", 85, message={**assistant, "timestamp": (epoch + 50) * 1000})
+            append("compaction", 90, firstKeptEntryId=retained, tokensBefore=32000, summary="Summarized older turns")
+            session.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                self.run_prompt(pi, "Live after the cut")
+            post = router.snapshot()[-1]
+            self.expect_markers(post, ("Retained user", self.marker(50)), ("Live after the cut", self.marker(75)))
+            self.assertEqual(["Retained user", "Live after the cut"], post["users"][-2:])
+            self.assertEqual(1, sum(message["role"] == "assistant" for message in post["body"]["messages"]))
+            self.assertNotIn("Seed the saved session", post["users"])
+
+    def test_context_warning_precedes_pending_effort_at_the_same_boundary(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            self.run_prompt(pi, "Near the selected context ceiling " + "x" * 135000)
+            post = router.snapshot()[-1]
+            messages = post["body"]["messages"]
+            self.assertEqual("v1", post["template"].get("air_effort_history"))
+            self.assertEqual([(len(messages) - 1, self.marker(75))], self.markers(post))
+            self.assertEqual("system", messages[-2]["role"])
+            self.assertTrue(messages[-2]["content"].startswith("AIR reduced the output limit"))
+            self.assertLess(post["output_limit"], 32768)
+
+    def test_payload_changes_cannot_send_effort_history_to_an_unqualified_target(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            for change in ["model", "effort"]:
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("Try replacement " + change)
+                event = pi.wait(lambda event: event["type"] == "message_end" and
+                                event["message"].get("stopReason") == "error")
+                self.assertIn("model or thinking controls changed", event["message"]["errorMessage"])
+                pi.settled()
+            self.assertEqual([], router.snapshot())
+            self.run_prompt(pi, "Successful after refusal")
+            self.expect_markers(router.snapshot()[-1], ("Successful after refusal", self.marker(75)))
+
+    def test_middleware_cannot_remove_rewrite_or_move_a_historical_marker(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            self.run_prompt(pi, "Original high")
+            pi.send("set_thinking_level", level="max")
+            for change in ["drop-marker", "rewrite-marker", "move-marker"]:
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("Attempt " + change)
+                error = pi.wait(lambda event: event["type"] == "message_end" and
+                                event["message"].get("stopReason") == "error")
+                self.assertIn("effort history markers or boundaries changed", error["message"]["errorMessage"])
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()), change)
+            pi.prompt("/fixture-change-payload temperature")
+            self.run_prompt(pi, "Unrelated sampling change")
+            post = router.snapshot()[-1]
+            self.expect_markers(post, ("Original high", self.marker(75)), ("Unrelated sampling change", self.marker(100)))
+            self.assertEqual(0.25, post["body"]["temperature"])
+
+    def test_middleware_cannot_move_a_marker_into_results_or_retarget_result_ids(self):
+        for change in ["move-inside-results", "swap-tool-ids"]:
+            with self.subTest(change=change), self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                pi.hold(EFFORT_TOOLS)
+                pi.send("set_thinking_level", level="max")
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("/fixture-release")
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()))
+                self.assertTrue(any("effort history markers or boundaries changed" in event.get("message", {}).get("errorMessage", "")
+                                    for event in pi.seen if event["type"] == "message_end"))
+
+    def test_unqualified_alias_auxiliary_and_floor_requests_omit_the_dialect(self):
+        with self.router().running() as router:
+            router.engines_override.append({"Name": "gateway", "Models": [self.model("hosted", [DEEPSEEK])]})
+            with pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                self.run_prompt(pi, "Hosted alias exists")
+                self.assertNotIn("chat_template_kwargs", router.snapshot()[-1]["body"])
+                self.assertFalse(self.markers(router.snapshot()[-1]))
+            router.engines_override.pop()
+            router.numeric = True
+            with pi_session(router, {"enabled": False, "keepRecentTokens": 1}, capabilities=EFFORT_HISTORY,
+                            numeric_preview=True) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                self.run_prompt(pi, "Qualified prompt")
+                self.expect_markers(router.snapshot()[-1], ("Qualified prompt", self.marker(75)))
+                self.run_prompt(pi, "Retained recent prompt")
+                router.release_held_response.set()
+                pi.prompt("/fixture-child inherited-effort")
+                inherited = router.snapshot()[-1]
+                self.assertEqual(DEEPSEEK, inherited["model"])
+                self.assertEqual("inherited child", inherited["user"])
+                self.assertNotIn("air_effort_history", inherited["template"])
+                self.assertFalse(self.markers(inherited))
+                pi.send("compact")
+                summary = router.snapshot()[-1]
+                self.assertTrue(summary["summary"])
+                self.assertNotIn("air_effort_history", summary["template"])
+                self.assertFalse(self.markers(summary))
+                self.run_prompt(pi, "After compaction")
+                compacted = router.snapshot()[-1]
+                self.assertEqual("v1", compacted["template"].get("air_effort_history"))
+                self.assertEqual([(2, self.marker(75))], self.markers(compacted))
+                self.assertEqual({"role": "assistant", "content": "ok"}, compacted["body"]["messages"][3])
+                self.assertNotIn("Qualified prompt", compacted["users"])
+                pi.prompt("/context floor 32768")
+                pi.send("set_thinking_level", level="off")
+                self.run_prompt(pi, "Numeric floor")
+                floor = router.snapshot()[-1]
+                self.assertEqual("32768", floor["floor"])
+                self.assertNotIn("air_effort_history", floor["template"])
+                self.assertFalse(self.markers(floor))
 
 
 class NumericContextTest(unittest.TestCase):

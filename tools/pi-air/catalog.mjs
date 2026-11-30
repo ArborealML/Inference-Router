@@ -21,7 +21,9 @@ export function parseWireCapabilities(data) {
             !object(engine.models ?? {})) throw new Error("Invalid Pi engine wire dialect");
         for (const offer of Object.values(engine.models ?? {})) {
             if (!object(offer) || !list(offer.reasoningEfforts ?? [], ["none", ...effortNames]) ||
-                !list(offer.optionalParameters ?? [], optionalWireParameters))
+                !list(offer.optionalParameters ?? [], optionalWireParameters) ||
+                Object.hasOwn(offer, "effortHistory") &&
+                    (offer.effortHistory !== "deepseek-v1" || engine.dialect !== "llama"))
                 throw new Error("Invalid Pi model wire capabilities");
         }
     }
@@ -66,6 +68,7 @@ export function parseCatalog(snapshot, capabilities = new Map()) {
             template: offers.every(row => row.dialect !== "openai"),
             hyper: offers.every(row => row.dialect === "hyper"),
             progress: offers.every(row => row.dialect === "llama"),
+            effortHistory: offers.every(row => row.dialect === "llama" && row.offer.effortHistory === "deepseek-v1"),
             efforts: common("reasoningEfforts", ["none", ...effortNames]),
             optional: common("optionalParameters", optionalWireParameters),
         };
@@ -178,7 +181,7 @@ export function piModel(model, selected, engines) {
     const loaded = [...new Set(model.placements.filter(offer => offer.observed || engines.some(engine =>
         engine.Engine === offer.engine && engine.Healthy && engine.LoadedModels.includes(offer.id))).map(offer => offer.engine))];
     const wire = model.wire;
-    const efforts = wire.template ? modelEfforts.get(model.id) : wire.efforts;
+    const efforts = wire.effortHistory ? deepseekLevels : wire.template ? modelEfforts.get(model.id) : wire.efforts;
     return {
         id: model.id, name: model.id + (loaded.length ? ' (loaded on ' + loaded.join(', ') + ')' : ' (configured)'),
         contextWindow: window || 4096, maxTokens: outputBudget(window || 4096, model.id),
