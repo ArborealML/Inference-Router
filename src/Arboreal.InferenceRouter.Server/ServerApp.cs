@@ -89,6 +89,10 @@ public static partial class ServerApp
                 targetResetInstance = instance;
         }
         var config = configOverride ?? loaded?.Config ?? RouterConfigLoader.LoadFile(configPath);
+        var concurrency = configOverride is null && hostManager is null && (ownedComposition is null || workstation is not null)
+            ? AdmissionConcurrency.Open(Environment.GetEnvironmentVariable("ARBOREAL_ROUTER_CONCURRENCY_FILE") ??
+                Path.GetFullPath(configPath) + ".concurrency.json")
+            : null;
         if (httpHandlerFactoryForTests is not null) config.HttpHandlerFactory = httpHandlerFactoryForTests;
         if (workstation is null
             ? config.OwnedPrivatePolicy != (ownedComposition is not null) || protectedIngress is not null && ownedComposition is null
@@ -123,7 +127,7 @@ public static partial class ServerApp
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat,
             protectedFixedPlacement: fixedRemote, openWriterJournal: protectedIngress is null ? null : protectedIngress.OpenJournal,
-            combinedCommercial: combinedCommercial, workstationRoute: workstation?.Route));
+            combinedCommercial: combinedCommercial, workstationRoute: workstation?.Route, concurrency: concurrency));
         builder.Services.AddSingleton(streamClock);
         builder.Services.AddSingleton(new AdminSwitchOperations(adminSwitchClockForTests ?? TimeProvider.System));
 
@@ -174,6 +178,12 @@ public static partial class ServerApp
         {
             app.MapGet("/admin/config/reload", (HttpContext ctx, RouterCore r) => reload.GetAsync(ctx, r));
             app.MapPost("/admin/config/reload", (HttpContext ctx, RouterCore r) => reload.ApplyAsync(ctx, r));
+            if (concurrency is not null)
+            {
+                app.MapGet("/admin/concurrency", (HttpContext ctx, RouterCore r) => reload.ConcurrencyAsync(ctx, r));
+                app.MapPut("/admin/concurrency", (HttpContext ctx, RouterCore r) => reload.ConcurrencyAsync(ctx, r));
+                app.MapDelete("/admin/concurrency", (HttpContext ctx, RouterCore r) => reload.ConcurrencyAsync(ctx, r));
+            }
             if (targetResetInstance is not null)
                 app.MapPost("/admin/config/target-reset", (HttpContext ctx, RouterCore r) => reload.ResetTargetAsync(ctx, r));
         }
@@ -1030,7 +1040,7 @@ public static partial class ServerApp
         }
         var body = await ReadBodyAsync(ctx, router, ctx.RequestAborted).ConfigureAwait(false);
         if (body is null) return;
-        var ownsAdminUse = false;
+        EngineRuntime? reservedEngine = null;
         AdminSwitchOperations.Operation? accepted = null;
         try
         {
@@ -1055,7 +1065,7 @@ public static partial class ServerApp
                     .ConfigureAwait(false);
                 return;
             }
-            ownsAdminUse = true;
+            reservedEngine = engine;
             if (engine.Switching && engine.SwitchingToward != model)
             {
                 await WriteErrorAsync(ctx, 409, "switch_in_progress",
@@ -1096,7 +1106,7 @@ public static partial class ServerApp
         finally
         {
             if (accepted is not null) operations.CloseAck(accepted);
-            else if (ownsAdminUse) router.ReleaseEngineAdmin();
+            else if (reservedEngine is not null) router.ReleaseEngineAdmin(reservedEngine);
         }
     }
 

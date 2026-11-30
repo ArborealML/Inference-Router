@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.248)
+Status: draft, continuously revised (v0.12.249)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.249 — persist an operator admission target for a managed host, engine and concrete model. Reconcile it with verified capacity and current context demand through a drain before native expansion (§§6, 7.6, 11).
 - v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident, including after the parent’s successful HTTP connection closes (§§5.5, 7, 7.7).
 - v0.12.247 — preserve and verify DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
 
@@ -3821,6 +3822,25 @@ Admin/control (not OpenAI-compatible, our own contract):
   204 and keeps the generation. A malformed request returns 400 `invalid_target_reset`.
   An unknown, unlatched or busy target returns 409 `target_reset_unavailable`. Authentication,
   staleness and shutdown use the reload error envelope and codes above.
+- `GET /admin/concurrency` reads the unique currently verified managed resident on the ordinary
+  listener. Optional exact `host` and `engine` query selectors disambiguate multiple residents.
+  `PUT /admin/concurrency` saves `{"target":N}` for a positive signed 32-bit integer.
+  `DELETE /admin/concurrency` clears the saved target. Both mutations require exact `host` and
+  `engine` selectors and the current strong `If-Match` value from the read, which binds the serving
+  instance, configuration generation, resident observation and current desired value.
+  The three methods require the startup reload Bearer on supported file-backed listeners.
+  Success returns 200, `Cache-Control: no-store`, an `ETag` and the PascalCase fields
+  `Host`, `Engine`, `Model`, `ContextWindow`, `Desired` (nullable), `Effective`, `PhysicalLanes`
+  (nullable), `AttainableLanes` and `State`. State is `default`, `verified_active`,
+  `at_context_limit`, `target_unavailable`, `ambiguous_recipe`, `pending_drain`, `switching`,
+  `drain_timed_out` or `expansion_failed`.
+  `at_context_limit` means a verified configured recipe is serving fewer lanes than the desired
+  target and current context requirements permit no further increase.
+  During a switch, `ContextWindow` describes the previous resident, `Effective` is zero until
+  admission reopens, and `PhysicalLanes` is unknown once physical mutation is authorized.
+  Invalid input returns 400 `invalid_concurrency_request`. Ambiguity and no matching verified
+  resident return 409 `concurrency_ambiguous` and `concurrency_unavailable` respectively. A changed
+  precondition returns 412 `concurrency_stale`. Storage failures return 503 `concurrency_storage_failed`.
 - `GET /admin/catalog` reads one applied configuration. The response contains `Instance`,
   `Generation`, `DefaultModel` and `Engines`. Each engine names its `Name` and configured
   `Models`, including cold entries. Each model carries `Id`, `Aliases`, nullable
@@ -4865,6 +4885,33 @@ Semantics:
   `scheduler.max_inflight_per_engine` and the slots it reports (`total_slots`);
   until the gauge is known the configured ceiling alone applies. A profile
   switch therefore lowers admission as soon as the engine reports fewer slots.
+- **Operator concurrency targets** apply to a file-backed ordinary router and persist for a
+  recognized local native host, engine and canonical model. The machine inventory ID identifies
+  the host when configured. A local native Docker socket with a loopback serving endpoint uses
+  `router` when no machine ID is configured. AIR uses the tighter of the desired target and
+  normal capacity for each new reservation. Existing requests keep their reservations through
+  physical cleanup. The state file defaults to the startup config path with
+  `.concurrency.json` appended. `ARBOREAL_ROUTER_CONCURRENCY_FILE` selects a writable alternate file.
+  AIR atomically replaces the saved state before publishing the change to admission. A write
+  failure keeps the previous setting. A model's target carries across configuration reloads,
+  restarts, profile changes and context changes.
+- **Physical expansion** uses the verified native resident. When a configured recipe can serve more
+  lanes for the same concrete model, AIR selects the smallest fitting lane count that reaches the
+  target or the largest fitting lane count available. Equal lane counts favor the larger context.
+  Multiple exact recipes with the same selected context and lane count defer expansion.
+  The current context is the default floor. A queued smaller explicit requirement can establish
+  a lower floor when all eligible queued requirements are known and no pending profile pin
+  or larger requirement blocks the transition. An empty queue retains the current context.
+  AIR also applies the remembered target when an ordinary cold launch selects a context.
+  Exact profile requests keep their selected recipe.
+  For a physical expansion, AIR fences new admissions in the lifecycle group or standalone
+  engine and drains the accepted requests, including outstanding physical exchanges and
+  reservations. The configured switch wait bounds the drain, with a 30-second fallback.
+  After drain, AIR verifies the same native incumbent and rechecks the latest intent and queue
+  requirements before stopping it. AIR reuses the exact native launch and readiness transaction.
+  On drain timeout the old resident can admit again under the saved cap. A replacement intent
+  supersedes a pending drain and applies after an already authorized native transaction settles.
+  A remembered target awaits fresh verified residency on startup or return to the model.
 - **Escalation**: the scheduler selects the *smallest* profile with `max_context >= required`.
   A loaded model needs an observed window that meets that tier. A smaller reported window can
   trigger a switch when `auto_switch = true`. An unknown window on a loaded model leaves a
@@ -4896,8 +4943,8 @@ Semantics:
   Display inference supplies neither recipe identity nor admission authority.
 - **Observability**: `engine.profile` events report committed positive window or inferred-profile
   changes. `EngineStats` reads `active_profile` / `active_context_window` / `active_slots` from one snapshot.
-- **Non-goal for now**: automatic *de*-escalation (shrinking a window when big-context
-  demand goes away). Escalation is demand-driven; release policy is an open question (§15).
+- **Default context retention** keeps a warm fitting context during ordinary scheduling outside
+  the operator expansion path above. A general release policy remains open (§15).
 
 Set `health_probe.slots_source = "vllm_argv"` for the supported local vLLM launcher. The source
 requires an explicit router-owned local Docker group with a local Unix daemon, pinned Linux
@@ -5560,6 +5607,7 @@ air chat [--server url] [--thread id] [--priority high:200] [--model name] [--sy
 air complete [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air models [--server url]
 air switch --engine e --model m [--server url]
+air concurrency [get|set N|clear] [--host ID] [--engine NAME] [--server url] [--token-file FILE] [--json]
 air status [--server url]
 air top [--server url] [--ticket ID]
 air events [--server url] [--since seq]
@@ -5571,6 +5619,11 @@ air tune plan [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-con
 air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE [--admission FILE]
 air tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N --host-record FILE --out FILE
 ```
+
+`air concurrency` reads the current target. `set N` and `clear` first read the exact resident and then
+submit the change with its precondition. Supply the router's reload credential through `--token-file`
+or `ARBOREAL_ROUTER_RELOAD_TOKEN`. The command reports the current context, desired and effective
+targets, observed and attainable physical lanes, and drain state.
 
 `air completion SHELL` writes the shell registration script to stdout. Its read-only backend
 accepts the current word and preceding arguments as separate strings and emits one candidate per
@@ -7108,8 +7161,8 @@ heuristics). Spec revisions cite them.
    convention (camelCase vs snake_case) before the Pi extension (§13) and the
    Blazor client (§12.5) start depending on it; a change is a breaking wire edit,
    so decide once.
-2. **De-escalation / release policy** — when may the router shrink a context
-   window back to a cheaper tier (§7.6 non-goal today)? Needs hysteresis: a
+2. **De-escalation / release policy** — when may the router shrink a context window
+   outside the operator concurrency target path (§7.6)? Needs hysteresis: a
    switch is expensive, and the window also invalidates prefix caches.
 3. **Cohort + residency policy** — how long a model/profile stays loaded for a
    thread cohort that may return, and how that interacts with priority classes

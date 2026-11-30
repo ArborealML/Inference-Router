@@ -41,6 +41,7 @@ public static class Program
             "models" => await RunModelsAsync(args[1..], json).ConfigureAwait(false),
             "top" => await AirTop.RunAsync(args[1..], json).ConfigureAwait(false),
             "status" => await RunStatusAsync(args[1..], json).ConfigureAwait(false),
+            "concurrency" => await AirConcurrency.RunAsync(args[1..], json).ConfigureAwait(false),
             "events" => await RunEventsAsync(args[1..], json).ConfigureAwait(false),
             "threads" => await RunThreadAsync(args[1..], json).ConfigureAwait(false),
             "switch" => await RunSwitchAsync(args[1..], json).ConfigureAwait(false),
@@ -86,6 +87,8 @@ public static class Program
               models [-s server-url]                    list configured and observed models
               top [-s server-url] [--ticket ID]         monitor engines, queues and ticket activity
               status [-s server-url]                    router stats (engines, queues, threads)
+              concurrency [get|set N|clear] [--host ID] [--engine NAME] [--token-file FILE] [-s server-url]
+                                                      read or set the verified resident's admission target
               events [-s server-url] [--since seq]      tail the live event stream (SSE)
               threads -i threadId [-p prio]             register a chat thread (admin)
               switch -e engine -m model [-s url]        start a model switch on an engine
