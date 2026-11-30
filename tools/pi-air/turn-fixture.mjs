@@ -141,6 +141,23 @@ export default function(pi) {
         if (change === "model") return {...payload, model: "unqualified.fixture"};
         if (change === "effort") return {...payload, chat_template_kwargs: {...payload.chat_template_kwargs,
             reasoning_effort: "max"}};
+        if (change === "temperature") return {...payload, temperature: 0.25};
+        if (!change) return;
+        const {messages} = payload;
+        const marker = message => message.role === "system" && message.content.startsWith("Reasoning Effort: ");
+        const first = messages.findIndex(marker);
+        if (change === "drop-marker") messages.splice(first, 1);
+        if (change === "rewrite-marker") messages[first].content = "Reasoning Effort: off\n\n";
+        if (change === "move-marker") messages.push(...messages.splice(first, 1));
+        if (change === "move-inside-results") {
+            const last = messages.findLastIndex(marker);
+            const [pending] = messages.splice(last, 1);
+            messages.splice(messages.findIndex(message => message.role === "tool") + 1, 0, pending);
+        }
+        if (change === "swap-tool-ids") {
+            const [firstResult, secondResult] = messages.filter(message => message.role === "tool");
+            [firstResult.tool_call_id, secondResult.tool_call_id] = [secondResult.tool_call_id, firstResult.tool_call_id];
+        }
     });
     let holdContext;
     const hold = heldTool(() => holdContext.ui.notify("Tool held"));

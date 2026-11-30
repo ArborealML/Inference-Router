@@ -130,6 +130,7 @@ function observeSpeed(req, chunk, now) {
         previousPhase !== req.phase;
 }
 
+const effortMarkerPrefix = "Reasoning Effort: ";
 const nativeEffortBudgets = new Map([
     ["off", "off"], ["none", "off"], ["low", 50], ["medium", 75], ["high", 75],
     ["xhigh", 100], ["max", 100], ["maximum", 100],
@@ -140,57 +141,102 @@ function isEffortAssistant(message, model) {
         message.api === model.api && message.stopReason !== "error" && message.stopReason !== "aborted";
 }
 
+function effortSourceKey(message) {
+    if (Number.isSafeInteger(message.timestamp))
+        return JSON.stringify([message.timestamp, message.responseId ?? null]);
+}
+
+function retainedLegacyEfforts(branch, model, retainedSources, retainedTimestamps) {
+    const bySource = new Map();
+    const settings = [];
+    for (const entry of branch) {
+        if (entry.type === "thinking_level_change") {
+            const time = Date.parse(entry.timestamp);
+            if (!Number.isFinite(time)) continue;
+            // A later branch setting with an equal or earlier timestamp supersedes
+            // an earlier entry whenever that earlier entry could have applied.
+            while (settings.length && settings.at(-1).time >= time) settings.pop();
+            settings.push({time, budget: nativeEffortBudgets.get(entry.thinkingLevel)});
+        } else if (entry.type === "message" && retainedTimestamps.has(entry.message.timestamp) &&
+            isEffortAssistant(entry.message, model)) {
+            const source = effortSourceKey(entry.message);
+            if (!retainedSources.has(source)) continue;
+            if (bySource.has(source)) {
+                bySource.set(source, undefined);
+                continue;
+            }
+            // Response timestamps are set at generation start. Skip settings written
+            // while this response was streaming, even when present before its entry.
+            let start = 0;
+            let end = settings.length;
+            while (start < end) {
+                const middle = Math.floor((start + end) / 2);
+                if (settings[middle].time <= entry.message.timestamp) start = middle + 1;
+                else end = middle;
+            }
+            bySource.set(source, settings[start - 1]?.budget);
+        }
+    }
+    return bySource;
+}
+
 function effortHistoryTranscript(transcript, model, pendingLevel, readBranch) {
     const {messages} = collapseSystemMessages(transcript);
+    const assistantEfforts = new Map();
+    const retainedSources = new Set();
+    const retainedTimestamps = new Set();
+    for (const message of messages) {
+        // Pi omits assistants with no tool calls or non-blank text from this wire dialect.
+        if (!isEffortAssistant(message, model) || !(message.content ?? []).some(block =>
+            block.type === "toolCall" || block.type === "text" && block.text.trim())) continue;
+        const budget = nativeEffortBudgets.get(message.providerThinkingLevel) ?? nativeEffortBudgets.get(message.thinkingLevel);
+        const source = budget === undefined ? effortSourceKey(message) : undefined;
+        if (source) {
+            retainedSources.add(source);
+            retainedTimestamps.add(message.timestamp);
+        }
+        assistantEfforts.set(message, {budget, source});
+    }
+    const legacyEfforts = retainedSources.size ?
+        retainedLegacyEfforts(readBranch(), model, retainedSources, retainedTimestamps) : undefined;
     const result = [];
     let activeBudget;
     let markerCount = 0;
     function appendChange(budget) {
         if (budget === undefined || budget === activeBudget) return;
-        const content = budget === "off" ? "Reasoning Effort: off\n\n" :
-            `Reasoning Effort: ${budget} (range 1-100, the higher the value, the more thorough the reasoning)\n\n`;
+        const detail = budget === "off" ? "off" : `${budget} (range 1-100, the higher the value, the more thorough the reasoning)`;
+        const content = effortMarkerPrefix + detail + "\n\n";
         result.push({role: "system", content, timestamp: 0});
         activeBudget = budget;
         markerCount++;
         return content;
     }
-    // Native metadata travels with the projected assistant. For older records, an
-    // earlier active-branch setting is evidence only for its own retained assistant.
-    let bySource;
-    const sourceKey = message => Number.isSafeInteger(message.timestamp) &&
-        JSON.stringify([message.timestamp, message.responseId ?? null]);
-    function readHistoricalEffort(message) {
-        if (!bySource) {
-            bySource = new Map();
-            const settings = [];
-            for (const entry of readBranch()) {
-                if (entry.type === "thinking_level_change") {
-                    settings.push({time: Date.parse(entry.timestamp), budget: nativeEffortBudgets.get(entry.thinkingLevel)});
-                } else if (entry.type === "message" && isEffortAssistant(entry.message, model)) {
-                    // The assistant timestamp comes from generation start. A setting may
-                    // have been logged while its response was still streaming.
-                    const budget = settings.findLast(setting => setting.time <= entry.message.timestamp)?.budget;
-                    const source = sourceKey(entry.message);
-                    // Projection can replace a message's content. Only a unique source
-                    // on this branch can supply a setting when object identity is lost.
-                    if (source) bySource.set(source, bySource.has(source) ? undefined : budget);
-                }
-            }
-        }
-        return bySource.get(sourceKey(message));
-    }
     for (const message of messages) {
-        // Pi omits assistants with no tool calls or non-blank text from this wire dialect.
-        if (isEffortAssistant(message, model) && (message.content ?? []).some(block =>
-            block.type === "toolCall" || block.type === "text" && block.text.trim())) {
-            const budget = nativeEffortBudgets.get(message.providerThinkingLevel) ??
-                nativeEffortBudgets.get(message.thinkingLevel) ?? readHistoricalEffort(message);
-            appendChange(budget);
-        }
+        const effort = assistantEfforts.get(message);
+        if (effort) appendChange(effort.budget ?? legacyEfforts?.get(effort.source));
         result.push(message);
     }
     const pendingMarker = appendChange(nativeEffortBudgets.get(pendingLevel));
     return {transcript: {...transcript, messages: result}, pendingMarker, markerCount};
+}
+
+function effortHistoryBoundaries(messages) {
+    if (!Array.isArray(messages)) return;
+    return JSON.stringify(messages.map(message => {
+        switch (message?.role) {
+            case "system": {
+                const content = Array.isArray(message.content) ? message.content.map(part => part?.text).join("") : message.content;
+                return typeof content === "string" && content.startsWith(effortMarkerPrefix)
+                    ? [message.role, message.content] : [message.role];
+            }
+            case "assistant":
+                return [message.role, Array.isArray(message.tool_calls) ? message.tool_calls.map(call => call?.id) : message.tool_calls];
+            case "tool":
+                return [message.role, message.tool_call_id];
+            default:
+                return [message?.role];
+        }
+    }));
 }
 
 export default async function air(pi) {
@@ -589,7 +635,12 @@ export default async function air(pi) {
             ...options, ...(historyRequest && {reasoning: historyRequest.level}),
             signal: req?.signal ?? options.signal, maxTokens: reserve, maxRetries: 0,
             onPayload: async (payload, providerModel) => {
+                // A hook can mutate the original payload in place. Snapshot the marker
+                // text, message roles and tool boundaries before running any middleware.
+                const boundaries = historyRequest ? effortHistoryBoundaries(payload.messages) : undefined;
                 let body = await options.onPayload?.(payload, providerModel) ?? payload;
+                if (historyRequest && boundaries !== effortHistoryBoundaries(body.messages))
+                    throw new Error("AIR effort history markers or boundaries changed while preparing the request.");
                 if (warnModel) {
                     // The managed Qwen template rejects late system inputs. Its generation
                     // suffix can render the same standalone system turn after the tool results.
