@@ -1002,6 +1002,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         return best;
     }
 
+    internal bool HasNativeLifecycle => _lifecycleBinding?.Owner == EngineLifecycleOwner.Router;
+
     internal bool CanSwitchTo(string model) => _lifecycleBinding is { } binding &&
         _catalog.TryGetValue(model, out var entry) &&
         (binding.Owner != EngineLifecycleOwner.Delegated || DelegatedExecProvider.HasUsableSelector(entry));

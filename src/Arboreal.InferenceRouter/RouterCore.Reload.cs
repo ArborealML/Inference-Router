@@ -224,6 +224,7 @@ public sealed partial class RouterCore
                     foreach (var engine in removed) engine.FenceExternalRetirement();
                     _reloadHousekeeping = housekeeping;
                     Volatile.Write(ref _generation, next);
+                    MaintainToolContinuations(next);
                     published = true;
                 }
                 finally

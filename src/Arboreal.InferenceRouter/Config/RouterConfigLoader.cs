@@ -587,6 +587,13 @@ public static class RouterConfigLoader
             }
         }
 
+        var continuationGrace = e.ToolContinuationGraceMs ?? 500;
+        var continuationBudget = e.ToolContinuationServiceBudgetMs ?? 15_000;
+        if (continuationGrace < 0)
+            throw new RouterConfigException($"engine.{name}.tool_continuation_grace_ms must be >= 0");
+        if (continuationBudget <= 0)
+            throw new RouterConfigException($"engine.{name}.tool_continuation_service_budget_ms must be > 0");
+
         var responseTimeoutMs = e.ResponseTimeoutMs ?? 600_000;
         if (responseTimeoutMs < 0)
             throw new RouterConfigException(
@@ -662,6 +669,8 @@ public static class RouterConfigLoader
             LifecycleGroup = e.LifecycleGroup,
             LegacyLifecycleConfiguration = e.LifecycleOwner is null,
             ResponseTimeoutMs = responseTimeoutMs,
+            ToolContinuationGraceMs = continuationGrace,
+            ToolContinuationServiceBudgetMs = continuationBudget,
             StreamIdleTimeoutMs = streamIdleTimeout,
             Lifecycle = lifecycle,
             Docker = docker,

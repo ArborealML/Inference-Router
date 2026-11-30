@@ -69,7 +69,7 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
     {
         var approved = Declaration.Fields?.GetValueOrDefault("engine")?.Fields?.GetValueOrDefault(engine);
         var proposed = candidate.Declaration.Fields?.GetValueOrDefault("engine")?.Fields?.GetValueOrDefault(engine);
-        return approved is not null && proposed is not null && approved.Matches(proposed);
+        return approved is not null && proposed is not null && WithoutToolContinuationSettings(approved.Fields!).Matches(WithoutToolContinuationSettings(proposed.Fields!));
     }
 
     internal ConfigReloadStatus Compare(ReloadConfiguration candidate, out string[] added, out string[] removed, out bool aliasesChanged)
@@ -96,12 +96,15 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
             return ConfigReloadStatus.RestartRequired;
 
         bool inventoryChanged = false;
+        bool continuationChanged = false;
         foreach (var name in before.Keys.Where(after.ContainsKey))
         {
             if (oldEngines[name].Matches(newEngines[name])) continue;
             inventoryChanged |= before[name].Inventory != after[name].Inventory;
-            var oldRoute = ExceptField(oldEngines[name].Fields!, "inventory");
-            var newRoute = ExceptField(newEngines[name].Fields!, "inventory");
+            continuationChanged |= before[name].ToolContinuationGraceMs != after[name].ToolContinuationGraceMs ||
+                before[name].ToolContinuationServiceBudgetMs != after[name].ToolContinuationServiceBudgetMs;
+            var oldRoute = WithoutToolContinuationSettings(ExceptField(oldEngines[name].Fields!, "inventory").Fields!);
+            var newRoute = WithoutToolContinuationSettings(ExceptField(newEngines[name].Fields!, "inventory").Fields!);
             if (oldRoute.Matches(newRoute)) continue;
             if (before[name].LifecycleGroup is null || !OnlyAddsAliases(oldRoute, newRoute))
                 return ConfigReloadStatus.RestartRequired;
@@ -116,7 +119,7 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
         }
         if (added.Length != 0 || aliasesChanged) ValidateAliases(before, after, aliasesChanged ? [.. after.Keys] : added);
 
-        return !inventoryChanged && !aliasesChanged && added.Length == 0 && removed.Length == 0 &&
+        return !inventoryChanged && !continuationChanged && !aliasesChanged && added.Length == 0 && removed.Length == 0 &&
             string.Equals(Config.DefaultModel, candidate.Config.DefaultModel, StringComparison.Ordinal) &&
             Config.LogicalModels.Count == candidate.Config.LogicalModels.Count &&
             Config.LogicalModels.Values.All(model => candidate.Config.LogicalModels.TryGetValue(model.Name, out var updated) &&
@@ -144,6 +147,10 @@ internal sealed class ReloadConfiguration(RouterConfig config, ConfigDeclaration
         }
         return true;
     }
+
+    private static ConfigDeclaration WithoutToolContinuationSettings(Dictionary<string, ConfigDeclaration> fields) =>
+        new(Fields: fields.Where(pair => pair.Key is not ("tool_continuation_grace_ms" or "tool_continuation_service_budget_ms"))
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));
 
     private static ConfigDeclaration ExceptField(Dictionary<string, ConfigDeclaration> fields, string name) =>
         new(Fields: fields.Where(pair => pair.Key != name).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal));

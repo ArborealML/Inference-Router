@@ -82,6 +82,13 @@ an authenticating TLS proxy or an enrolled protected listener. See the
 
 ### In progress
 
+Ordinary named chat on a router-owned local Docker engine can give a matching tool result one
+brief opportunity to reuse the resident. Grace defaults to 500 ms and the chain can start a
+preferred turn while it has used less than 15 seconds of engine service. Higher priority and
+accepted drains still win, and spare slots can run other work. Set `tool_continuation_grace_ms = 0`
+on the engine to restore ordinary ordering. Paired live client qualification is pending.
+[Queue semantics](SPEC.md#55-queue-semantics)
+
 On an enrolled warm Maya DeepSeek text route, the v2 API supports automatic context fit and explicit token floors. The router measures the queued request before dispatch. Cold counting and installed Pi v2 support are pending. [Context fit](SPEC.md#numeric-context-fit-for-enrolled-maya)
 
 The protected router can use authenticated host managers, fixed-placement

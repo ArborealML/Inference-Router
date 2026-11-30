@@ -542,6 +542,8 @@ public sealed partial class RouterCore : IInferenceRouter
             return null;
 
         var engine = generation.Engines.Values.Single();
+        lock (_gate)
+            if (ReadToolOffer(engine) is not null) return null;
         var observation = engine.ReadDispatchObservation();
         if (observation.Inflight != 0 || !observation.HasCapacity ||
             engine.ReadVerifiedSwitchIncumbent(observation.Capability) is not { } incumbent)
@@ -586,6 +588,7 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             if (_closing) return DispatchResult.Parked;
             generation = CurrentGeneration;
+            MaintainToolContinuations(generation);
             pendingPriorityRevision = _pendingPriorityRevision;
             round = [.. _queues.Values
                 .Select(static queue => new QueueRound(queue, queue.CaptureRound()))
@@ -765,7 +768,13 @@ public sealed partial class RouterCore : IInferenceRouter
             var observed = comparison?.Observation ?? info.DispatchObservation;
             RouteProbe probe;
             lock (_gate)
+            {
                 probe = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
+                if (_toolContinuationDomains is { Count: > 0 } && ReferenceEquals(generation, CurrentGeneration) &&
+                    IsPendingAndThreadAdmissible(candidate))
+                    probe = ApplyToolContinuation(candidate, engine, model, selection.Decision.SwitchRequired,
+                        observed, generation, probe, out _, out _);
+            }
             if (probe.Blocker is { } unavailable)
             {
                 blocker ??= unavailable;
@@ -1057,6 +1066,17 @@ public sealed partial class RouterCore : IInferenceRouter
                 return new(TakeResult.Ineligible);
             var groupRevision = _localGroups.GetValueOrDefault(engine.Name)?.Revision;
             var resourceAware = _scheduler is PrefixAwareScheduler && claim is null;
+            ToolContinuationOffer? preferredTurn = null;
+            ToolContinuationOffer? supersededTurn = null;
+            if (resourceAware && _toolContinuationDomains is { Count: > 0 } && IsPendingAndThreadAdmissible(candidate))
+            {
+                var observed = engine.ReadDispatchObservation();
+                var baseline = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
+                var toolRoute = ApplyToolContinuation(candidate, engine, model, selection.Decision.SwitchRequired,
+                    observed, generation, baseline, out preferredTurn, out supersededTurn);
+                if (baseline.Blocker is null && toolRoute.Blocker is { } held)
+                    return new(TakeResult.Ineligible, FinalBlocker: held);
+            }
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             QueuedRequest? predecessor = null;
             bool Competes(QueuedRequest earlier)
@@ -1064,7 +1084,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 var competes = _scheduler is not PrefixAwareScheduler
                     ? IsPendingAndThreadAdmissible(earlier) && (earlier.AutomaticFit is null ||
                         ReadAutomaticFit(earlier, engine, engine.Capability, generation) is not null)
-                    : claim is null ? CanCompeteFor(earlier, candidate, engine, model, generation, ref predecessorRoutes)
+                    : claim is null ? CanCompeteFor(earlier, candidate, engine, model, generation, ref predecessorRoutes, preferredTurn: preferredTurn)
                     : ExactPredecessorCompetes(earlier, candidate, engine, generation);
                 if (competes) predecessor = earlier;
                 return competes;
@@ -1144,6 +1164,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     }
                 }
 
+                var dispatchRevision = _dispatchWake.Revision;
                 BeforeQueueTakeForTests?.Invoke(candidate.Ticket);
                 if (ReadQueueEnd(candidate) is { } end)
                 {
@@ -1156,6 +1177,18 @@ public sealed partial class RouterCore : IInferenceRouter
                     candidate.CommercialAttempt = null;
                     return RemoveTerminalCandidate(queue, index, candidate, end);
                 }
+                if (preferredTurn is { } turn && (!ReferenceEquals(turn, ReadToolOffer(engine)) ||
+                    dispatchRevision != _dispatchWake.Revision || !IsCurrentQueue(queue, candidate, generation)))
+                {
+                    if (reserveProfile) engine.ReleaseNamedUse();
+                    candidate.LocalLease?.Release();
+                    candidate.LocalLease = null;
+                    return new(TakeResult.RouteChanged);
+                }
+                if ((preferredTurn ?? supersededTurn) is { } used &&
+                    _toolContinuationDomains?.GetValueOrDefault(used.Domain) is { } domain &&
+                    ReferenceEquals(domain.Offer, used))
+                    EndToolOffer(domain, used, _clock.GetTimestamp(), claimed: preferredTurn is not null);
                 RemoveDispatchCandidate(queue, index, candidate);
                 candidate.SelectedFit = fitted;
                 if (candidate.LogicalIntent is not null) candidate.Ticket.SelectedModel = model;
@@ -1170,6 +1203,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     var uses = _profileUsers.GetValueOrDefault(engine);
                     _profileUsers[engine] = (uses.Named + (named ? 1 : 0), uses.Switching + (candidate.ReservedSwitch ? 1 : 0));
                 }
+                TrackToolContinuationDispatch(candidate, engine, generation, preferredTurn);
                 candidate.Thread.IncrementInflight();
                 engine.BeginRequest(candidate.PromptChars);
                 return new(TakeResult.Taken, invocation);
@@ -1247,7 +1281,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private bool CanCompeteFor(QueuedRequest earlier, QueuedRequest candidate, EngineRuntime selected, string selectedModel,
                                ConfigurationGeneration generation, ref Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes,
-                               bool includeDrain = false)
+                               bool includeDrain = false, ToolContinuationOffer? preferredTurn = null)
     {
         if (!IsPendingAndThreadAdmissible(earlier)) return false;
         var group = _localGroups.GetValueOrDefault(selected.Name);
@@ -1277,7 +1311,18 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (manager.Owns(engine.Name) && !ExactRouteCanCompete(earlier, engine, target, observed, model)) continue;
             }
             var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
-            if (probe.Blocker is null || includeDrain && probe.Drain) return true;
+            if (probe.Blocker is not null && !(includeDrain && probe.Drain)) continue;
+            if (preferredTurn is { } turn && ReferenceEquals(turn.Domain, ToolContinuationDomainFor(engine)) &&
+                earlier.PriorityNode.Priority <= candidate.PriorityNode.Priority) continue;
+            if (ReadToolOffer(engine) is { } offer &&
+                earlier.PriorityNode.Priority <= ToolOfferPriority(offer) &&
+                IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain) &&
+                !MatchesToolOffer(offer, earlier, engine, model, target.SwitchRequired))
+            {
+                offer.Deferred = true;
+                continue;
+            }
+            return true;
         }
         return false;
     }
@@ -1323,6 +1368,10 @@ public sealed partial class RouterCore : IInferenceRouter
             if (probe.Group is not { } group || !IsCurrentQueue(queue, candidate, generation) || !IsCurrentPriorityComparison(selection) ||
                 !IsPendingAndThreadAdmissible(candidate)) return null;
             if (candidate.Ticket.LocalDrain is { } existing) return existing;
+            var observed = engine.ReadDispatchObservation();
+            var baseline = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
+            if (!ApplyToolContinuation(candidate, engine, selection.Model, selection.Decision.SwitchRequired,
+                observed, generation, baseline, out _, out var superseded).Drain) return null;
             var revision = group.Revision;
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             bool Competes(QueuedRequest earlier) => CanCompeteFor(earlier, candidate, engine, selection.Model, generation,
@@ -1335,6 +1384,8 @@ public sealed partial class RouterCore : IInferenceRouter
                     PredecessorRoutesAreCurrent(predecessorRoutes) &&
                     group.TryStartDrain(candidate, engine, probe.Profile, selection.Decision.SwitchRequired, revision, selection.Model))
                 {
+                    if (superseded is { } offer && _toolContinuationDomains?.GetValueOrDefault(offer.Domain) is { } domain &&
+                        ReferenceEquals(domain.Offer, offer)) EndToolOffer(domain, offer, _clock.GetTimestamp());
                     evaluation.AcceptDrain(group, revision + 1, engine.Name);
                     return candidate.Ticket.LocalDrain = group;
                 }
@@ -1518,7 +1569,7 @@ public sealed partial class RouterCore : IInferenceRouter
             RetireOwnedPreparation(candidate.Ticket);
             Fail(candidate.Ticket, writerUnavailable ? WriterAuthorityUnavailable : "cancelled",
                 writerUnavailable ? "the protected writer could not confirm selection" : "router is shutting down");
-            candidate.LocalLease?.Release();
+            ReleaseToolContinuationPhysical(candidate, engine);
             ReleaseExecutionCancellation(candidate.Ticket);
             SignalDispatch();
         }
@@ -1545,7 +1596,11 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 // A predecessor can compete for a last thread slot from a different engine.
                 // Ordinary engine release and the cross-engine exact cut share the router gate.
-                if (invocation is null) engine.EndRequest(candidate.PromptChars);
+                if (invocation is null)
+                {
+                    engine.EndRequest(candidate.PromptChars);
+                    MarkToolContinuationCapacityReleased(candidate, engine);
+                }
             }
         }
         invocation?.EndOrdinaryUse(engine, candidate.PromptChars);
@@ -1980,6 +2035,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     await afterAdmission().ConfigureAwait(false);
 
                 await engine.VerifyRequestedProfileAsync(candidate, cts.Token).ConfigureAwait(false);
+                StartToolContinuationForward(candidate, engine, suffix);
 
                 // The cap bounds the wait for the engine to *answer*: the whole response body for a
                 // non-stream call, the first byte of the body for a stream. Response headers are not an
@@ -2087,7 +2143,7 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             try
             {
-                if (!lateForwardOwnsLocalLease && !optInOwnsInvocation) candidate.LocalLease?.Release();
+                if (!lateForwardOwnsLocalLease && !optInOwnsInvocation) ReleaseToolContinuationPhysical(candidate, engine);
                 if (!optInOwnsInvocation)
                     await AbortUnstartedInvocationAsync(ticket, invocation).ConfigureAwait(false);
             }
@@ -2151,7 +2207,7 @@ public sealed partial class RouterCore : IInferenceRouter
         finally
         {
             engine.EndForward(candidate.HasProfileSelection);
-            candidate.LocalLease?.Release();
+            ReleaseToolContinuationPhysical(candidate, engine);
             if (keepOwnedSlot)
             {
                 EndEngineRequest(candidate, engine, invocation: null);
@@ -2389,14 +2445,19 @@ public sealed partial class RouterCore : IInferenceRouter
                     observe is null ? null : (arm, observation) => observe(ticket.Id, arm, observation));
             }
             using var registration = shutdown?.Register() ?? default;
-            var observer = StartStreamObservation(ticket, upstreamModel, expectedChoices);
+            var observer = StartStreamObservation(ticket, upstreamModel, expectedChoices,
+                candidate.ToolContinuationAttempt?.Resident is not null);
             var error = await PumpStreamAsync(engine, ticket, res.Content, channel, observer, gate, ct, shutdown: shutdown, cost: cost)
                 .ConfigureAwait(false);
             // The ticket's terminal transition closes the channel after the safe prefix is queued.
             if (shutdown?.Qualified == true) Fail(ticket, "cancelled", "cancelled", defaultStreamReadShutdown: true);
             else if (error is not null) Fail(ticket, "engine_error", error);
             else if (observer.SawError) Fail(ticket, "engine_error", SemanticStreamObserver.ReportedError, suppressTerminalFrame: true);
-            else Complete(ticket);
+            else
+            {
+                if (!ct.IsCancellationRequested) StageToolContinuation(candidate, observer.GetToolContinuationOutput());
+                Complete(ticket);
+            }
         }
         else
         {
@@ -2406,13 +2467,17 @@ public sealed partial class RouterCore : IInferenceRouter
             FinishWriterDirectUse(ticket);
             ticket.PrivateAttempt?.ObserveTerminal();
             gate?.Pass();      // owed bytes delivered: the ceiling is spent before any terminal work
+            if (!ct.IsCancellationRequested && candidate.ToolContinuationAttempt?.Resident is not null)
+                StageToolContinuation(candidate, ToolContinuationTranscript.Buffered(bytes, upstreamModel));
             Complete(ticket, bytes);
         }
     }
 
-    private SemanticStreamObserver StartStreamObservation(RouterTicket ticket, string upstreamModel, ulong expectedChoices)
+    private SemanticStreamObserver StartStreamObservation(RouterTicket ticket, string upstreamModel, ulong expectedChoices,
+        bool observeToolContinuation = false)
     {
-        var observer = new SemanticStreamObserver(_clock, upstreamModel, expectedChoices);
+        var observer = new SemanticStreamObserver(_clock, upstreamModel, expectedChoices,
+            observeToolContinuation: observeToolContinuation);
         ticket.AttachStreamObserver(observer);
         return observer;
     }
@@ -2896,6 +2961,7 @@ public sealed partial class RouterCore : IInferenceRouter
             completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _shutdownCompletion = completion;
             Volatile.Write(ref _closing, true);
+            CloseToolContinuations();
             generation = CurrentGeneration;
             housekeeping = _reloadHousekeeping?.Task;
             pending = [];

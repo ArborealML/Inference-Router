@@ -63,6 +63,9 @@ public sealed class RouterThread
         Interlocked.Decrement(ref _inflight);
         Interlocked.Increment(ref _adviceRevision);
     }
+    // Router gate protects serial tool-continuation lineage across all routes.
+    internal long ToolContinuationLineage;
+    internal int ToolContinuationUses;
     internal long Enqueued, Completed;
     internal long Rejected;
 }
@@ -169,7 +172,7 @@ public sealed class RouterTicket
         }
     }
 
-    private TicketState _state;
+    private volatile TicketState _state;
     public string? Engine { get; internal set; }
     internal bool SelectedCommercial { get; set; }
     public string? Error { get; internal set; }

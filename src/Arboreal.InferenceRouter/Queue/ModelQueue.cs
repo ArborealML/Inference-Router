@@ -9,6 +9,9 @@ public sealed class QueuedRequest
     internal Dictionary<ModelRoute, string>? CommercialRefusals { get; set; }
     internal CommercialCapacity.Attempt? CommercialAttempt { get; set; }
     internal bool ReservedSwitch { get; set; }
+    internal RouterCore.ToolContinuationAttempt? ToolContinuationAttempt { get; set; }
+    internal bool ToolContinuationParsed { get; set; }
+    internal ToolContinuationTranscript.Candidate? ToolContinuationInput { get; set; }
     internal bool UsesPreferredProfile { get; set; }
     internal bool ReservedProfileUse { get; set; }
     internal ServingProfile? PreferredColdTarget { get; set; }

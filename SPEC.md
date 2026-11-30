@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.247)
+Status: draft, continuously revised (v0.12.248)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident (§§5.5, 7, 7.7).
 - v0.12.247 — preserve and verify DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
 
 - v0.12.246 — display binary effective Pi session sensitivity and keep it on while protected authority is unavailable (§13.2).
@@ -2520,6 +2521,37 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   reassignment retires the intent. An accepted execution keeps its physical lease until cleanup.
   The existing dispatch revision, arm and recheck protocol parks after a round finds no progress.
   Arrivals, queue expiry or cancellation, readiness and releases wake the next round.
+- **Ordinary local tool continuations.** The built-in scheduler can hold one free slot on a
+  router-owned local Docker resident after a named ordinary chat completes with one choice and an
+  unambiguous `tool_calls` finish. A continuation must use the same router thread instance and extend the
+  parent’s input transcript with the emitted assistant text and complete ordered call group, then exactly
+  one result per unique call ID. Parallel results can arrive in any order. AIR compares bounded
+  fingerprints of the original input message bytes, assistant text and function names, IDs and JSON arguments.
+  Absent, null and empty assistant text are equivalent. Providers and clients may omit carried
+  reasoning from that assistant message. Changes to the input transcript, unsupported forms and
+  overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
+  requests, and external or separately commissioned routes cannot create or claim an opportunity.
+
+  Successful terminal settlement and physical cleanup must both precede reusable capacity. The
+  transport publishes the opportunity at cleanup while holding the admission gate. A producer
+  that retires before its HTTP writer confirms success releases capacity normally. AIR compares
+  the continuation again at exact take, including when it queued while the parent was still running.
+  The resident engine, capability and configuration must still match. The take consumes the
+  opportunity once, including if the selected request later cancels. An accepted drain or
+  an eligible higher-priority contender wins. Same-priority and lower-priority requests can
+  use spare slots and independent routes. A conflicting switch is eligible for ordinary drain
+  admission at expiry.
+
+  One nonrenewable opportunity per physical resource group starts at monotonic physical release
+  and ends at the configured grace deadline. Once the opportunity defers a dispatch or drain
+  or grants its preferred take, the group uses ordinary admission for the contenders queued
+  through the end of the opportunity. A still-queued contender retains its place through
+  queue reorders, temporary incapacity and changes of resident. The service budget charges the
+  parent and each preferred descendant from forward start through cleanup. Admission at or above
+  that budget receives ordinary scheduling. A running generation can finish normally.
+  Queue advice may report `tool_continuation_grace`. The
+  `Arboreal.InferenceRouter.ToolContinuations` meter aggregates claims, expiries, fairness yields,
+  and deliberate idle-slot time.
 - **Offline exact-ticket admission.** The injected sender and enrolled manager qualify the queue handshake.
   Schedule outside the router lock. The host admission gate, router lock and model queue lock
   order the live check and exact removal. Validate the ranked route generation, model-bound
@@ -4460,6 +4492,11 @@ integer under `[engine.<name>]`. Both settings default to zero. A zero idle time
 leaves the upstream idle limit disabled. Changes to the root byte count or a retained
 engine's idle timeout require restart. A newly added eligible external engine may declare
 its own idle limit.
+An ordinary router-owned local Docker engine accepts `tool_continuation_grace_ms` and
+`tool_continuation_service_budget_ms` in TOML and JSON. The defaults are 500 and 15000,
+respectively. Grace is nonnegative and zero restores ordinary ordering. The service budget
+must be positive. Both fields are live settings. An apply revokes active opportunities.
+
 `lifecycle_owner` accepts `external`, `delegated` and `router` in TOML and JSON. Remove `remote`
 when setting it, including `remote = false`. Explicit `external` requires no controller or selector.
 Explicit `delegated` requires a usable selector and no Docker controller. Explicit `router` requires
@@ -4997,6 +5034,7 @@ overrides and servers started without the reload credential have no reload route
 | `default_model` | Live. Applies to new requests with neither an explicit model nor thread affinity. |
 | Addition or removal of externally managed engines | Router-wide work idle only. Can combine with a new default in the same apply. |
 | Addition of native engines to an existing local group or aliases to existing group models | Router-wide work idle only. |
+| `tool_continuation_grace_ms`, `tool_continuation_service_budget_ms` | Live. Active opportunities are revoked at publication. |
 | Other retained engine edits, relative engine order changes, other native or delegated membership changes, and all other settings | Restart required. Includes endpoint, credentials, lifecycle plans, listener, scheduler, limits and configured threads. |
 
 An engine membership edit preserves the relative order of retained engines and appends additions in

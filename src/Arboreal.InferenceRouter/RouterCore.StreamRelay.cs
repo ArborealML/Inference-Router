@@ -200,6 +200,7 @@ public sealed partial class RouterCore
                 using var headerWait = gate is null ? null : CancellationTokenSource.CreateLinkedTokenSource(ct, gate.Token);
                 ct.ThrowIfCancellationRequested();
                 attempted = true;
+                StartToolContinuationForward(candidate, engine, suffix);
                 var send = SendAsync(engine, body, suffix, candidate, servingProof, ct, gate);
                 HttpResponseMessage response;
                 try
@@ -231,7 +232,7 @@ public sealed partial class RouterCore
         finally
         {
             await AbortUnstartedInvocationAsync(ticket, invocation).ConfigureAwait(false);
-            candidate.LocalLease?.Release();
+            ReleaseToolContinuationPhysical(candidate, engine);
             if (attempted && ticket.OwnedPolicy is null) engine.RecordPrefix(candidate.Messages());
             if (UsesOwnedJournal(ticket, engine) || engine.DirectChat is not null)
             {
@@ -255,12 +256,14 @@ public sealed partial class RouterCore
                         defaultExecutionToken: null, ct).ConfigureAwait(false);
                     return;
                 }
-                observer = StartStreamObservation(ticket, upstreamModel, expectedChoices);
+                observer = StartStreamObservation(ticket, upstreamModel, expectedChoices,
+                    candidate.ToolContinuationAttempt?.Resident is not null);
                 var cost = engine.Accounting is { } plan ? new ProviderCostObservation(plan, response.Headers) : null;
                 var error = await PumpStreamAsync(engine, ticket, response.Content, ticket.StreamChannel!, observer, gate,
                     ct, lifetime, cost: cost).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 if (error is null && observer.SawDone && !observer.SawError) ticket.PrivateAttempt?.ObserveTerminal();
+                if (error is null) StageToolContinuation(candidate, observer.GetToolContinuationOutput());
                 gate?.Pass(); // Clean empty EOF settles the first-byte phase before output drain.
                 if (error is not null)
                     Fail(ticket, "engine_error", error);

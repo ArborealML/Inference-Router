@@ -1,0 +1,338 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Text;
+using System.Threading.Channels;
+
+namespace Arboreal.InferenceRouter.Tests;
+
+public sealed partial class LocalLifecycleGroupTests
+{
+    private const string ParentMessage = """{"role":"user","content":"call a tool"}""";
+    private const string AssistantMessage = """
+        {"role":"assistant","content":null,"tool_calls":[{"id":"call_0","type":"function","function":{"name":"lookup","arguments":"{\"a\":1,\"b\":2}"}}]}
+        """;
+    private const string ToolResult = """{"role":"tool","tool_call_id":"call_0","content":""}""";
+    private const string BufferedToolFinish = """
+        {"model":"model","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_0","type":"function","function":{"name":"lookup","arguments":"{\"b\":2,\"a\":1}"}}]}}]}
+        """;
+    private const string OrdinaryFinish = """{"choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}""";
+    private static readonly string s_streamedToolFinish = """
+        data: {"model":"model","choices":[{"index":0,"delta":{"role":"assistant","tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"look","arguments":"{\"a\""}}]},"finish_reason":null}]}
+
+        data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":null,"type":null,"function":{"name":"up","arguments":":1,\"b\":2}"}}]},"finish_reason":null}]}
+
+        data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}
+
+        data: {"choices":[],"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}
+
+        data: [DONE]
+        """ + "\n\n";
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ToolContinuationClaimsOnceAndAllWaitingPeersKeepTheirTurns(bool stream)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(stream ? s_streamedToolFinish : BufferedToolFinish, stream);
+        var continuationAnswer = backend.Plan(BufferedToolFinish);
+        var firstPeerAnswer = backend.Plan(BufferedToolFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var firstPeer = await QueueContinuation(router, "first-peer", ParentMessage, ct);
+        var secondPeer = await QueueContinuation(router, "second-peer", ParentMessage, ct);
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        var duplicate = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+
+        await continuationAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id], feed.Selections());
+        continuationAnswer.Release();
+        await child.CompletionTask.WaitAsync(ct);
+
+        await firstPeerAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id, firstPeer.Id], feed.Selections());
+        firstPeerAnswer.Release();
+        await Task.WhenAll(firstPeer.CompletionTask, secondPeer.CompletionTask, duplicate.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id, firstPeer.Id, secondPeer.Id, duplicate.Id], feed.Selections());
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(500, 0, "stale")]
+    [InlineData(500, 0, "ordinary")]
+    [InlineData(500, 14_999, "late")]
+    [InlineData(500, 0, "at-exact-take")]
+    [InlineData(500, 15_000, "budget")]
+    [InlineData(500, 15_001, "budget")]
+    [InlineData(0, 0, "disabled")]
+    public async Task ToolContinuationFallsBackAtExpiryAndAtServiceCutoff(int grace, int service, string scenario)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, grace);
+        var feed = new ContinuationFeed(router);
+
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        clock.AdvanceTo(service);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        var pendingBody = scenario switch
+        {
+            "stale" => ChildMessages(ParentMessage.Replace("call a tool", "old turn", StringComparison.Ordinal)),
+            "ordinary" => ChildMessages() + "," + ParentMessage,
+            _ => ChildMessages(),
+        };
+        RouterTicket? child = scenario == "late" ? null : await QueueContinuation(router, "parent", pendingBody, ct);
+
+        if (scenario == "at-exact-take")
+            router.BeforeQueueTakeForTests = ticket =>
+            {
+                if (ticket == child) clock.AdvanceTo(500, fireTimers: false);
+            };
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        if (grace != 0 && service < 15_000 && scenario != "at-exact-take")
+        {
+            await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+            clock.AdvanceTo(service + 499);
+            Assert.False(peerAnswer.Entered.Task.IsCompleted);
+            clock.AdvanceTo(service + 500);
+        }
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        child ??= await QueueContinuation(router, "parent", pendingBody, ct);
+        Assert.Equal([parent.Id, peer.Id], feed.Selections());
+        peerAnswer.Release();
+        await Task.WhenAll(peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, peer.Id, child.Id], feed.Selections());
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationYieldsAtALivePriorityChange()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+
+        router.SetThreadPriority("peer", ThreadPriority.High());
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        peerAnswer.Release();
+        await child.CompletionTask.WaitAsync(ct);
+        Assert.Equal([parent.Id, peer.Id, child.Id], feed.Selections());
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationGraceUsesOneLaneAndLetsConflictingDrainClaimAtExpiry()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(2, "model");
+        using var alternate = new ContinuationBackend(2, "alternate");
+        using var independent = new ContinuationBackend(1, "independent");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var spareAnswer = backend.Plan(BufferedToolFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, independent: independent);
+        var feed = new ContinuationFeed(router);
+        var armed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        router.AfterDispatchParkForTests = _ =>
+        {
+            if (clock.HasTimerAt(TimeSpan.FromMilliseconds(500).Ticks)) armed.TrySetResult();
+        };
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await armed.Task.WaitAsync(ct);
+
+        var spare = await QueueContinuation(router, "spare", ParentMessage, ct);
+        await spareAnswer.Entered.Task.WaitAsync(ct);
+        var cold = await QueueContinuation(router, "switch", ParentMessage, ct, model: "alternate");
+        await feed.WaitAsync(cold, "tool_continuation_grace", ct);
+        var other = await QueueContinuation(router, "independent", ParentMessage, ct, model: "independent");
+        await other.CompletionTask.WaitAsync(ct);
+
+        clock.AdvanceTo(500);
+        await feed.WaitAsync(cold, "lifecycle_group_draining", ct, accepted: "shared");
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        await feed.WaitAsync(child, "lifecycle_group_reserved", ct);
+        spareAnswer.Release();
+        await Task.WhenAll(spare.CompletionTask, cold.CompletionTask, child.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, spare.Id, other.Id, cold.Id, child.Id], feed.Selections());
+    }
+
+    [Fact]
+    public void ToolContinuationTranscriptSupportsLargeRequestsAndCompleteParallelResults()
+    {
+        var hugePrefix = $$"""{"role":"user","content":"{{new string('x', 1_200_000)}}"}""";
+        var second = """{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}""";
+        var assistant = AssistantMessage.Replace("]}", "," + second + "]}", StringComparison.Ordinal);
+        const string secondResult = """{"role":"tool","tool_call_id":"call_1","content":"command failed"}""";
+        var child = RequestBytes(hugePrefix + "," + assistant + "," + secondResult + "," + ToolResult);
+        Assert.True(child.Length > 1_000_000);
+        var matched = Assert.IsType<ToolContinuationTranscript.Candidate>(ToolContinuationTranscript.Continuation(child));
+        Assert.Equal(ToolContinuationTranscript.ParentPrefix(RequestBytes(hugePrefix)), matched.Prefix);
+        Assert.Null(ToolContinuationTranscript.Continuation(RequestBytes(hugePrefix + "," + assistant + "," + ToolResult)));
+        Assert.Null(ToolContinuationTranscript.Continuation(RequestBytes(hugePrefix + "," + assistant + "," + ToolResult + "," + ToolResult)));
+        Assert.Null(ToolContinuationTranscript.Continuation(RequestBytes(hugePrefix + "," + assistant + "," + secondResult + "," + ToolResult + "," + ParentMessage)));
+    }
+
+    [Theory]
+    [InlineData("complete", true)]
+    [InlineData("ordinary", false)]
+    [InlineData("malformed", false)]
+    [InlineData("torn", false)]
+    [InlineData("cancelled", false)]
+    [InlineData("error", false)]
+    [InlineData("many", false)]
+    public void ToolContinuationStreamRequiresItsOwnValidTerminalProof(string scenario, bool qualifies)
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var observer = new SemanticStreamObserver(clock, "model", scenario == "many" ? 3UL : 1UL, observeToolContinuation: true);
+        var stream = scenario == "ordinary" ? s_streamedToolFinish.Replace("\"finish_reason\":\"tool_calls\"", "\"finish_reason\":\"stop\"", StringComparison.Ordinal) : s_streamedToolFinish;
+        foreach (var frame in stream.Split('\n'))
+            if (frame.StartsWith("data: ", StringComparison.Ordinal))
+                observer.ObserveData(Encoding.UTF8.GetBytes(frame[6..]));
+        if (scenario == "malformed") observer.ObserveData("{"u8);
+        if (scenario == "error") observer.ObserveData("""{"error":{"message":"failure"}}"""u8);
+        observer.End(scenario switch { "torn" => StreamInputEnd.Torn, "cancelled" => StreamInputEnd.UpstreamCancelledRead, _ => StreamInputEnd.Eof });
+        Assert.Equal(qualifies, observer.GetToolContinuationOutput().HasValue);
+        if (qualifies)
+            Assert.Equal(ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(BufferedToolFinish), "model"), observer.GetToolContinuationOutput());
+    }
+
+    private static string ChildMessages(string original = ParentMessage) => original + "," + AssistantMessage + "," + ToolResult;
+
+    private static byte[] RequestBytes(string messages, string model = "model") =>
+        Encoding.UTF8.GetBytes($$"""{"model":"{{model}}","messages":[{{messages}}]}""");
+
+    private static ValueTask<RouterTicket> QueueContinuation(RouterCore router, string thread, string messages, CancellationToken ct,
+        bool stream = false, string model = "model") =>
+        router.EnqueueHttpAsync(thread, new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Stream = stream, Options = new() }, ct);
+
+    private static RouterCore StartContinuationRouter(ReadinessDeadlineTests.ManualClock clock, ContinuationBackend backend, int grace = 500,
+        ContinuationBackend? alternate = null, ContinuationBackend? independent = null)
+    {
+        var definitions = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal);
+        var handlers = new Dictionary<string, ContinuationBackend>(StringComparer.Ordinal);
+        Add("model", backend, "shared");
+        if (alternate is not null) Add("alternate", alternate, "shared");
+        if (independent is not null) Add("independent", independent, "other");
+        var router = new RouterCore(new RouterConfig
+        {
+            Engines = definitions,
+            AutoSwitch = true,
+            Scheduler = new() { MaxInflightPerEngine = 2 },
+            HttpHandlerFactory = definition => handlers[definition.Name],
+        }, null, null, clock, lifecycleFactory: _ => new Provider());
+        router.Start();
+        return router;
+
+        void Add(string model, ContinuationBackend handler, string group)
+        {
+            definitions.Add(model, new EngineDefinition
+            {
+                Name = model, Endpoint = new Uri($"http://localhost:{12_750 + definitions.Count}/v1"),
+                Lifecycle = EngineLifecycleKind.Docker, LifecycleOwner = EngineLifecycleOwner.Router, LifecycleGroup = group,
+                Docker = new DockerLifecycleConfig { Image = "fixture", RouterId = "fixture" },
+                Health = new HealthProbeDefinition { Path = "/props", IntervalMs = 10_000 },
+                Catalog = new Dictionary<string, EngineModelDefinition> { [model] = new() { Name = model } },
+                ResponseTimeoutMs = 0, ToolContinuationGraceMs = grace,
+            });
+            handlers.Add(model, handler);
+        }
+    }
+
+    private sealed class ContinuationFeed
+    {
+        private readonly ConcurrentQueue<string> _selected = new();
+        private readonly Channel<RouterEvent> _waiting = Channel.CreateUnbounded<RouterEvent>();
+
+        internal ContinuationFeed(RouterCore router)
+        {
+            router.Events.Subscribe(value =>
+            {
+                if (value is { Kind: "request.selected", TicketId: { } id }) _selected.Enqueue(id);
+                if (value.Kind == "request.waiting") _waiting.Writer.TryWrite(value);
+            });
+        }
+
+        internal string[] Selections() => _selected.ToArray();
+
+        internal async Task WaitAsync(RouterTicket ticket, string reason, CancellationToken ct, string? accepted = null)
+        {
+            while (true)
+            {
+                var value = await _waiting.Reader.ReadAsync(ct);
+                if (value.TicketId == ticket.Id && value.QueueDispatch is { } dispatch &&
+                    dispatch.Reason == reason && (accepted is null || dispatch.AcceptedDrainScope == accepted)) return;
+            }
+        }
+    }
+
+    private sealed class ContinuationBackend : FakeEngineHandler
+    {
+        private readonly ConcurrentQueue<Answer> _answers = new();
+
+        internal ContinuationBackend(int slots, string model)
+        {
+            NCtx = 4_096;
+            TotalSlots = slots;
+            LoadedModels = [model];
+        }
+
+        internal Answer Plan(string body, bool stream = false)
+        {
+            var answer = new Answer(body, stream);
+            _answers.Enqueue(answer);
+            return answer;
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Method != HttpMethod.Post) return await base.SendAsync(request, ct);
+            if (_answers.TryDequeue(out var answer)) return await answer.ReplyAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(OrdinaryFinish) };
+        }
+
+        internal sealed class Answer(string body, bool stream)
+        {
+            internal TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            internal void Release() => _release.TrySetResult();
+
+            internal async Task<HttpResponseMessage> ReplyAsync(CancellationToken ct)
+            {
+                Entered.TrySetResult();
+                await _release.Task.WaitAsync(ct);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(body, Encoding.UTF8, stream ? "text/event-stream" : "application/json"),
+                };
+            }
+        }
+    }
+}

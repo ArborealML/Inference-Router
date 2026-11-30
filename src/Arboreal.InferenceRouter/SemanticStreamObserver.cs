@@ -58,13 +58,14 @@ internal readonly record struct ExactLengthStreamEvidence(
 /// <summary>Observes fully framed SSE data on the upstream producer. Parsing is synchronous and commits
 /// only scalars. The ticket's terminal owner can take a consistent snapshot while the producer unwinds.</summary>
 internal sealed class SemanticStreamObserver(TimeProvider clock, string expectedModel, ulong expectedChoices,
-    bool requireExactLength = false, long? startedTimestamp = null)
+    bool requireExactLength = false, long? startedTimestamp = null, bool observeToolContinuation = false)
 {
     internal const int MaxModelUtf8Bytes = 512;
     private const int MaxChoices = sizeof(ulong) * 8;
     private static readonly JsonReaderOptions s_json = new() { MaxDepth = 32 };
 
     private readonly object _gate = new();
+    private readonly ToolContinuationStream? _toolContinuation = observeToolContinuation && expectedChoices == 1 ? new() : null;
     private readonly long _started = startedTimestamp ?? clock.GetTimestamp();
     private readonly ExactLengthEvidence? _exact = requireExactLength ? new() : null;
     private TimeSpan? _firstRawByte;
@@ -105,12 +106,14 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
     {
         if (payload.IsEmpty)
         {
+            _toolContinuation?.Invalidate();
             if (_exact is { } exact)
             {
                 lock (_gate) exact.Invalid = true;
             }
             return false;
         }
+        if (_sawDone) _toolContinuation?.Invalidate();
         if (payload.SequenceEqual("[DONE]"u8))
         {
             lock (_gate)
@@ -161,6 +164,12 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             return chunk.SemanticOutput;
         }
     }
+
+    // The upstream producer calls this after the final framed read.
+    internal ToolContinuationTranscript.Output? GetToolContinuationOutput() =>
+        _end == StreamInputEnd.Eof && !_sawError && !_invalidPayload && !_invalidModel && !_unverifiedChoice &&
+        _identity is not (StreamModelIdentity.Mismatch or StreamModelIdentity.Conflicting) &&
+        _seenChoices == 1 && _finishedChoices == 1 ? _toolContinuation?.Finish() : null;
 
     internal ExactLengthStreamEvidence GetExactLengthEvidence()
     {
@@ -260,6 +269,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             {
                 reader.Read();
                 var isError = reader.TokenType == JsonTokenType.StartObject;
+                if (reader.TokenType != JsonTokenType.Null) _toolContinuation?.Invalidate();
                 reader.Skip();
                 // Only a fully consumed error object outlives a later parse failure in this event.
                 chunk.Error |= isError;
@@ -300,7 +310,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         chunk.InvalidPayload |= reader.TokenType != JsonTokenType.EndObject || reader.Read();
     }
 
-    private static void ReadChoices(ref Utf8JsonReader reader, ref Chunk chunk)
+    private void ReadChoices(ref Utf8JsonReader reader, ref Chunk chunk)
     {
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
         {
@@ -314,8 +324,10 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         }
     }
 
-    private static void ReadChoice(ref Utf8JsonReader reader, ref Chunk chunk)
+    private void ReadChoice(ref Utf8JsonReader reader, ref Chunk chunk)
     {
+        _toolContinuation?.ObserveChoice();
+        var sawDelta = false;
         var index = -1;
         var sawIndex = false;
         var sawFinish = false;
@@ -334,6 +346,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             else if (reader.ValueTextEquals("finish_reason"u8))
             {
                 reader.Read();
+                _toolContinuation?.ObserveFinish(ref reader, sawFinish);
                 finished = !sawFinish && IsNonemptyString(reader);
                 length = finished && reader.ValueTextEquals("length"u8);
                 sawFinish = true;
@@ -342,12 +355,21 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             else if (reader.ValueTextEquals("text"u8))
             {
                 reader.Read();
+                if (reader.TokenType != JsonTokenType.Null) _toolContinuation?.Invalidate();
                 chunk.SemanticOutput |= IsNonemptyString(reader);
                 reader.Skip();
             }
             else if (reader.ValueTextEquals("delta"u8))
             {
                 reader.Read();
+                if (_toolContinuation is { } tracking)
+                {
+                    if (sawDelta) tracking.Invalidate();
+                    var toolReader = reader;
+                    try { tracking.ObserveDelta(ref toolReader); }
+                    catch (Exception error) when (ToolContinuationTranscript.InvalidJson(error)) { tracking.Invalidate(); }
+                    sawDelta = true;
+                }
                 chunk.SemanticOutput |= ReadDelta(ref reader, ref chunk.NonTextDelta);
             }
             else

@@ -209,6 +209,10 @@ public sealed class EngineDefinition
     /// engine has started answering, a long generation is never cut off — this bounds a wedged
     /// engine, not a slow completion. Over the limit the ticket fails `engine_timeout` (504).</summary>
     public int ResponseTimeoutMs { get; init; } = 600_000;
+    /// <summary>Opportunity for a matching local tool continuation after physical release. Zero disables it.</summary>
+    public int ToolContinuationGraceMs { get; init; } = 500;
+    /// <summary>Physical service in the parent and preferred descendants before preference yields.</summary>
+    public int ToolContinuationServiceBudgetMs { get; init; } = 15_000;
     /// <summary>HTTP SSE timeout on a pending upstream read after the first byte. Zero disables it.</summary>
     public int StreamIdleTimeoutMs { get; init; }
     /// <summary>Legacy forward-only flag. A false value does not grant lifecycle authority.</summary>
