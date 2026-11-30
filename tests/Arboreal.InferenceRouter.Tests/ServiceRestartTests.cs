@@ -56,6 +56,8 @@ public sealed class ServiceRestartTests : IDisposable
         var engine = router.Engines["fake"];
         var current = Ready();
         var successor = Ready();
+        var inactive = new AirServiceRestart.ServiceState("", "inactive", "dead", "notify", "success");
+        var inactiveObserved = ConfigReloadWireTests.Gate();
         var nextReady = ConfigReloadWireTests.Gate();
         using var output = new StringWriter();
         using var errors = new StringWriter();
@@ -64,6 +66,14 @@ public sealed class ServiceRestartTests : IDisposable
         var listening = control.RunAsync(router, app.Lifetime, original.Fingerprint,
             () => ServerApp.BackgroundConfiguration.Read(ConfigurationPath).Fingerprint);
         var stopped = app.WaitForShutdownAsync(ct);
+        Task<AirServiceRestart.ServiceState> ReadService(CancellationToken _)
+        {
+            if (nextReady.Task.IsCompleted) return Task.FromResult(successor);
+            if (!stopped.IsCompletedSuccessfully) return Task.FromResult(current);
+            inactiveObserved.TrySetResult();
+            return Task.FromResult(inactive);
+        }
+
         using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
         using var observer = await http.GetAsync("/admin/events?ticket=quiet", HttpCompletionOption.ResponseHeadersRead, ct);
         using var firstBody = PostMessage("first", stream: true);
@@ -81,8 +91,7 @@ public sealed class ServiceRestartTests : IDisposable
             Assert.Same(engine, reserved);
             try
             {
-                var restart = AirServiceRestart.RestartAsync(_dir.FullName, _ => Task.FromResult(
-                    nextReady.Task.IsCompleted ? successor : current), output, errors, ct);
+                var restart = AirServiceRestart.RestartAsync(_dir.FullName, ReadService, output, errors, ct);
                 await ConfigReloadWireTests.WaitUntilAsync(() => router.ServiceDraining, ct);
                 using var overlapping = new StringWriter();
                 Assert.Equal(1, await AirServiceRestart.RestartAsync(_dir.FullName, _ => Task.FromResult(current),
@@ -113,6 +122,7 @@ public sealed class ServiceRestartTests : IDisposable
 
                 await listening.WaitAsync(ct);
                 await stopped.WaitAsync(ct);
+                await inactiveObserved.Task.WaitAsync(ct);
                 Assert.True(control.RestartCommitted);
                 Assert.False(restart.IsCompleted);
                 Assert.Empty(await observer.Content.ReadAsStringAsync(ct));

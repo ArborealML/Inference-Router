@@ -10,6 +10,7 @@ namespace Arboreal.InferenceRouter.Cli;
 internal static class AirBackgroundService
 {
     internal const string Unit = "arboreal-inference-router.service";
+    internal const int StartTimeoutSeconds = 90;
 
     internal static async Task<int> ServeAsync(string[] args)
     {
@@ -86,7 +87,8 @@ internal static class AirBackgroundService
     {
         var start = new ProcessStartInfo("/usr/bin/systemd-run") { UseShellExecute = false };
         foreach (var argument in new[] { "--user", "--collect", "--quiet", "--service-type=notify",
-            "--expand-environment=no", "--property=TimeoutStartSec=90s", "--unit=" + Unit,
+            "--expand-environment=no", "--unit=" + Unit,
+            FormattableString.Invariant($"--property=TimeoutStartSec={StartTimeoutSeconds}s"),
             "--property=RuntimeDirectory=" + AirServiceRestart.RuntimeDirectory, "--property=RuntimeDirectoryMode=0700",
             FormattableString.Invariant($"--property=RestartForceExitStatus={AirServiceRestart.RestartExitCode}"),
             FormattableString.Invariant($"--property=SuccessExitStatus={AirServiceRestart.RestartExitCode}"),

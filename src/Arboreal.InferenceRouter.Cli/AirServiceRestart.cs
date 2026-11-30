@@ -19,7 +19,9 @@ internal static class AirServiceRestart
     private const int FingerprintSize = 32;
 
     private static readonly TimeSpan HandshakeLimit = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan StartupLimit = TimeSpan.FromSeconds(100);
+    // Once committed, the old host still shuts down before systemd starts the replacement.
+    private static readonly TimeSpan ReadinessLimit =
+        new HostOptions().ShutdownTimeout + TimeSpan.FromSeconds(AirBackgroundService.StartTimeoutSeconds + 10);
     private static readonly TimeSpan ReadinessInterval = TimeSpan.FromMilliseconds(200);
 
     internal static string? ServiceSocketPath()
@@ -104,7 +106,7 @@ internal static class AirServiceRestart
 
             committed = true;
             using var startup = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            startup.CancelAfter(StartupLimit);
+            startup.CancelAfter(ReadinessLimit);
             while (true)
             {
                 var next = await readService(startup.Token).ConfigureAwait(false);
@@ -120,7 +122,8 @@ internal static class AirServiceRestart
                     await output.WriteLineAsync("AIR restarted and is ready.".AsMemory(), CancellationToken.None).ConfigureAwait(false);
                     return 0;
                 }
-                if (next.Failed || next.Active is "inactive")
+                // A clean exit can be visible before systemd reports the new invocation.
+                if (next.Failed)
                 {
                     await error.WriteLineAsync("The replacement AIR service failed to become ready. Inspect its user journal.".AsMemory(), CancellationToken.None)
                         .ConfigureAwait(false);

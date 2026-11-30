@@ -7,7 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.251 — drain accepted inference and verify the ready successor of the local Linux AIR background user service (§§6, 11, 14).
+- v0.12.251 — drain accepted inference and verify the ready successor of the local Linux AIR background user service across the clean exit between invocations (§§6, 11, 14).
 - v0.12.250 — resume saved concurrency expansion from a consumed clean-idle receipt and freshly verified native resident. Bind each control edit to a per-target revision (§§6, 7.6).
 - v0.12.249 — persist an operator admission target for a managed host, engine and concrete model. Reconcile it with verified capacity and current context demand through a drain before native expansion (§§6, 7.6, 11).
 - v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident, including after the parent’s successful HTTP connection closes (§§5.5, 7, 7.7).
@@ -5691,8 +5691,10 @@ listener and environment from the unchanged systemd unit on restart. A disconnec
 configuration before commit restores admission. Only one restart command owns the drain.
 The committed process exits with its dedicated restart status after shutdown. Systemd then
 starts the same unit and waits for `READY=1`. The command reports success only after confirming
-a different ready invocation that read the validated configuration. Start failures and a
-configuration edit between validation and replacement readback return a nonzero result.
+a different ready invocation that read the validated configuration. A clean inactive state
+between invocations keeps the readiness wait open. The bounded wait covers the old host's
+shutdown, the unit's 90-second startup timeout and controller readback. A reported service
+failure, an elapsed deadline or a configuration mismatch returns a nonzero result.
 Interrupting the CLI's readiness wait after commit leaves the service manager's restart in progress.
 Use `--foreground` for external supervision. Other platforms and the explicitly enrolled
 protected serving roles run the host in the CLI process. Client verbs construct HTTP requests and
