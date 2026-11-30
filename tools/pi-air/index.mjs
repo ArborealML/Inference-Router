@@ -1,4 +1,5 @@
 import { estimateTokens, getPackageDir, SettingsManager, shouldCompact } from "@earendil-works/pi-coding-agent";
+import { clampThinkingLevel, collapseSystemMessages } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -15,7 +16,8 @@ class PermanentTicketError extends Error {}
 
 const contextWarning = "AIR reduced the output limit for this response because the context window is nearly full. Use the context-management tools available in this session to compact if appropriate. If already compacting, finish that work.";
 // Pi estimates text at four characters per token. Include the extra message framing.
-const contextWarningTokens = Math.ceil(contextWarning.length / 4) + 4;
+const systemMessageFramingTokens = 4;
+const contextWarningTokens = Math.ceil(contextWarning.length / 4) + systemMessageFramingTokens;
 
 const entryType = "air-context";
 const numericHeader = "X-Inference-Context";
@@ -128,6 +130,69 @@ function observeSpeed(req, chunk, now) {
         previousPhase !== req.phase;
 }
 
+const nativeEffortBudgets = new Map([
+    ["off", "off"], ["none", "off"], ["low", 50], ["medium", 75], ["high", 75],
+    ["xhigh", 100], ["max", 100], ["maximum", 100],
+]);
+
+function isEffortAssistant(message, model) {
+    return message.role === "assistant" && message.provider === model.provider && message.model === model.id &&
+        message.api === model.api && message.stopReason !== "error" && message.stopReason !== "aborted";
+}
+
+function effortHistoryTranscript(transcript, model, pendingLevel, readBranch) {
+    const {messages} = collapseSystemMessages(transcript);
+    const result = [];
+    let activeBudget;
+    let markerCount = 0;
+    function appendChange(budget) {
+        if (budget === undefined || budget === activeBudget) return;
+        const content = budget === "off" ? "Reasoning Effort: off\n\n" :
+            `Reasoning Effort: ${budget} (range 1-100, the higher the value, the more thorough the reasoning)\n\n`;
+        result.push({role: "system", content, timestamp: 0});
+        activeBudget = budget;
+        markerCount++;
+        return content;
+    }
+    // Native metadata travels with the projected assistant. For older records, an
+    // earlier active-branch setting is evidence only for its own retained assistant.
+    let bySource;
+    const sourceKey = message => Number.isSafeInteger(message.timestamp) &&
+        JSON.stringify([message.timestamp, message.responseId ?? null]);
+    function readHistoricalEffort(message) {
+        if (!bySource) {
+            bySource = new Map();
+            const settings = [];
+            for (const entry of readBranch()) {
+                if (entry.type === "thinking_level_change") {
+                    settings.push({time: Date.parse(entry.timestamp), budget: nativeEffortBudgets.get(entry.thinkingLevel)});
+                } else if (entry.type === "message" && isEffortAssistant(entry.message, model)) {
+                    // The assistant timestamp comes from generation start. A setting may
+                    // have been logged while its response was still streaming.
+                    const budget = settings.findLast(setting => setting.time <= entry.message.timestamp)?.budget;
+                    const source = sourceKey(entry.message);
+                    // Projection can replace a message's content. Only a unique source
+                    // on this branch can supply a setting when object identity is lost.
+                    if (source) bySource.set(source, bySource.has(source) ? undefined : budget);
+                }
+            }
+        }
+        return bySource.get(sourceKey(message));
+    }
+    for (const message of messages) {
+        // Pi omits assistants with no tool calls or non-blank text from this wire dialect.
+        if (isEffortAssistant(message, model) && (message.content ?? []).some(block =>
+            block.type === "toolCall" || block.type === "text" && block.text.trim())) {
+            const budget = nativeEffortBudgets.get(message.providerThinkingLevel) ??
+                nativeEffortBudgets.get(message.thinkingLevel) ?? readHistoricalEffort(message);
+            appendChange(budget);
+        }
+        result.push(message);
+    }
+    const pendingMarker = appendChange(nativeEffortBudgets.get(pendingLevel));
+    return {transcript: {...transcript, messages: result}, pendingMarker, markerCount};
+}
+
 export default async function air(pi) {
     const {captureInference: captureSensitivityGuard, readCatalog: readScopedCatalog} = attachSessionSensitivity(pi);
     const base = process.env.PI_AIR_BASE_URL;
@@ -164,7 +229,7 @@ export default async function air(pi) {
     const active = new Set();
     const agentRequestHeaders = new WeakSet();
     // A caller can replace the system message while preserving the rest of Pi's prepared turn.
-    let preparedMessages;
+    let preparedMessages, pendingEffort;
     const summaries = new WeakMap();
     const currentRequests = () => Array.from(active).filter(req => req.branch === branch);
     const requestKey = req => req.ticket || req.clientId;
@@ -469,9 +534,25 @@ export default async function air(pi) {
         if (contextMode === "preview-disabled")
             throw new Error("A saved AIR context floor is active. Use /context floor off or restart Pi with the numeric context preview enabled.");
         if (!capacity) throw new Error("AIR has no usable context window for " + requestModel.id + ". Use /context default or choose another window.");
+        const row = catalog.models.get(requestModel.id);
+        if (!row) throw new Error("AIR cannot serve the captured model. Check /model.");
+        const wire = row.wire;
+        const wireModel = {...requestModel, ...piModel(row, capacity, engines), contextWindow: capacity, maxTokens};
+        let historyRequest, effortHistory;
+        if (mainRequest && !scopedDiscovery && floor == null && wire.effortHistory) {
+            // Pi can sample a new setting when it repeats a failed assistant request.
+            // Keep the original effective level until that boundary completes.
+            historyRequest = pendingEffort?.model === requestModel.id ? pendingEffort :
+                {model: requestModel.id, level: clampThinkingLevel(wireModel, options.reasoning ?? "off")};
+            effortHistory = effortHistoryTranscript(transcript, wireModel, historyRequest.level,
+                () => ctx.sessionManager.getBranch());
+            wireModel.compat.supportsMidConvoSystemMessages = true;
+        }
         // The new prompt and tool definitions can arrive after /context validated the prior turn.
         // Compaction and other auxiliary calls may have their own, shorter transcript.
-        const estimatedInput = transcript.messages.reduce((total, message) => total + estimateTokens(message), 0);
+        const requestTranscript = effortHistory?.transcript ?? transcript;
+        const estimatedInput = requestTranscript.messages.reduce((total, message) => total + estimateTokens(message), 0) +
+            (effortHistory?.markerCount ?? 0) * systemMessageFramingTokens;
         // A caller may supply a shorter transcript than the prior session usage suggests.
         // Pi's agent loop carries defaults in its model, while maxTokens is a request limit.
         const requested = Math.min(maxTokens, options.maxTokens ?? maxTokens);
@@ -482,11 +563,10 @@ export default async function air(pi) {
             if (mainRequest) budgetRefused = true;
             throw new Error("The estimated AIR prompt and output reserve exceed this window. Select a larger /context or use /compact.");
         }
-        if (mainRequest) budgetRefused = false;
-        const row = catalog.models.get(requestModel.id);
-        if (!row) throw new Error("AIR cannot serve the captured model. Check /model.");
-        const wire = row.wire;
-        const wireModel = piModel(row, capacity, engines);
+        if (mainRequest) {
+            budgetRefused = false;
+            pendingEffort = historyRequest;
+        }
         if (!wire.template && options.reasoning && options.reasoning !== "off" && !wire.efforts.includes(options.reasoning))
             throw new Error("The requested reasoning effort is unavailable across this model’s AIR routes.");
         let req;
@@ -505,16 +585,35 @@ export default async function air(pi) {
         let costInvocation;
         let protectedTicket = false;
         let scopedCost;
-        const original = adapter.streamSimple({...requestModel, ...wireModel, contextWindow: capacity, maxTokens}, transcript, {
-            ...options, signal: req?.signal ?? options.signal, maxTokens: reserve, maxRetries: 0,
+        const original = adapter.streamSimple(wireModel, requestTranscript, {
+            ...options, ...(historyRequest && {reasoning: historyRequest.level}),
+            signal: req?.signal ?? options.signal, maxTokens: reserve, maxRetries: 0,
             onPayload: async (payload, providerModel) => {
                 let body = await options.onPayload?.(payload, providerModel) ?? payload;
                 if (warnModel) {
                     // The managed Qwen template rejects late system inputs. Its generation
                     // suffix can render the same standalone system turn after the tool results.
-                    body = wire.hyper
-                        ? {...body, chat_template_kwargs: {...body.chat_template_kwargs, air_context_warning: contextWarning}}
-                        : {...body, messages: [...body.messages, {role: "system", content: contextWarning}]};
+                    if (wire.hyper) {
+                        body = {...body, chat_template_kwargs: {...body.chat_template_kwargs, air_context_warning: contextWarning}};
+                    } else {
+                        const warning = {role: "system", content: contextWarning};
+                        const last = body.messages.at(-1);
+                        const atEffortBoundary = effortHistory?.pendingMarker &&
+                            last?.role === "system" && last.content === effortHistory.pendingMarker;
+                        const messages = atEffortBoundary ? [...body.messages.slice(0, -1), warning, last] :
+                            [...body.messages, warning];
+                        body = {...body, messages};
+                    }
+                }
+                const template = body.chat_template_kwargs;
+                if (historyRequest) {
+                    const effort = historyRequest.level === "off" ? undefined : historyRequest.level;
+                    if (body.model !== requestModel.id || template?.enable_thinking !== (effort !== undefined) ||
+                        template.reasoning_effort !== effort || body.reasoning_effort !== undefined)
+                        throw new Error("AIR model or thinking controls changed while preparing an effort history request.");
+                    body = {...body, chat_template_kwargs: {...template, air_effort_history: "v1"}};
+                } else if (Object.hasOwn(template ?? {}, "air_effort_history")) {
+                    throw new Error("AIR effort history is unavailable for this request.");
                 }
                 if (!wire.template) return openAIWireBody(body, wire);
                 if (!mainRequest) return body;
@@ -575,6 +674,7 @@ export default async function air(pi) {
                 if (JSON.stringify(wire) !== JSON.stringify(catalog.models.get(requestModel.id)?.wire))
                     throw new Error("AIR model routing capabilities changed. Retry with the current model.");
                 const {response, receipt} = await sendScoped(input, {...init, headers, redirect: "error"}, underlying, () => {
+                    if (historyRequest) throw new Error("AIR session routing changed before dispatch. Retry the request.");
                     protectedTicket = true;
                 });
                 const ticket = response.headers.get("X-Inference-Ticket");
@@ -597,6 +697,10 @@ export default async function air(pi) {
         const attributed = createAssistantMessageEventStream();
         void (async () => {
             for await (const event of original) {
+                if (event.type === "done" && historyRequest) {
+                    event.message.providerThinkingLevel = historyRequest.level;
+                    if (pendingEffort === historyRequest) pendingEffort = undefined;
+                }
                 if ((costTicket || protectedTicket) && (event.type === "done" || event.type === "error")) {
                     const message = event.type === "done" ? event.message : event.error;
                     const signal = req?.signal ?? options.signal;
@@ -702,7 +806,7 @@ export default async function air(pi) {
         ctx = context;
         updateTicketUI();
         budgetRefused = false;
-        turnSelection = undefined;
+        turnSelection = pendingEffort = undefined;
         choices = new Map();
         priority = undefined;
         const origin = branch;
@@ -776,9 +880,10 @@ export default async function air(pi) {
         if (workingLabel) ctx?.ui.setWorkingMessage(undefined);
         runningTools.clear();
         workingLabel = undefined;
-        ctx = lifetime = branch = latest = speedRequest = turnSelection = undefined;
+        ctx = lifetime = branch = latest = speedRequest = turnSelection = pendingEffort = undefined;
     });
     pi.on("message_start", (event, context) => {
+        if (event.message.role === "user" || event.message.role === "custom") pendingEffort = undefined;
         if (event.message.role !== "user") return;
         const model = context.model;
         turnSelection = model?.provider === "air" ? resolveSelection(model, selected(model.id)) : undefined;
@@ -797,7 +902,7 @@ export default async function air(pi) {
             runningTools.clear();
             updateTicketUI();
         }
-        turnSelection = undefined;
+        turnSelection = pendingEffort = undefined;
         if (ctx) await publish();
     });
     pi.on("context_with_system", event => { preparedMessages = new WeakSet(event.messages); });
