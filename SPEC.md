@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.250)
+Status: draft, continuously revised (v0.12.251)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.251 — drain accepted inference and verify the ready successor of the local Linux AIR background user service (§§6, 11, 14).
 - v0.12.250 — resume saved concurrency expansion from a consumed clean-idle receipt and freshly verified native resident. Bind each control edit to a per-target revision (§§6, 7.6).
 - v0.12.249 — persist an operator admission target for a managed host, engine and concrete model. Reconcile it with verified capacity and current context demand through a drain before native expansion (§§6, 7.6, 11).
 - v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident, including after the parent’s successful HTTP connection closes (§§5.5, 7, 7.7).
@@ -3799,6 +3800,9 @@ Admin/control (not OpenAI-compatible, our own contract):
   The router reserves space before accepting a POST, with at most 32 pending and 288 total
   operations. When either limit prevents admission, it returns retryable 503
   `too_many_switch_operations` before starting the waiter. Only expired records can be reclaimed.
+- During a local service restart drain (§11), new `POST /v1/chat/completions`,
+  `POST /v1/completions` and `POST /admin/switch` requests receive HTTP 503,
+  the lowercase error code `service_draining` and `Retry-After: 1`.
 - `GET /admin/config/reload` reads the current configuration generation. `POST /admin/config/reload`
   applies the startup file to that generation (§7.7). Both routes require the startup reload bearer
   credential. Both return 200, `Cache-Control: no-store`, a strong `ETag` and a PascalCase
@@ -5619,6 +5623,7 @@ The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnec
 air completion bash|powershell|zsh|fish
 air serve [--config f.toml] [--listen url] [--foreground]
 air stop [--force]
+air restart
 air chat [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air complete [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air models [--server url]
@@ -5667,6 +5672,28 @@ three omitted they open `~/arboreal/inference-router/router.toml` in the user's 
 On Linux, ordinary `air serve` starts a transient systemd user service named
 `arboreal-inference-router.service` and returns when the HTTP host signals readiness.
 `air stop` waits for graceful shutdown. `air stop --force` sends SIGKILL to processes in that unit.
+
+`air restart` uses the local owner's systemd user session and an invocation-specific Unix socket
+in the unit's owner-only runtime directory. It takes no path, listener, server or token options.
+A running unit started by an older release requires one ordinary stop and start with the new
+`air serve` before it can participate. Foreground and protected serving roles use their own supervisors.
+
+Restart closes new inference and administrative switch admission while the original queued
+requests, active responses, model switches and detached inference exchanges finish. The
+dispatcher stays active, and ticket lookup and cancellation stay available. The chat and
+completion endpoints and explicit switch submission return HTTP 503 with `Retry-After: 1` and
+the usual lowercase error envelope with code `service_draining`. Configuration reload, target
+reset and concurrency edits cannot publish during the drain. Event subscriptions remain usable
+during the drain and close when the committed router stops.
+
+At handoff AIR validates the startup configuration file and reads the same working directory,
+listener and environment from the unchanged systemd unit on restart. A disconnect or invalid
+configuration before commit restores admission. Only one restart command owns the drain.
+The committed process exits with its dedicated restart status after shutdown. Systemd then
+starts the same unit and waits for `READY=1`. The command reports success only after confirming
+a different ready invocation that read the validated configuration. Start failures and a
+configuration edit between validation and replacement readback return a nonzero result.
+Interrupting the CLI's readiness wait after commit leaves the service manager's restart in progress.
 Use `--foreground` for external supervision. Other platforms and the explicitly enrolled
 protected serving roles run the host in the CLI process. Client verbs construct HTTP requests and
 read the router's responses directly.
@@ -6935,6 +6962,9 @@ actual provider's admission contract.
   `ConfigReloadWireTests`): literal 400 envelopes for nonobject roots and invalid string kinds, no
   thread registration or switch operation on refusal, available topology changes after malformed
   switch input, and the existing target-reset authentication and tag checks.
+- **Background service restart** (`ServiceRestartTests`): exercise a busy drain with queued
+  work and streaming responses, a competing restart, cancellation, invalid configuration and
+  ready replacement readback over the owner-local control socket.
 - **Configuration reload** (`ConfigReloadWireTests`, `ConfigReloadRaceTests`): authenticated
   file apply, generation readback and rejection, exact stream bytes and a held native switch,
   queue and shutdown ordering, idle external retirement, detached response disposal, and

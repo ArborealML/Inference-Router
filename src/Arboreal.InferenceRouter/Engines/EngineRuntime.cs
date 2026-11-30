@@ -200,14 +200,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         if (def.LifecycleGroup is not null && !localManaged)
             throw new RouterConfigException("Local lifecycle engines must be bound through their router group.");
         config.ValidateLifecycleTopology(def, manager is null ? null : manager.OwnsCommissioned);
-        if (!localManaged && def.Docker?.HasUnqualifiedTargetDocker == true)
-            throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}: serving-tier Docker targets require host qualification before activation");
-        if (!localManaged && def.Docker?.HasUnqualifiedLaunchOptions == true)
-        {
-            var fields = def.Docker.ContainerPolicy is null
-                ? "docker.entrypoint and docker.ipc_mode" : "Docker container policy options";
-            throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}: {fields} require host qualification before activation");
-        }
+        ValidateLaunchOptions(def, localManaged);
         _lifecycleBinding = BindLifecycle(def, lifecycle, localManaged);
         if (hostEnrollment is { } enrollment &&
             (!def.HasExplicitRouterLifecycle || enrollment.Engine != def.Name || enrollment.RouterId != def.Docker?.RouterId ||
@@ -313,6 +306,25 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     /// out once at startup: the request path must not re-derive config.</summary>
     internal TimeSpan? ResponseTimeout { get; }
     internal TimeSpan? StreamIdleTimeout { get; }
+
+    internal static void ValidateOrdinaryStartup(EngineDefinition definition)
+    {
+        ValidateLaunchOptions(definition, localManaged: definition.LifecycleGroup is not null);
+        if (definition.ResolveLifecycleOwner() == EngineLifecycleOwner.Router)
+            DockerLifecycleProvider.ValidateDaemonAddress(definition.Docker!.Socket, definition.Name);
+    }
+
+    private static void ValidateLaunchOptions(EngineDefinition def, bool localManaged)
+    {
+        if (!localManaged && def.Docker?.HasUnqualifiedTargetDocker == true)
+            throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}: serving-tier Docker targets require host qualification before activation");
+        if (!localManaged && def.Docker?.HasUnqualifiedLaunchOptions == true)
+        {
+            var fields = def.Docker.ContainerPolicy is null
+                ? "docker.entrypoint and docker.ipc_mode" : "Docker container policy options";
+            throw new RouterConfigException($"engine.{WireText.Ident(def.Name)}: {fields} require host qualification before activation");
+        }
+    }
 
     private static LifecycleBinding? BindLifecycle(EngineDefinition def, IEngineLifecycleProvider? provider, bool localManaged)
     {

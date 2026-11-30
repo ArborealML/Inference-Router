@@ -8,7 +8,7 @@ internal static class ShellCompletion
 {
     private static readonly string[] Shells = ["bash", "powershell", "zsh", "fish"];
     private static readonly string[] Commands =
-        ["serve", "stop", "chat", "complete", "models", "status", "top", "events", "threads", "switch", "config", "tickets", "tune", "concurrency", "completion", "help"];
+        ["serve", "stop", "restart", "chat", "complete", "models", "status", "top", "events", "threads", "switch", "config", "tickets", "tune", "concurrency", "completion", "help"];
     private static readonly string[] ServerOptions = ["-s", "--server"];
     private static string[] Options(string command) => command switch
     {
@@ -98,7 +98,7 @@ internal static class ShellCompletion
             return models.Where(model => name is not null && (model.Id.Equals(name, StringComparison.OrdinalIgnoreCase) ||
                 model.Aliases.Contains(name, StringComparer.OrdinalIgnoreCase))).SelectMany(model => model.Profiles.Select(profile => profile.Name));
         }
-        return (command == "top" ? options : options.Append("--json")).Where(option => !prior.Contains(option, StringComparer.Ordinal));
+        return (command is "top" or "restart" ? options : options.Append("--json")).Where(option => !prior.Contains(option, StringComparer.Ordinal));
     }
 
     private static IEnumerable<string> PathCandidates(string prefix)

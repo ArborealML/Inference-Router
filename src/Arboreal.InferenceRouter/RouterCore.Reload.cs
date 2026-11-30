@@ -80,7 +80,7 @@ public sealed partial class RouterCore
     {
         lock (_gate)
         {
-            var engine = _closing || _localGroups.ContainsKey(name) || _hostManager?.Owns(name) == true
+            var engine = _closing || _serviceDraining || _localGroups.ContainsKey(name) || _hostManager?.Owns(name) == true
                 ? null : CurrentGeneration.Engines.GetValueOrDefault(name);
             if (engine is not null)
             {
@@ -109,7 +109,7 @@ public sealed partial class RouterCore
     {
         lock (_gate)
         {
-            if (_closing) return NativeTargetResetStatus.Closing;
+            if (_closing || _serviceDraining) return NativeTargetResetStatus.Closing;
             var current = CurrentGeneration;
             if (_nativeResetStartupInstance is null || instance != _nativeResetStartupInstance ||
                 current.Number != expectedGeneration)
@@ -136,6 +136,7 @@ public sealed partial class RouterCore
         {
             previous = CurrentGeneration;
             if (_closing) return (ConfigReloadStatus.Closing, previous.Number);
+            if (_serviceDraining) return (ConfigReloadStatus.Busy, previous.Number);
             if (previous.Number != expected) return (ConfigReloadStatus.Stale, previous.Number);
         }
         var file = previous.File;
@@ -158,6 +159,7 @@ public sealed partial class RouterCore
             lock (_gate)
             {
                 if (_closing) return (ConfigReloadStatus.Closing, CurrentGeneration.Number);
+                if (_serviceDraining) return (ConfigReloadStatus.Busy, CurrentGeneration.Number);
                 if (!ReferenceEquals(previous, CurrentGeneration)) return (ConfigReloadStatus.Stale, CurrentGeneration.Number);
                 return (caller.IsCancellationRequested ? ConfigReloadStatus.Cancelled : change, previous.Number);
             }
@@ -206,6 +208,7 @@ public sealed partial class RouterCore
             lock (_gate)
             {
                 if (_closing) return (ConfigReloadStatus.Closing, CurrentGeneration.Number);
+                if (_serviceDraining) return (ConfigReloadStatus.Busy, CurrentGeneration.Number);
                 if (!ReferenceEquals(previous, CurrentGeneration)) return (ConfigReloadStatus.Stale, CurrentGeneration.Number);
                 if (_reloadHousekeeping is not null || (topology && !IsReloadIdle(previous)))
                     return (ConfigReloadStatus.Busy, previous.Number);

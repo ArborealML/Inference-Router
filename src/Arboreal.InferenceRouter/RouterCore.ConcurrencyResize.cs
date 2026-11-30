@@ -34,7 +34,7 @@ public sealed partial class RouterCore
         if (_concurrency is null) return;
         lock (_gate)
         {
-            if (_closing) return;
+            if (_closing || _serviceRestartCommitted) return;
             if (!_concurrency.HasTargets && _laneExpansions.Count == 0)
             {
                 _concurrencyDrainTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -65,6 +65,7 @@ public sealed partial class RouterCore
         var domain = ExpansionDomain(engine, group);
         var previous = _laneExpansions.GetValueOrDefault(domain);
         if (previous is not null && (!ReferenceEquals(previous.Engine, engine) || previous.Work is not null)) return;
+        if (_serviceDraining && previous is null) return;
 
         var incumbent = engine.Capability;
         if (engine.ReadConcurrencyScope(incumbent) is not { } scope || _concurrency!.Desired(scope) is not { } desired ||

@@ -406,6 +406,7 @@ public sealed class NumericContextIngressTests
         public string ResidentModel { get; init; } = Model;
         public string? Condition { get; init; }
         public bool HoldCount { get; init; }
+        public bool HoldCancelledCount { get; init; }
         public int? HoldCountAt { get; init; }
         public bool HoldInference { get; init; }
         public volatile bool NotReady;
@@ -447,7 +448,14 @@ public sealed class NumericContextIngressTests
                     {
                         CountEntered.TrySetResult();
                         try { await ReleaseCount.Task.WaitAsync(cancellationToken); }
-                        finally { if (cancellationToken.IsCancellationRequested) CountCancelled.TrySetResult(); }
+                        finally
+                        {
+                            if (cancellationToken.IsCancellationRequested)
+                            {
+                                CountCancelled.TrySetResult();
+                                if (HoldCancelledCount) await ReleaseCount.Task;
+                            }
+                        }
                     }
                     if (request.RequestUri.AbsolutePath == "/api/request-fit")
                     {
