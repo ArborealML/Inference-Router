@@ -7,7 +7,7 @@ status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-26T01:06:00Z'
-updated_date: '2026-11-30T10:50:00Z'
+updated_date: '2026-11-30T11:30:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -50,16 +50,14 @@ AIR independently selects context, physical lanes and admission target for actua
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-1. First deliver same-context lane increases for one managed host. On ordinary dispatch wakes, take the pending tickets that could actually use the same model, quant and context, in scheduler order. Respect thread limits, exact profile pins, tool-continuation fairness and alternate routes. Count each ticket once. After drain, require enough independent work to use an additional lane.
-2. Add an observation-only decision. For the same work, estimate elapsed time until the last ticket finishes if AIR keeps serving versus drains and relaunches. The keep case refills free slots during drain time. Use adopted per-host recipe timings at actual occupancy, including partial batches. Charge the upgrade for remaining active service, relaunch, readiness and lost warm-prefix prefill exactly once. Missing comparable measurements keeps the resident. Report estimates, reason and chosen recipe through existing diagnostics.
-3. Enable by host/model configuration after qualification. Require a conservative saving beyond measurement uncertainty, within configured drain/outage limits and cooldown. Consider admission room on existing physical lanes first. Recheck demand and resident generation before drain and immediately before teardown. If the advantage disappears, reopen admission. Only the existing lifecycle owner may switch. Preserve original tickets and streams. Verify target recipe, context and measured slots before dispatch. On failure reconcile ownership and apply persistent backoff.
-4. Test with a fake clock, then replay identical singleton, burst, staggered, cancellation and tool-return workloads against fixed and adaptive policies. Record completion times, peer waits, downtime and repeated swaps. Qualify one configured one-lane/two-lane pair before enabling it. Keep startup selection, context changes and downsizing in their existing milestones.
+1. Observe ordinary dispatch without reserving work. Compare configured same-host, model, quant and context recipes, initially one qualified one-lane/two-lane pair. Count each original ticket once under its own route eligibility, queue order, thread permits, deadlines, pins and tool-return fairness. Exclude speculative arrivals. Abstain if alternate routing or displaced work cannot be accounted for. Use spare verified lanes first.
+2. Compare last completion of identical active and ready work from now. Keeping the resident refills slots normally. Expansion drains conflicting uses, relaunches, verifies readiness and serves remaining work. Use adopted host measurements for exact recipes, occupancy, partial batches, workload sizes, rolling refill and cache conditions. Charge cold prefill once. Unknown evidence retains the resident. Require sustained conservative savings beyond uncertainty and bounded peer wait.
+3. Bind the explicit target, evidence, resident generation and group revision to one eligible original queued owner. The existing host manager drains only its conflict group. Before any residency-changing action, fence ownership and recompute remaining benefit from now; require independent pending work for both lanes. Lost owner or advantage reopens admission before mutation. After mutation reconcile even on cancellation. Preserve streams and ticket identity; publish capacity only after exact recipe, context and physical slots verify.
+4. Bound every drain attempt, including aborts, by host/model attempt and closure budgets, cooldown and one overall deadline including recovery. Persist backoff across restart. Report desired and verified lanes, both time estimates, uncertainty, skips, closures and outages. Test with a fake clock; replay fixed versus adaptive bursts, cancellations, tool returns, competing routes and warm/cold prefixes. Enable only for the qualified pair by configuration.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Preserve TASK-189 no-op, TASK-195 identity and TASK-196 explanation. Supersedes upsize-only policy.
-
-Independent plan review dispatched November 30 covering the finish-time comparison, drain races and qualification gates. Implementation has not started.
+Independent review of e40d7415 requested revisions. The plan now keeps an exact queued owner, counts displaced work, separates remaining costs at final recheck and budgets aborted drains. Observer first; production requires measured evidence and safe recovery. Startup selection, context changes and downsizing retain their existing scope.
 <!-- SECTION:NOTES:END -->
