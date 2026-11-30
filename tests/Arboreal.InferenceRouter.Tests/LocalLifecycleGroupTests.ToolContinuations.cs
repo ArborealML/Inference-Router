@@ -65,6 +65,74 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     [Theory(Timeout = 20_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ToolContinuationKeepsSuccessfulParentAcrossDisconnect(bool afterPhysicalRelease)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        using var parentConnection = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var nextAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+
+        var parent = await QueueContinuation(router, "parent", ParentMessage, parentConnection.Token);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        if (!afterPhysicalRelease)
+            router.Events.Subscribe(value =>
+            {
+                // The success event runs on the producer before it can retire its physical lease.
+                if (value.Kind == "request.completed" && value.TicketId == parent.Id) parentConnection.Cancel();
+            });
+
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        var grace = feed.WaitAsync(peer, "tool_continuation_grace", ct);
+        await Task.WhenAny(grace, nextAnswer.Entered.Task).WaitAsync(ct);
+        Assert.True(grace.IsCompletedSuccessfully);
+        if (afterPhysicalRelease) await parentConnection.CancelAsync();
+        Assert.True(parentConnection.IsCancellationRequested);
+        clock.AdvanceTo(51);
+
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        await nextAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id], feed.Selections());
+        nextAnswer.Release();
+        await Task.WhenAll(child.CompletionTask, peer.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id, peer.Id], feed.Selections());
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationKeepsSuccessfulParentAcrossDisconnectOnlyAfterSettlement()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        using var parentConnection = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+        var parent = await QueueContinuation(router, "parent", ParentMessage, parentConnection.Token);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+
+        await parentConnection.CancelAsync();
+        await Assert.ThrowsAsync<RouterRequestException>(() => parent.CompletionTask.WaitAsync(ct));
+        Assert.Equal(TicketState.Cancelled, parent.State);
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, peer.Id], feed.Selections());
+        peerAnswer.Release();
+        await Task.WhenAll(child.CompletionTask, peer.CompletionTask).WaitAsync(ct);
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData(500, 0, "stale")]
     [InlineData(500, 0, "ordinary")]
     [InlineData(500, 14_999, "late")]

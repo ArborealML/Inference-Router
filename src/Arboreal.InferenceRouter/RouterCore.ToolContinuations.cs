@@ -22,6 +22,7 @@ public sealed partial class RouterCore
         internal EngineCapability? Resident;
         internal bool PhysicalReleased;
         internal bool CapacityReleased;
+        internal bool SuccessfullySettled;
         internal ToolContinuationTranscript.Candidate? Evidence;
     }
 
@@ -39,7 +40,6 @@ public sealed partial class RouterCore
         internal readonly EngineRuntime Engine = engine;
         internal readonly EngineCapability Resident = resident;
         internal readonly RouterThread Thread = parent.Thread;
-        internal readonly CancellationToken Caller = parent.CallerToken;
         internal readonly ThreadPriority? ParentPriority = parent.Request.Options?.Priority;
         internal readonly ConfigurationGeneration Generation = attempt.Generation;
         internal readonly long Lineage = attempt.Lineage;
@@ -109,6 +109,21 @@ public sealed partial class RouterCore
             attempt.Evidence = new(prefix, finished);
     }
 
+    private void SettleToolContinuationEvidence(QueuedRequest request)
+    {
+        if (request.ToolContinuationAttempt is not { Evidence: not null } attempt || _shutdownToken.IsCancellationRequested) return;
+        var ticket = request.Ticket;
+        if (ticket.HttpDelivery is { } delivery)
+        {
+            if (!delivery.Outcome.IsCompletedSuccessfully || delivery.Outcome.Result.Code is not null) return;
+        }
+        else if (request.CallerToken.IsCancellationRequested || ticket.ExecCts?.IsCancellationRequested == true) return;
+
+        // Successful settlement precedes the caller wake. The subsequent tool request can
+        // arrive on a different connection after the original caller has closed its own.
+        attempt.SuccessfullySettled = true;
+    }
+
     private void ReleaseToolContinuationPhysical(QueuedRequest request, EngineRuntime engine)
     {
         if (request.ToolContinuationAttempt is not { } attempt)
@@ -126,8 +141,7 @@ public sealed partial class RouterCore
             {
                 var released = _clock.GetTimestamp();
                 if (attempt.CapacityReleased || _closing || _shutdownToken.IsCancellationRequested ||
-                    request.Ticket.State != TicketState.Completed || request.CallerToken.IsCancellationRequested ||
-                    request.Ticket.ExecCts?.IsCancellationRequested == true ||
+                    request.Ticket.State != TicketState.Completed || !attempt.SuccessfullySettled ||
                     request.Thread.ToolContinuationLineage != attempt.Lineage ||
                     !ReferenceEquals(attempt.Generation, CurrentGeneration) || attempt.Evidence is not { } evidence ||
                     attempt.Resident is not { Healthy: true, SwitchingToward: null } resident ||
@@ -211,7 +225,7 @@ public sealed partial class RouterCore
     private bool CheckToolOffer(ToolContinuationOffer offer, ToolContinuationDomain domain, long now)
     {
         var expired = _clock.GetElapsedTime(offer.Released, now) >= offer.Grace;
-        if (!expired && !offer.Caller.IsCancellationRequested && ReferenceEquals(CurrentGeneration, offer.Generation) &&
+        if (!expired && ReferenceEquals(CurrentGeneration, offer.Generation) &&
             offer.Thread.ToolContinuationLineage == offer.Lineage && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
             (offer.Domain is not LocalLifecycleGroup group || group.ReadDrainInterest().Owner is null &&
                 group.IsResident(offer.Engine.Name, offer.Model))) return true;

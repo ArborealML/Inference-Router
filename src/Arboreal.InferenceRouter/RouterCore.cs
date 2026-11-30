@@ -2456,7 +2456,7 @@ public sealed partial class RouterCore : IInferenceRouter
             else
             {
                 if (!ct.IsCancellationRequested) StageToolContinuation(candidate, observer.GetToolContinuationOutput());
-                Complete(ticket);
+                Complete(ticket, continuationParent: candidate);
             }
         }
         else
@@ -2469,7 +2469,7 @@ public sealed partial class RouterCore : IInferenceRouter
             gate?.Pass();      // owed bytes delivered: the ceiling is spent before any terminal work
             if (!ct.IsCancellationRequested && candidate.ToolContinuationAttempt?.Resident is not null)
                 StageToolContinuation(candidate, ToolContinuationTranscript.Buffered(bytes, upstreamModel));
-            Complete(ticket, bytes);
+            Complete(ticket, bytes, continuationParent: candidate);
         }
     }
 
@@ -2691,12 +2691,13 @@ public sealed partial class RouterCore : IInferenceRouter
         }
     }
 
-    private void Complete(RouterTicket ticket, byte[]? body = null)
+    private void Complete(RouterTicket ticket, byte[]? body = null, QueuedRequest? continuationParent = null)
     {
         if (!ticket.TryEnterTerminal()) return;
         if (!CommitWriterTerminal(ticket, TicketState.Completed, null)) return;
         ticket.DetachWaitHooks();
         RetainTerminalTicket(ticket);
+        if (continuationParent is not null) SettleToolContinuationEvidence(continuationParent);
         ticket.StoreTerminalState(TicketState.Completed);
         Previews?.UpdateState(ticket);
         // Count the ticket finished BEFORE waking the caller: a caller that awaits its own ticket and

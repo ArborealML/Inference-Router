@@ -35,7 +35,7 @@ public sealed partial class RouterCore
                 if (outcome.Code is { } code)
                     Fail(ticket, code, outcome.Message, outcome.SuppressTerminalFrame);
                 else
-                    Complete(ticket);
+                    Complete(ticket, continuationParent: candidate);
                 return;
             }
 
@@ -272,7 +272,7 @@ public sealed partial class RouterCore
                 else if (observer.SawError)
                     Fail(ticket, "engine_error", SemanticStreamObserver.ReportedError, suppressTerminalFrame: true);
                 else
-                    Complete(ticket);
+                    Complete(ticket, continuationParent: candidate);
             }
             catch (StreamIdleException) when (!ct.IsCancellationRequested)
             {

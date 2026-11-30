@@ -7,7 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident (§§5.5, 7, 7.7).
+- v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident, including after the parent’s successful HTTP connection closes (§§5.5, 7, 7.7).
 - v0.12.247 — preserve and verify DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
 
 - v0.12.246 — display binary effective Pi session sensitivity and keep it on while protected authority is unavailable (§13.2).
@@ -2536,8 +2536,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   followed by physical cleanup. When the configured HTTP SSE delivery path confirms the writer's
   outcome, confirmation must have settled successfully before cleanup. A producer that retires
   first releases capacity immediately and leaves that request on ordinary scheduling. Cleanup
-  publishes an opportunity under the admission gate. Known cancellation prevents or revokes it.
-  AIR compares the continuation again at exact take, including when it queued while the parent was still running.
+  publishes an opportunity under the admission gate. Cancellation observed before successful
+  settlement disqualifies the parent. After successful settlement, closure of the original connection
+  leaves the opportunity with the named thread. AIR compares the continuation again at exact take,
+  including when it queued while the parent was still running.
   The resident engine, capability and configuration must still match. The take consumes the
   opportunity once, including if the selected request later cancels. An accepted drain or
   an eligible higher-priority contender wins. Same-priority and lower-priority requests can
