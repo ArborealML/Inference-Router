@@ -7,7 +7,7 @@ status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-26T01:06:00Z'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-30T10:50:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -18,6 +18,10 @@ dependencies:
   - TASK-195
   - TASK-216
   - TASK-191
+references:
+  - src/Arboreal.InferenceRouter/Scheduling/PrefixAwareScheduler.cs
+  - src/Arboreal.InferenceRouter/Scheduling/LocalLifecycleGroup.cs
+  - src/Arboreal.InferenceRouter.Cli/AirTuneProgressive.Waves.cs
 priority: high
 ordinal: 184000
 ---
@@ -46,11 +50,16 @@ AIR independently selects context, physical lanes and admission target for actua
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Use adopted finite table and simple full/partial-wave estimator; active, reserved and queued demand count once across eligible alternatives. Start with admission-only changes; physical transitions reuse manager authority and TASK-190/197/198. Require service floors, conservative benefit, persistent failure backoff and bounded drain/outage. TASK-191 supplies safe startup. Test synthetic data first; enable each mode only after its applicable real TASK-154 evidence is adopted through TASK-216; unqualified modes stay disabled. Distinguish admission-only and physical changes.
+1. First deliver same-context lane increases for one managed host. On ordinary dispatch wakes, take the pending tickets that could actually use the same model, quant and context, in scheduler order. Respect thread limits, exact profile pins, tool-continuation fairness and alternate routes. Count each ticket once. After drain, require enough independent work to use an additional lane.
+2. Add an observation-only decision. For the same work, estimate elapsed time until the last ticket finishes if AIR keeps serving versus drains and relaunches. The keep case refills free slots during drain time. Use adopted per-host recipe timings at actual occupancy, including partial batches. Charge the upgrade for remaining active service, relaunch, readiness and lost warm-prefix prefill exactly once. Missing comparable measurements keeps the resident. Report estimates, reason and chosen recipe through existing diagnostics.
+3. Enable by host/model configuration after qualification. Require a conservative saving beyond measurement uncertainty, within configured drain/outage limits and cooldown. Consider admission room on existing physical lanes first. Recheck demand and resident generation before drain and immediately before teardown. If the advantage disappears, reopen admission. Only the existing lifecycle owner may switch. Preserve original tickets and streams. Verify target recipe, context and measured slots before dispatch. On failure reconcile ownership and apply persistent backoff.
+4. Test with a fake clock, then replay identical singleton, burst, staggered, cancellation and tool-return workloads against fixed and adaptive policies. Record completion times, peer waits, downtime and repeated swaps. Qualify one configured one-lane/two-lane pair before enabling it. Keep startup selection, context changes and downsizing in their existing milestones.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
 Preserve TASK-189 no-op, TASK-195 identity and TASK-196 explanation. Supersedes upsize-only policy.
+
+Independent plan review dispatched November 30 covering the finish-time comparison, drain races and qualification gates. Implementation has not started.
 <!-- SECTION:NOTES:END -->
