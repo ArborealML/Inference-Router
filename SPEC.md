@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.249)
+Status: draft, continuously revised (v0.12.250)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.250 — resume saved concurrency expansion from a consumed clean-idle receipt and freshly verified native resident. Bind each control edit to a per-target revision (§§6, 7.6).
 - v0.12.249 — persist an operator admission target for a managed host, engine and concrete model. Reconcile it with verified capacity and current context demand through a drain before native expansion (§§6, 7.6, 11).
 - v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident, including after the parent’s successful HTTP connection closes (§§5.5, 7, 7.7).
 - v0.12.247 — preserve and verify DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
@@ -3827,13 +3828,14 @@ Admin/control (not OpenAI-compatible, our own contract):
   `PUT /admin/concurrency` saves `{"target":N}` for a positive signed 32-bit integer.
   `DELETE /admin/concurrency` clears the saved target. Both mutations require exact `host` and
   `engine` selectors and the current strong `If-Match` value from the read, which binds the serving
-  instance, configuration generation, resident observation and current desired value.
+  instance, configuration generation, resident observation and a revision for each successful
+  change to the target. Clearing a target advances the revision.
   The three methods require the startup reload Bearer on supported file-backed listeners.
   Success returns 200, `Cache-Control: no-store`, an `ETag` and the PascalCase fields
   `Host`, `Engine`, `Model`, `ContextWindow`, `Desired` (nullable), `Effective`, `PhysicalLanes`
   (nullable), `AttainableLanes` and `State`. State is `default`, `verified_active`,
   `at_context_limit`, `target_unavailable`, `ambiguous_recipe`, `pending_drain`, `switching`,
-  `drain_timed_out` or `expansion_failed`.
+  `drain_timed_out`, `expansion_failed` or `idle_unverified`.
   `at_context_limit` means a verified configured recipe is serving fewer lanes than the desired
   target and current context requirements permit no further increase.
   During a switch, `ContextWindow` describes the previous resident, `Effective` is zero until
@@ -3841,6 +3843,9 @@ Admin/control (not OpenAI-compatible, our own contract):
   Invalid input returns 400 `invalid_concurrency_request`. Ambiguity and no matching verified
   resident return 409 `concurrency_ambiguous` and `concurrency_unavailable` respectively. A changed
   precondition returns 412 `concurrency_stale`. Storage failures return 503 `concurrency_storage_failed`.
+  A saved group target awaiting verified startup residency and retirement proof returns 409
+  `concurrency_idle_unverified`. Once the model is verified, a healthy reused resident can report
+  `idle_unverified` and continue ordinary admission while inherited retirement is unknown.
 - `GET /admin/catalog` reads one applied configuration. The response contains `Instance`,
   `Generation`, `DefaultModel` and `Engines`. Each engine names its `Name` and configured
   `Models`, including cold entries. Each model carries `Id`, `Aliases`, nullable
@@ -4914,7 +4919,15 @@ Semantics:
   requirements before stopping it. AIR reuses the exact native launch and readiness transaction.
   On drain timeout the old resident can admit again under the saved cap. A replacement intent
   supersedes a pending drain and applies after an already authorized native transaction settles.
-  A remembered target awaits fresh verified residency on startup or return to the model.
+  A timed-out or failed attempt is suppressed for the same resident and recipe. To retry after
+  retirement is established, clear the target and set it again.
+  An idle grouped native resident can resume a remembered expansion after a clean restart. The
+  old router records a receipt only after it closes admission and observes all physical uses
+  retired. Startup consumes the receipt before admitting work and uses read-only inspection
+  and readiness checks to confirm the same recipe, container incarnation and measured capacity.
+  Without a usable receipt, a reused incumbent with a saved startup target remains ineligible
+  for physical expansion until the router can verify a fresh launch. The saved admission cap
+  still applies once the model is verified.
 - **Escalation**: the scheduler selects the *smallest* profile with `max_context >= required`.
   A loaded model needs an observed window that meets that tier. A smaller reported window can
   trigger a switch when `auto_switch = true`. An unknown window on a loaded model leaves a

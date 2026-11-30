@@ -37,7 +37,22 @@ public sealed partial class ConfigReloadWireTests
             using var ambiguous = await http.GetAsync(ConcurrencyPath, ct);
             await AssertErrorAsync(ambiguous, HttpStatusCode.Conflict, "concurrency_ambiguous", ct);
 
+            var original = await ReadConcurrencyAsync(http, aSelector, ct);
+            using (var firstEdit = await WriteConcurrencyAsync(http, aSelector, original.Tag, "2", ct))
+                firstEdit.EnsureSuccessStatusCode();
+            var atTwo = await ReadConcurrencyAsync(http, aSelector, ct);
+            using (var remove = new HttpRequestMessage(HttpMethod.Delete, aSelector))
+            {
+                remove.Headers.IfMatch.ParseAdd(atTwo.Tag);
+                using var cleared = await http.SendAsync(remove, ct);
+                cleared.EnsureSuccessStatusCode();
+            }
             var before = await ReadConcurrencyAsync(http, aSelector, ct);
+            Assert.Null(before.Desired);
+            Assert.NotEqual(original.Tag, before.Tag);
+            using (var aba = await WriteConcurrencyAsync(http, aSelector, original.Tag, "3", ct))
+                await AssertErrorAsync(aba, HttpStatusCode.PreconditionFailed, "concurrency_stale", ct);
+
             var write = await CliCompletionProcessTests.RunCliAsync("concurrency",
                 ["set", "100000", "--host", "east", "--server", app.Urls.Single(), "--token-file", credentialFile, "--json"], null, ct);
             Assert.Equal(0, write.ExitCode);

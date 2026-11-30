@@ -1888,7 +1888,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             {
                 if (launched.NativeLaunch is { } launch)
                 {
-                    if (!RecordPendingNativeLaunch(state, launch, report.Baseline)) return;
+                    if (!RecordPendingNativeLaunch(state, launch, report.Baseline, reused: report.RefusedBeforeMutation)) return;
                     if (report.Baseline.Status != NativeContainerStatus.Running)
                     {
                         await FinishNativeFailureAsync(state, "Docker did not confirm the exact started container.",

@@ -102,6 +102,7 @@ public static partial class ServerApp
             {
                 RouterCore.ConcurrencyStatus.Ambiguous => (409, "concurrency_ambiguous", "Select one resident using --host or --engine."),
                 RouterCore.ConcurrencyStatus.Unavailable => (409, "concurrency_unavailable", "No verified managed resident matches the selection."),
+                RouterCore.ConcurrencyStatus.IdleUnverified => (409, "concurrency_idle_unverified", "The saved target is awaiting verified residency and retirement proof."),
                 RouterCore.ConcurrencyStatus.Stale => (412, "concurrency_stale", "The selected resident changed. Read its current state and retry."),
                 RouterCore.ConcurrencyStatus.Closing => (503, "concurrency_unavailable", "The router is shutting down."),
                 _ => (503, "concurrency_storage_failed", "The router could not save the admission target."),

@@ -41,14 +41,30 @@ public sealed partial class ManagedVllmProfileTests
             using (var snapshot = JsonDocument.Parse(await set.Content.ReadAsStringAsync(ct)))
                 Assert.Equal("at_context_limit", snapshot.RootElement.GetProperty("State").GetString());
 
-            using var lowerFloor = Completion("smaller context");
+            using var headerless = Completion("same prompt");
+            using var unchanged = await http.SendAsync(headerless, ct);
+            unchanged.EnsureSuccessStatusCode();
+            Assert.Equal(1_048_576, engine.ActiveContextWindow);
+            Assert.Equal(2, engine.ActiveSlots);
+            Assert.Empty(fixture.Writes);
+
+            var lanesAtSend = 0;
+            fixture.App.BeforeCompletionForTests = (_, _) =>
+            {
+                lanesAtSend = fixture.App.ObservedHttpLanes;
+                return Task.CompletedTask;
+            };
+            using var lowerFloor = Completion("same prompt");
             lowerFloor.Headers.Add("X-Inference-Required-Context", "262144");
             using var result = await http.SendAsync(lowerFloor, ct);
             result.EnsureSuccessStatusCode();
             Assert.Equal(262_144, engine.ActiveContextWindow);
             Assert.Equal(4, engine.ActiveSlots);
+            Assert.Equal(4, lanesAtSend);
+            Assert.False(engine.Definition.Docker!.UsesVllmArgv);
+            Assert.Equal(0, fixture.CmdlineOpens);
             Assert.Equal(3, fixture.Writes.Count);
-            Assert.Equal(2, fixture.App.CompletionCalls);
+            Assert.Equal(3, fixture.App.CompletionCalls);
             Assert.Equal(100_000, router.ReadConcurrency("router", "strata").Snapshot!.Desired);
         }
         finally { directory.Delete(recursive: true); }
@@ -221,6 +237,179 @@ public sealed partial class ManagedVllmProfileTests
         finally { directory.Delete(recursive: true); }
     }
 
+    [Theory(Timeout = 30_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ManualConcurrencyIdleRestartRequiresTheRecordedNativeIncarnation(bool changeIncarnation)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = bound.Token;
+        var directory = Directory.CreateTempSubdirectory("air-concurrency-idle-restart-");
+        var path = Path.Combine(directory.FullName, "targets.json");
+        try
+        {
+            using var fixture = new Fixture(adopt: true, concurrencyIncumbent: "one");
+            var clock = new DrainClock();
+            await using (var first = fixture.Start(concurrency: AdmissionConcurrency.Open(path), routerClock: clock))
+            {
+                var initial = await EnqueueWithContextAsync(first, "adopt", 262_144, "one");
+                await initial.CompletionTask.WaitAsync(ct);
+                var entered = ConfigReloadWireTests.Gate();
+                var release = ConfigReloadWireTests.Gate();
+                fixture.App.BeforeCompletionForTests = (_, token) =>
+                {
+                    entered.TrySetResult();
+                    return release.Task.WaitAsync(token);
+                };
+                var held = await EnqueueWithContextAsync(first, "held", 262_144);
+                await entered.Task.WaitAsync(ct);
+                try
+                {
+                    var state = first.ReadConcurrency(null, null);
+                    Assert.Equal("pending_drain", first.ChangeConcurrency("router", "strata", state.Tag!, 4, ct).Snapshot!.State);
+                    await ConfigReloadWireTests.WaitUntilAsync(() => clock.HasTimerAt(TimeSpan.FromSeconds(30).Ticks), ct);
+                    clock.AdvanceTo(30_001);
+                    await ConfigReloadWireTests.WaitUntilAsync(
+                        () => first.ReadConcurrency(null, null).Snapshot?.State == "drain_timed_out", ct);
+                    Assert.Empty(fixture.Writes);
+                }
+                finally { release.TrySetResult(); }
+                await held.CompletionTask.WaitAsync(ct);
+                var firstEngine = first.Engines["strata"];
+                await ConfigReloadWireTests.WaitUntilAsync(
+                    () => firstEngine.Inflight == 0 && firstEngine.InferenceUses == 0 && first.LocalGroup("strata")!.IsIdle, ct);
+            }
+            Assert.True(new FileInfo(path + ".idle").Length > 0);
+            var inspectionStarted = ConfigReloadWireTests.Gate();
+            var releaseInspection = ConfigReloadWireTests.Gate();
+            fixture.BeforeInspectForTests = token =>
+            {
+                inspectionStarted.TrySetResult();
+                return releaseInspection.Task.WaitAsync(token);
+            };
+
+            await using var second = fixture.Start(concurrency: AdmissionConcurrency.Open(path));
+            try
+            {
+                await inspectionStarted.Task.WaitAsync(ct);
+                Assert.Equal(0, new FileInfo(path + ".idle").Length);
+                Assert.Equal(RouterCore.ConcurrencyStatus.IdleUnverified, second.ReadConcurrency(null, null).Status);
+                Assert.Empty(fixture.Writes);
+                Assert.Equal(2, fixture.App.CompletionCalls);
+                if (changeIncarnation) fixture.ChangeGenerationAtInspect = 0;
+            }
+            finally { releaseInspection.TrySetResult(); }
+
+            if (changeIncarnation)
+            {
+                var ordinary = await EnqueueWithContextAsync(second, "new generation", 262_144, "one");
+                await ordinary.CompletionTask.WaitAsync(ct);
+                Assert.Equal(TicketState.Completed, ordinary.State);
+                Assert.Equal("idle_unverified", second.ReadConcurrency(null, null).Snapshot!.State);
+                Assert.Empty(fixture.Writes);
+                return;
+            }
+
+            await ConfigReloadWireTests.WaitUntilAsync(
+                () => second.ReadConcurrency(null, null).Snapshot is { State: "verified_active", PhysicalLanes: 4 }, ct);
+            Assert.Equal(3, fixture.Writes.Count);
+            Assert.Equal(2, fixture.App.CompletionCalls);
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ManualConcurrencyWithoutAnIdleReceiptCanServeWithoutResizingTheReusedIncumbent()
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = bound.Token;
+        var directory = Directory.CreateTempSubdirectory("air-concurrency-unknown-restart-");
+        var path = Path.Combine(directory.FullName, "targets.json");
+        try
+        {
+            using var fixture = new Fixture(adopt: true, concurrencyIncumbent: "one");
+            var saved = AdmissionConcurrency.Open(path);
+            using (var edit = saved.Stage(new("router", "strata", Model), 4)) saved.Commit(edit);
+            await using (var router = fixture.Start(concurrency: AdmissionConcurrency.Open(path)))
+            {
+                Assert.Equal(RouterCore.ConcurrencyStatus.IdleUnverified, router.ReadConcurrency(null, null).Status);
+                var ordinary = await EnqueueWithContextAsync(router, "ordinary", 262_144);
+                await ordinary.CompletionTask.WaitAsync(ct);
+                Assert.Equal(TicketState.Completed, ordinary.State);
+                var engine = router.Engines["strata"];
+                await ConfigReloadWireTests.WaitUntilAsync(() => engine.Inflight == 0 && engine.InferenceUses == 0, ct);
+                Assert.Equal("idle_unverified", router.ReadConcurrency(null, null).Snapshot!.State);
+                Assert.Equal(1, engine.ActiveSlots);
+                Assert.Empty(fixture.Writes);
+            }
+            Assert.False(File.Exists(path + ".idle"));
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    [Fact(Timeout = 30_000)]
+    public async Task ManualConcurrencyKeepsALargerPinnedAliasOnItsOriginalRecipe()
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = bound.Token;
+        var directory = Directory.CreateTempSubdirectory("air-concurrency-alias-");
+        try
+        {
+            using var fixture = new Fixture(adopt: true, concurrencyIncumbent: "wide");
+            var store = AdmissionConcurrency.Open(Path.Combine(directory.FullName, "targets.json"));
+            await using var router = fixture.Start(concurrency: store);
+            await (await EnqueueWithContextAsync(router, "opening", 1_048_576, "wide")).CompletionTask.WaitAsync(ct);
+
+            var releaseA = ConfigReloadWireTests.Gate();
+            var releaseB = ConfigReloadWireTests.Gate();
+            var aliasGate = ConfigReloadWireTests.Gate();
+            var aliasSent = ConfigReloadWireTests.Gate();
+            var activeSent = ConfigReloadWireTests.Gate();
+            var activeCalls = 0;
+            fixture.App.BeforeCompletionForTests = (message, token) =>
+            {
+                if (message == "alias")
+                {
+                    aliasSent.TrySetResult();
+                    return aliasGate.Task.WaitAsync(token);
+                }
+                if (!message.StartsWith("active", StringComparison.Ordinal)) return Task.CompletedTask;
+                if (Interlocked.Increment(ref activeCalls) == 2) activeSent.TrySetResult();
+                return (message == "active A" ? releaseA.Task : releaseB.Task).WaitAsync(token);
+            };
+            var activeA = await EnqueueWithContextAsync(router, "active A", 1_048_576);
+            var activeB = await EnqueueWithContextAsync(router, "active B", 1_048_576);
+            await activeSent.Task.WaitAsync(ct);
+            try
+            {
+                var before = router.ReadConcurrency(null, null);
+                Assert.Equal("at_context_limit", router.ChangeConcurrency("router", "strata", before.Tag!, 100_000, ct).Snapshot!.State);
+                var pinned = await EnqueueWithContextAsync(router, "alias", 1_048_576, "wide", "fixture-alias");
+                var smaller = await EnqueueWithContextAsync(router, "smaller", 262_144);
+                Assert.Equal(Model, pinned.Model);
+                Assert.Equal("at_context_limit", router.ReadConcurrency(null, null).Snapshot!.State);
+                releaseA.TrySetResult();
+                await aliasSent.Task.WaitAsync(ct);
+                Assert.Equal(1_048_576, router.Engines["strata"].ActiveContextWindow);
+                Assert.Empty(fixture.Writes);
+                Assert.False(smaller.CompletionTask.IsCompleted);
+                aliasGate.TrySetResult();
+                releaseB.TrySetResult();
+
+                await Task.WhenAll(activeA.CompletionTask, activeB.CompletionTask, pinned.CompletionTask, smaller.CompletionTask).WaitAsync(ct);
+                Assert.Equal(TicketState.Completed, pinned.State);
+                Assert.Equal(TicketState.Completed, smaller.State);
+            }
+            finally
+            {
+                releaseA.TrySetResult();
+                releaseB.TrySetResult();
+                aliasGate.TrySetResult();
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact(Timeout = 30_000)]
     public async Task ManualConcurrencyNeverPublishesExtraLanesWhenTheReplacementDisagrees()
     {
@@ -257,10 +446,11 @@ public sealed partial class ManagedVllmProfileTests
                 TimeProvider.System.CreateTimer(callback, state, dueTime, period);
     }
 
-    private static ValueTask<RouterTicket> EnqueueWithContextAsync(RouterCore router, string message, int context, string? profile = null) =>
+    private static ValueTask<RouterTicket> EnqueueWithContextAsync(RouterCore router, string message, int context,
+        string? profile = null, string? model = null) =>
         router.EnqueueAsync(message, new InferenceRequest
         {
-            Model = Model,
+            Model = model ?? Model,
             Stream = true,
             Options = new RouterRequestOptions { Profile = profile, RequiredContext = context },
             Body = System.Text.Encoding.UTF8.GetBytes($$"""{"messages":[{"role":"user","content":"{{message}}"}],"stream":true}"""),

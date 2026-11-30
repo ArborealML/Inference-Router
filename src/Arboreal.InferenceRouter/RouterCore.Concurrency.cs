@@ -4,12 +4,13 @@ namespace Arboreal.InferenceRouter;
 
 public sealed partial class RouterCore
 {
-    internal enum ConcurrencyStatus { Ready, Ambiguous, Unavailable, Stale, Closing, StorageFailed }
+    internal enum ConcurrencyStatus { Ready, Ambiguous, Unavailable, IdleUnverified, Stale, Closing, StorageFailed }
     internal readonly record struct ConcurrencyResult(ConcurrencyStatus Status, AdmissionConcurrencySnapshot? Snapshot = null,
         string? Tag = null);
 
     private readonly AdmissionConcurrency? _concurrency;
     private readonly object _concurrencyEdits = new();
+    private readonly Dictionary<AdmissionConcurrencyScope, long> _concurrencyRevisions = [];
 
     private string? ResolveConcurrencyHost(EngineDefinition definition)
     {
@@ -43,6 +44,10 @@ public sealed partial class RouterCore
                 }
                 result = ReadConcurrency(engine, cap, scope, generation.Number);
             }
+            if (result.Status == ConcurrencyStatus.Unavailable && _concurrency is { } store &&
+                observations.Any(observation => observation.Cap.NativeWatch is null && LocalGroup(observation.Engine.Name) is not null &&
+                    store.HasTargetForEngine(observation.Engine.ConcurrencyHost!, observation.Engine.Name)))
+                result = new(ConcurrencyStatus.IdleUnverified);
             return observations.All(static observation => ReferenceEquals(observation.Cap, observation.Engine.Capability))
                 ? result : new(ConcurrencyStatus.Stale);
         }
@@ -81,6 +86,7 @@ public sealed partial class RouterCore
                         if (!TryReadConcurrencyScope(generation, engine, host, engineName, tag, out var cap, out var current) ||
                             current != scope) return new(ConcurrencyStatus.Stale);
                         store.Commit(edit);
+                        _concurrencyRevisions[scope] = _concurrencyRevisions.GetValueOrDefault(scope) + 1;
                         _failedExpansions.Remove(engine);
                         RefreshConcurrencyExpansion(engine);
                         result = ReadConcurrency(engine, cap, scope, generation.Number);
@@ -102,7 +108,7 @@ public sealed partial class RouterCore
         capability = engine.Capability;
         if (engine.Name == engineName && engine.ConcurrencyHost == host &&
             ReadOperatorConcurrencyScope(engine, capability) is { } active &&
-            engine.ConcurrencyTag(capability, generation.Number, _concurrency!.Desired(active)) == tag)
+            engine.ConcurrencyTag(capability, generation.Number, _concurrencyRevisions.GetValueOrDefault(active)) == tag)
         {
             scope = active;
             return true;
@@ -122,7 +128,7 @@ public sealed partial class RouterCore
         long generation)
     {
         var desired = _concurrency!.Desired(scope);
-        var tag = engine.ConcurrencyTag(capability, generation, desired);
+        var tag = engine.ConcurrencyTag(capability, generation, _concurrencyRevisions.GetValueOrDefault(scope));
         if (ReadLaneExpansion(engine) is { Work: not null } operation && ReferenceEquals(operation.Engine, engine) &&
             capability.SwitchingToward == scope.Model)
             return new(ConcurrencyStatus.Ready, new(scope.Host, scope.Engine, scope.Model,
@@ -135,7 +141,9 @@ public sealed partial class RouterCore
         var attainable = ReadConcurrencyExpansion(engine, capability, scope, int.MaxValue, out _)?.MaxSlots ?? physical;
         var state = desired is null ? "default" : profile is not null
             ? CurrentExpansionFailure(engine, capability, scope, desired.Value, profile) ?? "pending_drain"
-            : ambiguous ? "ambiguous_recipe" : desired <= physical ? "verified_active" : engine.HasConfiguredConcurrencyResident(capability, scope.Model)
+            : ambiguous ? "ambiguous_recipe" : desired <= physical ? "verified_active" :
+            engine.NeedsConcurrencyRetirementProof(capability, scope.Model) ? "idle_unverified" :
+            engine.HasConfiguredConcurrencyResident(capability, scope.Model)
                 ? "at_context_limit" : "target_unavailable";
         return new(ConcurrencyStatus.Ready, new(scope.Host, scope.Engine, scope.Model, capability.Serving.ContextWindow,
             desired, effective, physical, Math.Max(profile?.MaxSlots ?? physical, attainable), state), tag);

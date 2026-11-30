@@ -223,6 +223,7 @@ public sealed partial class RouterCore : IInferenceRouter
     public void Start()
     {
         var shutdownToken = _shutdown.Token;
+        BeginConcurrencyRestartDiscovery();
         foreach (var e in CurrentGeneration.Engines.Values)
         {
             if (_hostManager?.OwnsCommissioned(e.Name) != true) e.StartHealthLoop(shutdownToken);
@@ -2962,6 +2963,7 @@ public sealed partial class RouterCore : IInferenceRouter
         ConfigurationGeneration generation;
         Task? housekeeping;
         Task[] expansions;
+        ConcurrencyIdleResident[] idleResidents;
         TaskCompletionSource completion;
         lock (_gate)
         {
@@ -2973,7 +2975,8 @@ public sealed partial class RouterCore : IInferenceRouter
             _concurrencyDrainTimer?.Dispose();
             generation = CurrentGeneration;
             housekeeping = _reloadHousekeeping?.Task;
-            expansions = [.. _laneExpansions.Values.Select(static expansion => expansion.Work).OfType<Task>()];
+            expansions = [.. _concurrencyStartup.Values, .. _laneExpansions.Values.Select(static expansion => expansion.Work).OfType<Task>()];
+            idleResidents = CaptureCleanConcurrencyResidents(generation);
             pending = [];
             foreach (var q in _queues.Values) pending.AddRange(q.DrainAll());
             _queues.Clear();
@@ -2984,12 +2987,12 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             pending.RemoveAll(queued => queued.Ticket.PendingEnqueuePublication);
         }
-        _ = CompleteShutdownAsync(generation, housekeeping, expansions, pending, completion);
+        _ = CompleteShutdownAsync(generation, housekeeping, expansions, idleResidents, pending, completion);
         return new ValueTask(completion.Task);
     }
 
     private async Task CompleteShutdownAsync(ConfigurationGeneration generation, Task? housekeeping, Task[] expansions,
-        List<QueuedRequest> pending, TaskCompletionSource completion)
+        ConcurrencyIdleResident[] idleResidents, List<QueuedRequest> pending, TaskCompletionSource completion)
     {
         try
         {
@@ -3011,6 +3014,11 @@ public sealed partial class RouterCore : IInferenceRouter
             _events.Unsubscribe(_wakeOnEngineState);
             foreach (var engine in generation.Engines.Values) await engine.DisposeAsync().ConfigureAwait(false);
             _shutdown.Dispose();
+            try { _concurrency?.SaveIdleResidents(idleResidents); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Restart remains conservative if shutdown could not record its idle proof.
+            }
         }
         catch (Exception error)
         {

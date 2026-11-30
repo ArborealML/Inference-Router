@@ -58,6 +58,15 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         lock (_gate) return _resident is { } resident && resident.Engine == engine && resident.Model == model;
     }
 
+    internal void PublishIdleResidency(EngineRuntime engine, string model)
+    {
+        lock (_gate)
+        {
+            _resident = (engine.Name, model);
+            Interlocked.Increment(ref _revision);
+        }
+    }
+
     internal enum Availability { Warm, Cold, Draining, Owned, Switching }
 
     internal Availability Probe(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string? model = null)

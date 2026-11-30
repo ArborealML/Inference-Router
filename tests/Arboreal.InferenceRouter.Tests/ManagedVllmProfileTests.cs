@@ -493,6 +493,8 @@ public sealed partial class ManagedVllmProfileTests
     private sealed class AppHandler : FakeEngineHandler
     {
         private int _reads;
+        private int _observedHttpLanes;
+        public int ObservedHttpLanes => Volatile.Read(ref _observedHttpLanes);
         public int FailAfterRead { get; set; } = int.MaxValue;
         public int Window { get; set; } = 262144;
         public string? Roster { get; set; }
@@ -503,6 +505,8 @@ public sealed partial class ManagedVllmProfileTests
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.RequestUri!.AbsolutePath == "/props")
+                Volatile.Write(ref _observedHttpLanes, TotalSlots);
             if (request.RequestUri!.AbsolutePath != "/v1/models") return await base.SendAsync(request, ct);
             var call = Interlocked.Increment(ref _reads);
             if (call == 1)
@@ -538,6 +542,7 @@ public sealed partial class ManagedVllmProfileTests
         public FakeEngineHandler NextApp { get; } = new() { LoadedModels = ["next"], TotalSlots = 2 };
         public bool HoldStop { get; set; }
         public bool ConcurrencySlotMismatch { get; set; }
+        public Func<CancellationToken, Task>? BeforeInspectForTests { get; set; }
         public bool UnsupportedWrapper { get; set; }
         public int ChangeGenerationAtInspect { get; set; } = int.MaxValue;
         public string InspectedPidMode { get; set; } = "";
@@ -560,6 +565,9 @@ public sealed partial class ManagedVllmProfileTests
                     .Replace("{ name = \"three\", max_context = 524288, max_slots = 3 }",
                         """{ name = "wide", max_context = 1048576, max_slots = 2 }, { name = "four", max_context = 262144, max_slots = 4, docker = { env = ["RECIPE=four"] } }""",
                         StringComparison.Ordinal) + "\n[scheduler]\nmax_inflight_per_engine = 8\n";
+            if (_concurrencyRecipes)
+                settings = settings.Replace("[engine.strata.catalog.fixture-model]",
+                    "[engine.strata.catalog.fixture-model]\naliases = [\"fixture-alias\"]", StringComparison.Ordinal);
             if (httpGauges)
                 settings = settings.Replace("path = \"/v1/models\", slots_source = \"vllm_argv\"",
                     """path = "/props", context_path = "n_ctx", slots_path = "total_slots" """.TrimEnd(), StringComparison.Ordinal)
@@ -652,6 +660,7 @@ public sealed partial class ManagedVllmProfileTests
             }
             if (path.EndsWith($"/{_containerId}/json", StringComparison.Ordinal))
             {
+                if (BeforeInspectForTests is { } beforeInspect) await beforeInspect(ct);
                 var restarted = Interlocked.Increment(ref _inspects) >= ChangeGenerationAtInspect;
                 var inspect = JsonNode.Parse(DockerLifecycleProviderTests.NativeContainerInspect(_containerId, Model, "one", state: _state,
                     running: _state == "running", restarts: restarted ? 1 : 0))!;

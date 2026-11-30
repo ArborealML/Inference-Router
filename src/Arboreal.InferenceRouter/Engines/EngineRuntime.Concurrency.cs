@@ -11,6 +11,10 @@ public sealed partial class EngineRuntime
     internal int? DesiredConcurrency(string model) => _concurrency is { } concurrency
         ? concurrency.Store.Desired(new(concurrency.Host, Name, model)) : null;
 
+    internal bool NeedsConcurrencyRetirementProof(EngineCapability cap, string model) =>
+        _def.LifecycleGroup is not null && (cap.NativeWatch is null or { ReusedWithoutIdleProof: true }) &&
+        _concurrency is { } concurrency && concurrency.Store.WasRememberedAtStartup(new(concurrency.Host, Name, model));
+
     internal AdmissionConcurrencyScope? ReadConcurrencyScope(EngineCapability cap)
     {
         if (cap.Serving is { TotalSlots: > 0, ContextWindow: > 0, Model: { } model } &&
@@ -31,8 +35,8 @@ public sealed partial class EngineRuntime
         return new(concurrency.Host, Name, model);
     }
 
-    internal string ConcurrencyTag(EngineCapability cap, long generation, int? desired) =>
-        string.Create(CultureInfo.InvariantCulture, $"\"concurrency-{_runtimeEpoch:N}-{generation}-{cap.Version}-{desired.GetValueOrDefault()}\"");
+    internal string ConcurrencyTag(EngineCapability cap, long generation, long revision) =>
+        string.Create(CultureInfo.InvariantCulture, $"\"concurrency-{_runtimeEpoch:N}-{generation}-{cap.Version}-{revision}\"");
 
     private int EffectiveSlotLimit(EngineCapability cap)
     {

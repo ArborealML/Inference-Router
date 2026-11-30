@@ -26,7 +26,8 @@ public sealed partial class RouterCore
     private LaneExpansion? ReadLaneExpansion(EngineRuntime engine) =>
         _laneExpansions.GetValueOrDefault(ExpansionDomain(engine, LocalGroup(engine.Name)));
 
-    private bool ConcurrencyFenced(EngineRuntime engine) => ReadLaneExpansion(engine) is not null;
+    private bool ConcurrencyFenced(EngineRuntime engine) =>
+        ReadLaneExpansion(engine) is not null || LocalGroup(engine.Name) is { } group && _concurrencyStartup.ContainsKey(group);
 
     private void ReconcileConcurrency()
     {
@@ -60,6 +61,7 @@ public sealed partial class RouterCore
     private void RefreshConcurrencyExpansion(EngineRuntime engine)
     {
         var group = LocalGroup(engine.Name);
+        if (group is not null && _concurrencyStartup.ContainsKey(group)) return;
         var domain = ExpansionDomain(engine, group);
         var previous = _laneExpansions.GetValueOrDefault(domain);
         if (previous is not null && (!ReferenceEquals(previous.Engine, engine) || previous.Work is not null)) return;
@@ -108,6 +110,7 @@ public sealed partial class RouterCore
         ambiguous = false;
         var group = LocalGroup(engine.Name);
         if (desired is not { } requested || requested <= incumbent.Serving.TotalSlots ||
+            engine.NeedsConcurrencyRetirementProof(incumbent, scope.Model) ||
             incumbent.NativeWatch is not { Health: NativeLaunchHealth.Eligible, Baseline: not null } watch ||
             watch.Launch.Model != scope.Model || group?.IsResident(engine.Name, scope.Model) == false ||
             group?.ReadDrainInterest().Owner is not null)
@@ -215,7 +218,8 @@ public sealed partial class RouterCore
         ServingProfile? selected, bool switchRequired)
     {
         if (!switchRequired || request.HasProfileSelection ||
-            request.PreferredProfile is not null || engine.DesiredConcurrency(model) is not { } desired) return selected;
+            request.PreferredProfile is not null || engine.DesiredConcurrency(model) is not { } desired ||
+            engine.NeedsConcurrencyRetirementProof(engine.Capability, model)) return selected;
         var baseProfile = selected ?? engine.GetProfile(model, engine.DefaultServingTier(model));
         return baseProfile is not null ?
             engine.FindConcurrencyProfile(model, baseProfile.MaxContext, baseProfile.MaxContext, baseProfile.MaxSlots, desired, out _) ?? selected :
