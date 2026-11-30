@@ -2,13 +2,15 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net.Sockets;
 using Arboreal.InferenceRouter.Server;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 namespace Arboreal.InferenceRouter.Cli;
 
 internal static class AirBackgroundService
 {
-    private const string Unit = "arboreal-inference-router.service";
+    internal const string Unit = "arboreal-inference-router.service";
+    internal const int StartTimeoutSeconds = 90;
 
     internal static async Task<int> ServeAsync(string[] args)
     {
@@ -38,24 +40,59 @@ internal static class AirBackgroundService
             string[] runArgs = listen is null ? [] : [$"--urls={listen}"];
             if (!OperatingSystem.IsLinux() || Environment.GetEnvironmentVariable("NOTIFY_SOCKET") is not { Length: > 0 } address)
                 return await ServerApp.RunAsync(runArgs, config).ConfigureAwait(false);
-            await using var app = ServerApp.Build(runArgs, config);
-            await app.StartAsync().ConfigureAwait(false);
-            using (var notify = new Socket(AddressFamily.Unix, SocketType.Dgram, ProtocolType.Unspecified))
-            {
-                var endpoint = new UnixDomainSocketEndPoint(address[0] == '@' ? "\0" + address[1..] : address);
-                notify.SendTo("READY=1"u8, SocketFlags.None, endpoint);
-            }
-            await app.WaitForShutdownAsync().ConfigureAwait(false);
-            return 0;
+            return await ServeNotifyingAsync(runArgs, config, address).ConfigureAwait(false);
         }
-        return await RunAsync(StartCommand(config, listen), "AIR is ready. Use air stop to shut it down.").ConfigureAwait(false);
+        return await RunAsync(StartCommand(config, listen), "AIR is ready. Use air restart to drain and restart it, or air stop to shut it down.").ConfigureAwait(false);
+    }
+
+    private static async Task<int> ServeNotifyingAsync(string[] runArgs, string? config, string address)
+    {
+        var socketPath = AirServiceRestart.ServiceSocketPath();
+        var path = Path.GetFullPath(RouterConfigLoader.ResolveFilePath(config));
+        var background = socketPath is null ? null : ServerApp.BackgroundConfiguration.Read(path);
+        await using var app = ServerApp.Build(runArgs, path, null, TimeProvider.System, background: background);
+        using var control = socketPath is null ? null : new AirServiceRestart.Listener(socketPath);
+        var urls = app.Configuration["urls"];
+        byte[] Validate()
+        {
+            var next = ServerApp.BackgroundConfiguration.Read(path);
+            next.ValidateListener(urls);
+            return next.Fingerprint;
+        }
+
+        await app.StartAsync().ConfigureAwait(false);
+        using (var notify = new Socket(AddressFamily.Unix, SocketType.Dgram, ProtocolType.Unspecified))
+        {
+            var endpoint = new UnixDomainSocketEndPoint(address[0] == '@' ? "\0" + address[1..] : address);
+            notify.SendTo("READY=1"u8, SocketFlags.None, endpoint);
+        }
+
+        var shutdown = app.WaitForShutdownAsync();
+        if (control is not null)
+        {
+            var listen = control.RunAsync(app.Services.GetRequiredService<RouterCore>(), app.Lifetime, background!.Fingerprint, Validate);
+            try { await listen.ConfigureAwait(false); }
+            finally
+            {
+                app.Lifetime.StopApplication();
+                await shutdown.ConfigureAwait(false);
+            }
+            return control.RestartCommitted ? AirServiceRestart.RestartExitCode : 0;
+        }
+        await shutdown.ConfigureAwait(false);
+        return 0;
     }
 
     internal static ProcessStartInfo StartCommand(string? config, string? listen)
     {
         var start = new ProcessStartInfo("/usr/bin/systemd-run") { UseShellExecute = false };
         foreach (var argument in new[] { "--user", "--collect", "--quiet", "--service-type=notify",
-            "--expand-environment=no", "--property=TimeoutStartSec=90s", "--unit=" + Unit,
+            "--expand-environment=no", "--unit=" + Unit,
+            FormattableString.Invariant($"--property=TimeoutStartSec={StartTimeoutSeconds}s"),
+            "--property=RuntimeDirectory=" + AirServiceRestart.RuntimeDirectory, "--property=RuntimeDirectoryMode=0700",
+            FormattableString.Invariant($"--property=RestartForceExitStatus={AirServiceRestart.RestartExitCode}"),
+            FormattableString.Invariant($"--property=SuccessExitStatus={AirServiceRestart.RestartExitCode}"),
+            "--setenv=" + AirServiceRestart.ActivationEnvironment + "=1",
             "--working-directory=" + Environment.CurrentDirectory })
             start.ArgumentList.Add(argument);
         foreach (var name in new[] { "ARBOREAL_ROUTER_RELOAD_TOKEN", "ARBOREAL_ROUTER_TARGET_RESET_ENABLED",

@@ -62,7 +62,7 @@ public sealed partial class RouterCore
             AdmissionConcurrencyScope scope;
             lock (_gate)
             {
-                if (_closing) return new(ConcurrencyStatus.Closing);
+                if (_closing || _serviceDraining) return new(ConcurrencyStatus.Closing);
                 var generation = CurrentGeneration;
                 if (generation.Engines.GetValueOrDefault(engineName) is not { } engine ||
                     !TryReadConcurrencyScope(generation, engine, host, engineName, tag, out var cap, out scope))
@@ -76,7 +76,7 @@ public sealed partial class RouterCore
                 ConcurrencyResult result;
                 lock (_gate)
                 {
-                    if (_closing) return new(ConcurrencyStatus.Closing);
+                    if (_closing || _serviceDraining) return new(ConcurrencyStatus.Closing);
                     var generation = CurrentGeneration;
                     if (generation.Engines.GetValueOrDefault(engineName) is not { } engine)
                         return new(ConcurrencyStatus.Stale);

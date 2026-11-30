@@ -90,7 +90,8 @@ public sealed partial class RouterCore
             LocalLifecycleGroup.Lease? lease;
             lock (_gate)
             {
-                if (ConcurrencyFenced(engine) || Volatile.Read(ref _pendingFitReads) >= MaximumPendingFitReads || !engine.TryEnterMayaPlan())
+                if (_serviceRestartCommitted || ConcurrencyFenced(engine) ||
+                    Volatile.Read(ref _pendingFitReads) >= MaximumPendingFitReads || !engine.TryEnterMayaPlan())
                 {
                     pending = true;
                     continue;
@@ -102,10 +103,10 @@ public sealed partial class RouterCore
                     pending = true;
                     continue;
                 }
+                Interlocked.Increment(ref _pendingFitReads);
             }
             var attempt = new AutomaticMayaFit.Attempt(generation, capability);
             frozen.Attempts[engine] = attempt;
-            Interlocked.Increment(ref _pendingFitReads);
             pending = true;
             _ = Task.Run(() => ReadAutomaticFitAsync(request, engine, frozen, attempt, lease), CancellationToken.None);
         }

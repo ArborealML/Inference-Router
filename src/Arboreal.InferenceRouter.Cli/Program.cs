@@ -37,6 +37,7 @@ public static class Program
             "completion" => await ShellCompletion.RunAsync(args[1..]).ConfigureAwait(false),
             "serve" => await RunServeAsync(args[1..]).ConfigureAwait(false),
             "stop" => await AirBackgroundService.StopAsync(args[1..]).ConfigureAwait(false),
+            "restart" => await AirServiceRestart.RestartAsync(args[1..]).ConfigureAwait(false),
             "chat" or "complete" => await RunChatAsync(args[1..], json).ConfigureAwait(false),
             "models" => await RunModelsAsync(args[1..], json).ConfigureAwait(false),
             "top" => await AirTop.RunAsync(args[1..], json).ConfigureAwait(false),
@@ -70,6 +71,7 @@ public static class Program
               serve [--config path] [--listen url] [--foreground]
                                                       start AIR (Linux user service by default)
               stop [--force]                            stop the Linux AIR user service
+              restart                                   drain and restart the Linux AIR user service
               serve --commissioned PATH [--listen url]  use installed protected host authority
               serve --manager-router PATH [--listen url]   use authenticated standalone managers
               serve --ingress-writer PATH                  serve the protected shared queue

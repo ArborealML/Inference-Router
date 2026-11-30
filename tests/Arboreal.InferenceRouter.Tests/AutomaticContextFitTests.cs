@@ -131,6 +131,48 @@ public sealed class AutomaticContextFitTests
         Assert.Empty(backend.NativePlans);
     }
 
+    [Fact(Timeout = 20_000)]
+    public async Task ServiceDrainWaitsForCancelledFitTransportToRetire()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        using var backend = new MayaFixture { HoldCount = true, HoldCancelledCount = true };
+        await using var router = new RouterCore(MakeConfig(backend, enrolled: true, automatic: true));
+        router.Start();
+        var engine = router.Engines["maya"];
+        Assert.True(await engine.ProbeHealthOnceAsync(ct));
+        var waiting = await router.EnqueueAsync("fit", new InferenceRequest
+        {
+            Body = Encoding.UTF8.GetBytes(Chat),
+            Model = "alias",
+            Options = new() { AutomaticContextFit = true },
+        }, ct);
+        await backend.CountEntered.Task.WaitAsync(ct);
+        try
+        {
+            Assert.True(router.TryBeginServiceDrain());
+            Assert.True(router.CancelTicket(waiting));
+            await backend.CountCancelled.Task.WaitAsync(ct);
+            var error = await Assert.ThrowsAsync<RouterRequestException>(() => waiting.CompletionTask.WaitAsync(ct));
+            Assert.Equal("cancelled", error.Code);
+            Assert.Equal(0, engine.Inflight);
+            Assert.Equal(0, engine.InferenceUses);
+            Assert.True(engine.HasMayaPlan);
+            var drained = router.WaitForServiceDrainAsync(ct);
+            Assert.False(drained.IsCompleted);
+            Assert.False(router.TryCommitServiceRestart(ct));
+            backend.ReleaseCount.TrySetResult();
+            await drained.WaitAsync(ct);
+            Assert.True(router.TryCommitServiceRestart(ct));
+            Assert.Empty(backend.InferenceBodies);
+        }
+        finally
+        {
+            backend.ReleaseCount.TrySetResult();
+            router.EndServiceDrain();
+        }
+    }
+
     [Theory(Timeout = 20_000)]
     [InlineData(false, "fit", 20_000, "deadline_exceeded")]
     [InlineData(true, "fit", 20_000, "deadline_exceeded")]

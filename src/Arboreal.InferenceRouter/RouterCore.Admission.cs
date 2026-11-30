@@ -217,7 +217,7 @@ public sealed partial class RouterCore
             string? affinity;
             lock (_gate)
             {
-                if (_closing) throw new RouterRequestException("cancelled", "router shutting down");
+                CheckServiceAdmission();
                 generation = CurrentGeneration;
                 observedThread = threadId is null ? null : _threads.GetValueOrDefault(threadId);
                 affinity = observedThread?.ModelAffinity;
@@ -262,7 +262,7 @@ public sealed partial class RouterCore
             ThreadPriority priority;
             lock (_gate)
             {
-                if (_closing) throw new RouterRequestException("cancelled", "router shutting down");
+                CheckServiceAdmission();
                 if (policy is not null && _ownedPolicy?.IsCurrent(policy) != true)
                     throw new RouterRequestException("policy_group_unavailable", "the policy changed before the request was admitted");
                 var thread = threadId is null ? null : _threads.GetValueOrDefault(threadId);
