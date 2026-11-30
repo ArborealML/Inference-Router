@@ -1,11 +1,11 @@
 ---
 id: TASK-257
 title: Give fast tool continuations one bounded turn on the resident engine
-status: Waiting
+status: Testing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-30T08:26:00Z'
-updated_date: '2026-11-30T08:27:00Z'
+updated_date: '2026-11-30T09:10:00Z'
 labels: []
 milestone: m-5
 dependencies: []
@@ -43,5 +43,5 @@ Design the ordinary local managed chat dispatch rule for a session returning too
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Waiting for the independent plan review of eligibility, fairness and dispatch-release ordering. The coordinator will disposition findings before implementation.
+Qualifying the candidate in [PR 203](https://github.com/ArborealML/Inference-Router/pull/203). Independent reviews cover dispatch and the subsequent UTF-8 stream correction. The first candidate passed 19 focused and 93 adjacent tests including the focused cases. Two HTTP clients on a dedicated one-slot CPU engine verified fast buffered and streaming results precede the waiting peer, a 750 ms result yields, and an 18.5 second parent yields. Repeat the paired check on the final revision and check hosted CI.
 <!-- SECTION:NOTES:END -->
