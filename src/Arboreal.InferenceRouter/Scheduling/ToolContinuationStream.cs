@@ -8,6 +8,8 @@ namespace Arboreal.InferenceRouter;
 // fragments in UTF-8 and interpret the assembled text only for a qualifying tool finish.
 internal sealed class ToolContinuationStream
 {
+    internal const int MaxProperties = 64;
+    private const int MaxPropertyEncodedBytes = 1_536;
     private readonly List<CallDelta?> _calls = [];
     private ArrayBufferWriter<byte>? _content;
     private int _bytes;
@@ -15,6 +17,39 @@ internal sealed class ToolContinuationStream
     private bool _invalid;
 
     internal void Invalidate() => _invalid = true;
+
+    internal void ObserveProperty(Utf8JsonReader reader, Span<ulong> properties, ref int count)
+    {
+        if (_invalid) return;
+        if (count == properties.Length || reader.ValueSpan.Length > MaxPropertyEncodedBytes)
+        {
+            Invalidate();
+            return;
+        }
+        try
+        {
+            ulong fingerprint = PropertyFingerprint(reader);
+            if (properties[..count].Contains(fingerprint)) Invalidate();
+            else properties[count++] = fingerprint;
+        }
+        catch (Exception error) when (ToolContinuationTranscript.InvalidJson(error)) { Invalidate(); }
+    }
+
+    private static ulong PropertyFingerprint(Utf8JsonReader reader)
+    {
+        if (!reader.ValueIsEscaped) return HashProperty(reader.ValueSpan);
+        Span<byte> decoded = stackalloc byte[reader.ValueSpan.Length];
+        return HashProperty(decoded[..reader.CopyString(decoded)]);
+    }
+
+    // Identical decoded names always collide. A collision between unlike names only
+    // withholds this optional proof. No response bytes or generic observations change.
+    private static ulong HashProperty(ReadOnlySpan<byte> name)
+    {
+        ulong hash = 14_695_981_039_346_656_037UL;
+        foreach (byte octet in name) hash = unchecked((hash ^ octet) * 1_099_511_628_211UL);
+        return hash;
+    }
 
     internal void ObserveChoice()
     {
@@ -37,28 +72,28 @@ internal sealed class ToolContinuationStream
             Invalidate();
             return;
         }
-        bool sawContent = false, sawRole = false, sawTools = false;
+        Span<ulong> properties = stackalloc ulong[MaxProperties];
+        int propertyCount = 0;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
+            ObserveProperty(reader, properties, ref propertyCount);
+            if (_invalid) return;
             if (reader.ValueTextEquals("content"u8))
             {
                 reader.Read();
-                if (sawContent || !Append(ref reader, ref _content, ToolContinuationTranscript.MaxTextLength))
+                if (!Append(ref reader, ref _content, ToolContinuationTranscript.MaxTextLength))
                     Invalidate();
-                sawContent = true;
             }
             else if (reader.ValueTextEquals("role"u8))
             {
                 reader.Read();
-                if (sawRole || reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("assistant"u8))
+                if (reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("assistant"u8"))
                     Invalidate();
-                sawRole = true;
             }
             else if (reader.ValueTextEquals("tool_calls"u8))
             {
                 reader.Read();
-                if (sawTools || !ObserveCalls(ref reader)) Invalidate();
-                sawTools = true;
+                if (!ObserveCalls(ref reader)) Invalidate();
             }
             else if (reader.ValueTextEquals("function_call"u8) || reader.ValueTextEquals("refusal"u8))
             {

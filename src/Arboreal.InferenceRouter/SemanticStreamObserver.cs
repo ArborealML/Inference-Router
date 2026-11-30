@@ -263,8 +263,11 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         var sawChoices = false;
         var sawModel = false;
         var sawUsage = false;
+        Span<ulong> toolProperties = _toolContinuation is null ? [] : stackalloc ulong[ToolContinuationStream.MaxProperties];
+        int toolPropertyCount = 0;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
+            _toolContinuation?.ObserveProperty(reader, toolProperties, ref toolPropertyCount);
             if (reader.ValueTextEquals("error"u8))
             {
                 reader.Read();
@@ -327,14 +330,16 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
     private void ReadChoice(ref Utf8JsonReader reader, ref Chunk chunk)
     {
         _toolContinuation?.ObserveChoice();
-        var sawDelta = false;
         var index = -1;
         var sawIndex = false;
         var sawFinish = false;
         var finished = false;
         var length = false;
+        Span<ulong> toolProperties = _toolContinuation is null ? [] : stackalloc ulong[ToolContinuationStream.MaxProperties];
+        int toolPropertyCount = 0;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
         {
+            _toolContinuation?.ObserveProperty(reader, toolProperties, ref toolPropertyCount);
             if (reader.ValueTextEquals("index"u8))
             {
                 reader.Read();
@@ -364,11 +369,9 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
                 reader.Read();
                 if (_toolContinuation is { } tracking)
                 {
-                    if (sawDelta) tracking.Invalidate();
                     var toolReader = reader;
                     try { tracking.ObserveDelta(ref toolReader); }
                     catch (Exception error) when (ToolContinuationTranscript.InvalidJson(error)) { tracking.Invalidate(); }
-                    sawDelta = true;
                 }
                 chunk.SemanticOutput |= ReadDelta(ref reader, ref chunk.NonTextDelta);
             }

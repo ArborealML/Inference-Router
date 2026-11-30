@@ -415,6 +415,59 @@ public sealed partial class LocalLifecycleGroupTests
             Assert.Equal(ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(BufferedToolFinish), "model"), observer.GetToolContinuationOutput());
     }
 
+    [Theory]
+    [InlineData("root", false, true)]
+    [InlineData("root", true, true)]
+    [InlineData("choice", false, true)]
+    [InlineData("choice", true, true)]
+    [InlineData("message", false, true)]
+    [InlineData("message", true, true)]
+    [InlineData("root", false, false)]
+    [InlineData("choice", false, false)]
+    [InlineData("message", false, false)]
+    [InlineData("root", true, false)]
+    [InlineData("choice", true, false)]
+    [InlineData("message", true, false)]
+    public void ToolContinuationRejectsDuplicateExtensionNamesWithoutChangingOrdinaryStreamObservation(
+        string location, bool escaped, bool duplicate)
+    {
+        const string firstProperty = "\"extension\":1,";
+        var secondProperty = escaped ? """
+            "extensi\u006fn":2,
+            """ : "\"extension\":2,";
+        var properties = duplicate ? firstProperty + secondProperty : escaped ? secondProperty : firstProperty;
+
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var ordinary = new SemanticStreamObserver(clock, "model", 1);
+        var observing = new SemanticStreamObserver(clock, "model", 1, observeToolContinuation: true);
+        bool initial = true;
+        foreach (var frame in s_streamedToolFinish.Split('\n'))
+        {
+            if (!frame.StartsWith("data: ", StringComparison.Ordinal)) continue;
+            var payload = initial ? InsertExtension(frame[6..], stream: true) : frame[6..];
+            initial = false;
+            var bytes = Encoding.UTF8.GetBytes(payload);
+            ordinary.ObserveData(bytes);
+            observing.ObserveData(bytes);
+        }
+        ordinary.End(StreamInputEnd.Eof);
+        observing.End(StreamInputEnd.Eof);
+        Assert.Equal(ordinary.Snapshot(), observing.Snapshot());
+
+        var response = InsertExtension(BufferedToolFinish, stream: false);
+        var buffered = ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(response), "model");
+        Assert.Equal(!duplicate, buffered.HasValue);
+        Assert.Equal(buffered, observing.GetToolContinuationOutput());
+
+        string InsertExtension(string json, bool stream) => location switch
+        {
+            "root" => "{" + properties + json[1..],
+            "choice" => json.Replace("\"choices\":[{", "\"choices\":[{" + properties, StringComparison.Ordinal),
+            _ when stream => json.Replace("\"delta\":{", "\"delta\":{" + properties, StringComparison.Ordinal),
+            _ => json.Replace("\"message\":{", "\"message\":{" + properties, StringComparison.Ordinal),
+        };
+    }
+
     private static string ChildMessages(string original = ParentMessage) => original + "," + AssistantMessage + "," + ToolResult;
 
     private static byte[] RequestBytes(string messages, string model = "model") =>
