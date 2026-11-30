@@ -1,5 +1,6 @@
 """Check AIR turn selection with the installed Pi and a loopback router fixture."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -408,6 +409,46 @@ class EffortHistoryTest(unittest.TestCase):
                 self.assertNotIn("abandoned branch", forked["users"])
                 self.assertIn("unknown old turn", forked["users"])
 
+    def test_retained_legacy_effort_survives_large_compacted_ancestry_and_clock_reordering(self):
+        with tempfile.TemporaryDirectory() as directory, self.router().running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                self.run_prompt(pi, "Seed the saved session")
+            entries = [json.loads(line) for line in session.read_text().splitlines()]
+            assistant = next(entry["message"].copy() for entry in reversed(entries)
+                             if entry.get("message", {}).get("role") == "assistant")
+            assistant.pop("thinkingLevel", None)
+            assistant.pop("providerThinkingLevel", None)
+            epoch = 1900000000
+
+            def append(kind, seconds, **data):
+                entry_id = f"{len(entries) + 0x10000000:08x}"
+                entries.append({"type": kind, "id": entry_id, "parentId": entries[-1]["id"],
+                                "timestamp": datetime.fromtimestamp(epoch + seconds, timezone.utc).isoformat(), **data})
+                return entry_id
+
+            for i in range(16000):
+                append("thinking_level_change", 100 + i, thinkingLevel="high" if i % 2 else "max")
+                append("message", 100 + i, message={**assistant, "timestamp": (epoch + i + 100) * 1000})
+            # Later branch entries can have earlier clocks. Equal timestamps prefer the
+            # later setting, and settings made during the response are skipped.
+            for level, seconds in [("high", 60), ("high", 30), ("low", 30), ("max", 80)]:
+                append("thinking_level_change", seconds, thinkingLevel=level)
+            retained = append("message", 40, message={"role": "user", "content": "Retained user", "timestamp": (epoch + 40) * 1000})
+            append("message", 85, message={**assistant, "timestamp": (epoch + 50) * 1000})
+            append("compaction", 90, firstKeptEntryId=retained, tokensBefore=32000, summary="Summarized older turns")
+            session.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                self.run_prompt(pi, "Live after the cut")
+            post = router.snapshot()[-1]
+            self.expect_markers(post, ("Retained user", self.marker(50)), ("Live after the cut", self.marker(75)))
+            self.assertEqual(["Retained user", "Live after the cut"], post["users"][-2:])
+            self.assertEqual(1, sum(message["role"] == "assistant" for message in post["body"]["messages"]))
+            self.assertNotIn("Seed the saved session", post["users"])
+
     def test_context_warning_precedes_pending_effort_at_the_same_boundary(self):
         with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
             pi.model(DEEPSEEK)
@@ -435,6 +476,40 @@ class EffortHistoryTest(unittest.TestCase):
             self.assertEqual([], router.snapshot())
             self.run_prompt(pi, "Successful after refusal")
             self.expect_markers(router.snapshot()[-1], ("Successful after refusal", self.marker(75)))
+
+    def test_middleware_cannot_remove_rewrite_or_move_a_historical_marker(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            self.run_prompt(pi, "Original high")
+            pi.send("set_thinking_level", level="max")
+            for change in ["drop-marker", "rewrite-marker", "move-marker"]:
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("Attempt " + change)
+                error = pi.wait(lambda event: event["type"] == "message_end" and
+                                event["message"].get("stopReason") == "error")
+                self.assertIn("effort history markers or boundaries changed", error["message"]["errorMessage"])
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()), change)
+            pi.prompt("/fixture-change-payload temperature")
+            self.run_prompt(pi, "Unrelated sampling change")
+            post = router.snapshot()[-1]
+            self.expect_markers(post, ("Original high", self.marker(75)), ("Unrelated sampling change", self.marker(100)))
+            self.assertEqual(0.25, post["body"]["temperature"])
+
+    def test_middleware_cannot_move_a_marker_into_results_or_retarget_result_ids(self):
+        for change in ["move-inside-results", "swap-tool-ids"]:
+            with self.subTest(change=change), self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                pi.hold(EFFORT_TOOLS)
+                pi.send("set_thinking_level", level="max")
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("/fixture-release")
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()))
+                self.assertTrue(any("effort history markers or boundaries changed" in event.get("message", {}).get("errorMessage", "")
+                                    for event in pi.seen if event["type"] == "message_end"))
 
     def test_unqualified_alias_auxiliary_and_floor_requests_omit_the_dialect(self):
         with self.router().running() as router:

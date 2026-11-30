@@ -7,7 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.247 — preserve DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
+- v0.12.247 — preserve and verify DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
 
 - v0.12.246 — display binary effective Pi session sensitivity and keep it on while protected authority is unavailable (§13.2).
 
@@ -6531,7 +6531,9 @@ response's original effective level even if the user changes their setting. Afte
 Pi persists that effective level in the assistant's native provider metadata for future replay.
 Summaries, direct provider calls, inherited callbacks, protected writer requests and explicit
 numeric floors keep their existing wire dialect. Pi refuses dispatch if the candidate wire
-capabilities change, or a payload hook replaces the captured model or native thinking controls.
+capabilities change, or a payload hook changes the captured model, native thinking controls,
+or the effort markers and their message or tool-result boundaries. Other payload fields can
+still be changed by hooks.
 
 The private Pi writer enrollment accepts the observed Pi streaming envelope with user
 text parts, bounded text reasoning history, matched function call and tool result
