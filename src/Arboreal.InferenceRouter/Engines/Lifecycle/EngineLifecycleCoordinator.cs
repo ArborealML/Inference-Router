@@ -61,7 +61,7 @@ public sealed class EngineLifecycleCoordinator : IDisposable
     internal async ValueTask<SwitchReport> SwitchWithReportAsync(
         LifecycleTarget target, SwitchAttempt? timing, SwitchServingProof? incumbent, bool observeLaunch, CancellationToken ct,
         LocalLifecycleGroup.Lease? owner = null, Func<CancellationToken, Task<bool>>? probe = null,
-        bool verifyAdoptedProfileAfterClaim = false)
+        bool verifyAdoptedProfileAfterClaim = false, ConcurrencyResize? concurrencyResize = null)
     {
         await _gate.WaitAsync(ct).ConfigureAwait(false);
         var native = NativeProvider;
@@ -151,6 +151,17 @@ public sealed class EngineLifecycleCoordinator : IDisposable
                 if (!replace || !owner.CanRecover || checks.IsCancellationRequested) return refused;
             }
 
+            if (concurrencyResize is { } resize)
+            {
+                // A resize may stop only the exact running incumbent. Stopped recipes can
+                // remain on the daemon, and a second active container withdraws permission.
+                ours.RemoveAll(static peer => peer.ContainerState is "exited" or "created");
+                if (native is null || ours is not [var current] ||
+                    !await ProveConcurrencyIncumbentAsync(native, resize, target, current, ct).ConfigureAwait(false) ||
+                    !resize.TryAuthorize())
+                    return new(LifecycleResult.Fail("concurrency_resize_stale", "the drained resident or requested expansion changed"), true);
+            }
+
             // 3. Stop only what the ownership proof claims. An unowned peer never reaches the provider,
             // so a provider that reports foreign containers cannot be talked into stopping them.
             if (ours.Count > 0)
@@ -165,6 +176,9 @@ public sealed class EngineLifecycleCoordinator : IDisposable
                     Record($"stop_failed:{stopped.Reason}");
                     return new SwitchReport(stopped, RefusedBeforeMutation: false);
                 }
+                if (concurrencyResize is not null &&
+                    (stopped.NativeStops is not [{ Stop: NativeStopDisposition.Stopped }]))
+                    return new(LifecycleResult.Fail("resident_stop_unconfirmed", "the exact running resident did not acknowledge stop"), false);
                 Record($"stopped:{ours.Count}");
             }
 
@@ -172,6 +186,9 @@ public sealed class EngineLifecycleCoordinator : IDisposable
             // (the runtime), not here: this step only claims the launch was accepted.
             if (owner is not null && native is not null && !await owner.OtherEnginesVacantAsync(target, ct).ConfigureAwait(false))
                 return new SwitchReport(LifecycleResult.Fail("group_changed", "another group member is active before launch"), false);
+            if (concurrencyResize is { } operation &&
+                !await operation.OtherEnginesVacantAsync(target, ct).ConfigureAwait(false))
+                return new(LifecycleResult.Fail("group_changed", "another group member is active before launch"), false);
             if (owner is { CanRecover: false })
                 return new SwitchReport(LifecycleResult.Fail("recovery_owner_ended", "the switch owner ended before launch"), false);
             var delegated = string.Equals(_provider.Kind, DelegatedExecProvider.ProviderKind, StringComparison.Ordinal);
@@ -199,6 +216,30 @@ public sealed class EngineLifecycleCoordinator : IDisposable
             if (nativeEntered) native!.ExitOperation();
             _gate.Release();
         }
+    }
+
+    private static async ValueTask<bool> ProveConcurrencyIncumbentAsync(DockerLifecycleProvider native, ConcurrencyResize resize,
+        LifecycleTarget target, EnginePeer current, CancellationToken ct)
+    {
+        if (resize.Incumbent.NativeWatch is not { Health: NativeLaunchHealth.Eligible, Baseline: { } stamp } watch ||
+            !watch.Launch.Matches(current) || current.ContainerState != "running" ||
+            !await resize.OtherEnginesVacantAsync(target, ct).ConfigureAwait(false)) return false;
+        var latest = await native.ReadOwnedLocalPeersUnderGateAsync(ct).ConfigureAwait(false);
+        if (latest.Any(static peer => peer.QueryFailed || !peer.OwnedByUs) ||
+            !latest.Where(static peer => peer.ContainerState is not ("exited" or "created")).SequenceEqual([current]))
+            return false;
+
+        using var limit = ReadinessDeadline.Start(native.ObservationClock, native.ObservationTimeout, ct);
+        if (watch.ServingProcess is { } process)
+        {
+            var read = await native.ObserveVllmAsync(watch.Launch, stamp, limit).ConfigureAwait(false);
+            return read.Outcome == ReadinessStepOutcome.Completed &&
+                read.Observation is { Status: NativeContainerStatus.Running, Evidence: { } evidence } &&
+                evidence.Process == process && evidence.Slots == resize.Incumbent.Serving.TotalSlots;
+        }
+        var observed = await native.ObserveContainerAsync(watch.Launch, limit).ConfigureAwait(false);
+        return observed.Outcome == ReadinessStepOutcome.Completed &&
+            observed.Observation is { Status: NativeContainerStatus.Running, Stamp: var confirmed } && confirmed == stamp;
     }
 
     private static SwitchSampleKey? VerifiedShutdown(LifecycleResult result, SwitchServingProof? incumbent)

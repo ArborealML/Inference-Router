@@ -61,6 +61,7 @@ public sealed partial class RouterCore
     private ConfigurationGeneration _generation;
     private bool _closing;
     private int _engineAdminUses;
+    private readonly Dictionary<EngineRuntime, int> _engineAdminUsers = [];
     private TaskCompletionSource? _reloadHousekeeping;
     internal Action? BeforeReloadCommitForTests;
     internal Action<EngineRuntime>? AfterReloadStageForTests;
@@ -81,14 +82,26 @@ public sealed partial class RouterCore
         {
             var engine = _closing || _localGroups.ContainsKey(name) || _hostManager?.Owns(name) == true
                 ? null : CurrentGeneration.Engines.GetValueOrDefault(name);
-            if (engine is not null) _engineAdminUses++;
+            if (engine is not null)
+            {
+                if (ConcurrencyFenced(engine)) return null;
+                _engineAdminUses++;
+                _engineAdminUsers[engine] = _engineAdminUsers.GetValueOrDefault(engine) + 1;
+            }
             return engine;
         }
     }
 
-    internal void ReleaseEngineAdmin()
+    internal void ReleaseEngineAdmin(EngineRuntime engine)
     {
-        lock (_gate) _engineAdminUses--;
+        lock (_gate)
+        {
+            _engineAdminUses--;
+            var remaining = _engineAdminUsers[engine] - 1;
+            if (remaining == 0) _engineAdminUsers.Remove(engine);
+            else _engineAdminUsers[engine] = remaining;
+        }
+        SignalDispatch();
     }
 
     internal NativeTargetResetStatus ResetNativeTarget(string instance, long expectedGeneration, string engineName,

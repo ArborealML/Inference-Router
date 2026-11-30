@@ -120,7 +120,7 @@ internal sealed class AdminSwitchOperations(TimeProvider clock)
         }
         catch (Exception)
         {
-            FinalizeWorker(operation, router, UnexpectedFailure);
+            FinalizeWorker(operation, router, engine, UnexpectedFailure);
         }
     }
 
@@ -144,15 +144,15 @@ internal sealed class AdminSwitchOperations(TimeProvider clock)
         }
         finally
         {
-            FinalizeWorker(operation, router, result);
+            FinalizeWorker(operation, router, engine, result);
         }
     }
 
-    private void FinalizeWorker(Operation operation, RouterCore router, EngineRuntime.SwitchResult result)
+    private void FinalizeWorker(Operation operation, RouterCore router, EngineRuntime engine, EngineRuntime.SwitchResult result)
     {
         if (!operation.TryClaimFinalization()) return;
         // A terminal lookup must not race a topology apply against a still-held engine use.
-        router.ReleaseEngineAdmin();
+        router.ReleaseEngineAdmin(engine);
         RecordResult(operation, result);
     }
 }

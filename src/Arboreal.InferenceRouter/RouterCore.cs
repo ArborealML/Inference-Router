@@ -79,7 +79,7 @@ public sealed partial class RouterCore : IInferenceRouter
                         InProcessHostManager? hostManager = null, OwnedPrivatePolicy? ownedPolicy = null,
                         DirectChatDispatch? directChat = null, bool protectedFixedPlacement = false,
                         Func<WriterRequestJournal?>? openWriterJournal = null, bool combinedCommercial = false,
-                        WorkstationLocalRoute? workstationRoute = null)
+                        WorkstationLocalRoute? workstationRoute = null, AdmissionConcurrency? concurrency = null)
     {
         if (workstationRoute is null && config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
@@ -122,6 +122,7 @@ public sealed partial class RouterCore : IInferenceRouter
         _config = config;
         _lifecycleFactory = lifecycleFactory;
         _hostManager = hostManager;
+        _concurrency = concurrency;
         _nativeResetStartupInstance = nativeResetStartupInstance;
         _clock = clock;
         var recovery = enabledProviders.Length == 0 ? null : _commercialSpend?.PrepareRecovery() ?? directChat!.Recovery ??
@@ -203,11 +204,12 @@ public sealed partial class RouterCore : IInferenceRouter
     private EngineRuntime CreateOrdinaryEngine(EngineDefinition definition, RouterConfig settings, ReloadConfiguration? source)
     {
         var enrollment = _hostManager?.Bind(definition);
+        var concurrency = ResolveConcurrencyHost(definition) is { } host ? (_concurrency!, host) : ((AdmissionConcurrency, string)?)null;
         return new(definition, settings, _events, _config.HttpHandlerFactory?.Invoke(definition),
             enrollment is null ? _lifecycleFactory?.Invoke(definition) : null, SignalDispatch, enrollment, _clock, source,
             localManaged: definition.LifecycleGroup is not null,
             ownedPolicy: _workstationRoute is null || _workstationRoute.Engine == definition.Name ? _ownedPolicy : null,
-            sharedOwnedTransport: _workstationRoute?.Engine == definition.Name);
+            sharedOwnedTransport: _workstationRoute?.Engine == definition.Name, concurrency: concurrency);
     }
 
     private bool UsesExactAdmission(EngineRuntime engine) => _admission is not null && (_hostManager?.Owns(engine.Name) ?? true);
@@ -221,6 +223,7 @@ public sealed partial class RouterCore : IInferenceRouter
     public void Start()
     {
         var shutdownToken = _shutdown.Token;
+        BeginConcurrencyRestartDiscovery();
         foreach (var e in CurrentGeneration.Engines.Values)
         {
             if (_hostManager?.OwnsCommissioned(e.Name) != true) e.StartHealthLoop(shutdownToken);
@@ -512,6 +515,7 @@ public sealed partial class RouterCore : IInferenceRouter
         while (!_shutdownToken.IsCancellationRequested)
         {
             var revision = _dispatchWake.Revision;
+            ReconcileConcurrency();
             if (DispatchRound() == DispatchResult.Dispatched) continue;
 
             BeforeDispatchParkForTests?.Invoke(false);
@@ -570,7 +574,7 @@ public sealed partial class RouterCore : IInferenceRouter
     private enum TakeResult { Taken, QueueChanged, RouteChanged, Ineligible, Terminal, Preparing, PreparationExhausted }
     private readonly record struct AdmissionTake(TakeResult Result, ExactTicketAdmission.Invocation? Invocation = null,
         string? TerminalCode = null, Action? StartPreparation = null, Blocker? FinalBlocker = null,
-        DispatchPredecessor? Predecessor = null);
+        DispatchPredecessor? Predecessor = null, ServingProfile? Profile = null);
     private readonly record struct PreparationOffer(Selection Selection, EngineRuntime Engine, ExactTicketAdmission.Claim Claim);
     private readonly record struct ManagedOffer(Selection Selection, EngineRuntime Engine, VerifiedDispatchTarget Recipe);
 
@@ -813,7 +817,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (take.Result == TakeResult.Taken)
             {
                 var proof = selection.Decision.SwitchRequired ? null : observed.Capability.SwitchProof;
-                StartSelected(candidate, engine, generation.Settings, selection.Decision.SwitchRequired, probe.Profile, proof,
+                StartSelected(candidate, engine, generation.Settings, selection.Decision.SwitchRequired, take.Profile, proof,
                     take.Invocation, blocker is { } skipped ? FormatBlocker(skipped) : null);
                 return DispatchResult.Dispatched;
             }
@@ -1206,7 +1210,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 TrackToolContinuationDispatch(candidate, engine, generation, preferredTurn);
                 candidate.Thread.IncrementInflight();
                 engine.BeginRequest(candidate.PromptChars);
-                return new(TakeResult.Taken, invocation);
+                return new(TakeResult.Taken, invocation, Profile: probe.Profile);
             }
         }
     }
@@ -1685,8 +1689,9 @@ public sealed partial class RouterCore : IInferenceRouter
     private RouteProbe ProbeRoute(QueuedRequest candidate, EngineRuntime engine, PrefixAwareScheduler.Target target,
                                   EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation, string model)
     {
-        var profile = engine.GetProfile(model, target.Profile);
+        var profile = PreferConcurrencyForColdLaunch(candidate, engine, model, engine.GetProfile(model, target.Profile), target.SwitchRequired);
         var group = LocalGroup(engine.Name);
+        if (ConcurrencyFenced(engine)) return new(profile, group, new("concurrency_draining", engine.Name));
         var named = candidate.Request.Options?.Profile;
         var preferred = ReadPreferredProfile(candidate, engine, observation.Capability, model);
         var useProfileGuard = named is not null || preferred is not null;
@@ -1737,7 +1742,9 @@ public sealed partial class RouterCore : IInferenceRouter
                     return new(profile, group, new("lifecycle_group_residency_changed", group.Name));
             }
         }
-        return new(profile, group, commissionedSwitch || observation.HasCapacity ? null : new("engine_concurrency_limit", engine.Name));
+        var hasCapacity = observation.HasCapacity || target.SwitchRequired && observation.SlotLimit == 0 &&
+            observation.Inflight < engine.OrdinarySlotLimit(observation.Capability);
+        return new(profile, group, commissionedSwitch || hasCapacity ? null : new("engine_concurrency_limit", engine.Name));
     }
 
     private Blocker DescribeUnavailable(EngineRuntimeInfo[] infos, QueuedRequest request)
@@ -2955,6 +2962,8 @@ public sealed partial class RouterCore : IInferenceRouter
         List<QueuedRequest> pending;
         ConfigurationGeneration generation;
         Task? housekeeping;
+        Task[] expansions;
+        ConcurrencyIdleResident[] idleResidents;
         TaskCompletionSource completion;
         lock (_gate)
         {
@@ -2963,8 +2972,11 @@ public sealed partial class RouterCore : IInferenceRouter
             _shutdownCompletion = completion;
             Volatile.Write(ref _closing, true);
             CloseToolContinuations();
+            _concurrencyDrainTimer?.Dispose();
             generation = CurrentGeneration;
             housekeeping = _reloadHousekeeping?.Task;
+            expansions = [.. _concurrencyStartup.Values, .. _laneExpansions.Values.Select(static expansion => expansion.Work).OfType<Task>()];
+            idleResidents = CaptureCleanConcurrencyResidents(generation);
             pending = [];
             foreach (var q in _queues.Values) pending.AddRange(q.DrainAll());
             _queues.Clear();
@@ -2975,12 +2987,12 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             pending.RemoveAll(queued => queued.Ticket.PendingEnqueuePublication);
         }
-        _ = CompleteShutdownAsync(generation, housekeeping, pending, completion);
+        _ = CompleteShutdownAsync(generation, housekeeping, expansions, idleResidents, pending, completion);
         return new ValueTask(completion.Task);
     }
 
-    private async Task CompleteShutdownAsync(ConfigurationGeneration generation, Task? housekeeping,
-        List<QueuedRequest> pending, TaskCompletionSource completion)
+    private async Task CompleteShutdownAsync(ConfigurationGeneration generation, Task? housekeeping, Task[] expansions,
+        ConcurrencyIdleResident[] idleResidents, List<QueuedRequest> pending, TaskCompletionSource completion)
     {
         try
         {
@@ -2997,10 +3009,16 @@ public sealed partial class RouterCore : IInferenceRouter
                 ReleaseExecutionCancellation(queued.Ticket);
             }
             if (housekeeping is not null) await housekeeping.ConfigureAwait(false);
+            if (expansions.Length != 0) await Task.WhenAll(expansions).ConfigureAwait(false);
             BeforeShutdownUnsubscribeForTests?.Invoke();
             _events.Unsubscribe(_wakeOnEngineState);
             foreach (var engine in generation.Engines.Values) await engine.DisposeAsync().ConfigureAwait(false);
             _shutdown.Dispose();
+            try { _concurrency?.SaveIdleResidents(idleResidents); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Restart remains conservative if shutdown could not record its idle proof.
+            }
         }
         catch (Exception error)
         {

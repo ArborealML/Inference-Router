@@ -142,6 +142,7 @@ public sealed partial class EngineRuntime
     // As with the switch gate, waits are cancelled by the router rather than
     // disposing this semaphore while a physical exchange might still release it.
     private readonly SemaphoreSlim _mayaPlanGate = new(1, 1);
+    internal bool HasMayaPlan => _mayaPlanGate.CurrentCount == 0;
     internal bool TryEnterMayaPlan() => _mayaPlanGate.Wait(0);
     internal Task EnterMayaPlanAsync(CancellationToken ct) => _mayaPlanGate.WaitAsync(ct);
     internal void ExitMayaPlan() => _mayaPlanGate.Release();

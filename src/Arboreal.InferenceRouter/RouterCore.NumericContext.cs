@@ -87,17 +87,21 @@ public sealed partial class RouterCore
                 else unknown = true;
                 continue;
             }
-            if (Volatile.Read(ref _pendingFitReads) >= MaximumPendingFitReads || !engine.TryEnterMayaPlan())
+            LocalLifecycleGroup.Lease? lease;
+            lock (_gate)
             {
-                pending = true;
-                continue;
-            }
-            var lease = group?.TryReserveResidentRead(request, engine);
-            if (group is not null && lease is null)
-            {
-                engine.ExitMayaPlan();
-                pending = true;
-                continue;
+                if (ConcurrencyFenced(engine) || Volatile.Read(ref _pendingFitReads) >= MaximumPendingFitReads || !engine.TryEnterMayaPlan())
+                {
+                    pending = true;
+                    continue;
+                }
+                lease = group?.TryReserveResidentRead(request, engine);
+                if (group is not null && lease is null)
+                {
+                    engine.ExitMayaPlan();
+                    pending = true;
+                    continue;
+                }
             }
             var attempt = new AutomaticMayaFit.Attempt(generation, capability);
             frozen.Attempts[engine] = attempt;
