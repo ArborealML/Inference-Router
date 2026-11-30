@@ -87,7 +87,7 @@ internal sealed class ToolContinuationStream
             else if (reader.ValueTextEquals("role"u8))
             {
                 reader.Read();
-                if (reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("assistant"u8"))
+                if (reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("assistant"u8))
                     Invalidate();
             }
             else if (reader.ValueTextEquals("tool_calls"u8))
