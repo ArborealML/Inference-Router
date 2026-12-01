@@ -20,6 +20,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     private readonly SwitchAttemptHistory _switchHistory;
     private long _switchSequence;
     private readonly HttpClient _http;
+    private readonly HttpClient? _privateInferenceHttp;
+    private readonly HttpClientHandler? _privateInferenceHandler;
     private readonly HttpClient? _sharedOwnedHttp;
     private readonly HttpMessageHandler? _sharedOwnedHandler;
     private readonly HttpClient? _mayaFitHttp;
@@ -213,6 +215,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             def.Docker is { } docker)
             _nativeQuarantine = new(docker, _runtimeEpoch);
         _def = def;
+        HasPrivateInference = directChat is null &&
+            (def.Trusted || def.Catalog.Values.Any(static model => model.Trusted == true));
         _concurrency = concurrency;
         _reloadSource = reloadSource;
         _catalog = def.Catalog.ToDictionary(entry => entry.Key, entry => CopyCatalogEntry(entry.Value), StringComparer.Ordinal);
@@ -276,6 +280,19 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
         _http.BaseAddress = def.Endpoint;
         _http.Timeout = TimeSpan.FromMilliseconds(Timeout.Infinite); // long streams; per-request CTS applies
+        if (HasPrivateInference && handler is null && !ownedPrivateTransport)
+        {
+            _privateInferenceHandler = new HttpClientHandler
+            {
+                AllowAutoRedirect = false,
+                UseProxy = false,
+                UseCookies = false,
+            };
+            _privateInferenceHttp = new HttpClient(_privateInferenceHandler, disposeHandler: false)
+            {
+                Timeout = Timeout.InfiniteTimeSpan,
+            };
+        }
         if (sharedOwnedTransport)
         {
             _sharedOwnedHandler = new OwnedPrivateTransport(ownedPolicy!, this,
@@ -2558,12 +2575,14 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         try
         {
             _http.Dispose();
+            _privateInferenceHttp?.Dispose();
             _sharedOwnedHttp?.Dispose();
             _mayaFitHttp?.Dispose();
         }
         finally
         {
             _ownedHandler?.Dispose();
+            _privateInferenceHandler?.Dispose();
             _sharedOwnedHandler?.Dispose();
             _mayaFitHandler?.Dispose();
         }
@@ -2573,6 +2592,10 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     internal ProviderAccountingPlan? Accounting => _def.Accounting;
     internal bool IsExplicitlyUnmetered { get; }
     internal bool IsPrivateCostRoute { get; }
+    internal bool HasPrivateInference { get; }
+    internal bool AllowsPrivateInference(string model) => HasPrivateInference &&
+        (CanonicalModel(model) is { } canonical && _catalog.GetValueOrDefault(canonical)?.Trusted is { } trusted
+            ? trusted : _def.Trusted);
     internal bool ChecksHostedContext => _hostedForwarder || UsesHostedModelWindows;
     internal bool UsesHostedModelWindows => _hostedParallelism is not null && _def.ModelsContextWindowPath is not null;
     internal bool HasDeclaredCatalog => _catalog.Count != 0;
@@ -2668,6 +2691,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal HttpClient InferenceHttp => _hostEnrollment?.Manager is null ? _http :
         throw new InvalidOperationException("This runtime uses the enrolled issuer for upstream requests.");
+    internal HttpClient PrivateInferenceHttp => _privateInferenceHttp ?? InferenceHttp;
     internal HttpClient OwnedInferenceHttp => _sharedOwnedHttp ?? InferenceHttp;
     internal HttpClient MayaFitHttp => _mayaFitHttp ?? InferenceHttp;
     public string? ApiKey => _apiKey;

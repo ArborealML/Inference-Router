@@ -197,11 +197,11 @@ public sealed partial class RouterCore
         new("deadline_exceeded", "the protected request deadline expired");
 
     private void RequireNumericCandidates(ConfigurationGeneration generation, string model, long floor, OwnedTicketPolicy? policy,
-        LogicalModelIntent? logical)
+        LogicalModelIntent? logical, bool privateOnly)
     {
         var anyQualified = false;
         var anyUnknownWindow = false;
-        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical))
+        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical, privateOnly))
         {
             if (!SupportsNumericCandidate(engine, concrete, policy)) continue;
             anyQualified = true;

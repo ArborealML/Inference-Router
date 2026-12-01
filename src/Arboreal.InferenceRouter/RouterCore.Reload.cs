@@ -8,7 +8,10 @@ public sealed partial class RouterCore
         Dictionary<string, EngineRuntime> engines)
     {
         internal Dictionary<string, string> ExactNames { get; } = BuildExactNames(settings);
-        internal Dictionary<string, string?> Aliases { get; } = BuildAliases(settings);
+        internal Dictionary<string, string?> Aliases { get; } = BuildAliases(settings.Engines.Values);
+        internal Dictionary<string, string> PrivateExactNames { get; } = BuildPrivateNames(settings, engines, useAliases: false)
+            .ToDictionary(static pair => pair.Key, static pair => pair.Value!, StringComparer.OrdinalIgnoreCase);
+        internal Dictionary<string, string?> PrivateAliases { get; } = BuildPrivateNames(settings, engines, useAliases: true);
         internal Dictionary<string, string> ModelListNames { get; } = BuildModelListNames(settings);
 
         private static Dictionary<string, string> BuildModelListNames(RouterConfig config)
@@ -35,10 +38,29 @@ public sealed partial class RouterCore
             return names;
         }
 
-        private static Dictionary<string, string?> BuildAliases(RouterConfig config)
+        private static Dictionary<string, string?> BuildPrivateNames(RouterConfig config,
+            Dictionary<string, EngineRuntime> engines, bool useAliases)
+        {
+            var names = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (engine, definition) in config.Engines)
+                foreach (var (name, model) in definition.Catalog)
+                {
+                    if (!engines[engine].AllowsPrivateInference(name)) continue;
+                    if (useAliases)
+                    {
+                        foreach (var alias in model.Aliases)
+                            if (!names.TryAdd(alias, name) && !string.Equals(names[alias], name, StringComparison.OrdinalIgnoreCase))
+                                names[alias] = null;
+                    }
+                    else names.TryAdd(name, name);
+                }
+            return names;
+        }
+
+        private static Dictionary<string, string?> BuildAliases(IEnumerable<EngineDefinition> engines)
         {
             var aliases = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var engine in config.Engines.Values)
+            foreach (var engine in engines)
                 foreach (var (name, model) in engine.Catalog)
                     foreach (var alias in model.Aliases)
                         if (!aliases.TryAdd(alias, name) && !string.Equals(aliases[alias], name, StringComparison.OrdinalIgnoreCase))

@@ -1,0 +1,120 @@
+using System.Net;
+using System.Text.Json;
+using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Arboreal.InferenceRouter.Tests;
+
+public sealed partial class DirectChatTransportTests
+{
+    private const string PrivateChat = Chat + "/private";
+
+    [Fact(Timeout = 20_000)]
+    public async Task PrivateRoutingUsesOnlyTrustedConcretePlacements()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var trusted = SharedCapture("quant", 8192);
+        var metered = SharedCapture("hosted", 1048576);
+        var modelOverride = SharedCapture("selective", 8192);
+        await using var trustedEndpoint = await trusted.StartAsync(ct);
+        await using var meteredEndpoint = await metered.StartAsync(ct);
+        await using var modelEndpoint = await modelOverride.StartAsync(ct);
+
+        var config = RouterConfigLoader.Load(
+            SharedEngine("trusted", trustedEndpoint.Urls.Single(), "quant", "duplicate", trusted: true) +
+            """
+
+            [engine.trusted.catalog.excluded]
+            trusted = false
+            """ +
+            SharedEngine("metered", meteredEndpoint.Urls.Single(), "hosted", "duplicate") +
+            SharedEngine("selective", modelEndpoint.Urls.Single(), "selective") + "\ntrusted = true\n" +
+            SharedDeclaration(Placement("metered", "hosted"), Placement("trusted", "quant")));
+        await using var app = ServerApp.Build(["--urls=http://127.0.0.1:0", "--Logging:LogLevel:Default=Warning"],
+            configOverride: config);
+        await app.StartAsync(ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        Assert.True(await router.Engines["trusted"].ProbeHealthOnceAsync(ct));
+        Assert.True(await router.Engines["metered"].ProbeHealthOnceAsync(ct));
+        Assert.True(await router.Engines["selective"].ProbeHealthOnceAsync(ct));
+        using var transport = DirectHandler();
+        using var client = ClientAt(app, transport);
+
+        using var options = new HttpRequestMessage(HttpMethod.Options, PrivateChat);
+        using var proof = await client.SendAsync(options, ct);
+        Assert.Equal(HttpStatusCode.NoContent, proof.StatusCode);
+        Assert.Equal("private-only-v1", Assert.Single(proof.Headers.GetValues("X-Air-Private-Route-Protocol")));
+
+        using var catalogResponse = await client.GetAsync("/admin/catalog/private", ct);
+        catalogResponse.EnsureSuccessStatusCode();
+        using var catalog = JsonDocument.Parse(await catalogResponse.Content.ReadAsByteArrayAsync(ct));
+        var rows = catalog.RootElement.GetProperty("Engines").EnumerateArray().ToArray();
+        Assert.Equal(["selective", "trusted"], rows.Select(static row => row.GetProperty("Name").GetString()));
+        var model = Assert.Single(rows[1].GetProperty("Models").EnumerateArray());
+        Assert.Equal("quant", model.GetProperty("Id").GetString());
+        Assert.Equal(["duplicate", "shared"], model.GetProperty("Aliases").EnumerateArray().Select(static alias => alias.GetString()));
+
+        foreach (var name in new[] { "quant", "duplicate", "shared", "selective" })
+        {
+            using var response = await SendAsync(client, PrivateChat, Request(name), ct);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        }
+        foreach (var denied in new[] { "hosted", "excluded" })
+        {
+            using var response = await SendAsync(client, PrivateChat, Request(denied, stream: true), ct);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.False(response.Headers.Contains("X-Inference-Ticket"));
+            Assert.Contains("private_route_unavailable", await response.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        }
+
+        Assert.Equal(["quant", "quant", "quant"],
+            trusted.Requests.Where(IsGeneration).Select(static request => ExtractString(request.Body, "model")));
+        Assert.Equal("selective", ExtractString(Assert.Single(modelOverride.Requests, IsGeneration).Body, "model"));
+        Assert.DoesNotContain(metered.Requests, IsGeneration);
+
+        using var ordinary = await SendAsync(client, Chat, Request("hosted"), ct);
+        Assert.Equal(HttpStatusCode.OK, ordinary.StatusCode);
+        Assert.Equal("hosted", ExtractString(Assert.Single(metered.Requests, IsGeneration).Body, "model"));
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task PrivateRoutingDoesNotFollowUpstreamRedirect()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var destination = new Capture(Standard);
+        await using var target = await destination.StartAsync(ct);
+        var trusted = new Capture(Standard)
+        {
+            Write = context =>
+            {
+                if (HttpMethods.IsGet(context.Request.Method))
+                    return context.Response.WriteAsync("""{"data":[{"id":"quant","max_model_len":8192}]}""",
+                        context.RequestAborted);
+                context.Response.StatusCode = StatusCodes.Status307TemporaryRedirect;
+                context.Response.Headers.Location = target.Urls.Single() + Chat;
+                return Task.CompletedTask;
+            },
+        };
+        await using var upstream = await trusted.StartAsync(ct);
+
+        var config = RouterConfigLoader.Load(SharedEngine("trusted", upstream.Urls.Single(), "quant", trusted: true));
+        await using var app = ServerApp.Build(["--urls=http://127.0.0.1:0", "--Logging:LogLevel:Default=Warning"],
+            configOverride: config);
+        await app.StartAsync(ct);
+        Assert.True(await app.Services.GetRequiredService<RouterCore>().Engines["trusted"].ProbeHealthOnceAsync(ct));
+        using var transport = DirectHandler();
+        using var client = ClientAt(app, transport);
+
+        using var sensitive = await SendAsync(client, PrivateChat, Request("quant"), ct);
+        Assert.Equal(HttpStatusCode.BadGateway, sensitive.StatusCode);
+        Assert.Single(trusted.Requests, IsGeneration);
+        Assert.DoesNotContain(destination.Requests, IsGeneration);
+
+        using var ordinary = await SendAsync(client, Chat, Request("quant"), ct);
+        Assert.Equal(HttpStatusCode.OK, ordinary.StatusCode);
+        Assert.Single(destination.Requests, IsGeneration);
+    }
+}

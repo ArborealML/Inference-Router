@@ -196,7 +196,7 @@ public sealed partial class RouterCore
 
     internal bool HasContinuationDomainRoute(QueuedRequest request, object domain, ConfigurationGeneration generation)
     {
-        foreach (var (engine, model) in ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent))
+        foreach (var (engine, model) in ReadModelRoutes(generation, request))
         {
             if (!ReferenceEquals(domain, ToolContinuationDomainFor(engine)) || !AllowsOwnedRoute(request.Ticket, engine, model) ||
                 !engine.DeclaresModel(model) && !engine.CanServeModel(model)) continue;
@@ -333,7 +333,7 @@ public sealed partial class RouterCore
         bool includeDrain, ToolContinuationOffer? withheld = null)
     {
         if (!IsPendingAndThreadAdmissible(request)) return false;
-        foreach (var (engine, model) in ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent))
+        foreach (var (engine, model) in ReadModelRoutes(generation, request))
         {
             if (!ReferenceEquals(domain, ToolContinuationDomainFor(engine)) || !AllowsOwnedRoute(request.Ticket, engine, model) ||
                 !OwnedPreparedFor(request.Ticket, engine, model) || !ReadTuningAdvice(request, engine).Allowed) continue;

@@ -351,6 +351,48 @@ def sensitivity_footer(pi):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_ordinary_sensitive_chat_and_compaction_negotiate_trusted_route(self):
+        with tempfile.TemporaryDirectory(prefix="air-sensitive-routing-") as scratch, FakeRouter(numeric=True).running() as router:
+            directory = Path(scratch)
+            entry = directory / "air.mjs"
+            entry.write_bytes(extension_source())
+            agent_dir = directory / "agent"
+            agent_dir.mkdir()
+            (agent_dir / "settings.json").write_text(json.dumps({
+                "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1, "provider": {"maxRetries": 0}},
+                "compaction": {"enabled": False, "keepRecentTokens": 1},
+            }))
+            env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent_dir),
+                   "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1", "AIR_API_KEY": "fixture"}
+            router.private_catalog = True
+            private_path = "/v1/chat/completions/private"
+            with pi_process(directory, env, [entry], directory / "session.jsonl") as pi:
+                pi.prompt("ordinary seed")
+                pi.settled()
+                pi.prompt("/sensitive on")
+                pi.prompt("unsupported listener")
+                pi.settled()
+                self.assertEqual([(private_path, None)] * 2, router.private_preflights)
+                self.assertEqual(["/v1/chat/completions"], [post["path"] for post in router.snapshot()])
+
+                router.private_protocol = "private-only-v1"
+                pi.prompt("use a trusted route")
+                pi.settled()
+                pi.send("compact")
+                posts = router.snapshot()
+                self.assertGreaterEqual(len(posts), 3)
+                self.assertEqual("use a trusted route", posts[1]["user"])
+                self.assertTrue(all(post["summary"] for post in posts[2:]))
+                self.assertTrue(all(post["path"] == private_path for post in posts[1:]))
+                checks = [(private_path, None)] * (len(posts) + 1)
+                self.assertEqual(checks, router.private_preflights)
+
+                pi.prompt("/sensitivity off")
+                pi.prompt("ordinary after off")
+                pi.settled()
+                self.assertEqual("/v1/chat/completions", router.snapshot()[-1]["path"])
+                self.assertEqual(checks, router.private_preflights)
+
     def test_ordinary_user_commands_persist_the_latest_session_guard(self):
         with tempfile.TemporaryDirectory(prefix="air-ordinary-sensitivity-") as scratch, FakeRouter(numeric=True).running() as router:
             directory = Path(scratch)
@@ -875,7 +917,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
                        "group": GROUP, "readProofFile": str(directory / "read"), "caFile": str(status.certificate)}
                 with start(saved) as pi:
-                    notice(pi, "/sensitive on", "Inference is blocked until a protected AIR route is enrolled.")
+                    notice(pi, "/sensitive on", "AIR can use trusted routes only.")
                     self.assertEqual([], status.mutations)
                     publish(row)
                     notice(pi, "/sensitivity on", "No separate escalation proof")
@@ -1409,7 +1451,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 read("unbound", SESSION_OFF, unbound)
                 for index, command in enumerate(("/sensitive", "/sensitivity")):
                     display("AIR sensitivity: off for this Pi session.", command)
-                    display("AIR sensitivity: on for this Pi session. Inference is blocked until a protected AIR route is enrolled.", command + " on")
+                    display("AIR sensitivity: on for this Pi session. AIR can use trusted routes only.", command + " on")
                     read("unbound-on-" + command, {**SESSION_ON, "revision": 2 + index * 2}, unbound)
                     pi.prompt("sensitive query must stay inside this process")
                     pi.settled()

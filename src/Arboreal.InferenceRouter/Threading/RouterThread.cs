@@ -91,6 +91,7 @@ public sealed record RouterRequestOptions
     /// <summary>Context tokens this request needs. When absent the router estimates from prompt
     /// chars (scheduler.chars_per_token_estimate); a value above the active window escalates.</summary>
     public long? RequiredContext { get; init; }
+    internal bool PrivateOnly { get; init; }
     internal long? NumericContextMinimum { get; init; }
     internal bool AutomaticContextFit { get; init; }
     /// <summary>The exact configured serving profile requested by this caller.</summary>
@@ -126,6 +127,7 @@ public sealed class RouterTicket
     internal TaskCompletionSource? AutomaticPreparationEnded { get; init; }
     public string ThreadId { get; }
     internal string? ScopedThreadKey { get; init; }
+    internal bool PrivateOnly { get; init; }
     internal bool AcceptedByQueue { get; set; }
     internal TaskCompletionSource<RouterTicket>? WriterAdmission { get; set; }
     internal DateTimeOffset? WriterDeadline { get; init; }

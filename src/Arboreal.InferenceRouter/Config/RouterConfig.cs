@@ -171,6 +171,7 @@ public sealed record ServingProfile
 
 public sealed record EngineModelDefinition
 {
+    internal bool? Trusted { get; init; }
     public required string Name { get; init; }
     public string[] Aliases { get; init; } = [];
     public string[] Profiles { get; init; } = [];
@@ -185,6 +186,7 @@ public sealed record MayaContextFitDefinition(string Renderer, string Model, str
 
 public sealed class EngineDefinition
 {
+    internal bool Trusted { get; init; }
     public required string Name { get; init; }
     public EngineKind Kind { get; init; }
     public required Uri Endpoint { get; init; }       // base incl. /v1
