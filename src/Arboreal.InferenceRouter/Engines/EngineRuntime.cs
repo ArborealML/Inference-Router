@@ -215,7 +215,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             def.Docker is { } docker)
             _nativeQuarantine = new(docker, _runtimeEpoch);
         _def = def;
-        HasPrivateInference = directChat is null &&
+        HasPrivateInference = handler is null && !ownedPrivateTransport && directChat is null &&
             (def.Trusted || def.Catalog.Values.Any(static model => model.Trusted == true));
         _concurrency = concurrency;
         _reloadSource = reloadSource;
@@ -280,7 +280,7 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
         }
         _http.BaseAddress = def.Endpoint;
         _http.Timeout = TimeSpan.FromMilliseconds(Timeout.Infinite); // long streams; per-request CTS applies
-        if (HasPrivateInference && handler is null && !ownedPrivateTransport)
+        if (HasPrivateInference)
         {
             _privateInferenceHandler = new HttpClientHandler
             {
@@ -2691,7 +2691,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
 
     internal HttpClient InferenceHttp => _hostEnrollment?.Manager is null ? _http :
         throw new InvalidOperationException("This runtime uses the enrolled issuer for upstream requests.");
-    internal HttpClient PrivateInferenceHttp => _privateInferenceHttp ?? InferenceHttp;
+    internal HttpClient PrivateInferenceHttp => _privateInferenceHttp ??
+        throw new InvalidOperationException("Trusted-only inference requires the built-in direct transport.");
     internal HttpClient OwnedInferenceHttp => _sharedOwnedHttp ?? InferenceHttp;
     internal HttpClient MayaFitHttp => _mayaFitHttp ?? InferenceHttp;
     public string? ApiKey => _apiKey;

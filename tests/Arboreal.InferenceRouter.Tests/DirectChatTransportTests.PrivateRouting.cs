@@ -97,6 +97,40 @@ public sealed partial class DirectChatTransportTests
     }
 
     [Fact(Timeout = 20_000)]
+    public async Task PrivateRoutingExcludesAnInjectedEngineHandler()
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        using var upstream = new FakeEngineHandler { LoadedModels = ["quant"], NCtx = 8192 };
+        var config = RouterConfigLoader.Load("""
+            [engine.trusted]
+            kind = "openai-compatible"
+            endpoint = "http://127.0.0.1:9/v1"
+            trusted = true
+            [engine.trusted.catalog.quant]
+            """);
+        config.HttpHandlerFactory = _ => upstream;
+        await using var app = ServerApp.Build(["--urls=http://127.0.0.1:0", "--Logging:LogLevel:Default=Warning"],
+            configOverride: config);
+        await app.StartAsync(ct);
+        Assert.True(await app.Services.GetRequiredService<RouterCore>().Engines["trusted"].ProbeHealthOnceAsync(ct));
+        using var transport = DirectHandler();
+        using var client = ClientAt(app, transport);
+
+        using var sensitive = await SendAsync(client, PrivateChat, Request("quant"), ct);
+        Assert.Equal(HttpStatusCode.Forbidden, sensitive.StatusCode);
+        Assert.Contains("private_route_unavailable", await sensitive.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
+        Assert.Equal(0, upstream.CompletionCalls);
+
+        using var catalog = JsonDocument.Parse(await client.GetByteArrayAsync("/admin/catalog/private", ct));
+        Assert.Empty(catalog.RootElement.GetProperty("Engines").EnumerateArray());
+
+        using var ordinary = await SendAsync(client, Chat, Request("quant"), ct);
+        Assert.Equal(HttpStatusCode.OK, ordinary.StatusCode);
+        Assert.Equal(1, upstream.CompletionCalls);
+    }
+
+    [Fact(Timeout = 20_000)]
     public async Task PrivateRoutingDoesNotFollowUpstreamRedirect()
     {
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));

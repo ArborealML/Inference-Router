@@ -3757,8 +3757,9 @@ OpenAI-compatible (path-for-verbatim):
   trusted placement can serve the model, AIR refuses with
   `private_route_unavailable`. Before admission the refusal is HTTP 403.
   Request-derived fit reads and upstream inference use only eligible placements.
-  For built-in forwarding on this route, AIR disables redirects, ambient proxies,
-  and cookies. `OPTIONS` on this exact path returns 204 with
+  On this route, built-in forwarding disables redirects, ambient proxies, and
+  cookies. Engines with an injected HTTP handler are ineligible. `OPTIONS` on
+  this exact path returns 204 with
   `X-Air-Private-Route-Protocol: private-only-v1` on an ordinary listener.
   `GET /admin/catalog/private` projects the trusted engine and model placements
   in the ordinary catalog shape, with a separate ETag.
