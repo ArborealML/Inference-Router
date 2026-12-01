@@ -69,10 +69,27 @@ public sealed partial class DirectChatTransportTests
             Assert.Contains("private_route_unavailable", await response.Content.ReadAsStringAsync(ct), StringComparison.Ordinal);
         }
 
+        foreach (var invalid in new[]
+        {
+            """{"model":"excluded","model":"quant"}""",
+            """{"Model":"excluded","model":"quant"}""",
+            """{"model":null}""",
+            """[]""",
+        })
+        {
+            using var response = await SendAsync(client, PrivateChat, invalid, ct);
+            Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.False(response.Headers.Contains("X-Inference-Ticket"));
+        }
+
         Assert.Equal(["quant", "quant", "quant"],
             trusted.Requests.Where(IsGeneration).Select(static request => ExtractString(request.Body, "model")));
         Assert.Equal("selective", ExtractString(Assert.Single(modelOverride.Requests, IsGeneration).Body, "model"));
         Assert.DoesNotContain(metered.Requests, IsGeneration);
+
+        using var legacyShapedChat = await SendAsync(client, PrivateChat, """{"model":"quant","prompt":"fixture"}""", ct);
+        Assert.Equal(HttpStatusCode.OK, legacyShapedChat.StatusCode);
+        Assert.Equal(4, trusted.Requests.Count(IsGeneration));
 
         using var ordinary = await SendAsync(client, Chat, Request("hosted"), ct);
         Assert.Equal(HttpStatusCode.OK, ordinary.StatusCode);

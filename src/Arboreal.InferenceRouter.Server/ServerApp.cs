@@ -281,7 +281,11 @@ public static partial class ServerApp
         PrivateDestinationCapability? requiredCapability = null;
         try
         {
-            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = owned is null && numericContext is null });
+            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions
+            {
+                AllowDuplicateProperties = !privateOnly && owned is null && numericContext is null,
+            });
+            if (privateOnly) ValidatePrivateChatModel(doc.RootElement);
             if (owned is not null)
                 requiredCapability = RouterCore.CheckOwnedWorkload(doc.RootElement,
                     !ctx.Request.Path.Value!.TrimEnd('/').Equals("/v1/completions", StringComparison.OrdinalIgnoreCase));
@@ -300,7 +304,8 @@ public static partial class ServerApp
         }
         catch (RouterRequestException ex)
         {
-            await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
+            await WriteErrorAsync(ctx, privateOnly && ex.Code == "invalid_request" ? 400 : MapStatus(ex.Code), ex.Code, ex.Message)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -416,6 +421,19 @@ public static partial class ServerApp
                 await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             }
             finally { ticket.RemoteBufferedDelivery?.TrySetResult(delivered); }
+        }
+    }
+
+    private static void ValidatePrivateChatModel(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+            throw new RouterRequestException("invalid_request", "trusted chat requires a JSON object");
+
+        foreach (var field in body.EnumerateObject())
+        {
+            if (field.Name.Equals("model", StringComparison.OrdinalIgnoreCase) &&
+                (!field.NameEquals("model") || field.Value.ValueKind != JsonValueKind.String || field.Value.GetString() is not { Length: > 0 }))
+                throw new RouterRequestException("invalid_request", "trusted chat requires a nonempty string named model when supplied");
         }
     }
 

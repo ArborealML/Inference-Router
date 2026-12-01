@@ -2367,8 +2367,9 @@ public sealed partial class RouterCore : IInferenceRouter
         }
     }
 
-    private static string CompletionSuffix(QueuedRequest candidate) => (candidate.Ticket.OwnedPolicy is { } policy
-        ? policy.Capability == PrivateDestinationCapability.Text : LooksLikeCompletion(candidate.Request.Body))
+    private static string CompletionSuffix(QueuedRequest candidate) => !candidate.PrivateOnly &&
+        (candidate.Ticket.OwnedPolicy is { } policy
+            ? policy.Capability == PrivateDestinationCapability.Text : LooksLikeCompletion(candidate.Request.Body))
         ? "completions" : "chat/completions";
 
     private HttpRequestMessage MakeUpstreamRequest(EngineRuntime engine, byte[] body, string suffix, RouterTicket ticket,

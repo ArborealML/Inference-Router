@@ -3751,9 +3751,11 @@ OpenAI-compatible (path-for-verbatim):
   at every split of a short fixture and all 64 alignments of a longer fixture.
 - `POST /v1/completions` — same for legacy completions.
 - `POST /v1/chat/completions/private` is the ordinary trusted-only chat route. It
-  accepts the same request as ordinary chat. AIR resolves aliases and ranks placements
-  within the trusted set. If no trusted placement can serve the model, AIR refuses
-  with `private_route_unavailable`. Before admission the refusal is HTTP 403.
+  accepts a JSON chat object with unique fields and a nonempty string if `model`
+  is supplied. AIR resolves aliases and ranks placements within the trusted set.
+  AIR appends `/chat/completions` to the selected upstream endpoint. If no
+  trusted placement can serve the model, AIR refuses with
+  `private_route_unavailable`. Before admission the refusal is HTTP 403.
   Request-derived fit reads and upstream inference use only eligible placements.
   For built-in forwarding on this route, AIR disables redirects, ambient proxies,
   and cookies. `OPTIONS` on this exact path returns 204 with
