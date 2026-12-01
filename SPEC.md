@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.251)
+Status: draft, continuously revised (v0.12.252)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.252 — route ordinary sensitive Pi requests only to explicitly trusted AIR engine and model placements (§§6, 7, 13.2, 14).
 - v0.12.251 — drain accepted inference and verify the ready successor of the local Linux AIR background user service across the clean exit between invocations (§§6, 11, 14).
 - v0.12.250 — resume saved concurrency expansion from a consumed clean-idle receipt and freshly verified native resident. Bind each control edit to a per-target revision (§§6, 7.6).
 - v0.12.249 — persist an operator admission target for a managed host, engine and concrete model. Reconcile it with verified capacity and current context demand through a drain before native expansion (§§6, 7.6, 11).
@@ -3749,6 +3750,19 @@ OpenAI-compatible (path-for-verbatim):
   streams complete SSE blocks verbatim. `StreamFrameIdentityTests` compares the client's bytes with the upstream's
   at every split of a short fixture and all 64 alignments of a longer fixture.
 - `POST /v1/completions` — same for legacy completions.
+- `POST /v1/chat/completions/private` is the ordinary trusted-only chat route. It
+  accepts a JSON chat object with unique fields and a nonempty string if `model`
+  is supplied. AIR resolves aliases and ranks placements within the trusted set.
+  AIR appends `/chat/completions` to the selected upstream endpoint. If no
+  trusted placement can serve the model, AIR refuses with
+  `private_route_unavailable`. Before admission the refusal is HTTP 403.
+  Request-derived fit reads and upstream inference use only eligible placements.
+  On this route, built-in forwarding disables redirects, ambient proxies, and
+  cookies. Engines with an injected HTTP handler are ineligible. `OPTIONS` on
+  this exact path returns 204 with
+  `X-Air-Private-Route-Protocol: private-only-v1` on an ordinary listener.
+  `GET /admin/catalog/private` projects the trusted engine and model placements
+  in the ordinary catalog shape, with a separate ETag.
 - `GET /v1/models` returns the OpenAI model list envelope with the last reported loaded row for
   each model and engine, in roster order. Public discovery appends configured canonical IDs absent from
   that engine's roster (case-insensitive), including before the first successful probe. These rows
@@ -4288,6 +4302,14 @@ on an existing route require restart. For a protected commercial route, the
 configuration hash and commercial enrollment stamp bind the declaration. A change
 requires a matching protected enrollment, including its existing durable spend
 and accounting requirements. The projected body and its digest are unchanged.
+
+**Ordinary sensitive routing.** On an `engine` declaration, `trusted = true`
+sets the default for all placements served by that engine. A concrete model's
+catalog entry can override it with `trusted = true` or `trusted = false`. The
+default is false. Direct chat providers declared in `commercial_provider` are
+ineligible. Trust is an operator declaration and does not derive from metering,
+endpoint locality, or lifecycle ownership. Editing trust on an existing engine
+or model requires restart.
 
 **Request cost evidence.** For an ordinary forward-only engine, use
 `[engine.<name>.accounting]` (or the equivalent JSON object). For an enrolled
@@ -6697,9 +6719,12 @@ identifier requires external reconciliation. Dependent AIR sends require the mat
 and fresh sensitive state in that store, or an already-confirmed sensitive group.
 
 An ordinary Pi session with no policy binding starts with sensitivity off. Both command
-spellings accept on and off and persist the latest guard value. On cancels the ordinary
-request lifetime and blocks inference, including auxiliary calls, until a protected route
-is available. Off permits subsequent ordinary requests. Ordinary guard recovery follows the active Pi branch. A sibling’s off record cannot release its guard. A peer query for an ordinary
+spellings accept on and off and persist the latest guard value. Each transition
+cancels the previous ordinary request lifetime. On selects trusted-only discovery and
+requires a fresh bodyless capability check before each chat submission, including
+tool continuations, summaries and retries. Pi submits on the distinct trusted-only path
+and stops if the listener cannot confirm support. Off selects ordinary routing for
+subsequent requests. Ordinary guard recovery follows the active Pi branch. A sibling’s off record cannot release its guard. A peer query for an ordinary
 session returns its sensitivity and `scope: "session"` with a session revision starting at 1 and advancing on each transition.
 A missing previously established protected binding or unavailable required root continues
 to yield unknown and blocks ordinary fallback.
@@ -6793,6 +6818,13 @@ enriched with `air:{engine,profile,availability,loaded}`; the stable `air_error`
 and cohort/residency hysteresis in the scheduler (§12.3 hook).
 
 ## 14. Testing & acceptance
+
+- **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
+  `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and
+  untrusted forwarding engines. Cover model trust overrides, private aliases,
+  catalog withdrawal, zero untrusted generations, and refusal of a redirect to a
+  different origin. Exercise a listener without the protocol, Pi retries and
+  compaction, and resuming ordinary routing after off.
 
 - **Automatic Maya fit** (`AutomaticContextFitTests`, `NumericContextIngressTests`,
   `DockerResidentAdoptionTests`): use ordinary and scoped chat ingress. Compare

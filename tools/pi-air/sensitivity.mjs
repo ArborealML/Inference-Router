@@ -16,6 +16,8 @@ const sensitivityQueueLimit = 32;
 const approvalWatchInterval = 1000;
 const approvalWatchDuration = 60_000;
 const sensitivityGuardEntry = "air-sensitivity-required-v1";
+const privateRouteHeader = "X-Air-Private-Route-Protocol";
+const privateRouteVersion = "private-only-v1";
 const blockedInference = "Dependent AIR inference is blocked until this session has confirmed sensitivity and an enrolled inference transport.";
 class SensitivityDiagnostic extends Error {}
 const unknownStatus = "AIR sensitivity: on for this Pi session. AIR has not confirmed the group policy.";
@@ -378,7 +380,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
     }
     function ordinaryStatus(session) {
         return "AIR sensitivity: " + (session.guarded ? "on" : "off") + " for this Pi session." +
-            (session.guarded ? " Inference is blocked until a protected AIR route is enrolled." : "");
+            (session.guarded ? " AIR can use trusted routes only." : "");
     }
     async function observe(session, signal) {
         try {
@@ -502,6 +504,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         session.escalationEpoch++;
         if (session.loweringIntent) session.loweringIntent = {...session.loweringIntent, supersededByOn: true};
         session.ordinary.abort();
+        session.ordinary = new AbortController();
         remember(session);
         session.ui.setStatus("air-sensitivity", "s: y");
     }
@@ -761,7 +764,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
     }
     pi.registerTool({
         name: "set_thread_sensitivity", label: "Escalate AIR sensitivity",
-        description: "Escalate this session’s AIR policy group before sensitive work. Dependent inference requires confirmed sensitivity and a protected AIR route.",
+        description: "Require trusted AIR inference before sensitive work. Protected sessions require confirmed group sensitivity.",
         parameters: {type: "object", properties: {sensitivity: {type: "string", enum: ["sensitive"]},
             reason: {type: "string"}}, required: ["sensitivity"], additionalProperties: false},
         async execute(_id, args, _signal, _update, context) {
@@ -806,7 +809,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                         return context.ui.notify("The AIR session or its binding changed. Check /sensitive.", "warning");
                     if (session.guarded) {
                         session.guarded = false;
-                        // Older captured callbacks keep their cancelled signal. New ordinary turns use this controller.
+                        session.ordinary.abort();
                         session.ordinary = new AbortController();
                         sessionSensitivity(session);
                     }
@@ -914,14 +917,15 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             return {};
         }
     });
-    async function readCatalog(requestSignal, onScoped) {
+    async function readCatalog(requestSignal, onScoped, onPrivate) {
         const session = active;
         if (!session) return undefined;
         const binding = await resolveBinding(session);
         const signal = AbortSignal.any([requestSignal, session.lifetime.signal]);
         signal.throwIfAborted();
         if (!binding) {
-            if (session.transport || session.guarded || session.protectedHistory) throw new Error("AIR catalog scope is unavailable");
+            if (!isOrdinary(session, binding)) throw new Error("AIR catalog scope is unavailable");
+            if (session.guarded) onPrivate();
             return undefined;
         }
         const scope = policyScope(binding);
@@ -954,6 +958,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
     function captureInference(authorizedInvocation) {
         const session = active;
         const ordinary = session?.ordinary;
+        const privateOnly = session?.guarded;
         return async (input, init, ordinaryFetch, markProtectedDispatch) => {
             const current = () => {
                 if (!session || session !== active || session.lifetime.signal.aborted)
@@ -968,11 +973,24 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             }
             current();
             if (!binding?.inferencePath) {
-                if (binding || session.guarded || session.transport || session.protectedHistory || session.confirmation?.sensitive)
+                if (!isOrdinary(session, binding) || session.confirmation?.sensitive)
                     throw new SensitivityDiagnostic(blockedInference);
-                const response = await ordinaryFetch(input, {...init, signal: AbortSignal.any(
-                    [ordinary.signal, ...(init.signal ? [init.signal] : [])])});
-                return {response};
+                const signal = AbortSignal.any([session.lifetime.signal, ordinary.signal, ...(init.signal ? [init.signal] : [])]);
+                signal.throwIfAborted();
+                if (privateOnly) {
+                    const privateUrl = String(input) + "/private";
+                    const headers = new Headers();
+                    const auth = init.headers.get("authorization");
+                    if (auth) headers.set("authorization", auth);
+                    const preflight = await fetch(privateUrl, {method: "OPTIONS", headers, redirect: "error", cache: "no-store",
+                        signal: AbortSignal.any([signal, AbortSignal.timeout(sensitivityTimeout)])});
+                    const supported = preflight.status === 204 && preflight.headers.get(privateRouteHeader) === privateRouteVersion;
+                    await preflight.body?.cancel();
+                    if (!supported) throw new SensitivityDiagnostic("This AIR listener does not confirm trusted-only routing.");
+                    signal.throwIfAborted();
+                    return {response: await fetch(privateUrl, {...init, signal, redirect: "error"})};
+                }
+                return {response: await ordinaryFetch(input, {...init, signal})};
             }
             if (!authorizedInvocation)
                 throw new SensitivityDiagnostic("This auxiliary Pi session needs its own protected AIR binding.");

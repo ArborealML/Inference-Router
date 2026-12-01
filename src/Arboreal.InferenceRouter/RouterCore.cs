@@ -304,7 +304,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private bool SharedStatusFits(QueuedRequest request, EngineRuntime engine, EngineRuntime.DispatchObservation observation,
         ConfigurationGeneration generation) =>
-        ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent).Any(route =>
+        ReadModelRoutes(generation, request).Any(route =>
             ReferenceEquals(route.Engine, engine) &&
             (engine.DirectChat is null || request.CommercialService?.ContainsKey(route) == true) &&
             PrefixAwareScheduler.DescribeTarget(request, ReadRouteFit(request, engine, observation, route.Model), generation.Settings) is not null);
@@ -620,6 +620,12 @@ public sealed partial class RouterCore : IInferenceRouter
                     MaybeFailDeadline(request);
                     continue;
                 }
+                if (request.PrivateOnly && NoPrivateRoute(generation, request.Ticket.Model, request.LogicalIntent))
+                {
+                    if (ClaimQueuedEnd(request.Ticket, PrivateRouteUnavailableCode) == QueueEndClaim.Removed)
+                        SettleQueueEnd(request.Ticket, PrivateRouteUnavailableCode, null, PrivateRouteUnavailable().Message);
+                    continue;
+                }
                 if (TryFailHostedQueuedRequest(request, generation)) continue;
                 var evaluation = new DispatchEvaluation(request);
                 if (request.Ticket.CommercialPreparation is { } metered &&
@@ -631,7 +637,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 if (request.Ticket.CommercialPreparation is not null) WithdrawRevokedCommercialPreparation(request);
                 if (_directChat is EnrolledDirectChat && request.CommercialService is { Count: > 0 } &&
-                    !ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent).Any(route =>
+                    !ReadModelRoutes(generation, request).Any(route =>
                         route.Engine.CanServeModel(route.Model) &&
                         (_combinedCommercial && request.Ticket.OwnedPolicy is { } enrolled
                             ? AllowsOwnedRoute(enrolled, route.Engine) : AllowsOwnedRoute(request.Ticket, route.Engine, route.Model))))
@@ -1264,7 +1270,7 @@ public sealed partial class RouterCore : IInferenceRouter
         if (!IsPendingAndThreadAdmissible(earlier)) return false;
         var admission = _admission!;
         var sameThread = ReferenceEquals(candidate.Thread, earlier.Thread) && earlier.Thread.Inflight + 1 >= earlier.Thread.MaxInflight;
-        foreach (var (engine, model) in ReadModelRoutes(generation, earlier.Ticket.Model, earlier.LogicalIntent))
+        foreach (var (engine, model) in ReadModelRoutes(generation, earlier))
         {
             if (!AllowsOwnedRoute(earlier.Ticket, engine, model) || (!sameThread && !admission.SharesDomain(selected.Name, engine.Name)) ||
                 admission.IsOtherDomain(earlier.Ticket, engine.Name)) continue;
@@ -1290,7 +1296,7 @@ public sealed partial class RouterCore : IInferenceRouter
         if (!IsPendingAndThreadAdmissible(earlier)) return false;
         var group = _localGroups.GetValueOrDefault(selected.Name);
         var sameThread = ReferenceEquals(candidate.Thread, earlier.Thread) && earlier.Thread.Inflight + 1 >= earlier.Thread.MaxInflight;
-        foreach (var (engine, model) in ReadModelRoutes(generation, earlier.Ticket.Model, earlier.LogicalIntent))
+        foreach (var (engine, model) in ReadModelRoutes(generation, earlier))
         {
             if (!AllowsOwnedRoute(earlier.Ticket, engine, model) || !OwnedPreparedFor(earlier.Ticket, engine, model)) continue;
             var sameEngine = ReferenceEquals(engine, selected);
@@ -1826,7 +1832,7 @@ public sealed partial class RouterCore : IInferenceRouter
         var infos = new EngineRuntimeInfo[request.LogicalIntent?.Candidates.Length ?? generation.Engines.Count];
         var index = 0;
         var ordinal = 0;
-        foreach (var (engine, model) in ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent))
+        foreach (var (engine, model) in ReadModelRoutes(generation, request))
         {
             ordinal++;
             if (!AllowsOwnedRoute(request.Ticket, engine, model)) continue;
@@ -2327,7 +2333,7 @@ public sealed partial class RouterCore : IInferenceRouter
             try
             {
                 var client = floor is not null ? engine.MayaFitHttp : ticket.OwnedPolicy is not null
-                    ? engine.OwnedInferenceHttp : engine.InferenceHttp;
+                    ? engine.OwnedInferenceHttp : ticket.PrivateOnly ? engine.PrivateInferenceHttp : engine.InferenceHttp;
                 if (bound is not null)
                 {
                     BeforeAutomaticFitSendForTests?.Invoke(ticket);
@@ -2361,8 +2367,9 @@ public sealed partial class RouterCore : IInferenceRouter
         }
     }
 
-    private static string CompletionSuffix(QueuedRequest candidate) => (candidate.Ticket.OwnedPolicy is { } policy
-        ? policy.Capability == PrivateDestinationCapability.Text : LooksLikeCompletion(candidate.Request.Body))
+    private static string CompletionSuffix(QueuedRequest candidate) => !candidate.PrivateOnly &&
+        (candidate.Ticket.OwnedPolicy is { } policy
+            ? policy.Capability == PrivateDestinationCapability.Text : LooksLikeCompletion(candidate.Request.Body))
         ? "completions" : "chat/completions";
 
     private HttpRequestMessage MakeUpstreamRequest(EngineRuntime engine, byte[] body, string suffix, RouterTicket ticket,
@@ -2838,13 +2845,16 @@ public sealed partial class RouterCore : IInferenceRouter
         return tokens > 0 ? tokens : null;
     }
 
-    private static string ResolveCanonical(string requested, ConfigurationGeneration generation)
+    private static string ResolveCanonical(string requested, ConfigurationGeneration generation, bool privateOnly = false)
     {
-        if (generation.ExactNames.TryGetValue(requested, out var exact)) return exact;
-        if (generation.Aliases.TryGetValue(requested, out var mapped)) return mapped ??
+        var exactNames = privateOnly ? generation.PrivateExactNames : generation.ExactNames;
+        var aliases = privateOnly ? generation.PrivateAliases : generation.Aliases;
+        if (exactNames.TryGetValue(requested, out var exact)) return exact;
+        if (aliases.TryGetValue(requested, out var mapped)) return mapped ??
             throw new RouterRequestException("model_unavailable", "the model alias is ambiguous; use an exact model or declared logical selector");
         foreach (var e in generation.Engines.Values)
         {
+            if (privateOnly && !e.AllowsPrivateInference(requested)) continue;
             var canonical = e.CanonicalModel(requested);
             if (canonical is not null) return canonical;
         }

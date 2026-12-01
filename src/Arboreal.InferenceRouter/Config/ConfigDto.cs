@@ -75,6 +75,7 @@ public sealed class ThreadDto
 
 public sealed class EngineDto
 {
+    [JsonPropertyName("trusted")][TomlPropertyName("trusted")] public bool? Trusted { get; set; }
     [JsonPropertyName("metering_host")][TomlPropertyName("metering_host")] public string? MeteringHost { get; set; }
     [JsonPropertyName("kind")][TomlPropertyName("kind")] public string? Kind { get; set; }
     [JsonPropertyName("endpoint")][TomlPropertyName("endpoint")] public string? Endpoint { get; set; }
@@ -261,6 +262,7 @@ public sealed class CapabilitiesDto
 
 public sealed class ModelDto
 {
+    [JsonPropertyName("trusted")][TomlPropertyName("trusted")] public bool? Trusted { get; set; }
     [JsonPropertyName("aliases")][TomlPropertyName("aliases")] public List<string>? Aliases { get; set; }
     [JsonPropertyName("profiles")][TomlPropertyName("profiles")] public List<string>? Profiles { get; set; }
     [JsonPropertyName("profile")][TomlPropertyName("profile")] public string? Profile { get; set; }

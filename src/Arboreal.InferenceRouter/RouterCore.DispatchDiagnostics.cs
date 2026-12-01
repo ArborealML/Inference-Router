@@ -241,7 +241,7 @@ public sealed partial class RouterCore
     {
         using var digest = new DispatchDigest();
         var ordinal = 0;
-        foreach (var (engine, model) in ReadModelRoutes(generation, request.Ticket.Model, request.LogicalIntent))
+        foreach (var (engine, model) in ReadModelRoutes(generation, request))
         {
             ordinal++;
             if (!AllowsOwnedRoute(request.Ticket, engine, model)) continue;

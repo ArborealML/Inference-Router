@@ -263,6 +263,7 @@ export default async function air(pi) {
             {timeout: 500, maxBuffer: 4096}, (error, stdout) => resolve(error ? undefined : stdout.trim()));
     }) : undefined;
     let catalog, etag, scopedCatalog, ctx, lifetime, branch, latest, turnSelection;
+    let privateCatalog = false;
     let scopedDiscovery = false, catalogRead = 0, catalogFeed, loadingCatalog;
     let engines = [];
     let numericAvailable = false;
@@ -324,12 +325,13 @@ export default async function air(pi) {
         const read = ++catalogRead;
         const current = () => owner === branch && read === catalogRead && !signal?.aborted;
         const options = {signal: boundedSignal(signal)};
+        let privateOnly = false;
         try {
             const scoped = await readScopedCatalog?.(options.signal, () => {
                 if (!current() || scopedDiscovery) return;
                 scopedDiscovery = true;
                 clearCatalog();
-            });
+            }, () => { privateOnly = true; });
             if (!current()) return;
             if (scoped !== undefined) {
                 const snapshot = JSON.stringify(scoped);
@@ -350,10 +352,15 @@ export default async function air(pi) {
             throw error;
         }
         scopedDiscovery = false;
-        const result = await admin("catalog", {...options, headers: etag ? {"If-None-Match": etag} : {}});
+        const result = await admin(privateOnly ? "catalog/private" : "catalog",
+            {...options, headers: privateOnly === privateCatalog && etag ? {"If-None-Match": etag} : {}});
+        if (!result.ok && result.status !== 304) {
+            if (privateOnly && current()) clearCatalog();
+            await result.body?.cancel();
+            throw new Error("AIR catalog HTTP " + result.status);
+        }
         let next = catalog;
         if (result.status !== 304) {
-            if (!result.ok) throw new Error("AIR catalog HTTP " + result.status);
             next = parseCatalog(await result.json(), wireCapabilities);
         }
         let live = [];
@@ -367,6 +374,7 @@ export default async function air(pi) {
         const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable || next !== catalog ||
             JSON.stringify(live) !== JSON.stringify(engines);
         scopedCatalog = undefined;
+        privateCatalog = privateOnly;
         numericAvailable = supportsNumeric;
         catalog = next;
         if (result.status !== 304) etag = result.headers.get("etag");

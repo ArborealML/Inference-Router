@@ -56,6 +56,7 @@ public sealed partial class RouterCore
 
     private bool AllowsOwnedRoute(RouterTicket ticket, EngineRuntime engine, string? model = null)
     {
+        if (ticket.PrivateOnly && !engine.AllowsPrivateInference(model ?? ticket.DispatchModel)) return false;
         if (ticket.OwnedPolicy is not { } policy) return _ownedPolicy is null || _workstationRoute is not null;
         if (_workstationRoute is { } route && (route.Engine != engine.Name || route.Model != (model ?? ticket.DispatchModel))) return false;
         return AllowsOwnedRoute(policy, engine) &&
@@ -67,6 +68,7 @@ public sealed partial class RouterCore
 
     private void RequireOwnedDispatchRoute(QueuedRequest request, EngineRuntime engine)
     {
+        if (request.PrivateOnly && !engine.AllowsPrivateInference(request.Ticket.DispatchModel)) throw PrivateRouteUnavailable();
         if (!AllowsOwnedRoute(request.Ticket, engine))
             throw new RouterRequestException("policy_route_denied", "the owned private route is no longer eligible");
     }

@@ -152,7 +152,10 @@ separately authorized session binding before inference.
 
 An ordinary Pi session starts with sensitivity off. Both `/sensitive on|off` and
 `/sensitivity on|off` update that session, including after resume or extension reload.
-While on, Pi blocks inference without a protected AIR route. Peer reads for ordinary
+While on, Pi discovers and uses only trusted AIR routes. Set `trusted = true` on an
+AIR engine to trust its models by default. A concrete catalog entry can set its own
+`trusted` value to override that engine default. Pi checks listener support before
+sending prompt bytes. Peer reads for ordinary
 sessions return `{sensitivity: "sensitive" | "insensitive", scope: "session", revision: N}`.
 The session revision starts at 1 and advances on each transition.
 

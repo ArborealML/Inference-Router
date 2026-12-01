@@ -444,7 +444,7 @@ public static class RouterConfigLoader
         {
             foreach (var (modelName, m) in cat)
             {
-                var def = new EngineModelDefinition { Name = modelName };
+                var def = new EngineModelDefinition { Name = modelName, Trusted = m.Trusted };
                 if (m.Aliases is { } aliases)
                     def = def with { Aliases = aliases.ToArray() };
                 if (m.Profiles is { } profiles)
@@ -649,6 +649,7 @@ public static class RouterConfigLoader
         {
             Name = name,
             Kind = kind,
+            Trusted = e.Trusted == true,
             Endpoint = endpoint,
             ApiKey = e.ApiKey,
             ApiKeyFile = e.ApiKeyFile,

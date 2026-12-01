@@ -16,6 +16,9 @@ namespace Arboreal.InferenceRouter.Server;
 /// DTO binding); responses are raw passthrough bytes; admin DTOs use AirServerJson.</summary>
 public static partial class ServerApp
 {
+    private const string PrivateChatPath = "/v1/chat/completions/private";
+    private const string PrivateRouteProtocol = "X-Air-Private-Route-Protocol";
+    private const string PrivateRouteVersion = "private-only-v1";
     public static bool TryReadConfigOption(ReadOnlySpan<string> args, out string? path, List<string>? remaining = null)
     {
         path = null;
@@ -155,10 +158,14 @@ public static partial class ServerApp
         // OpenAI-compatible surface (passthrough).
         app.MapPost("/v1/chat/completions", (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock, trackServiceResponse: background is not null));
         app.MapPost("/v1/completions", (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock, trackServiceResponse: background is not null));
+        app.MapMethods(PrivateChatPath, [HttpMethods.Options], (HttpContext ctx, RouterCore r) => HandlePrivateRouteCapability(ctx, r));
+        app.MapPost(PrivateChatPath, (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock,
+            trackServiceResponse: background is not null, privateOnly: true));
         app.MapGet("/v1/models", (HttpContext ctx, RouterCore r) => HandleModels(ctx, r));
 
         // Admin / control surface.
         app.MapGet("/admin/catalog", (HttpContext ctx, RouterCore r) => HandleCatalog(ctx, r, instance));
+        app.MapGet("/admin/catalog/private", (HttpContext ctx, RouterCore r) => HandleCatalog(ctx, r, instance, privateOnly: true));
         if (ownedComposition is not null)
         {
             app.MapPost(SensitivityPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r));
@@ -216,9 +223,18 @@ public static partial class ServerApp
 
     // ── inference endpoints ─────────────────────────────────────────────────
 
+    private static Task HandlePrivateRouteCapability(HttpContext ctx, RouterCore router)
+    {
+        if (router.RequiresOwnedPolicy || ReadOwnedRequest(ctx) is not null) return OwnedScopeError(ctx);
+        ctx.Response.Headers.CacheControl = "no-store";
+        ctx.Response.Headers[PrivateRouteProtocol] = PrivateRouteVersion;
+        ctx.Response.StatusCode = StatusCodes.Status204NoContent;
+        return Task.CompletedTask;
+    }
+
     private static async Task HandleInference(HttpContext ctx, RouterCore router, TimeProvider streamClock,
         byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null, Action? checkCutoff = null,
-        bool trackServiceResponse = false)
+        bool trackServiceResponse = false, bool privateOnly = false)
     {
         if (router.ServiceDraining)
         {
@@ -227,7 +243,7 @@ public static partial class ServerApp
         }
         var ct = ctx.RequestAborted;
         var owned = ReadOwnedRequest(ctx);
-        if (router.RequiresOwnedPolicy && owned is null)
+        if ((router.RequiresOwnedPolicy && owned is null) || (privateOnly && owned is not null))
         {
             await WriteErrorAsync(ctx, 403, "verified_scope_required", "a verified owned inference scope is required").ConfigureAwait(false);
             return;
@@ -265,7 +281,11 @@ public static partial class ServerApp
         PrivateDestinationCapability? requiredCapability = null;
         try
         {
-            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = owned is null && numericContext is null });
+            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions
+            {
+                AllowDuplicateProperties = !privateOnly && owned is null && numericContext is null,
+            });
+            if (privateOnly) ValidatePrivateChatModel(doc.RootElement);
             if (owned is not null)
                 requiredCapability = RouterCore.CheckOwnedWorkload(doc.RootElement,
                     !ctx.Request.Path.Value!.TrimEnd('/').Equals("/v1/completions", StringComparison.OrdinalIgnoreCase));
@@ -284,7 +304,8 @@ public static partial class ServerApp
         }
         catch (RouterRequestException ex)
         {
-            await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
+            await WriteErrorAsync(ctx, privateOnly && ex.Code == "invalid_request" ? 400 : MapStatus(ex.Code), ex.Code, ex.Message)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -318,6 +339,7 @@ public static partial class ServerApp
                 Options = new RouterRequestOptions
                 {
                     Priority = declaredPriority,
+                    PrivateOnly = privateOnly,
                     CacheAffinityHash = owned is null ? affinity : null,
                     ThreadTitle = owned is null ? ReadThreadLabel(ctx, "X-Inference-Thread-Title") : null,
                     TmuxSession = owned is null ? ReadThreadLabel(ctx, "X-Inference-Tmux-Session") : null,
@@ -399,6 +421,19 @@ public static partial class ServerApp
                 await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             }
             finally { ticket.RemoteBufferedDelivery?.TrySetResult(delivered); }
+        }
+    }
+
+    private static void ValidatePrivateChatModel(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+            throw new RouterRequestException("invalid_request", "trusted chat requires a JSON object");
+
+        foreach (var field in body.EnumerateObject())
+        {
+            if (field.Name.Equals("model", StringComparison.OrdinalIgnoreCase) &&
+                (!field.NameEquals("model") || field.Value.ValueKind != JsonValueKind.String || field.Value.GetString() is not { Length: > 0 }))
+                throw new RouterRequestException("invalid_request", "trusted chat requires a nonempty string named model when supplied");
         }
     }
 
@@ -722,7 +757,7 @@ public static partial class ServerApp
         "commercial_provider_model_unavailable" => 404,
         "policy_journal_full" or "policy_journal_quarantined" or "commercial_rate_limited" => 429,
         "verified_scope_required" or "policy_group_unavailable" or "policy_route_denied" or
-            "policy_capability_unavailable" or "policy_restriction_invalid" => 403,
+            "policy_capability_unavailable" or "policy_restriction_invalid" or RouterCore.PrivateRouteUnavailableCode => 403,
         "owned_thread_limit" => 429,
         "queue_overflow" => 429,
         "deadline_exceeded" => 408,
@@ -793,12 +828,14 @@ public static partial class ServerApp
         await ctx.Response.Body.WriteAsync(ms.ToArray().AsMemory(), ctx.RequestAborted).ConfigureAwait(false);
     }
 
-    private static Task HandleCatalog(HttpContext ctx, RouterCore router, string instance)
+    private static Task HandleCatalog(HttpContext ctx, RouterCore router, string instance, bool privateOnly = false)
     {
         var owned = ReadOwnedRequest(ctx);
-        if (router.RequiresOwnedPolicy && owned?.Group is null) return OwnedScopeError(ctx);
+        if ((router.RequiresOwnedPolicy && owned?.Group is null) || (privateOnly && owned is not null))
+            return OwnedScopeError(ctx);
         var generation = router.CurrentGeneration;
-        var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}\"");
+        var suffix = privateOnly ? "-private" : "";
+        var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}{suffix}\"");
         if (owned is null || !router.HasWorkstationPolicy)
             ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
         if (owned is null)
@@ -812,19 +849,22 @@ public static partial class ServerApp
             }
         }
         var settings = generation.Settings;
-        var engines = VisibleModelEngines(router, generation, owned).OrderBy(static engine => engine.Name, StringComparer.Ordinal)
+        var engines = VisibleModelEngines(router, generation, owned)
+            .Where(engine => !privateOnly || engine.HasPrivateInference)
+            .OrderBy(static engine => engine.Name, StringComparer.Ordinal)
             .Select(runtime =>
             {
                 var engine = runtime.Definition;
                 var observation = runtime.Capability;
                 IEnumerable<EngineModelDefinition> models = engine.Catalog.Values
-                    .Where(model => owned is null || router.CanSeeOwnedModel(engine.Name, model.Name))
+                    .Where(model => (!privateOnly || runtime.AllowsPrivateInference(model.Name)) &&
+                        (owned is null || router.CanSeeOwnedModel(engine.Name, model.Name)))
                     .OrderBy(static model => model.Name, StringComparer.Ordinal);
                 if (owned?.Group is not null) models = models.Take(128);
                 return new CatalogEngine(engine.Name, models.Select(model =>
                 {
                     var selectors = router.ReadModelSelectors(generation, runtime, model.Name);
-                    return new CatalogModel(model.Name, RouterCore.ReadModelAliases(generation, model, selectors),
+                    return new CatalogModel(model.Name, RouterCore.ReadModelAliases(generation, model, selectors, privateOnly),
                         model.Profile ?? (engine.Lifecycle == EngineLifecycleKind.Docker && model.ServingProfiles.Count == 1
                             ? model.ServingProfiles[0].Name : null), model.ServingProfiles,
                         router.HasAutomaticContextFit(generation, engine.Name, model.Name, owned?.Group, owned?.Scope)
@@ -833,7 +873,7 @@ public static partial class ServerApp
                         runtime.DirectChat?.Models.GetValueOrDefault(model.Name)?.MaxContext, selectors);
                 }).ToArray());
             }).ToArray();
-        var defaultModel = owned is null || engines.Any(engine => engine.Models.Any(model =>
+        var defaultModel = (owned is null && !privateOnly) || engines.Any(engine => engine.Models.Any(model =>
             model.Id == settings.DefaultModel || model.Aliases.Contains(settings.DefaultModel, StringComparer.OrdinalIgnoreCase)))
             ? settings.DefaultModel : string.Empty;
         var catalog = new CatalogSnapshot(instance, generation.Number, defaultModel, engines);

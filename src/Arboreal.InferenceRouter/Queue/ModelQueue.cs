@@ -26,6 +26,7 @@ public sealed class QueuedRequest
     internal MayaFitEvidence? SelectedFit { get; set; }
     public required RouterTicket Ticket { get; init; }
     public required InferenceRequest Request { get; init; }
+    internal bool PrivateOnly => Ticket.PrivateOnly;
     internal string? OriginalModel { get; init; }
     internal LogicalModelIntent? LogicalIntent => Ticket.LogicalIntent;
     public required PrioritizedRequest PriorityNode

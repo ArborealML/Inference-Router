@@ -47,6 +47,9 @@ class FakeRouter(ThreadingHTTPServer):
         self.parallel_tiers = parallel_tiers
         self.engines_override = None
         self.status_engines = []
+        self.private_catalog = False
+        self.private_protocol = None
+        self.private_preflights = []
 
     @contextmanager
     def running(self):
@@ -76,6 +79,16 @@ class RouterHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_OPTIONS(self):
+        if self.path != "/v1/chat/completions/private":
+            self.send_error(404)
+            return
+        self.server.private_preflights.append((self.path, self.headers.get("Content-Length")))
+        self.send_response(204)
+        if self.server.private_protocol is not None:
+            self.send_header("X-Air-Private-Route-Protocol", self.server.private_protocol)
+        self.end_headers()
+
     def do_GET(self):
         if self.path.startswith("/admin/events?"):
             self.send_response(200)
@@ -83,7 +96,10 @@ class RouterHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.server.stop_feed.wait()
             return
-        if self.path == "/admin/catalog":
+        if self.path == "/admin/catalog/private" and not self.server.private_catalog:
+            self.write_response(404, "application/json", b"")
+            return
+        if self.path in {"/admin/catalog", "/admin/catalog/private"}:
             profiles = [{"Name": name, "MaxContext": window, "MaxSlots": 1}
                         for name, window in WINDOWS.items()]
             if self.server.numeric:
@@ -137,7 +153,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             "preferred": self.headers["X-Inference-Preferred-Profile"],
             "has_tool_result": any(message["role"] == "tool" for message in messages), "summary": summary,
         })
-        if self.path != "/v1/chat/completions":
+        if self.path != "/v1/chat/completions" and not (
+                self.path == "/v1/chat/completions/private" and self.server.private_protocol == "private-only-v1"):
             self.send_error(404)
             return
         if (last_user in {"start Hy4", CAP_PROMPT, EFFORT_TOOLS} and count == 2) or (summary and self.server.retry_summaries and count == 1):
