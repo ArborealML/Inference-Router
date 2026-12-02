@@ -821,6 +821,68 @@ class TurnSelectionTest(unittest.TestCase):
             self.assertEqual(("32768", 8192), (observed["context"], observed["output_limit"]))
             self.assertEqual(saved, context_records(session))
 
+    def test_verified_restore_survives_transient_refresh_but_not_denial(self):
+        for failure in (503, 403):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as directory, FakeRouter().running() as router:
+                change, connected, reconnected = (threading.Event() for _ in range(3))
+                feeds = 0
+
+                class CatalogRefresh(RouterHandler):
+                    def do_GET(self):
+                        nonlocal feeds
+                        if not self.path.startswith("/admin/events?"):
+                            return super().do_GET()
+                        feeds += 1
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/event-stream")
+                        self.end_headers()
+                        if feeds == 2:
+                            connected.set()
+                            if change.wait(8):
+                                self.wfile.write(b'data: {"Kind":"catalog.changed"}\n\n')
+                                self.wfile.flush()
+                        elif feeds == 3:
+                            reconnected.set()
+                        self.server.stop_feed.wait()
+
+                router.RequestHandlerClass = CatalogRefresh
+                session = Path(directory) / "session.jsonl"
+                with pi_session(router, session=session) as pi:
+                    pi.prompt("/context 32k")
+                    pi.prompt("Save the small configured ceiling")
+                    pi.settled()
+                self.assertEqual(1, feeds)
+                saved = context_records(session)
+                model = {"Id": MODELS[0], "Aliases": [], "Profiles": [], "ConfiguredContextWindow": 262144}
+                router.engines_override = [{"Name": "maya", "Models": [model]}]
+                with pi_session(router, session=session) as pi:
+                    self.assertEqual(262144, pi.send("get_state")["model"]["contextWindow"])
+                    self.assertTrue(connected.wait(8))
+                    router.catalog_status = failure
+                    change.set()
+                    self.assertTrue(reconnected.wait(8))
+                    self.assertEqual(saved, context_records(session))
+                    pi.prompt("/context")
+                    if failure == 403:
+                        self.assertEqual([], [m for m in pi.send("get_available_models")["models"] if m["provider"] == "air"])
+                        self.assertTrue(any("Select an available AIR model" in e.get("message", "") for e in pi.seen))
+                        with self.assertRaisesRegex(AssertionError, "No API key found"):
+                            pi.prompt("Do not send after catalog authorization is denied")
+                        self.assertEqual(1, len(router.snapshot()))
+                        self.assertEqual(saved, context_records(session))
+                    else:
+                        self.assertTrue(any("Pi ceiling 262144" in e.get("message", "") for e in pi.seen))
+                        registered = next(m for m in pi.send("get_available_models")["models"]
+                                          if m["provider"] == "air" and m["id"] == MODELS[0])
+                        self.assertEqual((262144, 32768), (registered["contextWindow"], registered["maxTokens"]))
+                        pi.prompt("Send the last verified fallback")
+                        pi.settled()
+                        _, post = router.snapshot()
+                        self.assertEqual(("262144", 32768, None, None),
+                                         (post["context"], post["output_limit"], post["profile"], post["preferred"]))
+                        self.assertEqual([*saved, {"kind": "window-reset-v1", "model": MODELS[0], "window": None}],
+                                         context_records(session))
+
     def test_configured_default_matches_explicit_window_with_a_smaller_resident(self):
         with FakeRouter().running() as router:
             model = {"Id": MODELS[0], "DefaultProfile": "512k-1", "Aliases": [], "Profiles": [

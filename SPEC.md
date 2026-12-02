@@ -6594,8 +6594,10 @@ configured windows in a fresh catalog and uses the configured default for any wi
 ceiling before capturing a new request. Pi records the correction when the restored branch
 starts a turn. Pi requires a known configured default across all advertised
 placements to make the correction. Failed or unverified discovery, missing rows and
-observed-only capacity leave the saved choices intact. The correction preserves the routing
-mode and any explicit floor. Already-captured turns keep their own selection.
+observed-only capacity supply no new correction evidence. A transient ordinary refresh
+failure retains the last verified catalog for the same branch and scope. Authorization
+denial and scope changes clear it. The correction preserves the routing mode and any explicit
+floor. Already-captured turns keep their own selection.
 Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
 can serve the request regardless of which configured profile supplied the selected window.
 

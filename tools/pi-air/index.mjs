@@ -270,7 +270,6 @@ export default async function air(pi) {
     let numericAvailable = false;
     let choices = new Map();
     let restoredChoices = new Map();
-    let catalogFresh = false;
     let budgetRefused = false;
     let priority;
     let workingLabel;
@@ -312,7 +311,7 @@ export default async function air(pi) {
 
     function selected(id, forRequest = false) {
         const choice = choices.get(id) ?? null;
-        const row = catalogFresh && restoredChoices.get(id) === choice && catalog.models.get(id);
+        const row = restoredChoices.get(id) === choice && catalog.models.get(id);
         if (!choice || !row || !tier(row).window) return choice;
 
         // Only configuration can establish that a restored capacity has been withdrawn.
@@ -364,18 +363,19 @@ export default async function air(pi) {
                 const next = parseCatalog(scoped, wireCapabilities);
                 scopedCatalog = snapshot;
                 catalog = next;
-                catalogFresh = true;
                 catalogFeed?.abort();
                 await publish();
                 return;
             }
             readingScoped = false;
+            // Keep the last verified catalog for this branch and scope across ordinary failures.
+            if (scopedDiscovery || privateOnly !== privateCatalog) clearCatalog();
             scopedDiscovery = false;
             const conditional = privateOnly === privateCatalog ? etag : undefined;
             const result = await admin(privateOnly ? "catalog/private" : "catalog",
                 {...options, headers: conditional ? {"If-None-Match": conditional} : {}});
-            if (!result.ok && result.status !== 304) {
-                if (privateOnly && current()) clearCatalog();
+            if (!result.ok && !(result.status === 304 && conditional)) {
+                if (current() && (privateOnly || result.status === 401 || result.status === 403)) clearCatalog();
                 await result.body?.cancel();
                 throw new Error("AIR catalog HTTP " + result.status);
             }
@@ -388,25 +388,20 @@ export default async function air(pi) {
             signal?.throwIfAborted();
             if (!current()) return;
             const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
-            const fresh = result.status !== 304 || Boolean(conditional);
-            const changed = fresh !== catalogFresh || scopedCatalog !== undefined || supportsNumeric !== numericAvailable ||
+            const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable ||
                 next !== catalog || JSON.stringify(live) !== JSON.stringify(engines);
             scopedCatalog = undefined;
             privateCatalog = privateOnly;
             numericAvailable = supportsNumeric;
             catalog = next;
-            catalogFresh = fresh;
             if (result.status !== 304) etag = result.headers.get("etag");
             engines = live;
             if (changed) await publish();
         } catch (error) {
-            if (current()) {
-                catalogFresh = false;
-                if (readingScoped) {
-                    scopedDiscovery = true;
-                    clearCatalog();
-                    catalogFeed?.abort();
-                }
+            if (readingScoped && current()) {
+                scopedDiscovery = true;
+                clearCatalog();
+                catalogFeed?.abort();
             }
             throw error;
         }
@@ -425,7 +420,6 @@ export default async function air(pi) {
 
     function clearCatalog() {
         catalog = {models: new Map(), defaultId: ""};
-        catalogFresh = false;
         scopedCatalog = etag = undefined;
         engines = [];
         numericAvailable = false;
