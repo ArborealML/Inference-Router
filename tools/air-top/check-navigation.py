@@ -51,8 +51,11 @@ class Router(BaseHTTPRequestHandler):
                             LoadedModels=[name + "-model"]) for name in ("alpha", "zulu")]
             payload = dict(Engines=engines, QueueDepths={})
             if self.server.host_phase:
-                engines.append(dict(Engine="cloud", Healthy=True, SwitchingToward=None, Inflight=1,
-                                    LoadedModels=["provider-model"]))
+                engines.extend([
+                    dict(Engine="cloud", Healthy=True, Inflight=1, LoadedModels=["provider-model"]),
+                    dict(Engine="loose-a", Healthy=True, Inflight=2, LoadedModels=["loose-model"]),
+                    dict(Engine="loose-z", Healthy=False, Inflight=3, LoadedModels=[], SwitchingToward="next"),
+                ])
                 parts = [f"part-{index:02}" for index in range(12)]
                 engines.extend(dict(Engine=part, Healthy=True, SwitchingToward=None, Inflight=0,
                                     LoadedModels=[part + "-model"], ActiveContextWindow=8192,
@@ -66,10 +69,14 @@ class Router(BaseHTTPRequestHandler):
                                   ObservedAt="2026-01-01T00:00:00Z")]),
                     dict(Kind="provider", Provenance="provider-declaration", Id="cloud", Name="Example provider",
                          Engines=["cloud"]),
+                    dict(Kind="unassigned", Provenance="unassigned", Id="loose-z", Name="loose-z", Engines=["loose-z"],
+                         ManagerLinks=[dict(State="not-accepting" if self.server.host_phase == "reordered" else "reachable",
+                                            ObservedAt="2026-01-01T00:00:00Z")]),
+                    dict(Kind="unassigned", Provenance="unassigned", Id="loose-a", Name="loose-a", Engines=["loose-a"]),
                 ]
                 if self.server.host_phase == "reordered":
                     rows = payload["Hosts"]
-                    payload["Hosts"] = rows[2:] + rows[:2]
+                    payload["Hosts"] = [rows[2], rows[4], rows[3], *rows[:2]]
                 elif self.server.host_phase == "removed":
                     del payload["Hosts"][1]
             self.wfile.write(json.dumps(payload).encode())
@@ -98,6 +105,17 @@ def check(binary):
                     return text
                 time.sleep(.05)
             raise AssertionError((parts, text))
+
+        def expect_host_row(name, *columns):
+            for _ in range(100):
+                text = screen()
+                rows = [[cell.strip() for cell in line.strip("│").split("│")] for line in text.splitlines()]
+                matches = [row for row in rows if len(row) == 5 and row[0] == name]
+                if len(matches) == 1 and all(actual.startswith(expected)
+                                             for actual, expected in zip(matches[0][1:], columns, strict=True)):
+                    return
+                time.sleep(.05)
+            raise AssertionError((name, columns, text))
 
         def styled_lines():
             lines = tmux("capture-pane", "-ept", "monitor").splitlines()
@@ -175,7 +193,11 @@ def check(binary):
             expect("[Hosts]", "Host inventory unavailable")
             tmux("resize-window", "-t", "monitor", "-x", "100", "-y", "40")
             server.host_phase = "ready"
-            expect("[Hosts]", "First host", "Second host", "Example provider", "Engine alpha")
+            expect("[Hosts]", "Engine alpha")
+            expect_host_row("Host", "Kind", "Availability", "In flight", "Serving")
+            expect_host_row("First host", "Local machine", "Engines ready", "0", "alpha-model")
+            expect_host_row("Example provider", "Provider", "Unknown", "1", "Configured provider-model")
+            expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
             key("Down")
             expect("Enrolled execution host", "Engine zulu", "Manager reachable")
             scroll_host_details()
@@ -189,7 +211,7 @@ def check(binary):
                 window = host_detail_window()
                 assert window == detail_before_poll, (detail_before_poll, window, text)
             server.host_phase = "reordered"
-            _, text = expect_host_poll(read, "Engine part-", "Manager link unavailable", "Example provider")
+            _, text = expect_host_poll(read, "Engine part-", "Example provider")
             window = host_detail_window()
             assert window == detail_before_poll, (detail_before_poll, window, text)
             anchor = [line.strip(" │") for line in text.splitlines() if "Engine part-" in line][-1]
@@ -205,6 +227,7 @@ def check(binary):
             expect("Engine zulu", "Manager link unavailable")
             server.host_phase = "stale"
             expect("Engine zulu", "Stale status received")
+            expect_host_row("Second host", "Remote machine", "Stale", "0", "part-00-model")
             server.host_phase = "ready"
             expect("Engine zulu", "Manager reachable")
             scroll_host_details()
@@ -225,6 +248,17 @@ def check(binary):
             expect("second prompt", f"live reply {reads + 1}")
             key("Right")
             expect("[Hosts]", "Engine zulu")
+            key("Down")
+            key("Down")
+            expect("Execution host unknown for these engines", "Engine loose-a")
+            key("Enter")
+            tmux("send-keys", "-t", "monitor", *(["Down"] * 14))
+            expect("Engine loose-z", "Switch target next")
+            server.host_phase = "reordered"
+            expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
+            expect("Engine loose-z", "Switch target next", "Manager not accepting work at")
+            tmux("resize-window", "-t", "monitor", "-x", "80", "-y", "32")
+            expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
             key("Right")
             expect("[Engines]", "zulu  healthy")
             assert all(path.startswith(("/admin/events?", "/admin/status?", "/admin/thread-previews"))

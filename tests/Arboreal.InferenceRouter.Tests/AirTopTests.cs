@@ -91,18 +91,121 @@ public sealed class AirTopTests
         Assert.Equal(2, rows.Count(static row => row.Kind is "Ticket" or "Activity"));
     }
 
+    [Fact]
+    public async Task HostsGroupUnassignedRoutesAndSummarizeObservedWork()
+    {
+        const string local = """
+            {"Kind":"machine","Provenance":"enrollment","Id":"local","Name":"Local host","Locality":"local",
+             "Engines":["alpha","beta","missing","alpha"],
+             "ManagerLinks":[{"State":"unavailable","ObservedAt":"2026-01-01T00:00:00Z"}]}
+            """;
+        const string provider = """
+            {"Kind":"provider","Provenance":"provider-declaration","Id":"cloud","Name":"Cloud provider","Engines":["cloud"]}
+            """;
+        const string looseA = """
+            {"Kind":"unassigned","Provenance":"unassigned","Id":"loose-a","Name":"loose-a","Engines":["loose-a"],
+             "ManagerLinks":[{"State":"not-accepting","ObservedAt":"2026-01-01T00:01:00Z"}]}
+            """;
+        const string looseZ = """
+            {"Kind":"unassigned","Provenance":"unassigned","Id":"loose-z","Name":"loose-z","Engines":["loose-z"]}
+            """;
+        const string gauges = """
+            {"Engine":"alpha","Healthy":true,"Inflight":1,"LoadedModels":["one"]},
+            {"Engine":"beta","Healthy":false,"Inflight":2,"LoadedModels":["one","two"]},
+            {"Engine":"cloud","Healthy":true,"Inflight":4,"LoadedModels":["provider-model"]},
+            {"Engine":"loose-a","Healthy":false,"Inflight":3,"LoadedModels":[],"SwitchingToward":"next"},
+            {"Engine":"loose-z","Healthy":true,"Inflight":5,"LoadedModels":["other"]}
+            """;
+        using var handler = new Fixture { Status = Status(gauges, looseZ, local, provider, looseA) };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://monitor.test") };
+        using var monitor = new RouterMonitor(http, includeRequests: true);
+        await monitor.RefreshAsync(CancellationToken.None);
+        var top = new AirTop(monitor);
+        var rows = top.Read().Hosts;
+        Assert.Equal(["Host", "Kind", "Availability", "In flight", "Serving"], rows.ColumnNames);
+        Assert.Equal(3, rows.Rows);
+        Assert.Equal(["Local host", "Local machine", "Partly ready", "3 known", "one, two (partial)"], Assert.IsType<string[]>(rows.At(0)?.Cells));
+        Assert.Contains("Manager link unavailable", rows.At(0)?.Detail, StringComparison.Ordinal);
+        Assert.Equal(["Cloud provider", "Provider", "Unknown", "4", "Configured provider-model"], Assert.IsType<string[]>(rows.At(1)?.Cells));
+        Assert.Contains("Physical capacity unknown", rows.At(1)?.Detail, StringComparison.Ordinal);
+        var unassigned = Assert.IsType<TopRow>(rows.At(2));
+        Assert.Equal(["Unassigned", "—", "Partly ready", "8", "other"], Assert.IsType<string[]>(unassigned.Cells));
+        Assert.Contains("Engine loose-a", unassigned.Detail, StringComparison.Ordinal);
+        Assert.Contains("Switch target next\nManager not accepting work", unassigned.Detail, StringComparison.Ordinal);
+        Assert.Contains("Engine loose-z", unassigned.Detail, StringComparison.Ordinal);
+        Assert.True(unassigned.Detail.IndexOf("Engine loose-a", StringComparison.Ordinal) <
+                    unassigned.Detail.IndexOf("Engine loose-z", StringComparison.Ordinal));
+
+        handler.Status = Status(gauges, provider, looseA, looseZ, local);
+        await monitor.RefreshAsync(CancellationToken.None);
+        var reordered = top.Read().Hosts;
+        Assert.Equal(1, reordered.Locate(rows.At(0)?.Id, 0));
+        Assert.Equal(2, reordered.Locate(unassigned.Id, 0));
+        Assert.Equal(unassigned.Cells, reordered.At(2)?.Cells);
+        Assert.All(handler.Paths, static url => Assert.Equal("/admin/status?requests=1", url));
+    }
+
+    [Fact]
+    public async Task HostsDistinguishSwitchingAndMissingGaugesAndKeepStaleValuesUntilDenied()
+    {
+        const string statuses = """
+            {"Engine":"switching","Healthy":false,"Inflight":0,"LoadedModels":[],"SwitchingToward":"next"},
+            {"Engine":"cold","Healthy":false,"Inflight":0,"LoadedModels":[]}
+            """;
+        const string host = """
+            {"Kind":"machine","Provenance":"configured-hint","Id":"switching","Name":"Switching host","Engines":["switching"]},
+            {"Kind":"machine","Provenance":"configured-hint","Id":"cold","Name":"Cold host","Engines":["cold"]},
+            {"Kind":"machine","Provenance":"configured-hint","Id":"unknown","Name":"Unknown host","Engines":["missing"]}
+            """;
+        using var handler = new Fixture { Status = Status(statuses, host) };
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("http://monitor.test") };
+        using var monitor = new RouterMonitor(http);
+        await monitor.RefreshAsync(CancellationToken.None);
+        var top = new AirTop(monitor);
+        var frame = top.Read();
+        Assert.Equal("Switching", frame.Hosts[0, 2]);
+        Assert.Equal("None reported", frame.Hosts[0, 4]);
+        Assert.Equal("No ready engine", frame.Hosts[1, 2]);
+        Assert.Equal("0", frame.Hosts[1, 3]);
+        Assert.Equal("Unknown", frame.Hosts[2, 2]);
+        Assert.Equal("Unknown", frame.Hosts[2, 3]);
+
+        handler.StatusCode = HttpStatusCode.ServiceUnavailable;
+        await monitor.RefreshAsync(CancellationToken.None);
+        var stale = top.Read().Hosts;
+        Assert.Equal("Stale", stale[0, 2]);
+        Assert.Equal("0", stale[0, 3]);
+        Assert.Contains("Stale status received", stale.At(0)?.Detail, StringComparison.Ordinal);
+        Assert.Equal(frame.Hosts.At(0)?.Id, stale.At(0)?.Id);
+
+        handler.StatusCode = HttpStatusCode.Forbidden;
+        await monitor.RefreshAsync(CancellationToken.None);
+        Assert.Equal(0, top.Read().Hosts.Rows);
+        Assert.Equal("Host inventory unavailable.", top.Read().HostsMessage);
+    }
+
+    private static string Status(string gauges, params string[] hosts) =>
+        $$"""{"Engines":[{{gauges}}],"QueueDepths":{},"Hosts":[{{string.Join(',', hosts)}}]}""";
+
     private sealed class Fixture(string? ticket = null) : HttpMessageHandler
     {
+        internal string? Status { get; set; }
+        internal HttpStatusCode StatusCode { get; set; } = HttpStatusCode.OK;
+        internal List<string> Paths { get; } = [];
+
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var path = request.RequestUri!.AbsolutePath;
+            Paths.Add(request.RequestUri!.PathAndQuery);
+            var path = request.RequestUri.AbsolutePath;
             if (path == "/admin/tickets/waiter" && ticket is not null) return Reply(ticket);
             if (path != "/admin/status")
                 return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            if (StatusCode != HttpStatusCode.OK)
+                return Task.FromResult(new HttpResponseMessage(StatusCode));
             const string payload = """
                 {"Engines":[{"Engine":"gpu\u001b","Healthy":true,"Inflight":1,"LoadedModels":["hot"],"SwitchingToward":"cold"}],"QueueDepths":{"cold":8}}
                 """;
-            return Reply(payload);
+            return Reply(Status ?? payload);
         }
 
         private static Task<HttpResponseMessage> Reply(string payload) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
