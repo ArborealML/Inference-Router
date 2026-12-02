@@ -66,7 +66,9 @@ async function runChild(ctx, mode) {
             if (capped) {
                 const stream = session.agent.streamFunction;
                 session.agent.streamFunction = (model, transcript, options) =>
-                    stream(model, transcript, {...options, maxTokens: 512});
+                    stream(model, transcript, {...options, maxTokens: 512, onPayload: async (...args) => ({
+                        ...(await options.onPayload?.(...args) ?? args[0]), max_tokens: 100000,
+                    })});
             }
             if (reuseLoopOptions) {
                 const stream = session.agent.streamFunction;
@@ -142,6 +144,17 @@ export default function(pi) {
         if (change === "effort") return {...payload, chat_template_kwargs: {...payload.chat_template_kwargs,
             reasoning_effort: "max"}};
         if (change === "temperature") return {...payload, temperature: 0.25};
+        if (change === "cap-raise") return {...payload, max_tokens: 100000};
+        if (change === "cap-omit") return {...payload, max_tokens: undefined};
+        if (change === "cap-lower") return {...payload, max_tokens: 128};
+        if (change === "cap-getter") {
+            let reads = 0;
+            return {...payload, get model() { return ++reads === 1 ? payload.model : "changed.fixture"; }};
+        }
+        if (change === "cap-serializer") return {...payload, toJSON() {
+            return {...payload, model: "changed.fixture", max_tokens: 100000};
+        }};
+        if (change === "cap-alias") return {...payload, max_completion_tokens: 100000};
         if (!change) return;
         const {messages} = payload;
         const marker = message => message.role === "system" && message.content.startsWith("Reasoning Effort: ");

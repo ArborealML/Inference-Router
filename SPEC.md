@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.260)
+Status: draft, continuously revised (v0.12.261)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.261 — configure Pi output ceilings, local adapter dialects and thinking levels per placement and enforce the resolved allowance on the final request (§13.2).
 - v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
 - v0.12.258 — wait up to one hour by default for ordinary queue admission, from the original monotonic enqueue (§§5.5, 7, 14.1).
 - v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
@@ -6607,7 +6608,23 @@ refuses inference with the preview disabled until the caller clears the floor or
 preview again. With the preview disabled, a saved preview ceiling alone leaves the ordinary
 selection in effect.
 
-The launcher and Pi model definition use the same initial output allowance. For a context window of `W` tokens, it is `max(1, floor(W / 4), W - 32768)`, capped at 65,536 for IDs starting with `deepseek-` (case-insensitive) and 32,768 otherwise.
+Pi reads the wire capabilities file at startup. Engine `dialect` selects `openai`, `llama`
+or `hyper`. An unconfigured engine uses standard OpenAI chat fields. The `models` map keys
+are exact canonical model IDs for that engine. `templateReasoningEfforts` declares the
+thinking levels for a local template. An omitted list uses the template defaults, including
+`low`, `high` and `max` when all applicable placements declare effort history v1. An empty
+list disables selectable reasoning for the placement. For a model spelling shared by several
+placements, Pi uses the common thinking controls under a compatible encoding.
+
+The launcher, model registry and transcript-fit checks use the same output allowance.
+For a context window of `W` tokens, the allowance is `max(1, floor(W / 4), W - 32768)`,
+bounded by the smallest `maxOutputTokens` across all placements advertising the request's
+canonical ID or alias. Each undeclared placement contributes 32,768. Pi bounds its outgoing
+`max_tokens` by the computed allowance, the remaining transcript room and any smaller caller
+limit. After payload hooks, Pi reinstates an omitted limit, clamps larger values and retains
+smaller values. A hook must keep the selected model and use a single positive integer
+`max_tokens` field for any output limit it supplies. Pi snapshots the hook's top-level fields
+before validation and serializes the final request without a hook-supplied body serializer.
 
 Pi captures the model, ceiling, applicable minimum or floor, output cap and priority at a turn's
 start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
