@@ -11,14 +11,13 @@ public sealed partial class RouterCore
     private ITimer? _toolContinuationTimer;
     private long _toolContinuationRevision;
     internal Action<TimeSpan>? ToolIdleMeasuredForTests;
+    internal Func<double>? ToolRollForTests;
 
-    internal sealed class ToolContinuationAttempt(ConfigurationGeneration generation, long lineage, bool serial, TimeSpan service)
+    internal sealed class ToolContinuationAttempt(ConfigurationGeneration generation, long lineage, bool serial)
     {
         internal readonly ConfigurationGeneration Generation = generation;
         internal readonly long Lineage = lineage;
         internal readonly bool Serial = serial;
-        internal readonly TimeSpan PriorService = service;
-        internal long Started;
         internal EngineCapability? Resident;
         internal bool PhysicalReleased;
         internal bool CapacityReleased;
@@ -33,7 +32,7 @@ public sealed partial class RouterCore
     }
 
     private sealed class ToolContinuationOffer(object domain, EngineRuntime engine, EngineCapability resident,
-        QueuedRequest parent, ToolContinuationAttempt attempt, string model, TimeSpan service, long released, TimeSpan grace,
+        QueuedRequest parent, ToolContinuationAttempt attempt, string model, TimeSpan interval,
         ToolContinuationTranscript.Candidate evidence)
     {
         internal readonly object Domain = domain;
@@ -44,13 +43,13 @@ public sealed partial class RouterCore
         internal readonly ConfigurationGeneration Generation = attempt.Generation;
         internal readonly long Lineage = attempt.Lineage;
         internal readonly string Model = model;
-        internal readonly long Released = released;
-        internal readonly TimeSpan Grace = grace;
-        internal readonly TimeSpan Service = service;
+        internal readonly TimeSpan Interval = interval;
         internal readonly ToolContinuationTranscript.Candidate Evidence = evidence;
         internal bool Deferred;
-        internal long? IdleSince;
-        internal QueuedRequest? Child;
+        internal long? ContendedSince;
+        internal TimeSpan ContendedTime;
+        internal long CompletedRolls;
+        internal TimeSpan NextRollTime = interval;
     }
 
     private static class ToolContinuationMetrics
@@ -80,8 +79,7 @@ public sealed partial class RouterCore
     private static bool CanContinueTools(QueuedRequest request) =>
         !request.Ticket.IsStateless && request.Ticket.OwnedPolicy is null && request.Request.Tuning is null;
 
-    private void TrackToolContinuationDispatch(QueuedRequest candidate, EngineRuntime engine, ConfigurationGeneration generation,
-        ToolContinuationOffer? claimed)
+    private void TrackToolContinuationDispatch(QueuedRequest candidate, EngineRuntime engine, ConfigurationGeneration generation)
     {
         if (candidate.Ticket.IsStateless || candidate.Ticket.OwnedPolicy is not null) return;
         var thread = candidate.Thread;
@@ -92,13 +90,12 @@ public sealed partial class RouterCore
 
         bool serial = thread.Inflight == 0 && thread.ToolContinuationUses == 0;
         thread.ToolContinuationUses++;
-        candidate.ToolContinuationAttempt = new(generation, lineage, serial, claimed?.Service ?? TimeSpan.Zero);
+        candidate.ToolContinuationAttempt = new(generation, lineage, serial);
     }
 
-    private void StartToolContinuationForward(QueuedRequest candidate, EngineRuntime engine, string suffix)
+    private static void StartToolContinuationForward(QueuedRequest candidate, EngineRuntime engine, string suffix)
     {
         if (candidate.ToolContinuationAttempt is not { Serial: true } attempt || suffix != "chat/completions") return;
-        attempt.Started = _clock.GetTimestamp();
         attempt.Resident = engine.Capability;
     }
 
@@ -152,10 +149,6 @@ public sealed partial class RouterCore
                 if (!engine.CanServeModel(model, resident) || group is not null &&
                     (!group.IsResident(engine.Name, model) || group.ReadDrainInterest().Owner is not null)) return;
 
-                var definition = attempt.Generation.Settings.Engines[engine.Name];
-                var service = attempt.PriorService + _clock.GetElapsedTime(attempt.Started, released);
-                if (service >= TimeSpan.FromMilliseconds(definition.ToolContinuationServiceBudgetMs)) return;
-
                 object key = ToolContinuationDomainFor(engine);
                 var domains = _toolContinuationDomains ??= [];
                 if (!domains.TryGetValue(key, out var domain)) domains.Add(key, domain = new());
@@ -166,10 +159,9 @@ public sealed partial class RouterCore
                     return;
                 }
                 domain.ProtectedThrough = 0;
-                domain.Offer = new(key, engine, resident, request, attempt, model, service, released,
-                    TimeSpan.FromMilliseconds(definition.ToolContinuationGraceMs), evidence);
+                var interval = TimeSpan.FromMilliseconds(attempt.Generation.Settings.Engines[engine.Name].ToolContinuationGraceMs);
+                domain.Offer = new(key, engine, resident, request, attempt, model, interval, evidence);
                 ToolContinuationChanged();
-                RearmToolContinuationTimer(released);
             }
             finally
             {
@@ -224,12 +216,11 @@ public sealed partial class RouterCore
 
     private bool CheckToolOffer(ToolContinuationOffer offer, ToolContinuationDomain domain, long now)
     {
-        var expired = _clock.GetElapsedTime(offer.Released, now) >= offer.Grace;
-        if (!expired && ReferenceEquals(CurrentGeneration, offer.Generation) &&
+        if (ReferenceEquals(CurrentGeneration, offer.Generation) &&
             offer.Thread.ToolContinuationLineage == offer.Lineage && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
             (offer.Domain is not LocalLifecycleGroup group || group.ReadDrainInterest().Owner is null &&
                 group.IsResident(offer.Engine.Name, offer.Model))) return true;
-        EndToolOffer(domain, offer, now, expired: expired);
+        EndToolOffer(domain, offer, now);
         return false;
     }
 
@@ -247,17 +238,21 @@ public sealed partial class RouterCore
     private void RecordToolDeferral(ToolContinuationOffer offer)
     {
         offer.Deferred = true;
-        if (offer.IdleSince is null && offer.Engine.ReadDispatchObservation().HasCapacity)
-            offer.IdleSince = _clock.GetTimestamp();
+        if (offer.ContendedSince is null && offer.Engine.ReadDispatchObservation().HasCapacity)
+        {
+            var now = _clock.GetTimestamp();
+            offer.ContendedSince = now;
+            RearmToolContinuationTimer(now);
+        }
     }
 
     private void StopToolIdleMeasurement(ToolContinuationOffer offer, long now)
     {
-        if (offer.IdleSince is not { } idle) return;
-        offer.IdleSince = null;
-        var total = _clock.GetElapsedTime(offer.Released, now);
-        var elapsed = (total < offer.Grace ? total : offer.Grace) - _clock.GetElapsedTime(offer.Released, idle);
+        if (offer.ContendedSince is not { } since) return;
+        offer.ContendedSince = null;
+        var elapsed = _clock.GetElapsedTime(since, now);
         if (elapsed <= TimeSpan.Zero) return;
+        offer.ContendedTime += elapsed;
         Interlocked.Add(ref ToolContinuationMetrics.IdleTicks, elapsed.Ticks);
         ToolIdleMeasuredForTests?.Invoke(elapsed);
     }
@@ -268,17 +263,14 @@ public sealed partial class RouterCore
         SignalDispatch();
     }
 
-    private void MaintainToolContinuations(ConfigurationGeneration generation)
+    private void MaintainToolContinuations(ConfigurationGeneration generation, QueueRound[]? round = null)
     {
         if (_toolContinuationDomains is not { Count: > 0 } domains) return;
         var now = _clock.GetTimestamp();
         foreach (var (key, domain) in domains)
         {
-            if (domain.Offer is { } offer && CheckToolOffer(offer, domain, now) && offer.IdleSince is not null &&
-                (!offer.Engine.ReadDispatchObservation().HasCapacity || !_queues.Values.Any(queue =>
-                    queue.HasCompetitor(request => CanUseToolContinuationDomain(request, key, generation,
-                        includeDrain: true, withheld: offer)))))
-                StopToolIdleMeasurement(offer, now);
+            if (domain.Offer is { } offer && CheckToolOffer(offer, domain, now) && round is not null)
+                RollForToolContinuation(offer, domain, now, round);
             if (domain.Offer is null && !HasProtectedToolContender(key, domain.ProtectedThrough, generation))
                 domains.Remove(key);
         }
@@ -290,9 +282,9 @@ public sealed partial class RouterCore
         var earliest = Timeout.InfiniteTimeSpan;
         if (_toolContinuationDomains is { } domains)
             foreach (var domain in domains.Values)
-                if (domain.Offer is { } offer)
+                if (domain.Offer is { ContendedSince: not null } offer)
                 {
-                    var remaining = offer.Grace - _clock.GetElapsedTime(offer.Released, now);
+                    var remaining = offer.NextRollTime - ToolContentionElapsed(offer, now);
                     if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
                     if (earliest == Timeout.InfiniteTimeSpan || remaining < earliest) earliest = remaining;
                 }
@@ -326,28 +318,87 @@ public sealed partial class RouterCore
         EngineRuntime.DispatchObservation observation, bool conflicting) =>
         conflicting || !ReferenceEquals(offer.Engine, engine) || observation.SlotLimit - observation.Inflight <= 1;
 
-    private static ThreadPriority ToolOfferPriority(ToolContinuationOffer offer) =>
-        offer.Child?.PriorityNode.Priority ?? offer.ParentPriority ?? offer.Thread.Priority;
+    private enum ToolDemand { None, Contender, MatchingReturn }
 
-    private bool CanUseToolContinuationDomain(QueuedRequest request, object domain, ConfigurationGeneration generation,
-        bool includeDrain, ToolContinuationOffer? withheld = null)
+    private ToolDemand ReadToolDemand(QueuedRequest request, ToolContinuationOffer offer)
     {
-        if (!IsPendingAndThreadAdmissible(request)) return false;
+        if (!IsPendingAndThreadAdmissible(request)) return ToolDemand.None;
+        var generation = offer.Generation;
+        var demand = ToolDemand.None;
         foreach (var (engine, model) in ReadModelRoutes(generation, request))
         {
-            if (!ReferenceEquals(domain, ToolContinuationDomainFor(engine)) || !AllowsOwnedRoute(request.Ticket, engine, model) ||
+            if (!ReferenceEquals(offer.Domain, ToolContinuationDomainFor(engine)) || !AllowsOwnedRoute(request.Ticket, engine, model) ||
                 !OwnedPreparedFor(request.Ticket, engine, model) || !ReadTuningAdvice(request, engine).Allowed) continue;
             var observed = engine.ReadDispatchObservation();
             var fit = ReadRouteFit(request, engine, observed, model);
             if (PrefixAwareScheduler.DescribeTarget(request, fit, generation.Settings) is not { } target ||
                 target.SwitchRequired && !HasLifecycleRoute(engine, model)) continue;
             var probe = ProbeRoute(request, engine, target, observed, generation, model);
-            if (probe.Blocker is not null && !(includeDrain && probe.Drain)) continue;
-            if (withheld is null || request.PriorityNode.Priority <= ToolOfferPriority(withheld) &&
-                IsLastToolContinuationLane(withheld, engine, observed, target.SwitchRequired || probe.Drain) &&
-                !MatchesToolOffer(withheld, request, engine, model, target.SwitchRequired)) return true;
+            if (probe.Blocker is not null && !probe.Drain) continue;
+            if (MatchesToolOffer(offer, request, engine, model, target.SwitchRequired)) return ToolDemand.MatchingReturn;
+            if (IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain))
+                demand = ToolDemand.Contender;
         }
-        return false;
+        return demand;
+    }
+
+    private TimeSpan ToolContentionElapsed(ToolContinuationOffer offer, long now) => offer.ContendedTime +
+        (offer.ContendedSince is { } since ? _clock.GetElapsedTime(since, now) : TimeSpan.Zero);
+
+    // One priority class is one weight unit, as are 30 seconds in the queue.
+    private static double ToolWeight(ThreadPriority priority, TimeSpan age) =>
+        1 + priority.Class + priority.Sub / 256d + age.TotalSeconds / 30;
+
+    internal static double ToolKeepProbability(long completedRolls, double toolWeight, double contenderWeight)
+    {
+        var weightedShare = toolWeight / (toolWeight + contenderWeight);
+        return 0.8 + (weightedShare - 0.8) * Math.Min(1, completedRolls / 4d);
+    }
+
+    private void RollForToolContinuation(ToolContinuationOffer offer, ToolContinuationDomain domain, long now, QueueRound[] round)
+    {
+        if (!offer.Engine.ReadDispatchObservation().HasCapacity)
+        {
+            StopToolIdleMeasurement(offer, now);
+            return;
+        }
+
+        double contenderWeight = 0;
+        bool returnReady = false;
+        foreach (var queue in round)
+            foreach (var request in queue.Snapshot.Requests)
+            {
+                var demand = ReadToolDemand(request, offer);
+                if (demand == ToolDemand.None) continue;
+                if (IsFairnessOverdue(request))
+                {
+                    offer.Deferred = true;
+                    Interlocked.Increment(ref ToolContinuationMetrics.FairnessYields);
+                    EndToolOffer(domain, offer, now);
+                    return;
+                }
+                if (demand == ToolDemand.MatchingReturn) returnReady = true;
+                else contenderWeight = Math.Max(contenderWeight,
+                    ToolWeight(request.PriorityNode.Priority, _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now)));
+            }
+
+        // Give a verified return the current offer. The regular take rechecks its exact match.
+        if (returnReady || contenderWeight == 0)
+        {
+            StopToolIdleMeasurement(offer, now);
+            return;
+        }
+
+        offer.Deferred = true;
+        offer.ContendedSince ??= now;
+        var elapsed = ToolContentionElapsed(offer, now);
+        if (elapsed < offer.NextRollTime) return;
+        // A late wake observes one decision with current contenders. It cannot reconstruct intervening ticks.
+        offer.NextRollTime = elapsed + offer.Interval;
+        var toolWeight = ToolWeight(offer.ParentPriority ?? offer.Thread.Priority, TimeSpan.Zero);
+        var keep = ToolKeepProbability(offer.CompletedRolls++, toolWeight, contenderWeight);
+        if ((ToolRollForTests?.Invoke() ?? Random.Shared.NextDouble()) >= keep)
+            EndToolOffer(domain, offer, now, expired: true);
     }
 
     // Probe only live routes that baseline admission could take or accept as a drain. Unrelated
@@ -358,33 +409,19 @@ public sealed partial class RouterCore
     {
         preferred = null;
         superseded = null;
-        if (!baseline.Drain && baseline.Blocker is not null || ReadToolOffer(engine) is not { } offer) return baseline;
+        if (!baseline.Drain && baseline.Blocker is not null || ReadToolOffer(engine) is not { } offer ||
+            !ReferenceEquals(generation, offer.Generation)) return baseline;
         var lastLane = IsLastToolContinuationLane(offer, engine, observation, switchRequired || baseline.Drain);
+        var matching = MatchesToolOffer(offer, candidate, engine, model, switchRequired);
+        if (!lastLane && !matching) return baseline;
         if (IsFairnessOverdue(candidate))
         {
-            if (lastLane) superseded = offer;
-            return baseline;
-        }
-        if (MatchesToolOffer(offer, candidate, engine, model, switchRequired))
-        {
-            var winner = candidate.PriorityNode.Priority;
-            if (offer.Child is null || !IsPendingAndThreadAdmissible(offer.Child) || winner > offer.Child.PriorityNode.Priority)
-            {
-                if (offer.Child is null && winner != ToolOfferPriority(offer)) ToolContinuationChanged();
-                offer.Child = candidate;
-            }
-            foreach (var queue in _queues.Values)
-                if (queue.HasCompetitor(other => other.PriorityNode.Priority > winner &&
-                    CanUseToolContinuationDomain(other, offer.Domain, generation, includeDrain: true)))
-                    return new(baseline.Profile, baseline.Group, new("tool_continuation_grace", offer.Engine.Name));
-            preferred = offer;
-            return baseline;
-        }
-        if (!lastLane) return baseline;
-        if (offer.Child is { } child && !IsPendingAndThreadAdmissible(child)) offer.Child = null;
-        if (candidate.PriorityNode.Priority > ToolOfferPriority(offer))
-        {
             superseded = offer;
+            return baseline;
+        }
+        if (matching)
+        {
+            preferred = offer;
             return baseline;
         }
         RecordToolDeferral(offer);

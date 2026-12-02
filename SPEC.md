@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.265)
+Status: draft, continuously revised (v0.12.267)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.267 — roll for a verified local tool return while eligible work waits for the same lane, with a priority- and age-weighted handoff and no parent service cutoff (§§5.5, 7, 14).
 - v0.12.266 — give the oldest eligible overdue ticket its next competing admission or legal drain across model queues and priority classes (§§5.5, 7, 14).
 - v0.12.265 — read the release smoke fixture's nested context gauge before admitting chat (§14).
 - v0.12.264 — print the CLI's build version and Git revision and verify the packaged executables before release upload (§§11, 14).
@@ -2576,19 +2577,29 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   leaves the opportunity with the named thread. AIR compares the continuation again at exact take,
   including when it queued while the parent was still running.
   The resident engine, capability and configuration must still match. The take consumes the
-  opportunity once, including if the selected request later cancels. Equally ranked matching
-  children retain their queue order at exact take. An accepted drain or an eligible
-  higher-priority contender wins. Same-priority and lower-priority requests can
-  use spare slots and independent routes. A conflicting switch is eligible for ordinary drain
-  admission at expiry.
+  opportunity once, including if the selected request later cancels. An eligible matching return can
+  take the opportunity immediately. Equally ranked matching children retain their queue order at exact
+  take. An accepted drain or an overdue eligible contender takes precedence. Other requests can use
+  spare slots and independent routes.
 
-  One nonrenewable opportunity per physical resource group starts at monotonic physical release
-  and ends at the configured grace deadline. Once the opportunity defers a dispatch or drain
-  or grants its preferred take, the group uses ordinary admission for the contenders queued
-  through the end of the opportunity. A still-queued contender retains its place through
-  queue reorders, temporary incapacity and changes of resident. The service budget charges the
-  parent and each preferred descendant from forward start through cleanup. Admission at or above
-  that budget receives ordinary scheduling. A running generation can finish normally.
+  One opportunity per physical resource group starts at physical release. AIR waits one interval
+  of contention before drawing to keep the lane, with 500 ms as the default interval. Contention
+  requires other eligible work that can dispatch or register a drain and needs the reserved lane.
+  Pause the clock when no work contends and resume it when contention returns. Wakes and changes in
+  which requests contend preserve the clock. A late wake makes one decision using current contenders
+  and starts the next interval from that decision.
+
+  The first draw keeps the lane with probability 80%. Each of the next four draws advances one quarter
+  of the way from 80% to the offer's share of the combined weight of the offer and the strongest current
+  contender. Subsequent draws use that share. Equal weights yield 80%, 72.5%, 65%, 57.5%, and 50%.
+  Each weight is `1 + priority_class + sub_priority / 256`. For each contender, add its original
+  elapsed queue wait in seconds divided by 30. Compare the strongest weight even when multiple
+  requests can use the lane. If a draw hands off the lane, ordinary scheduling resumes, including
+  eligibility to register a conflicting drain. Parent inference duration does not affect eligibility.
+
+  Once the opportunity defers a dispatch or drain or grants its preferred take, the group uses
+  ordinary admission for the contenders queued through the end of the opportunity. A still-queued
+  contender retains its place through queue reorders, temporary incapacity and resident changes.
   Queue advice may report `tool_continuation_grace`. The
   `Arboreal.InferenceRouter.ToolContinuations` meter aggregates claims, expiries, fairness yields,
   and deliberate idle-slot time.
@@ -4587,9 +4598,10 @@ leaves the upstream idle limit disabled. Changes to the root byte count or a ret
 engine's idle timeout require restart. A newly added eligible external engine may declare
 its own idle limit.
 An ordinary router-owned local Docker engine accepts `tool_continuation_grace_ms` and
-`tool_continuation_service_budget_ms` in TOML and JSON. The defaults are 500 and 15000,
-respectively. Grace is nonnegative and zero restores ordinary ordering. The service budget
-must be positive. Both fields are live settings. An apply revokes active opportunities.
+`tool_continuation_service_budget_ms` in TOML and JSON. Grace is the interval of contended
+time between draws and defaults to 500 ms. Grace is nonnegative and zero restores ordinary
+ordering. The legacy positive service-budget field remains accepted for configuration compatibility.
+Changes to either field are live and a publication revokes active opportunities.
 
 `lifecycle_owner` accepts `external`, `delegated` and `router` in TOML and JSON. Remove `remote`
 when setting it, including `remote = false`. Explicit `external` requires no controller or selector.
@@ -6964,6 +6976,10 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   With one lane and a waiting peer, replay a Pi-style tool result after the assistant argument
   changes from `1.0` or `1e0` to `1`, for both buffered and streaming parent responses. Cover
   distinct large integers, signed zero, and changed earlier message bytes.
+  Advance a manual clock across contended ticks with controlled draws. Verify the initial 80%
+  threshold, the later priority and age weights, handoff, and stable draw counts through repeated
+  wakes, late wakes and contender churn. Check that queue age overrides the draw, a verified return
+  can immediately follow a long parent, and other requests use spare lanes during the hold.
 
 - **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
   `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and

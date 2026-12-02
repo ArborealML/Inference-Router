@@ -594,12 +594,12 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             if (_closing) return DispatchResult.Parked;
             generation = CurrentGeneration;
-            MaintainToolContinuations(generation);
-            pendingPriorityRevision = _pendingPriorityRevision;
             round = [.. _queues.Values
                 .Select(static queue => new QueueRound(queue, queue.CaptureRound()))
                 .OrderBy(static entry => entry.Snapshot.Depth)
                 .ThenBy(static entry => entry.Queue.CreationOrdinal)];
+            MaintainToolContinuations(generation, round);
+            pendingPriorityRevision = _pendingPriorityRevision;
             capturedAt = _clock.GetTimestamp();
             overdue = CaptureOverdue(round, generation, capturedAt);
         }
@@ -1255,7 +1255,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     var uses = _profileUsers.GetValueOrDefault(engine);
                     _profileUsers[engine] = (uses.Named + (named ? 1 : 0), uses.Switching + (candidate.ReservedSwitch ? 1 : 0));
                 }
-                TrackToolContinuationDispatch(candidate, engine, generation, preferredTurn);
+                TrackToolContinuationDispatch(candidate, engine, generation);
                 candidate.Thread.IncrementInflight();
                 engine.BeginRequest(candidate.PromptChars);
                 return new(TakeResult.Taken, invocation, Profile: probe.Profile);
@@ -1364,21 +1364,17 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !(includeDrain && probe.Drain)) continue;
-            var earlierPriority = earlier.PriorityNode.Priority;
-            if (preferredTurn is { } turn && ReferenceEquals(turn.Domain, ToolContinuationDomainFor(engine)))
+            if (ReadToolOffer(engine) is { } offer && !IsFairnessOverdue(earlier))
             {
+                var matching = MatchesToolOffer(offer, earlier, engine, model, target.SwitchRequired);
                 // A preferred take can bypass ordinary peers. Equally ranked matching children retain queue order.
-                var priorityOrder = earlierPriority.CompareTo(candidate.PriorityNode.Priority);
-                if (priorityOrder < 0 || priorityOrder == 0 && !MatchesToolOffer(turn, earlier, engine, model, target.SwitchRequired))
+                if (ReferenceEquals(preferredTurn, offer) && (!matching || earlier.PriorityNode.Priority < candidate.PriorityNode.Priority))
                     continue;
-            }
-            if (ReadToolOffer(engine) is { } offer &&
-                earlierPriority <= ToolOfferPriority(offer) &&
-                IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain) &&
-                !MatchesToolOffer(offer, earlier, engine, model, target.SwitchRequired))
-            {
-                RecordToolDeferral(offer);
-                continue;
+                if (!matching && IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain))
+                {
+                    RecordToolDeferral(offer);
+                    continue;
+                }
             }
             return true;
         }

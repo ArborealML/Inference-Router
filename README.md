@@ -91,9 +91,10 @@ an authenticating TLS proxy or an enrolled protected listener. See the
 ### In progress
 
 Ordinary named chat on a router-owned local Docker engine can give a matching tool result one
-brief opportunity to reuse the resident. Grace defaults to 500 ms and the chain can start a
-preferred turn while it has used less than 15 seconds of engine service. Higher priority and
-accepted drains still win, and spare slots can run other work. Set `tool_continuation_grace_ms = 0`
+opportunity to reuse the resident. While competing work waits for the last lane, AIR draws every
+500 ms by default. The first draw keeps the lane with 80% probability. Later draws increasingly
+weigh priority and queue age. An eligible tool result can claim immediately. Accepted drains and
+overdue requests take precedence, and spare slots stay available. Set `tool_continuation_grace_ms = 0`
 on the engine to restore ordinary ordering. Paired live client qualification is pending.
 [Queue semantics](SPEC.md#55-queue-semantics)
 
