@@ -9,7 +9,7 @@ namespace Arboreal.InferenceRouter.Tests;
 
 public sealed class OrdinaryQueueExpiryTests
 {
-    private static readonly TimeSpan s_default = TimeSpan.FromSeconds(300);
+    private static readonly TimeSpan s_default = TimeSpan.FromSeconds(3_600);
     private static readonly TimeSpan s_maxTimerDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
 
     [Theory(Timeout = 20_000)]
@@ -56,7 +56,7 @@ public sealed class OrdinaryQueueExpiryTests
     [InlineData(true, true, false)]
     [InlineData(false, true, true)]
     [InlineData(true, false, true)]
-    public async Task OrdinaryHttpWithNoOptionExpiresByTimerAtExactlyFiveMinutes(bool legacy, bool healthy, bool stream)
+    public async Task OrdinaryHttpWithNoOptionExpiresByTimerAtExactlyOneHour(bool legacy, bool healthy, bool stream)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -120,16 +120,19 @@ public sealed class OrdinaryQueueExpiryTests
     }
 
     [Theory]
-    [InlineData(true, 300)]
-    [InlineData(false, 300)]
+    [InlineData(true, 3_600)]
+    [InlineData(false, 3_600)]
     [InlineData(false, 1)]
-    [InlineData(false, 600)]
+    [InlineData(false, 7_200)]
     public async Task SdkScanUsesTheOriginalEffectiveWindowAfterPriorityAndUtcChanges(bool omitOptions, int seconds)
     {
         using var backend = new FakeEngineHandler();
         var clock = new QueueClock();
         await using var router = new RouterCore(Config(backend), null, null, clock);
-        var options = omitOptions ? null : new RouterRequestOptions { MaxQueueTime = seconds == 300 ? null : TimeSpan.FromSeconds(seconds) };
+        var options = omitOptions ? null : new RouterRequestOptions
+        {
+            MaxQueueTime = seconds == 3_600 ? null : TimeSpan.FromSeconds(seconds),
+        };
         var ticket = await router.EnqueueAsync("first", SdkRequest(options));
         var due = TimeSpan.FromSeconds(seconds).Ticks;
         clock.AdvanceTo(due - 1, fireTimers: false);
@@ -236,6 +239,9 @@ public sealed class OrdinaryQueueExpiryTests
         Assert.True(await router.Engines["fixture"].ProbeHealthOnceAsync(ct));
         var ticket = await router.EnqueueAsync("first", SdkRequest(stream: stream), ct);
         var pastCallback = clock.CaptureCallback();
+        clock.AdvanceTo(TimeSpan.FromMinutes(5).Ticks);
+        Assert.Equal(TicketState.Queued, ticket.State);
+        Assert.False(ticket.CompletionTask.IsCompleted);
         clock.AdvanceTo(s_default.Ticks - 1, fireTimers: false);
         Assert.True(router.TryDispatchOnce());
         try
