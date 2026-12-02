@@ -1,10 +1,8 @@
 const positive = n => Number.isSafeInteger(n) && n > 0;
 
-const qualifiedLocalDialects = new Map([
-    ...["hyper_classic", "hyper_swift"].map(name => [name, "hyper"]),
-    ...["strata", "strata_swift", "strata_coder", "maya", "maya_xs", "glm", "minimax", "hy4"].map(name => [name, "llama"]),
-]);
+const defaultOutputCeiling = 32768;
 const effortNames = ["minimal", "low", "medium", "high", "xhigh", "max"];
+const effortHistoryLevels = ["low", "high", "max"];
 const optionalWireParameters = ["temperature", "top_p", "stream_options", "response_format", "parallel_tool_calls",
     "functions", "function_call", "stop", "seed", "n", "frequency_penalty", "presence_penalty", "logprobs",
     "top_logprobs", "logit_bias"];
@@ -22,6 +20,9 @@ export function parseWireCapabilities(data) {
         for (const offer of Object.values(engine.models ?? {})) {
             if (!object(offer) || !list(offer.reasoningEfforts ?? [], ["none", ...effortNames]) ||
                 !list(offer.optionalParameters ?? [], optionalWireParameters) ||
+                Object.hasOwn(offer, "maxOutputTokens") && !positive(offer.maxOutputTokens) ||
+                Object.hasOwn(offer, "templateReasoningEfforts") &&
+                    (engine.dialect === "openai" || !list(offer.templateReasoningEfforts, effortNames)) ||
                 Object.hasOwn(offer, "effortHistory") &&
                     (offer.effortHistory !== "deepseek-v1" || engine.dialect !== "llama"))
                 throw new Error("Invalid Pi model wire capabilities");
@@ -38,7 +39,7 @@ export function parseCatalog(snapshot, capabilities = new Map()) {
         for (const row of engine.Models) {
             if (typeof row.Id !== "string" || !row.Id) throw new Error("Invalid AIR catalog model");
             const provider = capabilities.get(engine.Name);
-            const dialect = provider?.dialect ?? qualifiedLocalDialects.get(engine.Name) ?? "openai";
+            const dialect = provider?.dialect ?? "openai";
             const offer = Object.hasOwn(provider?.models ?? {}, row.Id) ? provider.models[row.Id] : {};
             for (const spelling of new Set([row.Id, ...row.Aliases].map(id => id.toLowerCase()))) {
                 const offers = bySpelling.get(spelling) ?? [];
@@ -64,11 +65,20 @@ export function parseCatalog(snapshot, capabilities = new Map()) {
         const common = (field, allowed) => allowed.filter(value => offers.every(
             row => (row.dialect === "openai" || value === "stream_options" && field === "optionalParameters") &&
                 row.offer[field]?.includes(value)));
+        const template = offers.every(row => row.dialect !== "openai");
+        const effortHistory = offers.every(row => row.dialect === "llama" && row.offer.effortHistory === "deepseek-v1");
+        const templateEfforts = template && (effortHistory || offers.some(row => row.offer.templateReasoningEfforts !== undefined))
+            ? (effortHistory ? effortHistoryLevels : effortNames).filter(level => offers.every(
+                row => row.offer.templateReasoningEfforts?.includes(level) ?? true))
+            : undefined;
         model.wire = {
-            template: offers.every(row => row.dialect !== "openai"),
+            template,
             hyper: offers.every(row => row.dialect === "hyper"),
             progress: offers.every(row => row.dialect === "llama"),
-            effortHistory: offers.every(row => row.dialect === "llama" && row.offer.effortHistory === "deepseek-v1"),
+            effortHistory,
+            templateEfforts,
+            maxOutputTokens: offers.reduce((ceiling, row) =>
+                Math.min(ceiling, row.offer.maxOutputTokens ?? defaultOutputCeiling), Infinity),
             efforts: common("reasoningEfforts", ["none", ...effortNames]),
             optional: common("optionalParameters", optionalWireParameters),
         };
@@ -122,8 +132,7 @@ export function tier(model, name) {
     return {name: null, window: minimum};
 }
 
-export function outputBudget(window, modelId = "") {
-    const ceiling = modelId.toLowerCase().startsWith("deepseek-") ? 65536 : 32768;
+export function outputBudget(window, ceiling = defaultOutputCeiling) {
     return Math.min(ceiling, Math.max(1, Math.floor(window / 4), window - 32768));
 }
 
@@ -131,10 +140,10 @@ export function requestFits(window, estimatedInput, reserve = outputBudget(windo
     return Number.isFinite(estimatedInput) && estimatedInput + reserve <= window;
 }
 
-export function contextFits(ctx, target, current, estimate, modelId) {
+export function contextFits(ctx, target, current, estimate, ceiling) {
     if (target >= current) return true;
     const usage = ctx.getContextUsage()?.tokens ?? estimate?.();
-    return requestFits(target, usage, outputBudget(target, modelId));
+    return requestFits(target, usage, outputBudget(target, ceiling));
 }
 
 function observedModelWindows(model, engines) {
@@ -160,39 +169,24 @@ export function hasFittingWindow(model, engines, minimum) {
         observedModelWindows(model, engines).some(window => positive(window) && window >= minimum);
 }
 
-// Null hides a level in Pi's picker. Keep only distinct named efforts the serving template honors.
-const qwenLevels = ["low", "medium", "xhigh"];
-const deepseekLevels = ["low", "high", "max"];
-const modelEfforts = new Map([
-    ["qwen-3.8-27b", qwenLevels],
-    ["swift", qwenLevels],
-    ["swift-1.5-iq3_s", qwenLevels],
-    ["qwen3.8-flash-next-iq3_s", qwenLevels],
-    ["qwen3.8-flash-next-coder-iq1_m", qwenLevels],
-    ["deepseek-v4.1-flash-1017-iq2-xxs", deepseekLevels],
-    ["deepseek-v4.1-flash-1017-maya-xs-v2", deepseekLevels],
-    ["glm-5.3-flash", ["low", "high", "max"]],
-    ["minimax-m3.1-flash", ["low", "medium", "high", "xhigh", "max"]],
-    ["hy4-flash", ["high"]],
-]);
-
 export function piModel(model, selected, engines) {
     const window = (positive(selected) ? selected : tier(model, selected)?.window) || observedWindow(model, engines);
     const loaded = [...new Set(model.placements.filter(offer => offer.observed || engines.some(engine =>
         engine.Engine === offer.engine && engine.Healthy && engine.LoadedModels.includes(offer.id))).map(offer => offer.engine))];
     const wire = model.wire;
-    const efforts = wire.effortHistory ? deepseekLevels : wire.template ? modelEfforts.get(model.id) : wire.efforts;
+    const efforts = wire.template ? wire.templateEfforts : wire.efforts;
+    const reasoning = wire.template ? efforts?.length !== 0 : efforts.length > 0;
     return {
         id: model.id, name: model.id + (loaded.length ? ' (loaded on ' + loaded.join(', ') + ')' : ' (configured)'),
-        contextWindow: window || 4096, maxTokens: outputBudget(window || 4096, model.id),
+        contextWindow: window || 4096, maxTokens: outputBudget(window || 4096, wire.maxOutputTokens),
         ...(efforts ? {
             thinkingLevelMap: {...Object.fromEntries(effortNames
                 .map(level => [level, efforts.includes(level) ? level : null])),
                 ...(!wire.template && {off: efforts.includes("none") ? "none" : null})}
         } : {}),
-        reasoning: wire.template || wire.efforts.length > 0, input: ["text"], cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
+        reasoning, input: ["text"], cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
         compat: {supportsStore: false, supportsDeveloperRole: false, supportsStrictMode: false,
-            supportsReasoningEffort: wire.template || wire.efforts.length > 0, maxTokensField: "max_tokens",
+            supportsReasoningEffort: reasoning, maxTokensField: "max_tokens",
             ...(wire.template ? {thinkingFormat: "chat-template",
             chatTemplateKwargs: {enable_thinking: {$var: "thinking.enabled"}, preserve_thinking: true,
                 reasoning_effort: {$var: "thinking.effort", omitWhenOff: true}}} :

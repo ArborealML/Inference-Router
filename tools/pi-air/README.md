@@ -61,17 +61,13 @@ Run the catalog checks with `node --test tools/pi-air/catalog.test.mjs`. With Pi
 
 ## Configure request fields for an AIR route
 
-Pi uses standard OpenAI chat fields for a model that can route to an unknown or hosted engine. The common request keeps the transcript, tools and output limit. A route only receives a top-level `reasoning_effort` when every candidate supports that field and value. This check includes candidate aliases and applies to retries, summary requests and direct registry calls. Existing qualified local engines retain their chat template and native progress fields when all candidate engines support them.
+Pi uses standard OpenAI chat fields for a model that can route to an unknown or hosted engine. The common request keeps the transcript, tools and output limit. A route only receives a top-level `reasoning_effort` when every candidate supports that field and value. This check includes candidate aliases and applies to retries, summary requests and direct registry calls. Explicitly configured local engines use their chat template and native progress fields when all candidate engines support them.
 
-Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json`, or set `PI_AIR_WIRE_CAPABILITIES_FILE` to another path. Use the exact engine and canonical model names from AIR's catalog. Enter only capabilities confirmed by the upstream. Run `/reload` in Pi to load changes.
+Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json` or set `PI_AIR_WIRE_CAPABILITIES_FILE` to its path. Use the exact engine and canonical model IDs from AIR's catalog. Declare only capabilities confirmed by the upstream. A missing default file uses standard OpenAI behavior. An explicit path must name a readable capability file. Run `/reload` in Pi to load changes.
 
-```json
-{"engines":{"example-hosted":{"dialect":"openai","models":{
-  "example-model":{"reasoningEfforts":["none","low","high","max"],"optionalParameters":["temperature","response_format","stream_options"]}
-}}}}
-```
+The [example capability file](../../samples/pi/wire-capabilities.example.json) includes both types of adapter. `maxOutputTokens` is a positive integer and defaults to 32,768 for each placement. Pi uses the lowest ceiling across all placements for a request spelling, including aliases. The selected context, transcript fit and smaller caller limits can further reduce the output allowance.
 
-`none` enables the Pi off choice. An empty effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. Set an engine's `dialect` to `llama` or `hyper` only for a qualified local adapter. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST. For providers with a final usage frame, `stream_options` requests `include_usage: true` when every candidate route declares support. Hosted estimates use AIR's confirmed per-model rates and their recorded timestamp. Protected cost attribution uses the session’s enrolled HTTPS origin and dedicated policy-group read proof.
+For qualified local adapters, set `dialect` to `llama` or `hyper` and declare supported levels with `templateReasoningEfforts`. Pi keeps the levels shared across applicable local placements. An omitted list uses the template defaults. An empty list disables selectable reasoning for the placement. For `openai`, declare supported top-level controls with `reasoningEfforts`. `none` enables the Pi off choice. An empty OpenAI effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST. For providers with a final usage frame, `stream_options` requests `include_usage: true` when every candidate route declares support. Hosted estimates use AIR's confirmed per-model rates and their recorded timestamp. Protected cost attribution uses the session’s enrolled HTTPS origin and dedicated policy-group read proof.
 
 For a local DeepSeek renderer that implements effort history v1, declare the capability
 on every eligible placement of the model, including routes reached through aliases.
@@ -88,6 +84,8 @@ from the projected conversation when you resume or fork. Ordinary agent replies 
 continuations can use v1. Protected writer requests, explicit numeric floors, summaries
 and direct or inherited provider calls use the existing wire format. Remove the capability
 and reload Pi to return ordinary agent requests to the existing format.
+
+When upgrading an existing installation, copy its capability file and explicitly declare the adapter for each local engine. Add `templateReasoningEfforts` for models with qualified template presets and `maxOutputTokens` where the previous model ceiling differed from 32,768. Preserve existing OpenAI effort lists, optional parameters and `effortHistory` declarations. Check the copy with a disposable Pi session before installing it.
 
 ## Read current session sensitivity from another extension
 

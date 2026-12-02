@@ -18,28 +18,54 @@ class PromptBudgetTest(unittest.TestCase):
         from unittest.mock import Mock, patch
 
         source = Path(__file__).resolve().parent
-        cases = [("DeepSeek-example", 262144, 65536), ("other", 262144, 32768),
-                 ("deepseek-small", 8192, 2048), ("other", 40960, 10240), ("other", 1, 1)]
-        script = ('import { outputBudget } from "./catalog.mjs"; '
-                  'console.log(JSON.stringify(JSON.parse(process.argv[1]).map(([id, n]) => outputBudget(n, id))))')
-        extension = subprocess.check_output(["node", "--input-type=module", "-e", script, json.dumps(cases)],
-                                            cwd=source, text=True)
-        self.assertEqual([limit for _, _, limit in cases], json.loads(extension))
+        def engine(name, id, window, **fields):
+            return {"Name": name, "Models": [{"Id": id, "DefaultProfile": "default", "Aliases": [],
+                    "Profiles": [{"Name": "default", "MaxContext": window, "MaxSlots": 1}], **fields}]}
 
+        cases = [
+            ("renamed", [engine("route", "renamed", 262144)], {"route": {"dialect": "llama", "models": {
+                "renamed": {"maxOutputTokens": 65536},
+            }}}, [], 262144, 65536),
+            ("DeepSeek-lookalike", [engine("route", "DeepSeek-lookalike", 262144)], {}, [], 262144, 32768),
+            ("other", [engine("route", "other", 262144), engine("backup", "variant", 262144, Aliases=["OTHER"])],
+             {"route": {"dialect": "llama", "models": {"other": {"maxOutputTokens": 65536}}}}, [], 262144, 32768),
+            ("small", [engine("route", "small", 8192)], {"route": {"dialect": "openai", "models": {
+                "small": {"maxOutputTokens": 3000},
+            }}}, [], 8192, 2048),
+            ("observed", [engine("route", "observed", 1, Profiles=[], DefaultProfile=None)], {},
+             [{"Engine": "route", "Healthy": True, "LoadedModels": ["observed"], "ActiveContextWindow": 40960}], 40960, 10240),
+            ("hosted", [engine("route", "hosted", 1, Profiles=[], DefaultProfile=None, ConfiguredContextWindow=262144)],
+             {"route": {"dialect": "openai", "models": {"hosted": {"maxOutputTokens": 2048}}}}, [], 262144, 2048),
+        ]
+        script = '''
+            import { parseCatalog, parseWireCapabilities, piModel } from "./catalog.mjs";
+            const [catalog, status, caps] = JSON.parse(process.argv[1]);
+            const row = parseCatalog(catalog, parseWireCapabilities(caps)).models.get(catalog.DefaultModel);
+            const model = piModel(row, null, status);
+            console.log(JSON.stringify([model.contextWindow, model.maxTokens]));
+            '''
         provider = SimpleNamespace(RefuseRedirect=Mock(), read_json=lambda response, _limit: response)
         with patch.dict(sys.modules, air_provider=provider), tempfile.TemporaryDirectory() as directory:
             import pi_air_launcher
             path = Path(directory) / "router.toml"
             path.write_text('listen = "http://127.0.0.1:8321"')
-            for model, window, limit in cases:
-                with self.subTest(model=model, window=window):
-                    row = {"Id": model, "DefaultProfile": "default", "Aliases": [],
-                           "Profiles": [{"Name": "default", "MaxContext": window}]}
-                    catalog = {"DefaultModel": model, "Engines": [{"Models": [row]}]}
+            capabilities = Path(directory) / "wire.json"
+            for model, engines, offers, status, window, limit in cases:
+                with self.subTest(model=model):
+                    catalog = {"DefaultModel": model, "Engines": engines}
+                    caps = {"engines": offers}
+                    capabilities.write_text(json.dumps(caps))
+                    extension = subprocess.check_output(["node", "--input-type=module", "-e", script,
+                                                         json.dumps([catalog, status, caps])], cwd=source, text=True)
+                    self.assertEqual([window, limit], json.loads(extension))
                     opener = Mock()
-                    opener.open.side_effect = [nullcontext(catalog), nullcontext({"Engines": []})]
-                    with patch("urllib.request.build_opener", return_value=opener):
+                    opener.open.side_effect = [nullcontext(catalog), nullcontext({"Engines": status})]
+                    with patch.dict(os.environ, PI_AIR_WIRE_CAPABILITIES_FILE=str(capabilities)), \
+                            patch("urllib.request.build_opener", return_value=opener):
                         self.assertEqual((model, window, limit), pi_air_launcher.router_provider(path)[3:6])
+            with patch.dict(os.environ, PI_AIR_WIRE_CAPABILITIES_FILE=str(capabilities.with_suffix(".missing"))):
+                with self.assertRaises(FileNotFoundError):
+                    pi_air_launcher.router_provider(path)
 
     def test_running_upgrade_then_oversized_prompt_after_downgrade(self):
         posts = []
@@ -105,7 +131,10 @@ class PromptBudgetTest(unittest.TestCase):
                                       '{handler: async (_, ctx) => ctx.reload()});')
             args = ["pi", "--no-extensions", "-e", str(entry), "-e", str(reload_command),
                     "--mode", "rpc", "--no-tools", "--no-session", "--provider", "air", "--model", "demo"]
+            wire = directory / "wire.json"
+            wire.write_text('{"engines":{}}')
             env = {**os.environ, "PI_CODING_AGENT_DIR": tmp, "PI_OFFLINE": "1",
+                   "PI_AIR_WIRE_CAPABILITIES_FILE": str(wire),
                    "PI_AIR_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1"}
             with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
                                   env=env, cwd=tmp) as pi:
