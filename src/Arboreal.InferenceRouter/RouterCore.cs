@@ -53,6 +53,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal Action<string, EngineRuntime.SwitchOutcome>? AfterModelReadinessForTests;
     internal Action<RouterTicket>? BeforeAdmissionCommitForTests;
     internal Action? AfterPredecessorProbeForTests;
+    internal Action<RouterTicket>? BeforeFairnessCommitForTests;
     internal Action<RouterTicket>? BeforeQueueTakeForTests;
     internal Action<RouterTicket>? BeforeAutomaticFitSendForTests;
     internal Action<RouterTicket>? BeforeSelectedExecutionForTests;
@@ -1019,10 +1020,10 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             Dictionary<EngineRuntime, PredecessorRoute>? routes = null;
             if (HasFairnessPredecessor(candidate, offer.Engine, offer.Selection.Model, generation, FairnessCommit.Preparation,
-                _clock.GetTimestamp(), ref routes)) return false;
+                _clock.GetTimestamp(), ref routes, out var fairness)) return false;
             lock (queue.Gate)
-                work = IsPreparationCandidate(queue, offer.Selection, offer.Engine, generation) && PredecessorRoutesAreCurrent(routes)
-                    ? admission.ReservePreparationWork(offer.Claim) : null;
+                work = IsPreparationCandidate(queue, offer.Selection, offer.Engine, generation) && PredecessorRoutesAreCurrent(routes) &&
+                    FairnessFenceIsCurrent(fairness, candidate.Ticket) ? admission.ReservePreparationWork(offer.Claim) : null;
         }
         if (work is null) return false;
         work();
@@ -1055,12 +1056,12 @@ public sealed partial class RouterCore : IInferenceRouter
                 new PrefixAwareScheduler.Target(SwitchRequired: true, offer.Recipe.Tier)) return false;
             Dictionary<EngineRuntime, PredecessorRoute>? routes = null;
             if (HasFairnessPredecessor(candidate, offer.Engine, offer.Selection.Model, generation, FairnessCommit.Activation,
-                _clock.GetTimestamp(), ref routes)) return false;
+                _clock.GetTimestamp(), ref routes, out var fairness)) return false;
             lock (queue.Gate)
             {
                 if (queue.FindExactTakeIndexUnderGate(candidate, IsFairnessOverdue(candidate) ? null :
                         earlier => ExactPredecessorCompetes(earlier, candidate, offer.Engine, generation)) < 0 ||
-                    !PredecessorRoutesAreCurrent(routes)) return false;
+                    !PredecessorRoutesAreCurrent(routes) || !FairnessFenceIsCurrent(fairness, candidate.Ticket)) return false;
                 accepted = manager.TryAccept(offer.Engine.Name, offer.Selection.Model, offer.Recipe.Tier, candidate.Ticket,
                     execution.Token, offer.Recipe, candidate.Request);
             }
@@ -1112,8 +1113,9 @@ public sealed partial class RouterCore : IInferenceRouter
                 return new(TakeResult.Ineligible);
             var now = _clock.GetTimestamp();
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
-            if (IsPendingAndThreadAdmissible(candidate) &&
-                HasFairnessPredecessor(candidate, engine, model, generation, FairnessCommit.Admission, now, ref predecessorRoutes, claim))
+            FairnessFence fairness = default;
+            if (IsPendingAndThreadAdmissible(candidate) && HasFairnessPredecessor(candidate, engine, model, generation,
+                FairnessCommit.Admission, now, ref predecessorRoutes, out fairness, claim))
                 return new(TakeResult.Ineligible, FinalBlocker: new("fairness_predecessor", engine.Name));
             var overdue = IsFairnessOverdue(candidate);
             var groupRevision = _localGroups.GetValueOrDefault(engine.Name)?.Revision;
@@ -1173,7 +1175,6 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (candidate.AutomaticFit is not null && fitted is null) return new(TakeResult.RouteChanged);
 
                 AfterPredecessorProbeForTests?.Invoke();
-                var takenAt = _clock.GetTimestamp();
                 if (resourceAware && !engine.IsDispatchObservationCurrent(observation) ||
                     !PredecessorRoutesAreCurrent(predecessorRoutes))
                     return new(TakeResult.RouteChanged);
@@ -1186,6 +1187,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 // A fallback cold launch uses the ordinary switch path, which waits for all named uses.
                 // Its own named reservation starts with the physical forward so it cannot wait on itself.
                 var reserveProfile = exact || preferred is not null && (!selection.Decision.SwitchRequired || preferredCold is not null);
+                var takenAt = _clock.GetTimestamp();
+                if (!FairnessFenceIsCurrent(fairness, takenAt)) return new(TakeResult.RouteChanged);
                 if (reserveProfile && (expected is not { } current || !engine.TryReserveNamedUse(current)))
                     return new(TakeResult.RouteChanged);
 
@@ -1239,6 +1242,10 @@ public sealed partial class RouterCore : IInferenceRouter
                     candidate.LocalLease = null;
                     return new(TakeResult.RouteChanged);
                 }
+                // With no earlier use reservation, queue removal is the first commitment.
+                if (fairness.NextEnqueue is not null && !reserveProfile && candidate.LocalLease is null &&
+                    candidate.CommercialAttempt is null && !FairnessFenceIsCurrent(fairness, _clock.GetTimestamp()))
+                    return new(TakeResult.RouteChanged);
                 if ((preferredTurn ?? supersededTurn) is { } used &&
                     _toolContinuationDomains?.GetValueOrDefault(used.Domain) is { } domain &&
                     ReferenceEquals(domain.Offer, used))
@@ -1436,14 +1443,14 @@ public sealed partial class RouterCore : IInferenceRouter
                 ref predecessorRoutes, includeDrain: true);
             var now = _clock.GetTimestamp();
             if (HasFairnessPredecessor(candidate, engine, selection.Model, generation, FairnessCommit.Drain,
-                now, ref predecessorRoutes)) return null;
+                now, ref predecessorRoutes, out var fairness)) return null;
             var overdue = IsFairnessOverdue(candidate);
             if (!overdue && HasEarlierQueueCompetitor(round, prefix, Competes)) return null;
             lock (queue.Gate)
             {
                 if (queue.FindExactTakeIndexUnderGate(candidate, overdue ? null : Competes) >= 0 &&
                     ProbeRoute(candidate, engine, selection.Decision, engine.ReadDispatchObservation(), generation).Drain &&
-                    PredecessorRoutesAreCurrent(predecessorRoutes) &&
+                    PredecessorRoutesAreCurrent(predecessorRoutes) && FairnessFenceIsCurrent(fairness, candidate.Ticket) &&
                     group.TryStartDrain(candidate, engine, probe.Profile, selection.Decision.SwitchRequired, revision, selection.Model))
                 {
                     if (superseded is { } offer && _toolContinuationDomains?.GetValueOrDefault(offer.Domain) is { } domain &&

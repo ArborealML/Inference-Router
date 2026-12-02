@@ -29,6 +29,44 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     [Fact(Timeout = 20_000)]
+    public async Task FairnessRechecksAnAgeCrossingAtManagedActivation()
+    {
+        using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var discovery = new FakeEngineHandler { LoadedModels = [] };
+        var ct = watchdog.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var domain = MakeManagedDomain("a", 19001, equalRecipes: true);
+        var manager = new InProcessHostManager([domain.Enrollment]);
+        await using var router = MakeManagedRouter(manager, discovery, clock, domain);
+        router.RegisterThread("older", ThreadPriority.Background());
+        router.RegisterThread("younger", ThreadPriority.Interactive());
+        var older = await router.EnqueueAsync("older", RecipeRequest("small"), ct);
+        clock.AdvanceTo(119_999);
+        var younger = await router.EnqueueAsync("younger", RecipeRequest("alternate"), ct);
+        router.BeforeFairnessCommitForTests = ticket =>
+        {
+            if (ticket == younger) clock.AdvanceTo(120_000, fireTimers: false);
+        };
+
+        Assert.False(router.TryDispatchOnce());
+        Assert.True(manager.Admission.HasOutstanding(older));
+        Assert.False(manager.Admission.HasOutstanding(younger));
+        Assert.True(router.TryCancel(younger.Id));
+        var dispatcher = Task.Run(router.DispatchLoop, ct);
+        try
+        {
+            await older.CompletionTask.WaitAsync(ct);
+            Assert.Equal("small", domain.Resident?.Target.Tier);
+            Assert.Equal(1, domain.Host.Creates);
+        }
+        finally
+        {
+            await router.DisposeAsync();
+            await dispatcher.WaitAsync(ct);
+        }
+    }
+
+    [Fact(Timeout = 20_000)]
     public async Task CombinedRecipeColdNumericDemandSkipsUnsupportedTiersAndKeepsSupportedOrder()
     {
         using var watchdog = new CancellationTokenSource(TimeSpan.FromSeconds(10));
@@ -444,11 +482,14 @@ public sealed partial class HostClosedRouteStagingTests
     }
 
     private static RouterCore MakeManagedRouter(InProcessHostManager manager, FakeEngineHandler discovery, params ManagedDomain[] domains) =>
-        new(new RouterConfig
+        MakeManagedRouter(manager, discovery, TimeProvider.System, domains);
+
+    private static RouterCore MakeManagedRouter(InProcessHostManager manager, FakeEngineHandler discovery, TimeProvider clock,
+                                                params ManagedDomain[] domains) => new(new RouterConfig
         {
             Engines = domains.ToDictionary(static domain => domain.Engine.Name, static domain => domain.Engine, StringComparer.Ordinal),
             HttpHandlerFactory = _ => discovery,
-        }, null, null, TimeProvider.System, hostManager: manager);
+        }, null, null, clock, hostManager: manager);
 
     private ManagedDomain MakeManagedDomain(string name, int port, HostStagedRuntimeFixture? fixture = null, bool equalRecipes = false)
     {

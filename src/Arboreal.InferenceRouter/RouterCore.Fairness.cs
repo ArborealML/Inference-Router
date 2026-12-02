@@ -3,6 +3,7 @@ namespace Arboreal.InferenceRouter;
 public sealed partial class RouterCore
 {
     private readonly record struct OverdueCandidate(int QueueIndex, QueuedRequest Request);
+    private readonly record struct FairnessFence(long? NextEnqueue, TimeSpan Threshold);
     private enum FairnessCommit { Admission, Activation, Preparation, Drain }
 
     private ITimer? _fairnessTimer;
@@ -66,8 +67,9 @@ public sealed partial class RouterCore
 
     private bool HasFairnessPredecessor(QueuedRequest candidate, EngineRuntime selected, string model,
         ConfigurationGeneration generation, FairnessCommit commit, long now,
-        ref Dictionary<EngineRuntime, PredecessorRoute>? routes, ExactTicketAdmission.Claim? claim = null)
+        ref Dictionary<EngineRuntime, PredecessorRoute>? routes, out FairnessFence fence, ExactTicketAdmission.Claim? claim = null)
     {
+        fence = default;
         if (_scheduler is not PrefixAwareScheduler) return false;
 
         var threshold = FairnessThreshold(generation);
@@ -77,10 +79,33 @@ public sealed partial class RouterCore
                 spent.Model == model ||
              claim is { } exact && _admission!.HoldsDispatchReservation(exact))) return false;
 
+        var hasOverdue = false;
+        long? next = null;
         foreach (var queue in _queues.Values)
-            if (queue.MightHaveOverdue(_clock, now, threshold))
-                return FindFairnessPredecessor(candidate, selected, model, generation, commit, now, threshold, ref routes);
+        {
+            var window = queue.ReadFairnessWindow(_clock, now, threshold);
+            hasOverdue |= window.HasOverdue;
+            if (window.NextEnqueue is { } enqueued && (next is null || enqueued < next)) next = enqueued;
+        }
+        fence = new(next, threshold);
+        return hasOverdue && FindFairnessPredecessor(candidate, selected, model, generation, commit, now, threshold, ref routes);
+    }
+
+    // The live scan ran under the router gate, before taking the selected queue gate.
+    // The age boundary can move even while both gates are held. Retry from the outer
+    // gate if another published ticket may now have priority.
+    private bool FairnessFenceIsCurrent(FairnessFence fence, long at)
+    {
+        if (fence.NextEnqueue is not { } next || _clock.GetElapsedTime(next, at) < fence.Threshold) return true;
+        SignalDispatch();
         return false;
+    }
+
+    private bool FairnessFenceIsCurrent(FairnessFence fence, RouterTicket ticket)
+    {
+        if (fence.NextEnqueue is null) return true;
+        BeforeFairnessCommitForTests?.Invoke(ticket);
+        return FairnessFenceIsCurrent(fence, _clock.GetTimestamp());
     }
 
     private bool FindFairnessPredecessor(QueuedRequest candidate, EngineRuntime selected, string model,

@@ -65,7 +65,7 @@ public sealed class ModelQueue
 {
     private readonly object _lock = new();
     private readonly List<QueuedRequest> _heap = [];
-    private long _earliestEnqueue = long.MaxValue;
+    private QueuedRequest? _earliestEnqueue;
     private readonly int _capacity;
     private readonly Action<QueuedRequest, string> _onReject;
 
@@ -96,8 +96,9 @@ public sealed class ModelQueue
         lock (_lock)
         {
             if (_heap.Count >= _capacity) return false;
+            if (_heap.Count == 0 || _earliestEnqueue is { } current && item.EnqueuedAtTimestamp < current.EnqueuedAtTimestamp)
+                _earliestEnqueue = item;
             _heap.Add(item);
-            _earliestEnqueue = Math.Min(_earliestEnqueue, item.EnqueuedAtTimestamp);
             _heap.Sort(HeadFirst);
             return true;
         }
@@ -147,23 +148,41 @@ public sealed class ModelQueue
         lock (_lock) return _heap.Exists(competes);
     }
 
-    internal bool MightHaveOverdue(TimeProvider clock, long now, TimeSpan threshold)
+    internal (bool HasOverdue, long? NextEnqueue) ReadFairnessWindow(TimeProvider clock, long now, TimeSpan threshold)
     {
-        lock (_lock) return _heap.Count != 0 && clock.GetElapsedTime(_earliestEnqueue, now) >= threshold;
+        lock (_lock)
+        {
+            if (_heap.Count == 0) return default;
+            if (_earliestEnqueue is { } first && MayReachFairness(first, threshold) &&
+                clock.GetElapsedTime(first.EnqueuedAtTimestamp, now) < threshold) return (false, first.EnqueuedAtTimestamp);
+            var overdue = false;
+            long? next = null;
+            QueuedRequest? earliest = null;
+            foreach (var request in _heap)
+            {
+                var enqueued = request.EnqueuedAtTimestamp;
+                if (earliest is null || enqueued < earliest.EnqueuedAtTimestamp) earliest = request;
+                if (!MayReachFairness(request, threshold)) continue;
+                if (clock.GetElapsedTime(enqueued, now) >= threshold) overdue = true;
+                else if (next is null || enqueued < next) next = enqueued;
+            }
+            _earliestEnqueue = earliest;
+            return (overdue, next);
+        }
     }
+
+    private static bool MayReachFairness(QueuedRequest request, TimeSpan threshold) =>
+        !request.Ticket.PendingEnqueuePublication && !request.CallerToken.IsCancellationRequested && request.QueueTime > threshold;
 
     internal bool HasOverdueCompetitor(TimeProvider clock, long now, TimeSpan threshold, Predicate<QueuedRequest> competes)
     {
         lock (_lock)
         {
-            if (_heap.Count == 0 || clock.GetElapsedTime(_earliestEnqueue, now) < threshold) return false;
-            var earliest = long.MaxValue;
+            if (_heap.Count == 0 || _earliestEnqueue is { } first &&
+                clock.GetElapsedTime(first.EnqueuedAtTimestamp, now) < threshold) return false;
             foreach (var request in _heap)
-            {
-                earliest = Math.Min(earliest, request.EnqueuedAtTimestamp);
-                if (clock.GetElapsedTime(request.EnqueuedAtTimestamp, now) >= threshold && competes(request)) return true;
-            }
-            _earliestEnqueue = earliest;
+                if (MayReachFairness(request, threshold) &&
+                    clock.GetElapsedTime(request.EnqueuedAtTimestamp, now) >= threshold && competes(request)) return true;
             return false;
         }
     }
@@ -194,9 +213,8 @@ public sealed class ModelQueue
 
     internal void RemoveExactTakeUnderGate(int index)
     {
+        if (ReferenceEquals(_heap[index], _earliestEnqueue)) _earliestEnqueue = null;
         _heap.RemoveAt(index);
-        // Retain a conservative lower bound until an age scan can refresh it.
-        if (_heap.Count == 0) _earliestEnqueue = long.MaxValue;
     }
 
     private int FirstAdmissibleIndex(Func<RouterThread, bool> admission)
@@ -237,7 +255,7 @@ public sealed class ModelQueue
         {
             var all = new List<QueuedRequest>(_heap);
             _heap.Clear();
-            _earliestEnqueue = long.MaxValue;
+            _earliestEnqueue = null;
             return all;
         }
     }

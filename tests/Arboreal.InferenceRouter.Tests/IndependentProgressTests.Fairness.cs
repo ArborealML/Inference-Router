@@ -5,9 +5,11 @@ namespace Arboreal.InferenceRouter.Tests;
 public sealed partial class IndependentProgressTests
 {
     [Theory(Timeout = 20_000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FairnessPrecedenceRechecksTheThresholdAtExactTake(bool crosses)
+    [InlineData("below-threshold")]
+    [InlineData("before-probe")]
+    [InlineData("after-probe")]
+    [InlineData("before-removal")]
+    public async Task FairnessPrecedenceRechecksTheThresholdAtExactTake(string cut)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = timeout.Token;
@@ -23,12 +25,25 @@ public sealed partial class IndependentProgressTests
         clock.AdvanceTo(119_999);
         var younger = await router.EnqueueAsync(high.ThreadId, Request("shared", "younger"), ct);
         low.SetPriority(ThreadPriority.Low());
-        if (crosses)
+        if (cut == "before-probe")
             router.BeforeAdmissionCommitForTests = ticket =>
             {
                 if (ticket == younger) clock.AdvanceTo(120_000, fireTimers: false);
             };
+        if (cut == "after-probe")
+            router.AfterPredecessorProbeForTests = () => clock.AdvanceTo(120_000, fireTimers: false);
+        if (cut == "before-removal")
+            router.BeforeQueueTakeForTests = ticket =>
+            {
+                if (ticket == younger) clock.AdvanceTo(120_000, fireTimers: false);
+            };
 
+        var crosses = cut != "below-threshold";
+        if (cut is "after-probe" or "before-removal")
+        {
+            Assert.True(router.TryDispatchOnce());
+            Assert.DoesNotContain(router.Events.Replay(0), entry => entry.Kind == "request.selected");
+        }
         Assert.True(router.TryDispatchOnce());
         Assert.Equal(crosses ? older.Id : younger.Id,
             Assert.Single(router.Events.Replay(0), entry => entry.Kind == "request.selected").TicketId);
@@ -127,8 +142,10 @@ public sealed partial class IndependentProgressTests
         }
     }
 
-    [Fact(Timeout = 20_000)]
-    public async Task FairnessGivesAColdOverdueTicketTheDrainBeforeYoungerResidentWork()
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task FairnessGivesAColdOverdueTicketTheDrainBeforeYoungerResidentWork(bool crossesAtDrain)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = timeout.Token;
@@ -138,7 +155,7 @@ public sealed partial class IndependentProgressTests
             AfterHeldCompletionEnteredForTests = () => entered.TrySetResult() };
         using var remote = new FakeEngineHandler { LoadedModels = ["other"] };
         var provider = new LocalProvider(onLaunch: target => local.LoadedModels = [target.Model]);
-        await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["other"], 2, clock);
+        await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["other"], crossesAtDrain ? 1 : 2, clock);
         await ProbeAllAsync(router, ct);
         var active = await router.EnqueueAsync("active", Request("resident", "held"), ct);
         Assert.True(router.TryDispatchOnce());
@@ -154,7 +171,15 @@ public sealed partial class IndependentProgressTests
             clock.AdvanceTo(119_999);
             var warm = await router.EnqueueAsync(high.ThreadId, Request("resident", "younger"), ct);
             var independent = await router.EnqueueAsync("other", Request("other", "independent"), ct);
-            clock.AdvanceTo(120_000);
+            if (crossesAtDrain)
+            {
+                var competing = await router.EnqueueAsync(high.ThreadId, Request("cold", "younger drain"), ct);
+                router.BeforeFairnessCommitForTests = ticket =>
+                {
+                    if (ticket == competing) clock.AdvanceTo(120_000, fireTimers: false);
+                };
+            }
+            else clock.AdvanceTo(120_000);
 
             Assert.True(router.TryDispatchRound());
             Assert.Same(oldest, group.ReadDrainInterest().Owner);
