@@ -2587,15 +2587,18 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   requires other eligible work that can dispatch or register a drain and needs the reserved lane.
   Pause the clock when no work contends and resume it when contention returns. Wakes and changes in
   which requests contend preserve the clock. A late wake makes one decision using current contenders
-  and starts the next interval from that decision.
+  and starts the next interval from that decision. A matching return can finish its admission check
+  before a due draw, while the clock continues to account for peers waiting until it takes the lane.
 
   The first draw keeps the lane with probability 80%. Each of the next four draws advances one quarter
   of the way from 80% to the offer's share of the combined weight of the offer and the strongest current
   contender. Subsequent draws use that share. Equal weights yield 80%, 72.5%, 65%, 57.5%, and 50%.
   Each weight is `1 + priority_class + sub_priority / 256`. For each contender, add its original
   elapsed queue wait in seconds divided by 30. Compare the strongest weight even when multiple
-  requests can use the lane. If a draw hands off the lane, ordinary scheduling resumes, including
-  eligibility to register a conflicting drain. Parent inference duration does not affect eligibility.
+  requests can use the lane. A losing draw ends the preference immediately. All eligible requests,
+  including a matching return, then compete under ordinary admission. A request takes the lane or
+  owns a conflicting drain when it completes that admission step. Successful long-running parents
+  qualify by the same rules.
 
   Once the opportunity defers a dispatch or drain or grants its preferred take, the group uses
   ordinary admission for the contenders queued through the end of the opportunity. A still-queued

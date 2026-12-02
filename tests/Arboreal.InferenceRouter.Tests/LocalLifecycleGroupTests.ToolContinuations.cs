@@ -316,6 +316,65 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationDoesNotPauseContentionForACancelledReturnAtExactTake()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        using var childLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        int rolls = 0;
+        await using var router = StartContinuationRouter(clock, backend, roll: () =>
+        {
+            Interlocked.Increment(ref rolls);
+            return 0.8;
+        });
+        long idleTicks = 0;
+        router.ToolIdleMeasuredForTests = elapsed => Interlocked.Add(ref idleTicks, elapsed.Ticks);
+        var feed = new ContinuationFeed(router);
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        router.SetThreadPriority("peer", ThreadPriority.Background());
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+
+        var checkingReturn = ConfigReloadWireTests.Gate();
+        var finishTake = ConfigReloadWireTests.Gate();
+        router.BeforeQueueTakeForTests = ticket =>
+        {
+            if (ticket.ThreadId != "parent") return;
+            checkingReturn.TrySetResult();
+            finishTake.Task.WaitAsync(ct).GetAwaiter().GetResult();
+        };
+        clock.AdvanceTo(250);
+        try
+        {
+            var child = await QueueContinuation(router, "parent", ChildMessages(), childLifetime.Token);
+            await checkingReturn.Task.WaitAsync(ct);
+            clock.AdvanceTo(750);
+            Assert.Equal(0, Volatile.Read(ref rolls));
+            var cancellation = childLifetime.CancelAsync();
+            finishTake.TrySetResult();
+            await cancellation.WaitAsync(ct);
+            await Assert.ThrowsAsync<RouterRequestException>(() => child.CompletionTask.WaitAsync(ct));
+            await peerAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal([parent.Id, peer.Id], feed.Selections());
+            Assert.Equal(1, Volatile.Read(ref rolls));
+            Assert.Equal(TimeSpan.FromMilliseconds(750).Ticks, Interlocked.Read(ref idleTicks));
+        }
+        finally
+        {
+            finishTake.TrySetResult();
+            peerAnswer.Release();
+        }
+        await peer.CompletionTask.WaitAsync(ct);
+    }
+
+    [Fact(Timeout = 20_000)]
     public async Task ToolContinuationRollsOncePerTickAcrossWakesAndCompetitorChanges()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));

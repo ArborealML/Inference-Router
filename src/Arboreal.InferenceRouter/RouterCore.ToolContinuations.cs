@@ -46,6 +46,7 @@ public sealed partial class RouterCore
         internal readonly TimeSpan Interval = interval;
         internal readonly ToolContinuationTranscript.Candidate Evidence = evidence;
         internal bool Deferred;
+        internal bool ReturnReady;
         internal long? ContendedSince;
         internal TimeSpan ContendedTime;
         internal long CompletedRolls;
@@ -285,7 +286,12 @@ public sealed partial class RouterCore
                 if (domain.Offer is { ContendedSince: not null } offer)
                 {
                     var remaining = offer.NextRollTime - ToolContentionElapsed(offer, now);
-                    if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
+                    if (remaining <= TimeSpan.Zero)
+                    {
+                        // Once the draw is due, the pending take or its eligibility change wakes dispatch.
+                        if (offer.ReturnReady) continue;
+                        remaining = TimeSpan.Zero;
+                    }
                     if (earliest == Timeout.InfiniteTimeSpan || remaining < earliest) earliest = remaining;
                 }
         if (_toolContinuationTimer is { } timer) timer.Change(earliest, Timeout.InfiniteTimeSpan);
@@ -382,8 +388,8 @@ public sealed partial class RouterCore
                     ToolWeight(request.PriorityNode.Priority, _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now)));
             }
 
-        // Give a verified return the current offer. The regular take rechecks its exact match.
-        if (returnReady || contenderWeight == 0)
+        offer.ReturnReady = returnReady;
+        if (contenderWeight == 0)
         {
             StopToolIdleMeasurement(offer, now);
             return;
@@ -392,7 +398,8 @@ public sealed partial class RouterCore
         offer.Deferred = true;
         offer.ContendedSince ??= now;
         var elapsed = ToolContentionElapsed(offer, now);
-        if (elapsed < offer.NextRollTime) return;
+        // A verified return can claim immediately. Until it takes, peers are still waiting for the lane.
+        if (returnReady || elapsed < offer.NextRollTime) return;
         // A late wake observes one decision with current contenders. It cannot reconstruct intervening ticks.
         offer.NextRollTime = elapsed + offer.Interval;
         var toolWeight = ToolWeight(offer.ParentPriority ?? offer.Thread.Priority, TimeSpan.Zero);
