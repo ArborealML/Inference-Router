@@ -103,11 +103,17 @@ function addPlacement(models, id, engine, row) {
         configured ? {name: null, window: configured} : null);
 }
 
+export function configuredContextWindows(model) {
+    const windows = new Set(model.placements.map(offer => offer.configured).filter(positive));
+    for (const offers of model.profiles.values())
+        for (const offer of offers) windows.add(offer.window);
+    return windows;
+}
+
 export function contextWindows(model, engines) {
-    const windows = [...model.profiles.values()].flatMap(offers => offers.map(offer => offer.window));
-    windows.push(...model.placements.map(offer => offer.configured).filter(positive),
-        ...observedModelWindows(model, engines).filter(positive));
-    return [...new Set(windows)].sort((a, b) => a - b);
+    const windows = configuredContextWindows(model);
+    for (const window of observedModelWindows(model, engines).filter(positive)) windows.add(window);
+    return [...windows].sort((a, b) => a - b);
 }
 
 export function parseContextTokens(input) {

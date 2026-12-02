@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 
-import { contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, openAIWireBody, parseCatalog, parseWireCapabilities, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
+import { configuredContextWindows, contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, openAIWireBody, parseCatalog, parseWireCapabilities, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
 import { attachSessionSensitivity, sensitivityRefreshEvent } from "./sensitivity.mjs";
 
 class PermanentTicketError extends Error {}
@@ -269,6 +269,7 @@ export default async function air(pi) {
     let engines = [];
     let numericAvailable = false;
     let choices = new Map();
+    let restoredChoices = new Map();
     let budgetRefused = false;
     let priority;
     let workingLabel;
@@ -307,7 +308,27 @@ export default async function air(pi) {
         const {messages} = context.sessionManager.buildSessionProjection();
         return messages.reduce((total, message) => total + estimateTokens(message), 0);
     }
-    const selected = id => choices.get(id) || null;
+
+    function selected(id, forRequest = false) {
+        const choice = choices.get(id) ?? null;
+        const row = restoredChoices.get(id) === choice && catalog.models.get(id);
+        if (!choice || !row || !tier(row).window) return choice;
+
+        // Only configuration can establish that a restored capacity has been withdrawn.
+        const known = configuredContextWindows(row);
+        const reset = {};
+        if (choice.window != null && !known.has(choice.window)) reset.window = null;
+        if (choice.ceiling != null && !known.has(choice.ceiling)) reset.ceiling = null;
+        const next = reset.window === null || reset.ceiling === null ? {...choice, ...reset} : choice;
+        if (forRequest) {
+            if (next !== choice) {
+                pi.appendEntry(entryType, {kind: "window-reset-v1", model: id, ...reset});
+                choices.set(id, next);
+            }
+            restoredChoices.delete(id);
+        }
+        return next;
+    }
 
     function resolveSelection(model, choice) {
         const row = catalog.models.get(model.id);
@@ -328,6 +349,7 @@ export default async function air(pi) {
         const current = () => owner === branch && read === catalogRead && !signal?.aborted;
         const options = {signal: boundedSignal(signal)};
         let privateOnly = false;
+        let readingScoped = true;
         try {
             const scoped = await readScopedCatalog?.(options.signal, () => {
                 if (!current() || scopedDiscovery) return;
@@ -345,43 +367,44 @@ export default async function air(pi) {
                 await publish();
                 return;
             }
+            readingScoped = false;
+            // Keep the last verified catalog for this branch and scope across ordinary failures.
+            if (scopedDiscovery || privateOnly !== privateCatalog) clearCatalog();
+            scopedDiscovery = false;
+            const conditional = privateOnly === privateCatalog ? etag : undefined;
+            const result = await admin(privateOnly ? "catalog/private" : "catalog",
+                {...options, headers: conditional ? {"If-None-Match": conditional} : {}});
+            if (!result.ok && !(result.status === 304 && conditional)) {
+                if (current() && (privateOnly || result.status === 401 || result.status === 403)) clearCatalog();
+                await result.body?.cancel();
+                throw new Error("AIR catalog HTTP " + result.status);
+            }
+            const next = result.status === 304 ? catalog : parseCatalog(await result.json(), wireCapabilities);
+            let live = [];
+            try {
+                const status = await admin("status", {signal: boundedSignal(signal)});
+                if (status.ok) live = (await status.json()).Engines;
+            } catch { /* Catalog entries remain usable without observed residency. */ }
+            signal?.throwIfAborted();
+            if (!current()) return;
+            const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
+            const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable ||
+                next !== catalog || JSON.stringify(live) !== JSON.stringify(engines);
+            scopedCatalog = undefined;
+            privateCatalog = privateOnly;
+            numericAvailable = supportsNumeric;
+            catalog = next;
+            if (result.status !== 304) etag = result.headers.get("etag");
+            engines = live;
+            if (changed) await publish();
         } catch (error) {
-            if (current()) {
+            if (readingScoped && current()) {
                 scopedDiscovery = true;
                 clearCatalog();
                 catalogFeed?.abort();
             }
             throw error;
         }
-        scopedDiscovery = false;
-        const result = await admin(privateOnly ? "catalog/private" : "catalog",
-            {...options, headers: privateOnly === privateCatalog && etag ? {"If-None-Match": etag} : {}});
-        if (!result.ok && result.status !== 304) {
-            if (privateOnly && current()) clearCatalog();
-            await result.body?.cancel();
-            throw new Error("AIR catalog HTTP " + result.status);
-        }
-        let next = catalog;
-        if (result.status !== 304) {
-            next = parseCatalog(await result.json(), wireCapabilities);
-        }
-        let live = [];
-        try {
-            const status = await admin("status", {signal: boundedSignal(signal)});
-            if (status.ok) live = (await status.json()).Engines;
-        } catch { /* Catalog entries remain usable without observed residency. */ }
-        signal?.throwIfAborted();
-        if (!current()) return;
-        const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
-        const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable || next !== catalog ||
-            JSON.stringify(live) !== JSON.stringify(engines);
-        scopedCatalog = undefined;
-        privateCatalog = privateOnly;
-        numericAvailable = supportsNumeric;
-        catalog = next;
-        if (result.status !== 304) etag = result.headers.get("etag");
-        engines = live;
-        if (changed) await publish();
     }
 
     function definition(row) {
@@ -583,10 +606,9 @@ export default async function air(pi) {
         const thread = options.sessionId;
         if (!thread) throw new Error("AIR needs a Pi session identity");
         // A child can inherit this callback from its parent without loading the extension.
-        const choice = sameSession || requestBranch ? selected(model.id) : null;
         const threadTitle = sameSession ? ctx.sessionManager.getSessionName?.() : undefined;
         const captured = mainRequest ? turnSelection : undefined;
-        const selection = captured ?? summary?.selection ?? resolveSelection(model, choice);
+        const selection = captured ?? summary?.selection ?? resolveSelection(model, sameSession ? selected(model.id, true) : null);
         const {model: requestModel, capacity, minimum, floor, contextMode} = selection;
         if (contextMode === "preview-disabled")
             throw new Error("A saved AIR context floor is active. Use /context floor off or restart Pi with the numeric context preview enabled.");
@@ -883,6 +905,7 @@ export default async function air(pi) {
         budgetRefused = false;
         turnSelection = pendingEffort = undefined;
         choices = new Map();
+        restoredChoices = new Map();
         priority = undefined;
         const origin = branch;
         catalogFeed?.abort();
@@ -910,10 +933,13 @@ export default async function air(pi) {
         for (const entry of entries) {
             if (entry.type !== "custom") continue;
             if (entry.customType === entryType && typeof entry.data?.model === "string") {
-                const {model, profile, window, ceiling, floor} = entry.data;
-                if (entry.data.kind === "numeric-v1") {
+                const {kind, model, profile, window, ceiling, floor} = entry.data;
+                if (kind === "window-reset-v1") {
+                    const choice = choices.get(model);
+                    if (choice) choices.set(model, {...choice, ...(window === null && {window}), ...(ceiling === null && {ceiling})});
+                } else if (kind === "numeric-v1") {
                     choices.set(model, {...choices.get(model), numeric: true, ceiling: count(ceiling), floor: count(floor)});
-                } else if (entry.data.kind === "window-v1") {
+                } else if (kind === "window-v1") {
                     pending.delete(model);
                     choices.set(model, {window: count(window)});
                 } else if (typeof profile === "string" || profile === null) {
@@ -935,6 +961,7 @@ export default async function air(pi) {
         // so its presence does not replace a later numeric preview, priority, or context choice.
         for (const details of pending.values())
             pi.appendEntry(entryType, {kind: "window-migration-v1", ...details});
+        restoredChoices = new Map(choices);
         await publish();
     }
     pi.on("session_start", async (_event, context) => {
@@ -961,7 +988,7 @@ export default async function air(pi) {
         if (event.message.role === "user" || event.message.role === "custom") pendingEffort = undefined;
         if (event.message.role !== "user") return;
         const model = context.model;
-        turnSelection = model?.provider === "air" ? resolveSelection(model, selected(model.id)) : undefined;
+        turnSelection = model?.provider === "air" ? resolveSelection(model, selected(model.id, true)) : undefined;
     });
     pi.on("tool_execution_start", event => {
         if (turnSelection && branch && !branch.signal.aborted) {
