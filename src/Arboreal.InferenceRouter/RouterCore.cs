@@ -1322,10 +1322,16 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !(includeDrain && probe.Drain)) continue;
-            if (preferredTurn is { } turn && ReferenceEquals(turn.Domain, ToolContinuationDomainFor(engine)) &&
-                earlier.PriorityNode.Priority <= candidate.PriorityNode.Priority) continue;
+            var earlierPriority = earlier.PriorityNode.Priority;
+            if (preferredTurn is { } turn && ReferenceEquals(turn.Domain, ToolContinuationDomainFor(engine)))
+            {
+                // A preferred take can bypass ordinary peers. Equally ranked matching children retain queue order.
+                var priorityOrder = earlierPriority.CompareTo(candidate.PriorityNode.Priority);
+                if (priorityOrder < 0 || priorityOrder == 0 && !MatchesToolOffer(turn, earlier, engine, model, target.SwitchRequired))
+                    continue;
+            }
             if (ReadToolOffer(engine) is { } offer &&
-                earlier.PriorityNode.Priority <= ToolOfferPriority(offer) &&
+                earlierPriority <= ToolOfferPriority(offer) &&
                 IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain) &&
                 !MatchesToolOffer(offer, earlier, engine, model, target.SwitchRequired))
             {
