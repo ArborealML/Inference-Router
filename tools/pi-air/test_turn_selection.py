@@ -17,6 +17,13 @@ ROOT = Path(__file__).resolve().parent
 WINDOWS = {"compact": 8192, "narrow": 32768, "standard": 65536, "wide": 131072}
 MODELS = ["hy4.fixture", "qwen.fixture", "child.fixture", "mixed.fixture", "qwen-3.8-27b"]
 DEEPSEEK = "deepseek-v4.1-flash-1017-maya-xs-v2"
+FIXTURE_CAPABILITIES = {
+    "maya": {"dialect": "llama", "models": {
+        "qwen-3.8-27b": {"templateReasoningEfforts": ["low", "medium", "xhigh"]},
+    }},
+    "strata": {"dialect": "llama"},
+    "hyper_classic": {"dialect": "hyper"},
+}
 EFFORT_TOOLS = "Call two tools and retry the continuation"
 EFFORT_HISTORY = {"maya": {"dialect": "llama", "models": {DEEPSEEK: {"effortHistory": "deepseek-v1"}}}}
 
@@ -281,7 +288,7 @@ def pi_session(router, compaction=None, numeric_preview=False, session=None, cap
                "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1",
                "PI_AIR_FIXTURE_EXTENSION": entry}
         wire_file = Path(directory) / "wire-capabilities.json"
-        wire_file.write_text(json.dumps({"engines": capabilities or {}}))
+        wire_file.write_text(json.dumps({"engines": {**FIXTURE_CAPABILITIES, **(capabilities or {})}}))
         env["PI_AIR_WIRE_CAPABILITIES_FILE"] = str(wire_file)
         env.pop("AIR_API_KEY", None)
         env.pop("PI_AIR_NUMERIC_CONTEXT_PREVIEW", None)
@@ -785,7 +792,9 @@ class TurnSelectionTest(unittest.TestCase):
                                        (("local", local), ("hosted", hosted))]
             router.status_engines = [{"Engine": "local", "Healthy": True, "LoadedModels": [MODELS[0], "unlisted"],
                                       "ObservedModelWindows": {MODELS[0]: 8192, "unlisted": 2097152}}]
-            with pi_session(router) as pi:
+            caps = {"local": {"dialect": "llama", "models": {MODELS[0]: {"maxOutputTokens": 4096}}},
+                    "hosted": {"dialect": "openai", "models": {"fixture-hosted": {"maxOutputTokens": 52000}}}}
+            with pi_session(router, capabilities=caps) as pi:
                 pi.model(shared)
                 pi.prompt("/context")
                 self.assertTrue(any("configured windows 8192, 1048576" in e.get("message", "") for e in pi.seen))
@@ -793,7 +802,7 @@ class TurnSelectionTest(unittest.TestCase):
                 pi.prompt("Use the configured long window")
                 pi.settled()
                 post, = router.snapshot()
-                self.assertEqual((shared, "1048576"), (post["model"], post["context"]))
+                self.assertEqual((shared, "1048576", 4096), (post["model"], post["context"], post["output_limit"]))
 
     def test_saved_parallel_profile_survives_removal_after_window_restore(self):
         with tempfile.TemporaryDirectory() as directory, FakeRouter(parallel_tiers=True).running() as router:
@@ -1001,28 +1010,36 @@ class TurnSelectionTest(unittest.TestCase):
                             self.assertEqual({"enable_thinking": True, "preserve_thinking": True,
                                               "reasoning_effort": "high"}, body["chat_template_kwargs"])
 
-    def test_installed_model_reasoning_lists(self):
-        groups = [
-            (["qwen-3.8-27b", "qwen3.8-flash-next-iq3_s", "qwen3.8-flash-next-coder-iq1_m",
-              "swift", "swift-1.5-iq3_s"], ["off", "low", "medium", "xhigh"]),
-            (["deepseek-v4.1-flash-1017-iq2-xxs", "deepseek-v4.1-flash-1017-maya-xs-v2",
-              "glm-5.3-flash"], ["off", "low", "high", "max"]),
-            (["hy4-flash"], ["off", "high"]),
-            (["minimax-m3.1-flash"], ["off", "low", "medium", "high", "xhigh", "max"]),
-        ]
-        from unittest.mock import patch
-        with patch(__name__ + ".MODELS", MODELS + [m for models, _ in groups for m in models if m not in MODELS]):
-            with FakeRouter().running() as router, pi_session(router) as pi:
-                for models, expected in groups:
-                    for model in models:
-                        with self.subTest(model=model):
-                            pi.model(model)
-                            self.assertEqual(expected, pi.send("get_available_thinking_levels")["levels"])
-                            pi.send("set_thinking_level", level=expected[-1])
-                            pi.prompt("Check effort")
-                            pi.settled()
-                            self.assertEqual(expected[-1], router.snapshot()[-1]["template"]["reasoning_effort"])
-
+    def test_arbitrary_model_and_renamed_engine_keep_the_configured_controls(self):
+        for host, model in [("fixture-host", "first-model"), ("renamed-host", "arbitrary-new-model")]:
+            with self.subTest(engine=host, model=model), FakeRouter().running() as router:
+                profile = {"MaxContext": 262144, "Name": "standard", "MaxSlots": 1}
+                router.engines_override = [{"Name": host, "Models": [
+                    {"Id": id, "DefaultProfile": "standard", "Aliases": [], "Profiles": [profile]}
+                    for id in (MODELS[0], model)
+                ]}]
+                caps = {host: {"dialect": "llama", "models": {
+                    model: {"maxOutputTokens": 50000, "templateReasoningEfforts": ["low", "xhigh"]},
+                }}}
+                with pi_session(router, capabilities=caps) as pi:
+                    pi.model(model)
+                    self.assertEqual(50000, pi.send("get_state")["model"]["maxTokens"])
+                    self.assertEqual(["off", "low", "xhigh"], pi.send("get_available_thinking_levels")["levels"])
+                    pi.send("set_thinking_level", level="xhigh")
+                    for change, cap in [("cap-raise", 50000), ("cap-omit", 50000), ("cap-lower", 128)]:
+                        pi.prompt("/fixture-change-payload " + change)
+                        pi.prompt("Check " + change)
+                        pi.settled()
+                        request = router.snapshot()[-1]
+                        self.assertEqual((model, cap), (request["model"], request["output_limit"]))
+                        self.assertEqual("xhigh", request["template"]["reasoning_effort"])
+                    pi.prompt("/fixture-change-payload cap-alias")
+                    pi.prompt("Conflicting cap")
+                    failure = pi.wait(lambda event: event["type"] == "message_end" and
+                                      event["message"].get("stopReason") == "error")
+                    self.assertIn("one positive integer output limit", failure["message"]["errorMessage"])
+                    pi.settled()
+                    self.assertEqual(3, len(router.snapshot()))
 
     def check_requests(self, requests, thread, expected):
         self.assertTrue(thread)

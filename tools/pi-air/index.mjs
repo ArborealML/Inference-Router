@@ -248,12 +248,13 @@ export default async function air(pi) {
         throw new Error("Invalid local AIR listener");
     }
     const auth = process.env.AIR_API_KEY;
-    const wirePath = process.env.PI_AIR_WIRE_CAPABILITIES_FILE ?? join(homedir(), "arboreal", "inference-router", "pi-wire-capabilities.json");
+    const configuredWirePath = process.env.PI_AIR_WIRE_CAPABILITIES_FILE;
+    const wirePath = configuredWirePath ?? join(homedir(), "arboreal", "inference-router", "pi-wire-capabilities.json");
     let wireCapabilities;
     try {
         wireCapabilities = parseWireCapabilities(JSON.parse(await readFile(wirePath, "utf8")));
     } catch (error) {
-        if (error.code !== "ENOENT" || process.env.PI_AIR_WIRE_CAPABILITIES_FILE) throw error;
+        if (error.code !== "ENOENT" || configuredWirePath !== undefined) throw error;
     }
     const numericPreview = process.env.PI_AIR_NUMERIC_CONTEXT_PREVIEW === "1";
     const adapter = openAICompletionsApi();
@@ -318,7 +319,7 @@ export default async function air(pi) {
         const minimum = optedIn || unavailable ? undefined : ceiling ?? (row.logical ? capacity : configuredWindow);
         const floor = choice?.floor;
         const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : "ordinary";
-        return {model, capacity, maxTokens: capacity && outputBudget(capacity, model.id), minimum, floor, contextMode, priority};
+        return {model, capacity, maxTokens: capacity && outputBudget(capacity, row.wire.maxOutputTokens), minimum, floor, contextMode, priority};
     }
 
     async function refresh(signal) {
@@ -415,7 +416,8 @@ export default async function air(pi) {
             updated.reasoning !== current.reasoning ||
             JSON.stringify(updated.thinkingLevelMap) !== JSON.stringify(current.thinkingLevelMap) ||
             JSON.stringify(updated.compat) !== JSON.stringify(current.compat)) {
-            if (!contextFits(ctx, updated.contextWindow, current.contextWindow, () => projectedTokens(ctx), updated.id)) {
+            if (!contextFits(ctx, updated.contextWindow, current.contextWindow, () => projectedTokens(ctx),
+                catalog.models.get(updated.id).wire.maxOutputTokens)) {
                 notify("AIR reduced the window below this transcript’s budget. Select a larger window or compact first.", "warning");
                 return;
             }
@@ -585,13 +587,15 @@ export default async function air(pi) {
         const threadTitle = sameSession ? ctx.sessionManager.getSessionName?.() : undefined;
         const captured = mainRequest ? turnSelection : undefined;
         const selection = captured ?? summary?.selection ?? resolveSelection(model, choice);
-        const {model: requestModel, capacity, maxTokens, minimum, floor, contextMode} = selection;
+        const {model: requestModel, capacity, minimum, floor, contextMode} = selection;
         if (contextMode === "preview-disabled")
             throw new Error("A saved AIR context floor is active. Use /context floor off or restart Pi with the numeric context preview enabled.");
         if (!capacity) throw new Error("AIR has no usable context window for " + requestModel.id + ". Use /context default or choose another window.");
         const row = catalog.models.get(requestModel.id);
         if (!row) throw new Error("AIR cannot serve the captured model. Check /model.");
         const wire = row.wire;
+        // A refresh can add an eligible route after a turn captured its original budget.
+        const maxTokens = Math.min(selection.maxTokens, outputBudget(capacity, wire.maxOutputTokens));
         const wireModel = {...requestModel, ...piModel(row, capacity, engines), contextWindow: capacity, maxTokens};
         let historyRequest, effortHistory;
         if (mainRequest && !scopedDiscovery && floor == null && wire.effortHistory) {
@@ -614,7 +618,7 @@ export default async function air(pi) {
         const room = capacity - estimatedInput;
         const warnModel = room < requested && room > contextWarningTokens;
         const reserve = Math.min(requested, warnModel ? room - contextWarningTokens : room);
-        if (reserve < 1 || !requestFits(capacity, estimatedInput, reserve)) {
+        if (!Number.isSafeInteger(reserve) || reserve < 1 || !requestFits(capacity, estimatedInput, reserve)) {
             if (mainRequest) budgetRefused = true;
             throw new Error("The estimated AIR prompt and output reserve exceed this window. Select a larger /context or use /compact.");
         }
@@ -675,6 +679,13 @@ export default async function air(pi) {
                 } else if (Object.hasOwn(template ?? {}, "air_effort_history")) {
                     throw new Error("AIR effort history is unavailable for this request.");
                 }
+                if (body.model !== requestModel.id)
+                    throw new Error("AIR model changed while preparing the request.");
+                const hookLimit = body.max_tokens;
+                if (Object.hasOwn(body, "max_completion_tokens") ||
+                    hookLimit !== undefined && (!Number.isSafeInteger(hookLimit) || hookLimit < 1))
+                    throw new Error("AIR requires one positive integer output limit in max_tokens.");
+                body = {...body, max_tokens: Math.min(reserve, hookLimit ?? reserve)};
                 if (!wire.template) return openAIWireBody(body, wire);
                 if (!mainRequest) return body;
                 if (wire.hyper)
@@ -1029,7 +1040,7 @@ export default async function air(pi) {
             return notify("Choose a configured window in tokens or use /context default.", "warning");
         const choice = {window};
         const {capacity, minimum} = resolveSelection(model, choice);
-        if (!capacity || (context.isIdle() && !contextFits(context, capacity, ctx.model.contextWindow, () => projectedTokens(context), row.id)))
+        if (!capacity || (context.isIdle() && !contextFits(context, capacity, ctx.model.contextWindow, () => projectedTokens(context), row.wire.maxOutputTokens)))
             return notify("The transcript and output reserve do not fit this context. Use /compact first.", "warning");
         choices.set(row.id, choice);
         pi.appendEntry(entryType, {model: row.id, kind: "window-v1", window});
@@ -1087,7 +1098,7 @@ export default async function air(pi) {
                 if (value === undefined || value !== null && !known.includes(value))
                     return notify("Choose a configured window in tokens or use /context default.", "warning");
                 const next = value ?? resolveSelection(model, null).capacity;
-                if (!next || (context.isIdle() && !contextFits(context, next, model.contextWindow, () => projectedTokens(context), row.id)))
+                if (!next || (context.isIdle() && !contextFits(context, next, model.contextWindow, () => projectedTokens(context), row.wire.maxOutputTokens)))
                     return notify("The transcript and output reserve do not fit this context. Use /compact before lowering it.", "warning");
                 ceiling = value;
             }
