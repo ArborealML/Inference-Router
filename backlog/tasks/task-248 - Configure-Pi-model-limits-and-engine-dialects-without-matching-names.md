@@ -1,11 +1,11 @@
 ---
 id: TASK-248
 title: Configure Pi model limits and engine dialects without matching names
-status: In Progress
+status: Ready for Review
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-29T05:29:00Z'
-updated_date: '2026-12-02T10:46:00Z'
+updated_date: '2026-12-02T11:00:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -38,5 +38,5 @@ Resolve reasoning presets and output ceilings from the configured concrete place
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Eight deployment-specific engine dialects are now explicit in the installed capability configuration. Before and after migration, every one of the 13 registered models had identical projected Pi metadata and wire capabilities. The selected model already comes from native Pi settings. The template reasoning lists and output ceilings still need a source change to become fully configurable.
+Frozen candidate debca1e4 stores placement presets and ceilings in configuration. Fifty Python fixtures and 12 Node tests passed. A disposable migration preserved 13 models in 78 model/window comparisons. Independent review and qualification against installed extension customizations precede installation.
 <!-- SECTION:NOTES:END -->

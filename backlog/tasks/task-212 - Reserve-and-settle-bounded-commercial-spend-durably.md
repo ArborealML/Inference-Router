@@ -1,11 +1,11 @@
 ---
 id: TASK-212
 title: Reserve and settle bounded commercial spend durably
-status: Waiting
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-12-02T10:46:00Z'
+updated_date: '2026-12-02T11:00:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -52,5 +52,5 @@ Use an enrolled, TLS-bound read credential on permitted GET routes. Request bare
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Wake: hosted CI and independent review of the [operator reporting candidate](https://github.com/ArborealML/Inference-Router/pull/198). At 8ab40df4, 56 focused Release tests and disposable terminal tests verified numbered Hosts-first navigation, selecting the exact scoped paid receipt, read-only access and proof rotation. The revised candidate includes the ordinary one-hour and protected five-minute queue defaults.
+The [hosted stock executable run](https://github.com/ArborealML/Inference-Router/actions/runs/46864391896) on 8ab40df4 passed 13 cases and failed the managed and metered writer's exact paid receipt in the CLI PTY. Local fixture, scoped TLS and 56 focused Release checks passed. The implementer is reproducing the difference between the disposable PTY and stock host before the [reporting change](https://github.com/ArborealML/Inference-Router/pull/198) ships. Confirm the same hosted test and existing role/rotation checks.
 <!-- SECTION:NOTES:END -->
