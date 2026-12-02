@@ -5678,7 +5678,8 @@ restart it to use rotated enrollment. The scoped tabs are 1 Engines, 2 Queues, 3
 and 5 Funding. The monitor opens on Engines, or on Activity when started with `--ticket ID`.
 Engines, Queues and Threads use the group-scoped status. Funding shows the group ledger. Activity
 retains the latest 128 events observed through the scoped feed. Enter follows the selected event's
-exact ticket when present. Sequence numbers can skip across groups. Activity is a bounded observation
+exact ticket when present. The verified ticket appears in the title and its receipt precedes the
+group ledger in the detail pane. Sequence numbers can skip across groups. Activity is a bounded observation
 window. Host inventory and thread previews are unavailable in this mode.
 
 Group limits, provisional reservations, unresolved exposure and settled amounts are distinct journal

@@ -89,6 +89,10 @@ public sealed class ScopedOperatorTests
         Assert.Null(plainReader.CommercialLiability);
         Assert.Contains("Writer current unknown", ScopedOperator.Display(plainReader), StringComparison.Ordinal);
         Assert.Contains("Verified journal settlement 7", ScopedOperator.Display(plainReader), StringComparison.Ordinal);
+        var receipt = ScopedOperator.Display(plainReader, receiptFirst: true);
+        Assert.StartsWith($"Ticket {Ticket}  Completed", receipt, StringComparison.Ordinal);
+        Assert.Contains("Verified journal settlement 7", receipt.Split('\n')[3], StringComparison.Ordinal);
+        Assert.Contains("Writer current unknown", receipt, StringComparison.Ordinal);
     }
 
     [Fact]

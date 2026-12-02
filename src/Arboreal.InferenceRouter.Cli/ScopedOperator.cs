@@ -195,24 +195,26 @@ internal static partial class ScopedOperator
     private static long? Integer(JsonElement value, string key) =>
         Field(value, key) is { ValueKind: JsonValueKind.Number } field && field.TryGetInt64(out var number) && number >= 0 ? number : null;
 
-    internal static string Display(OperatorReadback read)
+    internal static string Display(OperatorReadback read, bool receiptFirst = false)
     {
         static string Amount<T>(T? value) where T : struct, IFormattable =>
             value?.ToString(null, CultureInfo.InvariantCulture) ?? "unknown";
         var group = read.CommercialLiability;
-        var lines = new StringBuilder().AppendLine(CultureInfo.InvariantCulture, $"Policy group {read.Group}  store {read.PolicyStore:D}").Append("Group ledger (micro USD)")
+        var lines = new StringBuilder();
+        if (receiptFirst && read.Ticket is { } first) AppendTicket(lines, first).AppendLine();
+        lines.AppendLine(CultureInfo.InvariantCulture, $"Policy group {read.Group}  store {read.PolicyStore:D}").Append("Group ledger (micro USD)")
             .AppendLine().Append(CultureInfo.InvariantCulture, $"  Limit {Amount(group?.LimitMicroUsd)}  Provisional {Amount(group?.ProvisionalMicroUsd)}  Unresolved {Amount(group?.UnresolvedMicroUsd)}  Settled {Amount(group?.SettledMicroUsd)}")
             .AppendLine().Append(CultureInfo.InvariantCulture, $"  Writer current {group?.WriterCurrent switch { true => "yes", false => "no", null => "unknown" }}  Held attempts {Amount(group?.HeldAttempts)}")
             .AppendLine().Append(CultureInfo.InvariantCulture, $"  Uncertain accounts {Amount(group?.UncertainAccounts)}  Quarantined attempts {Amount(group?.QuarantinedAttempts)}");
-        if (read.Ticket is { } t)
-        {
-            lines.AppendLine().AppendLine(CultureInfo.InvariantCulture, $"Ticket {t.Id}  {t.State} (micro USD)")
+        if (!receiptFirst && read.Ticket is { } detail) AppendTicket(lines.AppendLine(), detail);
+        return lines.ToString();
+
+        static StringBuilder AppendTicket(StringBuilder text, OperatorTicket t) =>
+            text.AppendLine(CultureInfo.InvariantCulture, $"Ticket {t.Id}  {t.State} (micro USD)")
                 .AppendLine(CultureInfo.InvariantCulture, $"  Estimate {Amount(t.EstimatedMicroUsd)}  {t.EstimateSource} {t.RatesAsOf?.ToString("O", CultureInfo.InvariantCulture)}")
                 .AppendLine(CultureInfo.InvariantCulture, $"  Provider report {Amount(t.ProviderReportedMicroUsd)}  {t.ReportedSource}  cost attempt {t.CostAttempt ?? "unknown"}")
                 .AppendLine(CultureInfo.InvariantCulture, $"  Verified journal settlement {Amount(t.VerifiedSettlementMicroUsd)}")
                 .Append(CultureInfo.InvariantCulture, $"  Liability {t.Disposition ?? "unknown"}  maximum {Amount(t.MaximumMicroUsd)}  journal attempt {t.LiabilityAttempt?.ToString("D") ?? "unknown"}");
-        }
-        return lines.ToString();
     }
 
     private static bool Unavailable(Exception error) => error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException or

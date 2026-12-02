@@ -50,6 +50,9 @@ public sealed partial class HostClosedRouteStagingTests
         }
 
         await InstallAsync(enrollment, financialProof);
+        var financialTicket = await ReadAsync("tickets", ticket);
+        Assert.Equal(ticket, financialTicket.Ticket?.Id);
+        Assert.Equal("Completed", financialTicket.Ticket?.State);
         // The subprocess owns a disposable terminal. Select an exact activity row before opening it.
         const string terminal = """
             import errno, os, pty, select, subprocess, sys, termios, time
@@ -84,6 +87,25 @@ public sealed partial class HostClosedRouteStagingTests
                     del pending[:position + len(value)]
                     return True
 
+                ticket_bytes = ticket.encode()
+                active_title = b'AIR | Ticket ' + ticket_bytes
+                settlement = b'Verified journal settlement'
+
+                def diagnostic():
+                    rows, cols = termios.tcgetwinsize(slave)
+                    requested = (b'Reading ticket ' + ticket_bytes) in pending
+                    return (f'{mode}: pty={rows}x{cols}, exit={child.poll()}, exact_id={ticket_bytes in pending}, '
+                            f'selected_request={requested}, verified_title={active_title in pending}, '
+                            f'settlement_visible={settlement in pending}, '
+                            f'read_unavailable={b"Scoped operator read unavailable" in pending}')
+
+                def expect_receipt(timeout):
+                    deadline = time.monotonic() + timeout
+                    while (active_title not in pending or settlement not in pending) and time.monotonic() < deadline:
+                        receive(.1)
+                    assert active_title in pending, diagnostic()
+                    assert settlement in pending, diagnostic()
+
                 try:
                     if mode == 'activity':
                         assert expect(b'[1 Engines]', 12), 'missing scoped engine tab'
@@ -101,25 +123,23 @@ public sealed partial class HostClosedRouteStagingTests
                         assert expect(b'[3 Activity]', 4), 'missing scoped activity tab'
                         # The detail pane displays the selected event's fields separated by spaces.
                         # Navigate before Enter so a group-only row cannot move focus to details.
-                        selected = b'  ' + ticket.encode() + b'  '
+                        selected = b'  ' + ticket_bytes + b'  '
                         for row in range(16):
                             if expect(selected, .4):
                                 break
                             os.write(master, b'\x1b[B')
                         else:
-                            raise AssertionError('paid ticket row was not selected in group activity')
+                            raise AssertionError('paid ticket row was not selected in group activity. ' + diagnostic())
                         os.write(master, b'\r')
                     else:
-                        assert expect(b'[3 Activity]', 12), 'exact ticket did not open on Activity'
-                        assert expect(b'Writer current unknown', 8), 'group ledger leaked to the read-only proof'
+                        assert expect(b'[3 Activity]', 12), 'exact ticket did not open on Activity. ' + diagnostic()
 
-                    heading = b'Ticket ' + ticket.encode() + b'  Completed (micro USD)'
-                    assert expect(heading, 8), 'the exact ticket receipt did not open'
-                    assert expect(b'Verified journal settlement', 4), 'missing ticket settlement evidence'
+                    expect_receipt(8)
                     if mode == 'activity':
                         os.write(master, b'q')
                         assert child.wait(timeout=8) == 0
                     else:
+                        assert expect(b'Writer current unknown', 4), 'group ledger leaked to the read-only proof. ' + diagnostic()
                         with open(proof, 'w') as f:
                             f.write('x' * 43)
                         assert child.wait(timeout=8) == 1

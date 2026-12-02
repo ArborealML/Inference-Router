@@ -21,7 +21,7 @@ internal static partial class ScopedOperator
             Selected = new(target, model);
             Current = Current with { TicketDetail = null, Events = new(Current.Events.ColumnNames, []),
                 Rows = new(null, Current.Rows.Gauges, []), Filtered = target is not null || model is not null,
-                Scope = "Reading selected group activity…" };
+                Scope = target is null ? "Reading selected group activity…" : $"Reading ticket {target}…" };
         }
 
         internal void Publish(Selection requested, TopFrame next)
@@ -170,9 +170,10 @@ internal static partial class ScopedOperator
         var funding = Display(view with { Ticket = null });
         var ledger = new TopRow("funding", "Ledger", "Group funding", funding);
         const string scope = "Recent group activity. Enter on an event to inspect its ticket.";
-        return new("AIR | Scoped group " + view.Group, new(null, engines, events), new(["Engine", "Group in flight"], engines),
+        var caption = "AIR | " + (view.Ticket is { } ticket ? $"Ticket {ticket.Id} | " : "") + "Scoped group " + view.Group;
+        return new(caption, new(null, engines, events), new(["Engine", "Group in flight"], engines),
             new(["Model", "Group queued"], queues), new(["UTC", "Event", "Engine", "Ticket", "Model"], events), scope,
-            view.Ticket is not null ? Display(view) : null, model is not null || view.Ticket is not null,
+            view.Ticket is not null ? Display(view, receiptFirst: true) : null, model is not null || view.Ticket is not null,
             new(["Thread", "Enqueued", "Completed"], threads), null, new(["Funding"], [ledger]), funding);
 
         static JsonElement.ArrayEnumerator Array(JsonElement data, string key) =>
