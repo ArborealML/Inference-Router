@@ -126,6 +126,28 @@ public sealed class CliReloadProcessTests
             requests.ToArray());
     }
 
+    [Theory(Timeout = 30_000)]
+    [InlineData(401, "rejected the reload credential")]
+    [InlineData(404, "does not expose the reload endpoint")]
+    [InlineData(503, "Reload is unavailable")]
+    public async Task OversizedProxyReplyKeepsTheStatusDiagnostic(int status, string expected)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = bound.Token;
+        var requests = new ConcurrentQueue<string>();
+        var body = new string('x', 8192) + Credential;
+        await using var app = await StartAsync(async context =>
+        {
+            requests.Enqueue(context.Request.Method);
+            context.Response.StatusCode = status;
+            context.Response.ContentLength = Encoding.UTF8.GetByteCount(body);
+            await context.Response.WriteAsync(body, ct);
+        }, ct);
+
+        AssertFailure(await RunAsync(app, ct), expected);
+        Assert.Equal(["GET"], requests.ToArray());
+    }
+
     private static void AssertFailure(ProcessResult result, string expected)
     {
         Assert.Equal(1, result.ExitCode);

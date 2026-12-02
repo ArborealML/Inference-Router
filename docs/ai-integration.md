@@ -46,6 +46,23 @@ with `chat`, `models`, `status`, `events`, `threads`, `switch`, and
 `tickets` commands. Pass `--server http://127.0.0.1:8399` to target the
 example listener.
 
+## Reload the running configuration
+
+Start the file-backed router with `ARBOREAL_ROUTER_RELOAD_TOKEN` set to enable
+reload. Edit the startup file used by that router, then apply supported changes
+with `air reload`. Supply the credential to the client through `--token-file`
+or the same environment variable.
+
+```bash
+air reload --server http://127.0.0.1:8399 --token-file path/to/reload-token --json
+```
+
+The server rereads its startup file and the client prints the resulting
+`Generation`. An unchanged file returns the same generation. Admitted
+requests continue on their original configuration. See the
+[reloadable settings](../SPEC.md#77-runtime-configuration-reload) for changes
+that require an explicit restart.
+
 ## Discover loaded models
 
 `GET /v1/models` lists each engine’s last accepted roster followed by configured canonical model IDs absent from that roster. A cold configured row omits `context_window`. On an owned-policy listener, discovery shows the permitted group catalog (§5.6). With `loaded_requires_status_loaded = true`,

@@ -5695,6 +5695,8 @@ The router URL comes from `--server` or `-s`, then `AIR_ROUTER_URL`, then
 current generation and one strong ETag, then sends a bodyless conditional POST with that tag.
 Success reports the generation the server returned, including an unchanged generation for
 a no-op. `--json` prints `{"Generation":n}`. Failures print local diagnostics to stderr.
+The client checks status before reading a reply body. Each needed JSON body is limited to
+4 KiB and shares the deadline for its request headers.
 Retry and restart require separate operator commands.
 
 `air concurrency` reads the current target. `set N` and `clear` first read the exact resident and then

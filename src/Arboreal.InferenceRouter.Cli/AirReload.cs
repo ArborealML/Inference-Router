@@ -9,6 +9,7 @@ internal static class AirReload
 {
     private const string Usage = "usage: air reload [--server URL] [--token-file FILE] [--json]";
     private const string InvalidResponse = "The router returned an invalid reload response.";
+    private const int MaxReplyBytes = 4096;
     private static readonly JsonDocumentOptions s_jsonOptions = new() { AllowDuplicateProperties = false, MaxDepth = 4 };
 
     internal static async Task<int> RunAsync(string[] args, bool json)
@@ -41,20 +42,25 @@ internal static class AirReload
             if (credential is null) return Fail(AirAdminClient.MissingCredential, exitCode: 2);
 
             var endpoint = new Uri(address.AbsoluteUri.TrimEnd('/') + "/admin/config/reload");
-            using var handler = new HttpClientHandler { AllowAutoRedirect = false };
-            using var client = new HttpClient(handler, disposeHandler: false) { MaxResponseContentBufferSize = 4096 };
+            using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, MaxResponseDrainSize = 0 };
+            using var client = new HttpClient(handler, disposeHandler: false);
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", credential);
-            using var current = await client.GetAsync(endpoint).ConfigureAwait(false);
-            if (current.StatusCode != HttpStatusCode.OK) return await ReportFailureAsync(current).ConfigureAwait(false);
-            if (!TryReadTag(current, out var tag) ||
-                !TryReadGeneration(await current.Content.ReadAsByteArrayAsync().ConfigureAwait(false), out _))
-                return Fail(InvalidResponse);
+            EntityTagHeaderValue? tag;
+            using (var deadline = new CancellationTokenSource(client.Timeout))
+            using (var current = await client.GetAsync(endpoint, HttpCompletionOption.ResponseHeadersRead, deadline.Token).ConfigureAwait(false))
+            {
+                if (current.StatusCode != HttpStatusCode.OK) return await ReportFailureAsync(current, deadline.Token).ConfigureAwait(false);
+                if (!TryReadTag(current, out tag) ||
+                    !TryReadGeneration(await ReadBodyAsync(current.Content, deadline.Token).ConfigureAwait(false), out _))
+                    return Fail(InvalidResponse);
+            }
 
             using var apply = new HttpRequestMessage(HttpMethod.Post, endpoint);
             apply.Headers.IfMatch.Add(tag);
-            using var result = await client.SendAsync(apply).ConfigureAwait(false);
-            if (result.StatusCode != HttpStatusCode.OK) return await ReportFailureAsync(result).ConfigureAwait(false);
-            if (!TryReadGeneration(await result.Content.ReadAsByteArrayAsync().ConfigureAwait(false), out var generation))
+            using var applyDeadline = new CancellationTokenSource(client.Timeout);
+            using var result = await client.SendAsync(apply, HttpCompletionOption.ResponseHeadersRead, applyDeadline.Token).ConfigureAwait(false);
+            if (result.StatusCode != HttpStatusCode.OK) return await ReportFailureAsync(result, applyDeadline.Token).ConfigureAwait(false);
+            if (!TryReadGeneration(await ReadBodyAsync(result.Content, applyDeadline.Token).ConfigureAwait(false), out var generation))
                 return Fail(InvalidResponse);
 
             Console.WriteLine(json
@@ -88,12 +94,29 @@ internal static class AirReload
             value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out generation) && generation > 0;
     }
 
-    private static async Task<int> ReportFailureAsync(HttpResponseMessage response)
+    private static async Task<byte[]> ReadBodyAsync(HttpContent content, CancellationToken cancellationToken)
     {
+        await content.LoadIntoBufferAsync(MaxReplyBytes, cancellationToken).ConfigureAwait(false);
+        return await content.ReadAsByteArrayAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<int> ReportFailureAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        var status = (int)response.StatusCode;
+        var diagnostic = status switch
+        {
+            401 or 403 => "The router rejected the reload credential.",
+            404 or 405 => "The router does not expose the reload endpoint. Check that the service started with reload enabled.",
+            503 => "Reload is unavailable. Check that the router is running and ready.",
+            _ => null,
+        };
+        if (diagnostic is not null) return Fail(diagnostic);
+        if (status is not (400 or 409 or 412 or 422)) return Fail(InvalidResponse);
+
         string? code = null;
         try
         {
-            using var document = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync().ConfigureAwait(false), s_jsonOptions);
+            using var document = JsonDocument.Parse(await ReadBodyAsync(response.Content, cancellationToken).ConfigureAwait(false), s_jsonOptions);
             var root = document.RootElement;
             if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("error", out var error) &&
                 error.ValueKind == JsonValueKind.Object && error.TryGetProperty("code", out var value) &&
@@ -101,16 +124,13 @@ internal static class AirReload
         }
         catch (JsonException) { /* A proxy or disabled listener can return a response without a JSON error. */ }
 
-        return Fail(((int)response.StatusCode, code) switch
+        return Fail((status, code) switch
         {
-            (401 or 403, _) => "The router rejected the reload credential.",
-            (404 or 405, _) => "The router does not expose the reload endpoint. Check that the service started with reload enabled.",
             (400, "invalid_reload_request") => "The router rejected the conditional reload request.",
             (409, "reload_busy") => "The router is busy. Try again after active work finishes.",
             (412, "reload_stale") => "The configuration generation changed. Run air reload again to read the current generation.",
             (422, "reload_invalid_config") => "The router could not read or validate its startup configuration.",
             (422, "reload_requires_restart") => "The configuration change requires a restart of the target router.",
-            (503, _) => "Reload is unavailable. Check that the router is running and ready.",
             _ => InvalidResponse,
         });
     }
