@@ -1,7 +1,7 @@
 ---
 id: TASK-269
 title: Restore real request completion in the native release smoke fixture
-status: Waiting
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-12-02T12:17:00Z'
@@ -21,8 +21,8 @@ The [hosted native Linux package rehearsal](https://github.com/ArborealML/Infere
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The fixture produces an actual buffered reply, complete streamed reply, CLI reply and expected upstream error on both release platforms.
-- [ ] #2 Establish the original cause, preserve real capacity and admission checks, and verify packaged executables still report the expected revision.
+- [x] #1 The fixture produces an actual buffered reply, complete streamed reply, CLI reply and expected upstream error on both release platforms.
+- [x] #2 Establish the original cause, preserve real capacity and admission checks, and verify packaged executables still report the expected revision.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -34,5 +34,5 @@ Reproduce against the installed native binary using an isolated loopback fixture
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Wake: the [cross-platform archive run](https://github.com/ArborealML/Inference-Router/actions/runs/46880436653) and the [sample correction](https://github.com/ArborealML/Inference-Router/pull/219) must pass. The router originally observed two slots and zero context. The ticket reported no_available_engine and the fake received zero completion POSTs. Configuring its existing nested context gauge yielded 8192 tokens, an 8k profile, three successful completion POSTs and the expected upstream 503 mapped to a router 502. Independent review of 0ffb4156 confirmed the probe timing, slot gauge and scheduler were preserved.
+The [sample correction](https://github.com/ArborealML/Inference-Router/pull/219) merged after hosted CI passed. Both Linux and Windows release executables passed the unchanged buffered, SSE, CLI and engine-error checks in the [cross-platform archive run](https://github.com/ArborealML/Inference-Router/actions/runs/46880436653). Both extracted binaries reported the rehearsal version and expected source before uploading. Independently downloaded archives matched their published checksums. The router originally observed two slots and zero context. The ticket reported no_available_engine and the fake received zero completion POSTs. Configuring its existing nested context gauge yielded 8192 tokens, an 8k profile, three successful completion POSTs and the expected upstream 503 mapped to a router 502. Independent review of 0ffb4156 confirmed the probe timing, slot gauge and scheduler were preserved.
 <!-- SECTION:NOTES:END -->
