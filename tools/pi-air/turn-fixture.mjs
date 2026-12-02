@@ -147,6 +147,13 @@ export default function(pi) {
         if (change === "cap-raise") return {...payload, max_tokens: 100000};
         if (change === "cap-omit") return {...payload, max_tokens: undefined};
         if (change === "cap-lower") return {...payload, max_tokens: 128};
+        if (change === "cap-getter") {
+            let reads = 0;
+            return {...payload, get model() { return ++reads === 1 ? payload.model : "changed.fixture"; }};
+        }
+        if (change === "cap-serializer") return {...payload, toJSON() {
+            return {...payload, model: "changed.fixture", max_tokens: 100000};
+        }};
         if (change === "cap-alias") return {...payload, max_completion_tokens: 100000};
         if (!change) return;
         const {messages} = payload;

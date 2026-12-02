@@ -651,7 +651,9 @@ export default async function air(pi) {
                 // A hook can mutate the original payload in place. Snapshot the marker
                 // text, message roles and tool boundaries before running any middleware.
                 const boundaries = historyRequest ? effortHistoryBoundaries(payload.messages) : undefined;
-                let body = await options.onPayload?.(payload, providerModel) ?? payload;
+                // Snapshot top-level hook properties once, and keep serialization on the checked fields.
+                let body = {...(await options.onPayload?.(payload, providerModel) ?? payload)};
+                delete body.toJSON;
                 if (historyRequest && boundaries !== effortHistoryBoundaries(body.messages))
                     throw new Error("AIR effort history markers or boundaries changed while preparing the request.");
                 if (warnModel) {
@@ -686,13 +688,15 @@ export default async function air(pi) {
                     hookLimit !== undefined && (!Number.isSafeInteger(hookLimit) || hookLimit < 1))
                     throw new Error("AIR requires one positive integer output limit in max_tokens.");
                 body = {...body, max_tokens: Math.min(reserve, hookLimit ?? reserve)};
-                if (!wire.template) return openAIWireBody(body, wire);
-                if (!mainRequest) return body;
-                if (wire.hyper)
-                    return {...body, stream_options: {...body.stream_options, include_usage: true, continuous_usage_stats: true}};
-                if (wire.progress)
-                    return {...body, return_progress: true, timings_per_token: true};
-                return body;
+                if (!wire.template) {
+                    body = openAIWireBody(body, wire);
+                } else if (mainRequest && wire.hyper) {
+                    body.stream_options = {...body.stream_options, include_usage: true, continuous_usage_stats: true};
+                } else if (mainRequest && wire.progress) {
+                    body.return_progress = true;
+                    body.timings_per_token = true;
+                }
+                return Object.setPrototypeOf(body, null);
             },
             onProviderStreamEvent: async (chunk, streamModel) => {
                 if (mainRequest && req === speedRequest && req.branch === branch && !req.signal.aborted &&

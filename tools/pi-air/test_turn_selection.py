@@ -1026,20 +1026,22 @@ class TurnSelectionTest(unittest.TestCase):
                     self.assertEqual(50000, pi.send("get_state")["model"]["maxTokens"])
                     self.assertEqual(["off", "low", "xhigh"], pi.send("get_available_thinking_levels")["levels"])
                     pi.send("set_thinking_level", level="xhigh")
-                    for change, cap in [("cap-raise", 50000), ("cap-omit", 50000), ("cap-lower", 128)]:
-                        pi.prompt("/fixture-change-payload " + change)
-                        pi.prompt("Check " + change)
-                        pi.settled()
-                        request = router.snapshot()[-1]
-                        self.assertEqual((model, cap), (request["model"], request["output_limit"]))
-                        self.assertEqual("xhigh", request["template"]["reasoning_effort"])
+                    for change, cap in [("cap-raise", 50000), ("cap-omit", 50000), ("cap-lower", 128),
+                                        ("cap-getter", 50000), ("cap-serializer", 50000)]:
+                        with self.subTest(change=change):
+                            pi.prompt("/fixture-change-payload " + change)
+                            pi.prompt("Check " + change)
+                            pi.settled()
+                            body = json.loads(router.snapshot()[-1]["raw_body"])
+                            self.assertEqual((model, cap), (body["model"], body["max_tokens"]))
+                            self.assertEqual("xhigh", body["chat_template_kwargs"]["reasoning_effort"])
                     pi.prompt("/fixture-change-payload cap-alias")
                     pi.prompt("Conflicting cap")
                     failure = pi.wait(lambda event: event["type"] == "message_end" and
                                       event["message"].get("stopReason") == "error")
                     self.assertIn("one positive integer output limit", failure["message"]["errorMessage"])
                     pi.settled()
-                    self.assertEqual(3, len(router.snapshot()))
+                    self.assertEqual(5, len(router.snapshot()))
 
     def check_requests(self, requests, thread, expected):
         self.assertTrue(thread)

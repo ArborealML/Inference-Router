@@ -6617,7 +6617,8 @@ canonical ID or alias. Each undeclared placement contributes 32,768. Pi bounds i
 `max_tokens` by the computed allowance, the remaining transcript room and any smaller caller
 limit. After payload hooks, Pi reinstates an omitted limit, clamps larger values and retains
 smaller values. A hook must keep the selected model and use a single positive integer
-`max_tokens` field for any output limit it supplies.
+`max_tokens` field for any output limit it supplies. Pi snapshots the hook's top-level fields
+before validation and serializes the final request without a hook-supplied body serializer.
 
 Pi captures the model, ceiling, applicable minimum or floor, output cap and priority at a turn's
 start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
