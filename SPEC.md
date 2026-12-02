@@ -8,6 +8,8 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.264 — print the CLI's build version and Git revision and verify the packaged executables before release upload (§§11, 14).
+- v0.12.262 — apply supported startup-file changes with the authenticated `air reload` command and report the resulting generation (§§7.7, 11, 14).
+- v0.12.261 — configure Pi output ceilings, local adapter dialects and thinking levels per placement and enforce the resolved allowance on the final request (§13.2).
 - v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
 - v0.12.258 — wait up to one hour by default for ordinary queue admission, from the original monotonic enqueue (§§5.5, 7, 14.1).
 - v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
@@ -5136,9 +5138,10 @@ Changes to existing launch settings or removal of a managed engine still require
 Set `ARBOREAL_ROUTER_RELOAD_TOKEN` before starting a file-backed server to enable the reload
 routes in §6. The startup file is selected by the explicit command-line path, then
 `ARBOREAL_ROUTER_CONFIG`, then `AIR_CONFIG`, then `~/arboreal/inference-router/router.toml`. The server captures that absolute
-path and reloads from it. The operator replaces the file and supplies the ETag from an authenticated
-GET to POST. The request supplies neither a file path nor its contents. Programmatic configuration
-overrides and servers started without the reload credential have no reload routes.
+path and reloads from it. The operator replaces the file and runs `air reload` (§11), or supplies
+the ETag from an authenticated GET to POST. The request supplies neither a file path nor its
+contents. Programmatic configuration overrides and servers started without the reload credential
+have no reload routes.
 
 | Change | Apply rule |
 | --- | --- |
@@ -5678,6 +5681,7 @@ air completion bash|powershell|zsh|fish
 air serve [--config f.toml] [--listen url] [--foreground]
 air stop [--force]
 air restart
+air reload [--server url] [--token-file FILE] [--json]
 air chat [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air complete [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air models [--server url]
@@ -5694,6 +5698,17 @@ air tune plan [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-con
 air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE [--admission FILE]
 air tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N --host-record FILE --out FILE
 ```
+
+`air reload` applies supported edits from the running router's startup file (§7.7).
+The router URL comes from `--server` or `-s`, then `AIR_ROUTER_URL`, then
+`http://127.0.0.1:8321`. The credential comes from `--token-file` or
+`ARBOREAL_ROUTER_RELOAD_TOKEN`. AIR sends it in the Bearer header. The client reads the
+current generation and one strong ETag, then sends a bodyless conditional POST with that tag.
+Success reports the generation the server returned, including an unchanged generation for
+a no-op. `--json` prints `{"Generation":n}`. Failures print local diagnostics to stderr.
+The client checks status before reading a reply body. Each needed JSON body is limited to
+4 KiB and shares the deadline for its request headers.
+Retry and restart require separate operator commands.
 
 `air concurrency` reads the current target. `set N` and `clear` first read the exact resident and then
 submit the change with its precondition. Supply the router's reload credential through `--token-file`
@@ -6614,7 +6629,23 @@ refuses inference with the preview disabled until the caller clears the floor or
 preview again. With the preview disabled, a saved preview ceiling alone leaves the ordinary
 selection in effect.
 
-The launcher and Pi model definition use the same initial output allowance. For a context window of `W` tokens, it is `max(1, floor(W / 4), W - 32768)`, capped at 65,536 for IDs starting with `deepseek-` (case-insensitive) and 32,768 otherwise.
+Pi reads the wire capabilities file at startup. Engine `dialect` selects `openai`, `llama`
+or `hyper`. An unconfigured engine uses standard OpenAI chat fields. The `models` map keys
+are exact canonical model IDs for that engine. `templateReasoningEfforts` declares the
+thinking levels for a local template. An omitted list uses the template defaults, including
+`low`, `high` and `max` when all applicable placements declare effort history v1. An empty
+list disables selectable reasoning for the placement. For a model spelling shared by several
+placements, Pi uses the common thinking controls under a compatible encoding.
+
+The launcher, model registry and transcript-fit checks use the same output allowance.
+For a context window of `W` tokens, the allowance is `max(1, floor(W / 4), W - 32768)`,
+bounded by the smallest `maxOutputTokens` across all placements advertising the request's
+canonical ID or alias. Each undeclared placement contributes 32,768. Pi bounds its outgoing
+`max_tokens` by the computed allowance, the remaining transcript room and any smaller caller
+limit. After payload hooks, Pi reinstates an omitted limit, clamps larger values and retains
+smaller values. A hook must keep the selected model and use a single positive integer
+`max_tokens` field for any output limit it supplies. Pi snapshots the hook's top-level fields
+before validation and serializes the final request without a hook-supplied body serializer.
 
 Pi captures the model, ceiling, applicable minimum or floor, output cap and priority at a turn's
 start. Unset priority uses AIR’s configured default. A registry caller’s supplied priority
@@ -6852,6 +6883,12 @@ enriched with `air:{engine,profile,availability,loaded}`; the stable `air_error`
 and cohort/residency hysteresis in the scheduler (§12.3 hook).
 
 ## 14. Testing & acceptance
+
+- **CLI configuration reload** (`CliReloadProcessTests`, `ConfigReloadWireTests`):
+  hold a stream across a CLI default-model change. Verify the new default reaches the next
+  request, the existing stream preserves its bytes and terminal event, and a no-op reports
+  the existing generation. Cover exact conditional framing, credential precedence, malformed
+  replies, and safe error reporting.
 
 - **Ordinary local tool continuations** (`LocalLifecycleGroupTests.ToolContinuationClaimsOnceAndAllWaitingPeersKeepTheirTurns`):
   retire the parent after a dispatch round has already reached the first matching child. Verify

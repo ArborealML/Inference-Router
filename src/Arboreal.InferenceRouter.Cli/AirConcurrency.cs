@@ -44,9 +44,7 @@ internal static class AirConcurrency
                 default: return Usage(error: true);
             }
         }
-        server ??= Program.DefaultServer;
-        if (!Uri.TryCreate(server, UriKind.Absolute, out var address) || address.Scheme is not ("http" or "https") ||
-            address.UserInfo.Length != 0 || address.Query.Length != 0 || address.Fragment.Length != 0)
+        if (!AirAdminClient.TryReadAddress(server, out var address))
         {
             Console.Error.WriteLine("The concurrency command requires a valid HTTP or HTTPS router URL.");
             return 2;
@@ -54,11 +52,10 @@ internal static class AirConcurrency
 
         try
         {
-            var token = tokenFile is null ? Environment.GetEnvironmentVariable("ARBOREAL_ROUTER_RELOAD_TOKEN") :
-                (await File.ReadAllTextAsync(tokenFile).ConfigureAwait(false)).TrimEnd('\r', '\n');
-            if (string.IsNullOrWhiteSpace(token) || token.Any(static character => char.IsControl(character)))
+            var token = await AirAdminClient.ReadCredentialAsync(tokenFile).ConfigureAwait(false);
+            if (token is null)
             {
-                Console.Error.WriteLine("Supply the router's admin credential in --token-file or ARBOREAL_ROUTER_RELOAD_TOKEN.");
+                Console.Error.WriteLine(AirAdminClient.MissingCredential);
                 return 2;
             }
 

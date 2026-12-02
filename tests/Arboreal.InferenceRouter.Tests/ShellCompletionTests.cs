@@ -45,6 +45,9 @@ public sealed class ShellCompletionTests
                     process.Environment["AIR_ROUTER_URL"] = "http://127.0.0.1:1";
                 });
             Assert.Equal(["switch"], Lines(await Query("sw")));
+            Assert.Equal(["reload"], Lines(await Query("relo")));
+            Assert.Equal(["--token-file"], Lines(await Query("--tok", "reload")));
+            Assert.Equal(["--server"], Lines(await Query("--serv", "reload")));
             Assert.Equal(["--engine"], Lines(await Query("--en", "--json", "switch")));
             Assert.Empty(Lines(await Query("--en", "models")));
             Assert.Equal(["cold model", "cold-alias", "literal$(touch marker)"],

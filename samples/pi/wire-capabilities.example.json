@@ -1,0 +1,24 @@
+{
+  "engines": {
+    "example-local": {
+      "dialect": "llama",
+      "models": {
+        "example-template-model": {
+          "maxOutputTokens": 65536,
+          "templateReasoningEfforts": ["low", "high", "max"],
+          "effortHistory": "deepseek-v1"
+        }
+      }
+    },
+    "example-hosted": {
+      "dialect": "openai",
+      "models": {
+        "example-hosted-model": {
+          "maxOutputTokens": 8192,
+          "reasoningEfforts": ["none", "low", "high"],
+          "optionalParameters": ["temperature", "response_format", "stream_options"]
+        }
+      }
+    }
+  }
+}

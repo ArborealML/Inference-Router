@@ -12,7 +12,7 @@ using Arboreal.InferenceRouter.Server;
 namespace Arboreal.InferenceRouter.Cli;
 
 /// <summary>CLI entry point: runs the router host locally, or talks to a running router.
-/// Commands: serve | chat | complete | models | status | events | threads | switch | tickets | help.
+/// Commands include serve, reload, chat, models, status, and tickets.
 /// Parsing is hand-rolled (no reflection-dependent command frameworks; AOT-safe).</summary>
 public static class Program
 {
@@ -39,6 +39,7 @@ public static class Program
             "serve" => await RunServeAsync(args[1..]).ConfigureAwait(false),
             "stop" => await AirBackgroundService.StopAsync(args[1..]).ConfigureAwait(false),
             "restart" => await AirServiceRestart.RestartAsync(args[1..]).ConfigureAwait(false),
+            "reload" => await AirReload.RunAsync(args[1..], json).ConfigureAwait(false),
             "chat" or "complete" => await RunChatAsync(args[1..], json).ConfigureAwait(false),
             "models" => await RunModelsAsync(args[1..], json).ConfigureAwait(false),
             "top" => await AirTop.RunAsync(args[1..], json).ConfigureAwait(false),
@@ -80,6 +81,7 @@ public static class Program
                                                       start AIR (Linux user service by default)
               stop [--force]                            stop the Linux AIR user service
               restart                                   drain and restart the Linux AIR user service
+              reload [--token-file FILE] [-s server-url] apply supported changes from the running router's startup file
               serve --commissioned PATH [--listen url]  use installed protected host authority
               serve --manager-router PATH [--listen url]   use authenticated standalone managers
               serve --ingress-writer PATH                  serve the protected shared queue
