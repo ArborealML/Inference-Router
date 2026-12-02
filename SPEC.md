@@ -10,7 +10,8 @@ relative to the checkout unless the example specifies an absolute path.
 - v0.12.262 — apply supported startup-file changes with the authenticated `air reload` command and report the resulting generation (§§7.7, 11, 14).
 - v0.12.261 — configure Pi output ceilings, local adapter dialects and thinking levels per placement and enforce the resolved allowance on the final request (§13.2).
 - v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
-- v0.12.258 — wait up to one hour by default for ordinary queue admission, from the original monotonic enqueue (§§5.5, 7, 14.1).
+- v0.12.259 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor. Send authenticated event stream headers promptly through protected ingress when the cursor is idle (§§7, 11, 12.1.1).
+- v0.12.258 — wait up to one hour by default for ordinary queue admission from the original monotonic enqueue. Preserve the five-minute protected fallback (§§5.5, 7, 14.1).
 - v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
 - v0.12.256 — open `air top` on Hosts, number the tab shortcuts and show ready-engine counts for mixed host readiness (§§11, 14).
 - v0.12.255 — refuse known catalog models on the ordinary private chat route before queue admission when no trusted placement declares or reports them (§§6, 14).
@@ -5667,6 +5668,38 @@ it. Thread previews are requested only while the Threads tab is visible.
 
 `air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. The selected thread shows the latest user prompt, provider reasoning, emitted tool names and argument text, and assistant output as they arrive. Tool-call previews show the provider's requested calls. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
 
+Operators on Linux x64 can pass `--read-enrollment FILE` to `air status`, `air tickets ID`
+or `air top [--ticket ID]`. Supply an absolute path to a version 1 JSON file in a private
+directory (0700). The enrollment and its sibling proof file must be owned by the invoking user,
+regular, singly linked and mode 0600. Ancestor directories must protect the enrolled names.
+The enrollment has fields `Version` (1), `Origin` (HTTPS origin), `Group` (32 lowercase hex digits),
+`PolicyStore` (expected UUID), `LeafSha256` (uppercase SHA-256 hex digest of the TLS leaf)
+and `ReadProofFile` (sibling filename). The proof file contains the 43-character enrolled bearer.
+Use a fixed existing group with Read permission. For the paying group's aggregate, enroll Read
+and CommercialInference. The CLI sends only GET requests and accepts the enrollment as its sole origin.
+Every refresh checks the enrolled TLS leaf, host name and validity, reads bare status with the proof
+and group, and verifies the effective policy store. With a ticket it also requires its exact identifier.
+The monitor refreshes the selected view in place and exits on an unavailable read or changed binding;
+restart it to use rotated enrollment. The scoped tabs are 1 Engines, 2 Queues, 3 Activity, 4 Threads
+and 5 Funding. The monitor opens on Engines, or on Activity when started with `--ticket ID`.
+Engines, Queues and Threads use the group-scoped status. Funding shows the group ledger. Activity
+retains the latest 128 events observed through the scoped feed. Enter follows the selected event's
+exact ticket when present. The verified ticket appears in the title and its receipt precedes the
+group ledger in the detail pane. Sequence numbers can skip across groups. Activity is a bounded observation
+window. Host inventory and thread previews are unavailable in this mode.
+
+Group limits, provisional reservations, unresolved exposure and settled amounts are distinct journal
+values in microdollars. Funding also shows whether the writer is current, how many attempts are held
+or quarantined, and how many accounts are uncertain. Each omitted field displays as unknown.
+The enrollment option also accepts `--read-enrollment=FILE`. Changing or clearing the Activity selection
+immediately clears the verified ticket title, actionable events and receipt while the new read is pending. A ticket
+shows the available configured-rate estimate, its rate date, the provider's response charge and its
+source, and the verified journal settlement, reservation maximum and disposition for the named attempt.
+Each amount has its own source. A missing amount displays as unknown (JSON null), including a group
+ledger withheld from an ordinary same-group reader. That reader can still inspect an exact ticket
+from its group, including its available cost evidence. A recovery record can retain the ticket identity
+after its response observations are unavailable.
+
 The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnect adds a continuity warning because the feed has no instance identifier. A sequence gap or detected reset adds a timeline marker and schedules a fresh status and exact-ticket read. The exclusive cursor makes a non-advancing first event after reconnect evidence of a possible restart even when its payload repeats. The monitor starts a new segment and deduplicates sequences within it. Engine, residency and queue snapshots are immutable. Entering a queue exits ticket follow and compares the same reporting identifier used on the feed. Long model names can share a reporting identifier. Each successful snapshot sorts gauge rows once, and the terminal reads visible cells by index as events arrive. A failed gauge poll retains the last successful snapshot and its age. Ticket lookup failures mark the last known state stale; an explicit 404 replaces it with unknown or expired. Retry delay ranges from 250 ms to five seconds. An idle connected feed has no heartbeat requirement.
 
 ```
@@ -6401,8 +6434,10 @@ checks those identities and clamps its own timer using the configured maximum cl
 deadline. Expiry or relay failure closes that exchange. A forwarder opens a fresh direct HTTP/1.1
 connection per admitted relay and permits one connection handoff. HTTP redirects, proxy and ambient
 authentication are disabled. Relay copies use a fixed buffer and await downstream writes. The
-writer's private acknowledgment indicates exact queue insertion. Every admitted forwarded inference
-response, including an error or SSE response, requires exactly one private acknowledgment matching
+forwarder flushes a scoped GET event stream's status and headers as soon as the writer authorizes
+it, including when its replay cursor has no events. The writer's private acknowledgment indicates
+exact queue insertion. Every admitted forwarded inference response, including an error or SSE
+response, requires exactly one private acknowledgment matching
 its single valid ticket header before the forwarder commits response headers or body. The writer
 explicitly attests to a pre-admission refusal only when the request never entered the queue. The
 forwarder requires this private refusal marker before relaying a pre-admission error. Conflicting

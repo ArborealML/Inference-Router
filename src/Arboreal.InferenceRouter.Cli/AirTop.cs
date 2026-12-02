@@ -272,7 +272,7 @@ internal sealed partial class AirTop(RouterMonitor monitor)
 
     private static string Count(long value) => value > 0 ? value.ToString(CultureInfo.InvariantCulture) : "unreported";
 
-    private static string Text(string? value, int max = 160)
+    internal static string Text(string? value, int max = 160)
     {
         if (string.IsNullOrEmpty(value)) return "—";
         var result = new StringBuilder(Math.Min(max + 1, value.Length));

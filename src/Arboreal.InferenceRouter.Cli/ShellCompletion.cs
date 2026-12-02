@@ -13,8 +13,9 @@ internal static class ShellCompletion
     private static string[] Options(string command) => command switch
     {
         "chat" or "complete" => [.. ServerOptions, "-m", "--model", "-t", "--thread", "-p", "--priority", "--system", "--since", "--no-stream"],
-        "models" or "status" or "tickets" => ServerOptions,
-        "top" => [.. ServerOptions, "--ticket"],
+        "models" => ServerOptions,
+        "status" or "tickets" => [.. ServerOptions, "--read-enrollment"],
+        "top" => [.. ServerOptions, "--ticket", "--read-enrollment"],
         "events" => [.. ServerOptions, "--since"],
         "threads" => [.. ServerOptions, "-i", "--id", "--thread", "-p", "--priority"],
         "switch" => [.. ServerOptions, "-e", "--engine", "-m", "--model"],

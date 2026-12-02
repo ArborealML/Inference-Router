@@ -32,6 +32,9 @@ public static class Program
         bool json = HasFlag(args, "--json");
         while (args is ["--json", ..]) args = args[1..];
         if (args.Length == 0) return await RunHelpAsync().ConfigureAwait(false);
+        if (args[0] is "status" or "tickets" or "top" && args.Any(static a => a == "--read-enrollment" ||
+            a.StartsWith("--read-enrollment=", StringComparison.Ordinal)))
+            return await ScopedOperator.RunAsync(args, json, tuneCancellation).ConfigureAwait(false);
         return args[0] switch
         {
             "completion" => await ShellCompletion.RunAsync(args[1..]).ConfigureAwait(false),
@@ -90,6 +93,8 @@ public static class Program
                     [--system text] [--no-stream] [--json] [-s server-url]
               models [-s server-url]                    list configured and observed models
               top [-s server-url] [--ticket ID]         monitor engines, queues and ticket activity
+              status|tickets ID|top [--ticket ID] --read-enrollment FILE
+                                                      read the enrolled policy group
               status [-s server-url]                    router stats (engines, queues, threads)
               concurrency [get|set N|clear] [--host ID] [--engine NAME] [--token-file FILE] [-s server-url]
                                                       read or set the verified resident's admission target

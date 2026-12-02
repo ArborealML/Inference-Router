@@ -6,7 +6,7 @@ internal static class ProtectedServingFiles
 {
     private const int FileLimit = 2 * 1024 * 1024;
 
-    internal static T Read<T>(string path, Func<Func<string, byte[]>, T> load)
+    internal static T Read<T>(string path, Func<Func<string, byte[]>, T> load, int limit = FileLimit)
     {
         if (!OperationHeadLinux.Supported || !Path.IsPathFullyQualified(path) ||
             path.Contains('\0', StringComparison.Ordinal) || Path.GetFullPath(path) != path)
@@ -22,10 +22,10 @@ internal static class ProtectedServingFiles
             var entry = OperationHeadLinux.CheckRegular(pinned, identity);
             using var data = OperationHeadLinux.ReopenRegular(descriptors, pinned, identity, entry);
             using var stream = new FileStream(data, FileAccess.Read);
-            var bytes = new byte[FileLimit + 1];
+            var bytes = new byte[limit + 1];
             var length = stream.ReadAtLeast(bytes, bytes.Length, throwOnEndOfStream: false);
             using var current = OperationHeadLinux.Pin(directory, name);
-            if (length == 0 || length > FileLimit || OperationHeadLinux.CheckRegular(data, identity) != entry ||
+            if (length == 0 || length > limit || OperationHeadLinux.CheckRegular(data, identity) != entry ||
                 OperationHeadLinux.CheckRegular(current, identity) != entry)
                 throw new InvalidOperationException("The protected serving configuration changed while opening.");
             return bytes[..length];
