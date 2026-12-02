@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.256)
+Status: draft, continuously revised (v0.12.257)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
 - v0.12.256 — open `air top` on Hosts, number the tab shortcuts and show ready-engine counts for mixed host readiness (§§11, 14).
 - v0.12.255 — refuse known catalog models on the ordinary private chat route before queue admission when no trusted placement declares or reports them (§§6, 14).
 - v0.12.254 — show reported availability, in-flight work and models per identified host or provider in `air top`. Group engines with an unknown execution host under Unassigned (§§11, 14).
@@ -2549,8 +2550,9 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   leaves the opportunity with the named thread. AIR compares the continuation again at exact take,
   including when it queued while the parent was still running.
   The resident engine, capability and configuration must still match. The take consumes the
-  opportunity once, including if the selected request later cancels. An accepted drain or
-  an eligible higher-priority contender wins. Same-priority and lower-priority requests can
+  opportunity once, including if the selected request later cancels. Equally ranked matching
+  children retain their queue order at exact take. An accepted drain or an eligible
+  higher-priority contender wins. Same-priority and lower-priority requests can
   use spare slots and independent routes. A conflicting switch is eligible for ordinary drain
   admission at expiry.
 
@@ -6837,6 +6839,11 @@ enriched with `air:{engine,profile,availability,loaded}`; the stable `air_error`
 and cohort/residency hysteresis in the scheduler (§12.3 hook).
 
 ## 14. Testing & acceptance
+
+- **Ordinary local tool continuations** (`LocalLifecycleGroupTests.ToolContinuationClaimsOnceAndAllWaitingPeersKeepTheirTurns`):
+  retire the parent after a dispatch round has already reached the first matching child. Verify
+  that the first child claims the opportunity ahead of its same-priority duplicate and both
+  waiting peers keep their turns before the duplicate.
 
 - **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
   `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and

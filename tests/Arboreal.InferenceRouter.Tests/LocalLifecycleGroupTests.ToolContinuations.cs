@@ -42,26 +42,61 @@ public sealed partial class LocalLifecycleGroupTests
         var firstPeerAnswer = backend.Plan(BufferedToolFinish);
         await using var router = StartContinuationRouter(clock, backend);
         var feed = new ContinuationFeed(router);
+        var parentThread = router.RegisterThread("parent", router.DefaultPriority);
+        var firstPeerWaiting = ConfigReloadWireTests.Gate();
+        var resumeFirstPeer = ConfigReloadWireTests.Gate();
+        var childWaiting = ConfigReloadWireTests.Gate();
+        var resumeChild = ConfigReloadWireTests.Gate();
+        RouterTicket? waitingChild = null;
+        router.BeforeDispatchWaitPublicationForTests = ticket =>
+        {
+            if (ticket.ThreadId == "first-peer" && firstPeerWaiting.TrySetResult())
+                resumeFirstPeer.Task.WaitAsync(ct).GetAwaiter().GetResult();
+            if (ReferenceEquals(ticket, waitingChild) && childWaiting.TrySetResult())
+                resumeChild.Task.WaitAsync(ct).GetAwaiter().GetResult();
+        };
 
-        var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
-        await parentAnswer.Entered.Task.WaitAsync(ct);
-        var firstPeer = await QueueContinuation(router, "first-peer", ParentMessage, ct);
-        var secondPeer = await QueueContinuation(router, "second-peer", ParentMessage, ct);
-        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
-        var duplicate = await QueueContinuation(router, "parent", ChildMessages(), ct);
-        parentAnswer.Release();
-        await parent.CompletionTask.WaitAsync(ct);
+        try
+        {
+            var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
+            await parentAnswer.Entered.Task.WaitAsync(ct);
+            var firstPeer = await QueueContinuation(router, "first-peer", ParentMessage, ct);
+            await firstPeerWaiting.Task.WaitAsync(ct);
+            var secondPeer = await QueueContinuation(router, "second-peer", ParentMessage, ct);
+            var child = waitingChild = await QueueContinuation(router, "parent", ChildMessages(), ct);
+            var duplicate = await QueueContinuation(router, "parent", ChildMessages(), ct);
+            resumeFirstPeer.TrySetResult();
 
-        await continuationAnswer.Entered.Task.WaitAsync(ct);
-        Assert.Equal([parent.Id, child.Id], feed.Selections());
-        continuationAnswer.Release();
-        await child.CompletionTask.WaitAsync(ct);
+            // Let the parent retire after this round has passed the first child. The duplicate
+            // sees the newly available opportunity in that same round.
+            await childWaiting.Task.WaitAsync(ct);
+            parentAnswer.Release();
+            await parent.CompletionTask.WaitAsync(ct);
+            var engine = router.Engines["model"];
+            var group = router.LocalGroup("model")!;
+            await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle && engine.Inflight == 0 && parentThread.Inflight == 0, ct);
+            resumeChild.TrySetResult();
 
-        await firstPeerAnswer.Entered.Task.WaitAsync(ct);
-        Assert.Equal([parent.Id, child.Id, firstPeer.Id], feed.Selections());
-        firstPeerAnswer.Release();
-        await Task.WhenAll(firstPeer.CompletionTask, secondPeer.CompletionTask, duplicate.CompletionTask).WaitAsync(ct);
-        Assert.Equal([parent.Id, child.Id, firstPeer.Id, secondPeer.Id, duplicate.Id], feed.Selections());
+            await continuationAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal([parent.Id, child.Id], feed.Selections());
+            continuationAnswer.Release();
+            await child.CompletionTask.WaitAsync(ct);
+
+            await firstPeerAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal([parent.Id, child.Id, firstPeer.Id], feed.Selections());
+            firstPeerAnswer.Release();
+            await Task.WhenAll(firstPeer.CompletionTask, secondPeer.CompletionTask, duplicate.CompletionTask).WaitAsync(ct);
+            Assert.Equal([parent.Id, child.Id, firstPeer.Id, secondPeer.Id, duplicate.Id], feed.Selections());
+        }
+        finally
+        {
+            resumeFirstPeer.TrySetResult();
+            resumeChild.TrySetResult();
+            parentAnswer.Release();
+            continuationAnswer.Release();
+            firstPeerAnswer.Release();
+            router.BeforeDispatchWaitPublicationForTests = null;
+        }
     }
 
     [Theory(Timeout = 20_000)]
