@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.264)
+Status: draft, continuously revised (v0.12.265)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.265 — read the release smoke fixture's nested context gauge before admitting chat (§14).
 - v0.12.264 — print the CLI's build version and Git revision and verify the packaged executables before release upload (§§11, 14).
 - v0.12.263 — restore the configured Pi context default when a replayed ceiling is no longer configured, preserving valid choices and explicit numeric floors (§13.2).
 - v0.12.262 — apply supported startup-file changes with the authenticated `air reload` command and report the resulting generation (§§7.7, 11, 14).
@@ -7139,7 +7140,8 @@ actual provider's admission contract.
 - **AOT**: full AOT publish of Server + Cli with zero trim warnings on CI.
 - **Binary smoke test** (`tools/ci/smoke.sh` against `tools/ci/fake-upstream.py` and
   `samples/router.ci-smoke.toml`): a published binary must validate a config without opening
-  sockets, serve the OpenAI-compatible surface against a fake engine, relay every streamed frame
+  sockets, admit chat using the fake engine's observed `/props` context and slot gauges,
+  serve the OpenAI-compatible surface against that engine, relay every streamed frame
   (the §6 handoff), and map an engine failure to `502 engine_error`. Runs on the machine whose
   architecture the binary targets, before any release exists.
 - **CI** (`.github/workflows/ci.yml`): restore, build with warnings-as-errors, the full test

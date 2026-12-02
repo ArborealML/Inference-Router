@@ -19,6 +19,7 @@ kind = "openai-compatible"
 endpoint = "http://127.0.0.1:18123/v1"
 remote = true
 models_endpoint = "/v1/models"       # the fake engine is OpenAI-shaped: catalogue lives under /v1
+health_probe = { context_path = "default_generation_settings.n_ctx" }
 capabilities = { max_context = 8192, max_slots = 2 }
 
 [engine.fixture.catalog."fixture-model"]
