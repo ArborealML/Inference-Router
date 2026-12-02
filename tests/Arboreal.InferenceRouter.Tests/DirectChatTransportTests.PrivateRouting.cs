@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Server;
 using Microsoft.AspNetCore.Http;
@@ -9,6 +10,90 @@ namespace Arboreal.InferenceRouter.Tests;
 public sealed partial class DirectChatTransportTests
 {
     private const string PrivateChat = Chat + "/private";
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PrivateRoutingRefusesKnownCommercialNamesBeforeAdmission(bool trustedOnline)
+    {
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = deadline.Token;
+        var trusted = SharedCapture("quant", 8192, addUnenrolledRow: true);
+        var commercial = new Capture(Standard);
+        await using var trustedEndpoint = await trusted.StartAsync(ct);
+        await using var commercialEndpoint = await commercial.StartAsync(ct);
+        var commercialOrigin = commercialEndpoint.Urls.Single();
+        var config = RouterConfigLoader.Load(Declaration(new Uri(commercialOrigin)) +
+            SharedEngine("trusted", trustedEndpoint.Urls.Single(), "quant", trusted: true) +
+            SharedEngine("metered", commercialOrigin, "hosted", "hosted-alias") + "\n" + """
+            [engine.metered.catalog.other-private-row]
+            [engine.metered.accounting]
+            charge = { source = "header", name = "X-Fixture-Charge", unit = "microusd", currency = "USD" }
+            """);
+        var authorityCalls = 0;
+        var authority = new ControlledDirectChat((_, _) =>
+        {
+            Interlocked.Increment(ref authorityCalls);
+            return ValueTask.FromResult<ControlledChatCredential?>(null);
+        }, (_, _) =>
+        {
+            Interlocked.Increment(ref authorityCalls);
+            return ValueTask.FromResult<ControlledChatPermit?>(null);
+        })
+        {
+            Recovery = CommercialRecovery.EmptyFixture(),
+            Routing = new(CommercialFallback.PaidNow, TimeSpan.Zero),
+        };
+        await using var app = ServerApp.Build(["--urls=http://127.0.0.1:0", "--Logging:LogLevel:Default=Warning"],
+            null, config, TimeProvider.System, startDispatcher: false, directChat: authority);
+        await app.StartAsync(ct);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        var trustedRuntime = router.Engines["trusted"];
+        if (trustedOnline) Assert.True(await trustedRuntime.ProbeHealthOnceAsync(ct));
+        Assert.Equal(trustedOnline, trustedRuntime.Healthy);
+        var trustedRequests = trusted.Requests.Count;
+        var feed = router.Events.CurrentSeq;
+        using var transport = DirectHandler();
+        using var client = ClientAt(app, transport);
+
+        foreach (var name in new[] { "PUBLIC", "hosted", "HOSTED-ALIAS" })
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, PrivateChat);
+            request.Headers.Add("X-Inference-Thread", "refused");
+            request.Content = new StringContent(Request(name, stream: true), Encoding.UTF8, "application/json");
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+            Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+            Assert.False(response.Headers.Contains("X-Inference-Ticket"));
+            using var error = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(ct));
+            Assert.Equal("private_route_unavailable", error.RootElement.GetProperty("error").GetProperty("code").GetString());
+        }
+
+        var stats = router.GetStats();
+        Assert.Empty(stats.QueueDepths);
+        Assert.Empty(stats.Threads);
+        Assert.Equal(feed, router.Events.CurrentSeq);
+        Assert.Equal(trustedRequests, trusted.Requests.Count);
+        Assert.Empty(commercial.Requests);
+        Assert.Equal(0, Volatile.Read(ref authorityCalls));
+
+        await AssertQueuesAsync("quant");
+        if (trustedOnline) await AssertQueuesAsync("other-private-row");
+        else await AssertQueuesAsync("unrecognized");
+
+        async Task AssertQueuesAsync(string model)
+        {
+            var ticket = await router.EnqueueAsync("control", new InferenceRequest
+            {
+                Model = model,
+                Body = Encoding.UTF8.GetBytes(Request(model)),
+                Options = new RouterRequestOptions { PrivateOnly = true },
+            }, ct);
+            Assert.True(ticket.AcceptedByQueue);
+            Assert.Equal(TicketState.Queued, ticket.State);
+            Assert.True(router.TryCancel(ticket.Id));
+            await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(ct));
+        }
+    }
 
     [Fact(Timeout = 20_000)]
     public async Task PrivateRoutingUsesOnlyTrustedConcretePlacements()

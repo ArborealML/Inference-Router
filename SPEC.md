@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.254)
+Status: draft, continuously revised (v0.12.255)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.255 — refuse known catalog models on the ordinary private chat route before queue admission when no trusted placement declares or reports them (§§6, 14).
 - v0.12.254 — show reported availability, in-flight work and models per identified host or provider in `air top`. Group engines with an unknown execution host under Unassigned (§§11, 14).
 - v0.12.253 — send the configured default conversation window as Pi's ordinary context minimum and preserve independent numeric preview controls (§13.2).
 - v0.12.252 — route ordinary sensitive Pi requests only to explicitly trusted AIR engine and model placements (§§6, 7, 13.2, 14).
@@ -3758,6 +3759,11 @@ OpenAI-compatible (path-for-verbatim):
   AIR appends `/chat/completions` to the selected upstream endpoint. If no
   trusted placement can serve the model, AIR refuses with
   `private_route_unavailable`. Before admission the refusal is HTTP 403.
+  For a known catalog ID or alias with no eligible declaration or model roster
+  entry after private resolution, unrelated offline engines do not keep the
+  request waiting. Unrecognized names can still wait for an eligible engine's
+  first observation. An eligible declaration or observed model can wait for
+  readiness.
   Request-derived fit reads and upstream inference use only eligible placements.
   On this route, built-in forwarding disables redirects, ambient proxies, and
   cookies. Engines with an injected HTTP handler are ineligible. `OPTIONS` on
@@ -6835,8 +6841,10 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and
   untrusted forwarding engines. Cover model trust overrides, private aliases,
   catalog withdrawal, zero untrusted generations, and refusal of a redirect to a
-  different origin. Exercise a listener without the protocol, Pi retries and
-  compaction, and resuming ordinary routing after off.
+  different origin. Refuse a commercial-only catalog name or alias before
+  queueing when trusted engines are idle or unavailable, without request probes
+  or commercial attempts. Exercise a listener without the protocol, Pi retries
+  and compaction, and resuming ordinary routing after off.
 
 - **Automatic Maya fit** (`AutomaticContextFitTests`, `NumericContextIngressTests`,
   `DockerResidentAdoptionTests`): use ordinary and scoped chat ingress. Compare

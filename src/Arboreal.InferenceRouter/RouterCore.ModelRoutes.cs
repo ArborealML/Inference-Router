@@ -95,7 +95,9 @@ public sealed partial class RouterCore
         if (logical is not null) return !ReadModelRoutes(generation, model, logical, privateOnly: true).Any();
         ICapabilitySource[] candidates = [.. ReadModelRoutes(generation, model, logical, privateOnly: true)
             .Select(static route => route.Engine)];
-        return candidates.Length == 0 || CapabilityScan.DefinitelyHopeless(candidates, model);
+        // The global indices identify a known name. Only private resolution decides its forwarding spelling.
+        var catalogName = generation.ExactNames.ContainsKey(model) || generation.Aliases.ContainsKey(model);
+        return candidates.Length == 0 || CapabilityScan.DefinitelyHopeless(candidates, model, requireHealthy: !catalogName);
     }
 
     private static bool CanForwardExactModel(EngineRuntime engine, string model) =>
