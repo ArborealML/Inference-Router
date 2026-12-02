@@ -1,11 +1,11 @@
 ---
 id: TASK-212
 title: Reserve and settle bounded commercial spend durably
-status: Preparing
+status: Waiting
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-11-29T17:27:00Z'
+updated_date: '2026-12-02T10:46:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -52,5 +52,5 @@ Use an enrolled, TLS-bound read credential on permitted GET routes. Request bare
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Durable accounting](https://github.com/ArborealML/Inference-Router/pull/108) passed 170 integrated checks and [hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/46164690178). Review at e172877 added idempotent receipts, independent physical retirement and durable rate holds across aliases. PR 110 exposed scoped totals; monitor and CLI need verified scope transport. Deployment requires singleton and account authority. Protected reasoning returned 400 commercial_charge_unbounded; tool schemas and tool-result history returned 403 policy_capability_unavailable. Funded text succeeded without extra upstream requests. The outstanding read transport plan is under independent review.
+Wake: hosted CI and independent review of the [operator reporting candidate](https://github.com/ArborealML/Inference-Router/pull/198). At 8ab40df4, 56 focused Release tests and disposable terminal tests verified numbered Hosts-first navigation, selecting the exact scoped paid receipt, read-only access and proof rotation. The revised candidate includes the ordinary one-hour and protected five-minute queue defaults.
 <!-- SECTION:NOTES:END -->
