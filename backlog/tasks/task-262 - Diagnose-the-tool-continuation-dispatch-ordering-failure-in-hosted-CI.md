@@ -5,6 +5,7 @@ status: To Do
 assignee:
   - '@gpt-6.2-sol-scheduling'
 created_date: '2026-12-01T19:48:00Z'
+updated_date: '2026-12-02T09:35:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -21,3 +22,9 @@ The Ubuntu Test step of [main CI](https://github.com/ArborealML/Inference-Router
 <!-- AC:BEGIN -->
 - [ ] #1 The buffered continuation ordering regression has deterministic coverage and passes in hosted CI.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Control the buffered parent completion, waiter release, and successor admission in both orders. Determine whether eligibility, the one-use claim, or the fixture ordering caused the peer to overtake the continuation. Keep fairness and stream controls and qualify with focused tests and hosted CI.
+<!-- SECTION:PLAN:END -->

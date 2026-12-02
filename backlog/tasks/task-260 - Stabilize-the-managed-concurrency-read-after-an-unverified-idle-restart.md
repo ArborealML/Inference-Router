@@ -1,11 +1,11 @@
 ---
 id: TASK-260
 title: Stabilize the managed concurrency read after an unverified idle restart
-status: To Do
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-12-01T18:23:00Z'
-updated_date: '2026-12-02T08:22:00Z'
+updated_date: '2026-12-02T09:40:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -22,6 +22,12 @@ Main [CI run](https://github.com/ArborealML/Inference-Router/actions/runs/465230
 <!-- AC:BEGIN -->
 - [ ] #1 The named test verifies that the unverified incumbent serves without a resize across concurrent status updates and passes in hosted CI.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Reproduce a change of observed concurrency state across startup and a current-selection read. Compare the stale verdict with the documented snapshot contract. Make the distinction deterministic, preserve unverified service at the incumbent lane count, then run the focused test and hosted CI.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
