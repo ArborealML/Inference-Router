@@ -1,11 +1,11 @@
 ---
 id: TASK-184
 title: Send only the required context from Pi; never a serving profile
-status: In Progress
+status: Waiting
 assignee:
-  - '@gpt-6.2-sol-config'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-11-29T05:55:00Z'
+updated_date: '2026-12-02T11:38:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -41,7 +41,5 @@ Show each window once. Preserve a selected window and restore the numeric capaci
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) landed. A compiled router with a synthetic backend completed one 262144-token-minimum request each at 262144×1, 262144×4 and 1048576×2, with zero selector invocations. The [window-only Pi extension](https://github.com/ArborealML/Inference-Router/pull/146) landed and was installed. An isolated launcher sent a 262144-token minimum without either profile header. The [automatic path](https://github.com/ArborealML/Inference-Router/pull/144) follows separately.
-
-A disposable installed Pi session saved 32768, then reopened with only 262144, 524288 and 1048576 advertised. Pi still reported a 32768 ceiling. Selecting /context default restored 262144. Cover both ordinary and numeric saved selections while preserving valid explicit choices.
+Wake: hosted qualification of the [restored-context correction](https://github.com/ArborealML/Inference-Router/pull/217). The earlier [window-only migration](https://github.com/ArborealML/Inference-Router/pull/146) and [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) preserve reuse at measured capacity without choosing lane counts. A disposable Pi using the installed fix replaced a withdrawn 32768 ceiling with the configured 262144 default on its next request. The picker and wire agreed after a transient refresh failure. Denial withdrew the catalog without sending inference. Valid migrated capacity and an explicit floor retain their semantics. Broader task criteria remain separately tracked.
 <!-- SECTION:NOTES:END -->

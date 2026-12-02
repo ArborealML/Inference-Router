@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-release'
 created_date: '2026-11-27'
-updated_date: '2026-12-02T11:00:00Z'
+updated_date: '2026-12-02T11:38:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -52,5 +52,5 @@ Use an enrolled, TLS-bound read credential on permitted GET routes. Request bare
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [hosted stock executable run](https://github.com/ArborealML/Inference-Router/actions/runs/46864391896) on 8ab40df4 passed 13 cases and failed the managed and metered writer's exact paid receipt in the CLI PTY. Local fixture, scoped TLS and 56 focused Release checks passed. The implementer is reproducing the difference between the disposable PTY and stock host before the [reporting change](https://github.com/ArborealML/Inference-Router/pull/198) ships. Confirm the same hosted test and existing role/rotation checks.
+The [hosted stock run](https://github.com/ArborealML/Inference-Router/actions/runs/46870155106) at f9aa952c failed the managed and metered writer CLI terminal test. On a 52-row terminal the correct ticket was visible and selected, then the authorized reader exited unavailable before displaying the verified receipt. A direct exact-ticket read had passed. This distinguishes the hosted failure from the reproduced 20-row clipping issue, which now has a separate regression. Diagnose the event/read path through the live disposable forwarder and requalify the [reporting PR](https://github.com/ArborealML/Inference-Router/pull/198).
 <!-- SECTION:NOTES:END -->
