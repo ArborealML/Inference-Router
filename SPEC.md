@@ -8,7 +8,7 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
-- v0.12.259 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor (§§7, 11).
+- v0.12.259 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor. Send authenticated event stream headers promptly through protected ingress when the cursor is idle (§§7, 11, 12.1.1).
 - v0.12.258 — wait up to one hour by default for ordinary queue admission from the original monotonic enqueue. Preserve the five-minute protected fallback (§§5.5, 7, 14.1).
 - v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
 - v0.12.256 — open `air top` on Hosts, number the tab shortcuts and show ready-engine counts for mixed host readiness (§§11, 14).
@@ -6419,8 +6419,10 @@ checks those identities and clamps its own timer using the configured maximum cl
 deadline. Expiry or relay failure closes that exchange. A forwarder opens a fresh direct HTTP/1.1
 connection per admitted relay and permits one connection handoff. HTTP redirects, proxy and ambient
 authentication are disabled. Relay copies use a fixed buffer and await downstream writes. The
-writer's private acknowledgment indicates exact queue insertion. Every admitted forwarded inference
-response, including an error or SSE response, requires exactly one private acknowledgment matching
+forwarder flushes a scoped GET event stream's status and headers as soon as the writer authorizes
+it, including when its replay cursor has no events. The writer's private acknowledgment indicates
+exact queue insertion. Every admitted forwarded inference response, including an error or SSE
+response, requires exactly one private acknowledgment matching
 its single valid ticket header before the forwarder commits response headers or body. The writer
 explicitly attests to a pre-admission refusal only when the request never entered the queue. The
 forwarder requires this private refusal marker before relaying a pre-admission error. Conflicting

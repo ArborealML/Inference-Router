@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Arboreal.InferenceRouter.Server;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Arboreal.InferenceRouter.Tests;
 
@@ -35,6 +36,71 @@ public sealed partial class HostClosedRouteStagingTests
         var exact = RouterConfigLoader.Load(IngressRouterToml([("managed", managed, profile.CanonicalModel, profile)]));
         routes.ValidateTopology(exact, unqualifiedComposition: false, host);
         Assert.Single(host.Validate(exact));
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task ProtectedIngressFlushesScopedEventHeadersAtTheCurrentCursor()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = deadline.Token;
+        const string model = "fixture-quiet-feed";
+        await using var backend = new IngressFixtureBackend(model);
+        await backend.StartAsync(ct);
+        var config = RouterConfigLoader.Load("auto_switch = false\n" + IngressRouterToml([("fixture", backend.Endpoint, model, null)]));
+        using var store = await OwnedPolicyStore.OpenWithGroupAuthorityAsync(StockPath("quiet-feed-policy"), new IngressPolicyHead(),
+            new OwnedPrivatePolicyTests.GroupAuthority(), initialize: true, ct);
+        var caller = await PrepareCallerAsync(store, "fixture-owner", ["fixture"], "quiet-feed", ct);
+        var proof = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+        var reader = new IngressCaller(proof, caller.Group, caller.Enrollment with
+        {
+            ProofSha256 = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(proof))),
+            Permissions = OwnedInferencePermission.Read,
+        });
+        var verifier = new ProtectedCallerVerifier([caller.Enrollment, reader.Enrollment], caller.Enrollment.Permissions);
+        var composition = new OwnedPrivateServerComposition(store, [IngressDestination("fixture", backend.Endpoint)], verifier.VerifyAsync);
+
+        using var writerKey = new StockPeerKey("quiet-feed-writer");
+        using var forwarderKey = new StockPeerKey("quiet-feed-forwarder");
+        var writerFence = new HostReservationScope("quiet-feed-writer", Guid.NewGuid(), Enrollment: null);
+        var forwarderFence = new HostReservationScope("quiet-feed-forwarder", Guid.NewGuid(), Enrollment: null);
+        var ports = IngressPorts(3);
+        var writerSettings = new ProtectedWriterIngress(writerFence, new("127.0.0.1", ports[0]), new("127.0.0.1", ports[1]),
+            forwarderFence.Identity, forwarderKey.Pin, 8000, 100, []);
+        await using var writer = ServerApp.Build([], null, config, TimeProvider.System, ownedComposition: composition,
+            protectedIngress: new ProtectedIngressWriter(writerSettings, writerKey.Certificate, config.MaxRequestBodyBytes));
+        await using var forwarder = ServerApp.BuildIngressForwarder(new(1, forwarderFence, new("127.0.0.1", ports[2]), writerFence.Identity,
+            new UriBuilder("https", "127.0.0.1", ports[1]).Uri, writerKey.Pin, 8000, 8, config.MaxRequestBodyBytes), forwarderKey.Certificate);
+        await writer.StartAsync(ct);
+        await forwarder.StartAsync(ct);
+        using var direct = IngressClient(writerKey.Pin, ports[0]);
+        using var forwarded = IngressClient(forwarderKey.Pin, ports[2]);
+
+        using var completed = await IngressPostAsync(direct, model, "quiet-feed", caller, ct);
+        Assert.Equal(HttpStatusCode.OK, completed.StatusCode);
+        await ValidateStockBufferedAsync(completed, model, ct);
+        var ticket = Assert.Single(completed.Headers.GetValues(ProtectedIngressProtocol.Ticket));
+        using var status = await IngressSendAsync(forwarded, HttpMethod.Get, "/admin/status", reader, ct);
+        Assert.Equal(HttpStatusCode.OK, status.StatusCode);
+        var replay = await ReadIngressEventsAsync(forwarded, reader, ticket, ct);
+        RequireIngressTicket(replay, ticket, "request.completed", 1);
+        using var exact = await IngressSendAsync(forwarded, HttpMethod.Get, "/admin/tickets/" + ticket, reader, ct);
+        Assert.Equal(HttpStatusCode.OK, exact.StatusCode);
+
+        var cursor = writer.Services.GetRequiredService<RouterCore>().OwnedEventFeed.CurrentSeq;
+        Assert.True(cursor >= replay[^1].Sequence);
+        var quiet = FormattableString.Invariant($"/admin/events?since={cursor}");
+        using var headerDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        foreach (var ingress in new[] { direct, forwarded })
+        {
+            using var reply = await IngressSendAsync(ingress, HttpMethod.Get, quiet, reader, headerDeadline.Token);
+            Assert.Equal(HttpStatusCode.OK, reply.StatusCode);
+            Assert.True(reply.Headers.CacheControl?.NoStore);
+            Assert.Equal("text/event-stream", reply.Content.Headers.ContentType?.MediaType);
+        }
+        using var verified = await IngressSendAsync(forwarded, HttpMethod.Get, "/admin/status", reader, ct);
+        Assert.Equal(HttpStatusCode.OK, verified.StatusCode);
+        Assert.Equal(1, backend.Posts);
     }
 
     [StockProcessTheory(Timeout = 100_000)]

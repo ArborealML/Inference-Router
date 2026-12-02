@@ -248,7 +248,15 @@ public static partial class ServerApp
             ctx.Response.ContentType = response.Content.Headers.ContentType?.ToString();
             foreach (var name in ProtectedIngressProtocol.ResponseHeaders)
                 if (response.Headers.TryGetValues(name, out var value)) ctx.Response.Headers[name] = value.ToArray();
-            await ctx.Response.StartAsync(lifetime.Token).ConfigureAwait(false);
+            if (HttpMethods.IsGet(request.Method) && response.Content.Headers.ContentType?.MediaType == "text/event-stream")
+            {
+                // A scoped feed can be idle at the requested cursor. Send its headers before waiting for a body.
+                await ctx.Response.BodyWriter.FlushAsync(lifetime.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                await ctx.Response.StartAsync(lifetime.Token).ConfigureAwait(false);
+            }
             await using var upstream = await response.Content.ReadAsStreamAsync(lifetime.Token).ConfigureAwait(false);
             await upstream.CopyToAsync(ctx.Response.Body, IngressCopyBuffer, lifetime.Token).ConfigureAwait(false);
         }
