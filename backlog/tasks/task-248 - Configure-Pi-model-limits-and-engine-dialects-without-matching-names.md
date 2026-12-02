@@ -1,11 +1,11 @@
 ---
 id: TASK-248
 title: Configure Pi model limits and engine dialects without matching names
-status: To Do
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-config'
 created_date: '2026-11-29T05:29:00Z'
-updated_date: '2026-11-29T05:30:00Z'
+updated_date: '2026-12-02T10:46:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -28,6 +28,12 @@ The default Pi model is now a native user preference. Generation still derives s
 - [ ] #2 The launcher reserve, Pi registry, prompt-fit check and outgoing request use the configured output limit, bounded by the selected context and any smaller caller limit.
 - [ ] #3 Shipped configuration examples and an installation migration preserve existing behavior; an arbitrary new model can be configured without source edits.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Resolve reasoning presets and output ceilings from the configured concrete placement. Intersect supported controls and use the conservative cap for shared aliases. Apply the resolved cap at launcher reserve, Pi model registry, fit and serialization, including after caller hooks. Qualify model renames, explicit lower caps and migration on a disposable configuration copy.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
