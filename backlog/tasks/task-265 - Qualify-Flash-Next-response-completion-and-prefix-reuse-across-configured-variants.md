@@ -3,10 +3,11 @@ id: TASK-265
 title: >-
   Qualify Flash Next response completion and prefix reuse across configured
   variants
-status: To Do
+status: Testing
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-12-02T09:22:00Z'
+updated_date: '2026-12-02T09:31:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -31,3 +32,9 @@ A session using the base variant repeatedly truncated final answers. The uncenso
 <!-- SECTION:PLAN:BEGIN -->
 Reuse the existing base-window observation. Exercise the two variants sequentially, compare the rendered histories if the prefix changes, then qualify any correction at its source. Reuse the stable reasoning boundary checks where applicable.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The paired disposable local tool-turn qualification starts on the verified resident base variant and records wire caps, stop reasons and cache accounting before switching to the alternate.
+<!-- SECTION:NOTES:END -->
