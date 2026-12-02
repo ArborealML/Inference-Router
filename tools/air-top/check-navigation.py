@@ -54,7 +54,8 @@ class Router(BaseHTTPRequestHandler):
                 engines.extend([
                     dict(Engine="cloud", Healthy=True, Inflight=1, LoadedModels=["provider-model"]),
                     dict(Engine="loose-a", Healthy=True, Inflight=2, LoadedModels=["loose-model"]),
-                    dict(Engine="loose-z", Healthy=False, Inflight=3, LoadedModels=[], SwitchingToward="next"),
+                    dict(Engine="loose-z", Healthy=True, Inflight=3, LoadedModels=["switching-model"], SwitchingToward="next"),
+                    dict(Engine="cold-retained", Healthy=False, Inflight=0, LoadedModels=["offline-model"]),
                 ])
                 parts = [f"part-{index:02}" for index in range(12)]
                 engines.extend(dict(Engine=part, Healthy=True, SwitchingToward=None, Inflight=0,
@@ -62,7 +63,7 @@ class Router(BaseHTTPRequestHandler):
                                     ActiveSlots=self.server.status_reads) for part in parts)
                 payload["Hosts"] = [
                     dict(Kind="machine", Provenance="configured-hint", Id="one", Name="First host",
-                         Locality="local", Engines=["alpha"]),
+                         Locality="local", Engines=["alpha", "cold-retained"]),
                     dict(Kind="machine", Provenance="enrollment", Id="two", Name="Second host",
                          Locality="remote", Engines=["zulu", *parts], ManagerLinks=[
                              dict(State="unavailable" if self.server.host_phase == "reordered" else "reachable",
@@ -111,8 +112,7 @@ def check(binary):
                 text = screen()
                 rows = [[cell.strip() for cell in line.strip("│").split("│")] for line in text.splitlines()]
                 matches = [row for row in rows if len(row) == 5 and row[0] == name]
-                if len(matches) == 1 and all(actual.startswith(expected)
-                                             for actual, expected in zip(matches[0][1:], columns, strict=True)):
+                if len(matches) == 1 and matches[0][1:] == list(columns):
                     return
                 time.sleep(.05)
             raise AssertionError((name, columns, text))
@@ -195,7 +195,7 @@ def check(binary):
             server.host_phase = "ready"
             expect("[Hosts]", "Engine alpha")
             expect_host_row("Host", "Kind", "Availability", "In flight", "Serving")
-            expect_host_row("First host", "Local machine", "Engines ready", "0", "alpha-model")
+            expect_host_row("First host", "Local machine", "Partly ready", "0", "alpha-model")
             expect_host_row("Example provider", "Provider", "Unknown", "1", "Configured provider-model")
             expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
             key("Down")
@@ -227,7 +227,7 @@ def check(binary):
             expect("Engine zulu", "Manager link unavailable")
             server.host_phase = "stale"
             expect("Engine zulu", "Stale status received")
-            expect_host_row("Second host", "Remote machine", "Stale", "0", "part-00-model")
+            expect_host_row("Second host", "Remote machine", "Stale", "0", "part-00-model, part-01-model +11")
             server.host_phase = "ready"
             expect("Engine zulu", "Manager reachable")
             scroll_host_details()
@@ -253,7 +253,7 @@ def check(binary):
             expect("Execution host unknown for these engines", "Engine loose-a")
             key("Enter")
             tmux("send-keys", "-t", "monitor", *(["Down"] * 14))
-            expect("Engine loose-z", "Switch target next")
+            expect("Engine loose-z", "Switch target next", "Reported models switching-model")
             server.host_phase = "reordered"
             expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
             expect("Engine loose-z", "Switch target next", "Manager not accepting work at")

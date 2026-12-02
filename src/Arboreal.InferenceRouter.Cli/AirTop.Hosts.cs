@@ -105,9 +105,9 @@ internal sealed partial class AirTop
         long total = gauges.Sum(static engine => (long)engine.Inflight);
         bool incomplete = gauges.Length != members.Length;
         var inFlight = gauges.Length == 0 ? "Unknown" : total.ToString(CultureInfo.InvariantCulture) + (incomplete ? " known" : "");
-        var models = gauges.Where(static engine => !engine.LoadedModels.IsDefault).SelectMany(static engine => engine.LoadedModels)
-            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        var serving = models.Length == 0 ? incomplete ? "Unknown" : "None reported" :
+        var models = gauges.Where(engine => (declaredProvider || EngineReady(engine)) && !engine.LoadedModels.IsDefault)
+            .SelectMany(static engine => engine.LoadedModels).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        var serving = models.Length == 0 ? incomplete ? "Unknown" : declaredProvider ? "None configured" : "None observed" :
             (declaredProvider ? "Configured " : "") + string.Join(", ", models.Take(2).Select(model => Text(model, 22))) +
             (models.Length > 2 ? FormattableString.Invariant($" +{models.Length - 2}") : "") + (incomplete ? " (partial)" : "");
         var availability = stale ? "Stale" : provider ? "Unknown" : EngineAvailability(members);
@@ -116,12 +116,14 @@ internal sealed partial class AirTop
 
     private static string EngineAvailability(HostMember[] members)
     {
-        int ready = members.Count(static member => member.Gauge is { Healthy: true, SwitchingToward: null });
+        int ready = members.Count(static member => EngineReady(member.Gauge));
         if (ready == members.Length) return "Engines ready";
         if (ready > 0) return "Partly ready";
         if (members.Any(static member => member.Gauge?.SwitchingToward is not null)) return "Switching";
         return members.Any(static member => member.Gauge?.Healthy is null) ? "Unknown" : "No ready engine";
     }
+
+    private static bool EngineReady(MonitorEngine? engine) => engine is { Healthy: true, SwitchingToward: null };
 
     private static IEnumerable<HostLinkObservation> ManagerLinks(HostLinkObservation[]? links) =>
         (links ?? []).OfType<HostLinkObservation>().Where(static link => link.State is "reachable" or "not-accepting" or "unavailable");

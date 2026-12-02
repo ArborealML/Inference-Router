@@ -5635,9 +5635,10 @@ The read-only monitor client polls status every two seconds, excluding the respo
 
 Hosts uses the existing status poll. The table shows one row for each identified host or
 provider and one Unassigned row for engines whose execution host is unknown. It shows
-availability from reported engine readiness, the sum of router in-flight counts, and a
-summary of reported models. Missing engine gauges are unknown. A count based on only some
-engines is labeled as known work, and a model summary based on only some is labeled partial.
+availability from reported engine readiness, the sum of router in-flight counts, and the
+models reported by healthy engines that are not switching. Missing engine gauges are unknown.
+A count based on only some engines is labeled as known work, and a model summary based on
+only some is labeled partial.
 Provider availability is unknown. For a declared commercial provider, the model summary
 lists configured models. Manager reachability remains a separate observation in the detail
 pane. Selecting a row displays per-engine models, work, and capacity. Enter or Tab focuses
@@ -6887,8 +6888,9 @@ actual provider's admission contract.
   `DirectChatTransportTests` and `tools/air-top/check-navigation.py`): exercise
   two execution machines with shared and independent manager links, explicit
   hints, a configured provider, missing gauges and scoped status. Verify the table's
-  availability, in-flight sum and model summary. Group multiple unassigned routes
-  and inspect each one. Select a row through disconnect, reorder, resize, a stale
+  availability, in-flight sum and model summary. Confirm that unhealthy and switching
+  engines retain their reported models in the detail only. Group multiple unassigned
+  routes and inspect each one. Select a row through disconnect, reorder, resize, a stale
   poll and restored reachability. Scroll within a host across refreshed status and
   verify selecting another host resets its detail position.
 - **Live Threads previews** (`ThreadPreviewTests`, `StreamRelayTests` and
