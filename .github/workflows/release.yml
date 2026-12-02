@@ -197,11 +197,13 @@ jobs:
           global-json-file: global.json
 
       - name: Publish stripped Native AOT (${{ matrix.rid }})
+        env:
+          AIR_RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
         run: |
           set -euo pipefail
           dotnet publish src/Arboreal.InferenceRouter.Cli -c Release -r ${{ matrix.rid }} \
             -p:PublishAot=true -p:StripSymbols=true -p:DebugSymbols=false -p:DebugType=None \
-            -p:InvariantGlobalization=true -v minimal 2>&1 | tee aot-${{ matrix.rid }}.log
+            -p:InvariantGlobalization=true "-p:AirReleaseTag=$AIR_RELEASE_TAG" -v minimal 2>&1 | tee aot-${{ matrix.rid }}.log
           if grep -E "warning (IL|TRIM)" "aot-${{ matrix.rid }}.log"; then
             echo "::error::AOT publish produced trim/AOT warnings for ${{ matrix.rid }}"
             exit 1
@@ -236,6 +238,18 @@ jobs:
           # because a byte compare of the whole line saw the mode marker as a mismatch.
           sha256sum -b "air-${{ matrix.rid }}.tar.gz" > "air-${{ matrix.rid }}.tar.gz.sha256"
           ls -l "air-${{ matrix.rid }}.tar.gz"
+        shell: bash
+
+      - name: Verify packaged binary identity
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          extracted="$(mktemp -d)"
+          trap 'rm -rf -- "$extracted"' EXIT
+          tar -xzf "air-${{ matrix.rid }}.tar.gz" -C "$extracted" -- "${{ matrix.exe }}"
+          bash tools/ci/check-air-version.sh "$extracted/${{ matrix.exe }}" "$TAG" "$COMMIT"
         shell: bash
 
       - name: Upload release asset

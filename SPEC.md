@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.263)
+Status: draft, continuously revised (v0.12.264)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.264 — print the CLI's build version and Git revision and verify the packaged executables before release upload (§§11, 14).
 - v0.12.263 — restore the configured Pi context default when a replayed ceiling is no longer configured, preserving valid choices and explicit numeric floors (§13.2).
 - v0.12.262 — apply supported startup-file changes with the authenticated `air reload` command and report the resulting generation (§§7.7, 11, 14).
 - v0.12.261 — configure Pi output ceilings, local adapter dialects and thinking levels per placement and enforce the resolved allowance on the final request (§13.2).
@@ -5584,6 +5585,12 @@ The response excludes connection endpoints, credentials and host capacity totals
 
 ## 11. CLI
 
+`air --version` prints `air VERSION (commit REVISION)` on one line and exits
+successfully without reading runtime configuration. The CLI embeds these values
+when it compiles. Release builds report the preflight tag and the full Git commit
+observed by the build. Other builds report `development` and the full checkout
+commit, or `unknown` for a source archive without its own Git metadata.
+
 `air serve --workstation-policy-authority DIRECTORY --initialize` provisions
 blank authority state once. Without `--initialize` the same role serves the
 enrolled Unix socket. The root-owned authority directory uses mode `0700`,
@@ -7138,9 +7145,13 @@ actual provider's admission contract.
 - **CI** (`.github/workflows/ci.yml`): restore, build with warnings-as-errors, the full test
   suite, then a Native-AOT publish (Cli, which carries the Server) that must emit no trim/AOT
   warnings — on every push to `main` and every pull request. Tests are POSIX-aware today, so CI
-  runs on Linux; each platform binary is still exercised natively at release time.
+  runs on Linux; each platform binary is still exercised natively at release time. CI runs
+  `air --version` on its Native AOT output and checks the development label and CI commit,
+  including the merge commit checked out for pull requests.
 - **Published surface** (`.github/workflows/release.yml`): `linux-x64` and `win-x64`, each built and
-  smoke-tested on its own runner, gated before publish. Each leg artifact keeps its own download folder,
+  smoke-tested on its own runner, gated before publish. Before upload, each build leg extracts its
+  actual archive and requires that executable's `--version` output to match the preflight tag and
+  commit byte for byte. Each leg artifact keeps its own download folder,
   matched by exact leg name: an artifact named for no declared leg (or for two legs at once), a leg folder
   holding any entry other than the two that leg produces — a directory or a symlink included — and a
   basename arriving from two artifacts are all refused. Every archive and sidecar must be present, a regular
