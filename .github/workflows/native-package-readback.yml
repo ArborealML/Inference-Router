@@ -13,15 +13,15 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       tag: v0.0.0-identity-fixture
-      commit: 8993fab8cd6cf68745621b38e730edd358e02bef
+      commit: 0ffb415654c87e399a82370097fa1489ebcb0f58
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 8993fab8cd6cf68745621b38e730edd358e02bef
+          ref: 0ffb415654c87e399a82370097fa1489ebcb0f58
       - name: Record the independent build inputs
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 8993fab8cd6cf68745621b38e730edd358e02bef
+          test "$(git rev-parse HEAD)" = 0ffb415654c87e399a82370097fa1489ebcb0f58
           printf 'Fixture version v0.0.0-identity-fixture, source %s\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
 
   build:
