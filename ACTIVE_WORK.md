@@ -6,10 +6,7 @@ If an item must wait, record what will unblock it on the board and take the next
 
 ## Execution order
 
-1. **Finish commercial cost reporting.** Reconcile the existing draft with the current monitor. Fix its isolated-executable check and distinguish estimated, provider-reported, settled, and unresolved amounts. Exercise the numbered tabs. [TASK-212](https://github.com/ArborealML/Inference-Router/blob/main/backlog/tasks/task-212%20-%20Reserve-and-settle-bounded-commercial-spend-durably.md) · [Reporting PR](https://github.com/ArborealML/Inference-Router/pull/198)
-2. **Repair stale saved Pi context selections.** Restore a session whose saved 32k window is no longer offered. Verify the configured default on the next request and preserve a still-valid explicit choice. This item covers session restore only. [TASK-184](https://github.com/ArborealML/Inference-Router/blob/main/backlog/tasks/task-184%20-%20Send-only-the-required-context-from-Pi-never-a-serving-profile.md)
-3. **Finish the `air reload` command.** Verify the returned generation, actionable failure messages, and uninterrupted in-flight work against a disposable service. [TASK-181](https://github.com/ArborealML/Inference-Router/blob/main/backlog/tasks/task-181%20-%20Apply-supported-configuration-changes-with-air-reload.md)
-4. **Identify the shipped binary.** Expose its version and source commit at build time and compare the published native artifact's report with the release record. [TASK-95](https://github.com/ArborealML/Inference-Router/blob/main/backlog/tasks/task-95%20-%20Let-the-shipped-binary-name-its-own-version-and-the-commit-it-came-from.md)
+1. **Identify the shipped binary.** Expose its version and source commit at build time and compare the published native artifact's report with the release record. [TASK-95](https://github.com/ArborealML/Inference-Router/blob/main/backlog/tasks/task-95%20-%20Let-the-shipped-binary-name-its-own-version-and-the-commit-it-came-from.md)
 
 ## Morning handoff
 

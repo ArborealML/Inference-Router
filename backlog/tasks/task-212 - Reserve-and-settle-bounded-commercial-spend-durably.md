@@ -1,11 +1,11 @@
 ---
 id: TASK-212
 title: Reserve and settle bounded commercial spend durably
-status: In Progress
+status: To Do
 assignee:
-  - '@gpt-6.2-sol-release'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-27'
-updated_date: '2026-12-02T11:38:00Z'
+updated_date: '2026-12-02T11:59:00Z'
 labels: []
 milestone: m-20
 dependencies:
@@ -34,7 +34,7 @@ Prepare authenticated commercial status and ticket reads in the CLI and monitor.
 - [x] #8 SPEC §§5–7, 10, 14 pin guarantees and migration; no live provider call required.
 - [x] #9 Race preferred-route liability/cap refusal after ranking; another permitted ready route progresses within the round, or scoped denial results; no duplicate reservation, spin or unauthorized spend.
 - [ ] #10 Require externally established singleton writer and exclusive journal opening where shared; duplicate start refuses and unresolved old-writer authority prevents automatic takeover.
-- [ ] #11 Expose scoped estimated cost, provider-reported charges, verified settlement and unresolved liability separately in status and monitoring. A missing or untrusted charge cannot settle an attempt.
+- [x] #11 Expose scoped estimated cost, provider-reported charges, verified settlement and unresolved liability separately in status and monitoring. A missing or untrusted charge cannot settle an attempt.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -52,5 +52,5 @@ Use an enrolled, TLS-bound read credential on permitted GET routes. Request bare
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [hosted stock run](https://github.com/ArborealML/Inference-Router/actions/runs/46870155106) at f9aa952c failed the managed and metered writer CLI terminal test. On a 52-row terminal the correct ticket was visible and selected, then the authorized reader exited unavailable before displaying the verified receipt. A direct exact-ticket read had passed. This distinguishes the hosted failure from the reproduced 20-row clipping issue, which now has a separate regression. Diagnose the event/read path through the live disposable forwarder and requalify the [reporting PR](https://github.com/ArborealML/Inference-Router/pull/198).
+The [scoped financial monitor](https://github.com/ArborealML/Inference-Router/pull/198) shows estimates, provider reports, verified settlement and unresolved exposure separately. A quiet authorized event stream now flushes response headers through protected ingress before waiting for another event. The [isolated stock qualification](https://github.com/ArborealML/Inference-Router/actions/runs/46874201183) passed all 14 cases, including exact-ticket selection in the foreground terminal. The compact terminal check and numbered navigation remain covered separately. Fixture traffic incurred no provider charges. The remaining work concerns commercial path enforcement and writer exclusivity.
 <!-- SECTION:NOTES:END -->

@@ -1,11 +1,11 @@
 ---
 id: TASK-95
 title: Let the shipped binary name its own version and the commit it came from
-status: In Progress
+status: Waiting
 assignee:
-  - '@gpt-6.2-sol-release'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-18T08:38:00Z'
-updated_date: '2026-12-02T11:28:00Z'
+updated_date: '2026-12-02T12:12:00Z'
 labels:
   - release
   - cli
@@ -33,3 +33,9 @@ A release executable should identify the exact release tag and Git revision used
 <!-- SECTION:PLAN:BEGIN -->
 Generate CLI-only version and revision constants before compilation after the SDK supplies SourceRevisionId. A development checkout reports its commit; a source archive without Git reports unknown. Require valid preflight tag and an observed revision for releases. Independently compare the extracted Linux and Windows executables' actual output to the release job's recorded tag and commit before upload. Cover repeated builds, dev and archive output and mismatches without creating a release. Keep the Native AOT build warning-free and document the command.
 <!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Wake: download the Linux and Windows archives from the [read-only package rehearsal](https://github.com/ArborealML/Inference-Router/actions/runs/46878606423) and compare with its source and version record. The [version command](https://github.com/ArborealML/Inference-Router/pull/218) merged. The installed running Linux executable reported its published source commit; the [CI build](https://github.com/ArborealML/Inference-Router/actions/runs/46876022670) independently matched its own checkout. No production release tag is needed for the rehearsal.
+<!-- SECTION:NOTES:END -->

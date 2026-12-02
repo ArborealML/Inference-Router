@@ -1,11 +1,11 @@
 ---
 id: TASK-184
 title: Send only the required context from Pi; never a serving profile
-status: Waiting
+status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-25T07:52:00Z'
-updated_date: '2026-12-02T11:38:00Z'
+updated_date: '2026-12-02T12:06:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -41,5 +41,5 @@ Show each window once. Preserve a selected window and restore the numeric capaci
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Wake: hosted qualification of the [restored-context correction](https://github.com/ArborealML/Inference-Router/pull/217). The earlier [window-only migration](https://github.com/ArborealML/Inference-Router/pull/146) and [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) preserve reuse at measured capacity without choosing lane counts. A disposable Pi using the installed fix replaced a withdrawn 32768 ceiling with the configured 262144 default on its next request. The picker and wire agreed after a transient refresh failure. Denial withdrew the catalog without sending inference. Valid migrated capacity and an explicit floor retain their semantics. Broader task criteria remain separately tracked.
+The [saved-context correction](https://github.com/ArborealML/Inference-Router/pull/217) restores a withdrawn 32768-token choice to the configured 262144 default on the next request. Two disposable tests exercised the installed extension, including a transient catalog failure and an authorization denial. Valid explicit choices retain their window and intentional floor. The [numeric migration](https://github.com/ArborealML/Inference-Router/pull/146) and [explicit minimum](https://github.com/ArborealML/Inference-Router/pull/138) remain in place. The wider picker, auxiliary-call, deployment and isolation criteria still require a combined acceptance pass.
 <!-- SECTION:NOTES:END -->

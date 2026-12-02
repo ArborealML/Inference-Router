@@ -1,11 +1,11 @@
 ---
 id: TASK-181
 title: Apply supported configuration changes with air reload
-status: Waiting
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-25T00:25:00Z'
-updated_date: '2026-12-02T11:38:00Z'
+updated_date: '2026-12-02T11:59:00Z'
 labels: []
 milestone: m-8
 dependencies: []
@@ -21,10 +21,10 @@ Expose the existing authenticated reload operation in the CLI for the running se
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Apply a conditional reload with the current generation and protect the credential.
-- [ ] #2 Report the resulting generation on success while admitted work continues.
-- [ ] #3 Explain disabled reload, authentication failure, invalid changes, busy or stale generation, and restart-required changes. Leave restart explicit.
-- [ ] #4 The reload credential is read from a file or the environment and never appears in argv, output or logs.
+- [x] #1 Apply a conditional reload with the current generation and protect the credential.
+- [x] #2 Report the resulting generation on success while admitted work continues.
+- [x] #3 Explain disabled reload, authentication failure, invalid changes, busy or stale generation, and restart-required changes. Leave restart explicit.
+- [x] #4 The reload credential is read from a file or the environment and never appears in argv, output or logs.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -36,5 +36,5 @@ Use the existing CLI admin URL precedence. The server rereads its own startup fi
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Wake: hosted qualification and integration of the [reload command](https://github.com/ArborealML/Inference-Router/pull/216). Thirty-seven focused tests passed, including real CLI generation readback, an admitted stream held across a changed default, unchanged generation on no-op, and correct diagnostics for oversized 401, 404 and 503 replies without reading the response body. The native CLI passed offline checks. Installation will use an integrated native binary.
+The [reload command](https://github.com/ArborealML/Inference-Router/pull/216) passed 37 focused checks. The disposable service kept the original stream intact exactly once while the new default took effect; an unchanged configuration retained its generation. Invalid, stale, busy, disabled, unauthorized and restart-required outcomes retained actionable diagnostics. The [main build](https://github.com/ArborealML/Inference-Router/actions/runs/46874246951) passed. The installed native CLI advanced a disposable service from generation 1 to 2, kept 2 on an unchanged file and refused invalid TOML.
 <!-- SECTION:NOTES:END -->
