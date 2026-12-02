@@ -27,6 +27,12 @@ internal sealed class AirTuneWriterAdmission : ITuneAdmission, IDisposable
 
     private AirTuneWriterAdmission(TuneWriterEnrollment enrollment)
     {
+        _client = CreatePinnedClient(enrollment.Writer, enrollment.LeafSha256);
+        _authorization = "Bearer " + enrollment.BearerProof;
+    }
+
+    internal static HttpClient CreatePinnedClient(Uri origin, string leafSha256)
+    {
         static bool MatchesEnrolledLeaf(X509Certificate? certificate, SslPolicyErrors errors, string digest) =>
             certificate is X509Certificate2 leaf &&
             (errors & (SslPolicyErrors.RemoteCertificateNotAvailable | SslPolicyErrors.RemoteCertificateNameMismatch)) == SslPolicyErrors.None &&
@@ -41,18 +47,15 @@ internal sealed class AirTuneWriterAdmission : ITuneAdmission, IDisposable
             UseCookies = false,
             ConnectTimeout = AirTuneSingleModel.WitnessTime,
             SslOptions = new() { RemoteCertificateValidationCallback = (_, leaf, _, errors) =>
-                MatchesEnrolledLeaf(leaf, errors, enrollment.LeafSha256) },
+                MatchesEnrolledLeaf(leaf, errors, leafSha256) },
         };
 #pragma warning restore CA2000
-        try { _client = new HttpClient(handler, disposeHandler: true); }
+        try { return new HttpClient(handler, disposeHandler: true) { BaseAddress = origin, Timeout = Timeout.InfiniteTimeSpan }; }
         catch
         {
             handler.Dispose();
             throw;
         }
-        _client.BaseAddress = enrollment.Writer;
-        _client.Timeout = Timeout.InfiniteTimeSpan;
-        _authorization = "Bearer " + enrollment.BearerProof;
     }
 
     internal static AirTuneWriterAdmission? Open(SafeFileHandle proc, string enrollmentPath)

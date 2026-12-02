@@ -83,7 +83,7 @@ public sealed record RouterRequestOptions
     public string? Model { get; init; }
     /// <summary>Soft deadline: used for metrics + admission; not enforced after execution starts.</summary>
     public TimeSpan? Deadline { get; init; }
-    /// <summary>Queue wait from the original enqueue. Null uses 300 seconds, a positive duration
+    /// <summary>Queue wait from the original enqueue. Null uses one hour, a positive duration
     /// applies exactly, and a nonpositive duration expires immediately. The queue deadline ends at dispatch.</summary>
     public TimeSpan? MaxQueueTime { get; init; }
     /// <summary>Client-supplied affinity hint (normalized prefix hash) for sticky routing.</summary>

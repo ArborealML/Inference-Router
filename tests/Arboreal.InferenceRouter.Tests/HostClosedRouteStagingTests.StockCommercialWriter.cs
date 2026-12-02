@@ -76,7 +76,7 @@ public sealed partial class HostClosedRouteStagingTests
             const string period = "fixture-period";
             var declaration = config.CommercialProviders["fixture"];
             var tariff = new CommercialTariff(declaration, "max_completion_tokens", 1024, 2, 12, 16, 2, 3);
-            IngressCaller caller, freeOnly, readOnly, inferenceOnly;
+            IngressCaller caller, freeOnly, readOnly, financialReader, inferenceOnly;
             IngressCaller? piInference = null;
             string unrelatedGroup;
             OwnedPolicyGroup group;
@@ -90,6 +90,7 @@ public sealed partial class HostClosedRouteStagingTests
                 caller = Caller(permissions);
                 freeOnly = Caller(permissions & ~OwnedInferencePermission.CommercialInference);
                 readOnly = Caller(OwnedInferencePermission.Read);
+                financialReader = Caller(OwnedInferencePermission.Read | OwnedInferencePermission.CommercialInference);
                 inferenceOnly = Caller(OwnedInferencePermission.Inference);
                 unrelatedGroup = Assert.IsType<OwnedPolicyGroup>(await policy.ResolveAsync(new(callerOwner, OwnedInferencePermission.Read,
                     newRootIntent: "unrelated-read-group"), null, mayCreate: true, ct)).Group;
@@ -213,6 +214,8 @@ public sealed partial class HostClosedRouteStagingTests
             await WaitAsync(() => (paidRow = readJournal()?.Tickets.SingleOrDefault(row => row.Id == paidId))?.Commercial?.Disposition ==
                 WriterCommercialDisposition.AccountRetired,
                 "exact account retirement", ct, writer, head);
+            await CheckScopedOperatorAsync(binary, group.Group, storeId, paidId, ports[3], forwarderKey.Pin,
+                financialReader.Proof, readOnly.Proof, unrelatedGroup, ct);
             var paidPost = Assert.Single(provider.Requests);
             Assert.Contains("Authorization: Bearer external-fixture-token", paidPost.Head, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("X-Inference-", paidPost.Head, StringComparison.OrdinalIgnoreCase);
@@ -541,7 +544,7 @@ public sealed partial class HostClosedRouteStagingTests
             {
                 var enrollment = new CommercialServerEnrollment(1, authority.Domain, Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(configText))),
                     new(authority.Endpoint, authorityTls.Pin, 10_000), callerOwner, group.Group, period, spendingKey,
-                    [caller.Enrollment, freeOnly.Enrollment, readOnly.Enrollment, inferenceOnly.Enrollment, newRoot.Enrollment,
+                    [caller.Enrollment, freeOnly.Enrollment, readOnly.Enrollment, financialReader.Enrollment, inferenceOnly.Enrollment, newRoot.Enrollment,
                         .. piInference is { } pi ? new[] { pi.Enrollment } : []],
                     [.. config.Engines.Values.Select(engine => new CommercialPrivateEnrollment(engine.Name, engine.Endpoint.AbsoluteUri,
                         engine.ModelsEndpoint, EngineRuntime.ServingProbePath(engine), engine.Name == host.B.Key.Engine

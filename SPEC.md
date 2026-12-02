@@ -8,6 +8,8 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
+- v0.12.259 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor (§§7, 11).
+- v0.12.258 — wait up to one hour by default for ordinary queue admission from the original monotonic enqueue. Preserve the five-minute protected fallback (§§5.5, 7, 14.1).
 - v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
 - v0.12.256 — open `air top` on Hosts, number the tab shortcuts and show ready-engine counts for mixed host readiness (§§11, 14).
 - v0.12.255 — refuse known catalog models on the ordinary private chat route before queue admission when no trusted placement declares or reports them (§§6, 14).
@@ -2669,14 +2671,16 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   `request.cancelled`. The first terminal claim wins, and any capacity reserved for the ticket is
   released once.
 - **Queue deadline.** Admission captures the original monotonic enqueue timestamp and one effective
-  wait duration. Omitted SDK `MaxQueueTime` and ordinary HTTP use 300 seconds. Positive SDK values
-  apply exactly, including values over 300 seconds. Zero and negative values expire immediately.
+  wait duration. Omitted SDK `MaxQueueTime` and ordinary HTTP use 3,600 seconds. Protected HTTP
+  defaults to 300 seconds, subject to any earlier authenticated ingress or signed tuning deadline.
+  Positive SDK values apply exactly, including values longer than one hour. Zero and negative
+  values expire immediately.
   The independently armed timer expires a queued ticket even when no engine wakes the dispatcher.
   Publication, queue scans and final take check the same elapsed time. At elapsed time equal to or
   greater than the duration, the ticket cannot dispatch. Reordering, preparation and admission
   retries keep the original deadline. A take before expiry ends the queue wait. First byte,
-  running inference and switch waits use their own lifetimes. An earlier authenticated ingress
-  lifetime or caller cancellation can end the ticket first. Expiry emits one `request.failed`
+  running inference and switch waits use their own lifetimes. Caller cancellation can end the
+  ticket first. Expiry emits one `request.failed`
   after `request.enqueued`, with error code `deadline_exceeded`. Queued cancellation or expiry
   preserves the existing physical retirement requirements for outstanding work.
 - **A model nothing here can serve is refused at admission and never joins a queue**: when every engine has
@@ -4282,7 +4286,7 @@ under the existing route requirements. Tuning and v2 numeric fit require exact
 model identity. A shared v2 request returns `context_fit_unavailable` before
 enqueue or auxiliary probes. Discovery advertises no v2 capability for the selector.
 
-**Ordinary request queue wait.** With no caller deadline option, expiry is due at 300 seconds from
+**Ordinary request queue wait.** With no caller deadline option, expiry is due at 3,600 seconds from
 the original monotonic enqueue timestamp. No dispatch can occur at or after that boundary. The
 same policy applies when every eligible engine is unhealthy and when a healthy forwarding-only
 engine leaves a declared model unloaded with `auto_switch = false`. The timer gives callers a
@@ -5660,6 +5664,37 @@ without usable inventory replaces the previous inventory, and authorization reje
 it. Thread previews are requested only while the Threads tab is visible.
 
 `air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. The selected thread shows the latest user prompt, provider reasoning, emitted tool names and argument text, and assistant output as they arrive. Tool-call previews show the provider's requested calls. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
+
+Operators on Linux x64 can pass `--read-enrollment FILE` to `air status`, `air tickets ID`
+or `air top [--ticket ID]`. Supply an absolute path to a version 1 JSON file in a private
+directory (0700). The enrollment and its sibling proof file must be owned by the invoking user,
+regular, singly linked and mode 0600. Ancestor directories must protect the enrolled names.
+The enrollment has fields `Version` (1), `Origin` (HTTPS origin), `Group` (32 lowercase hex digits),
+`PolicyStore` (expected UUID), `LeafSha256` (uppercase SHA-256 hex digest of the TLS leaf)
+and `ReadProofFile` (sibling filename). The proof file contains the 43-character enrolled bearer.
+Use a fixed existing group with Read permission. For the paying group's aggregate, enroll Read
+and CommercialInference. The CLI sends only GET requests and accepts the enrollment as its sole origin.
+Every refresh checks the enrolled TLS leaf, host name and validity, reads bare status with the proof
+and group, and verifies the effective policy store. With a ticket it also requires its exact identifier.
+The monitor refreshes the selected view in place and exits on an unavailable read or changed binding;
+restart it to use rotated enrollment. The scoped tabs are 1 Engines, 2 Queues, 3 Activity, 4 Threads
+and 5 Funding. The monitor opens on Engines, or on Activity when started with `--ticket ID`.
+Engines, Queues and Threads use the group-scoped status. Funding shows the group ledger. Activity
+retains the latest 128 events observed through the scoped feed. Enter follows the selected event's
+exact ticket when present. Sequence numbers can skip across groups. Activity is a bounded observation
+window. Host inventory and thread previews are unavailable in this mode.
+
+Group limits, provisional reservations, unresolved exposure and settled amounts are distinct journal
+values in microdollars. Funding also shows whether the writer is current, how many attempts are held
+or quarantined, and how many accounts are uncertain. Each omitted field displays as unknown.
+The enrollment option also accepts `--read-enrollment=FILE`. Changing the Activity selection immediately
+removes the previous selection’s actionable events and ticket detail while the new read is pending. A ticket
+shows the available configured-rate estimate, its rate date, the provider's response charge and its
+source, and the verified journal settlement, reservation maximum and disposition for the named attempt.
+Each amount has its own source. A missing amount displays as unknown (JSON null), including a group
+ledger withheld from an ordinary same-group reader. That reader can still inspect an exact ticket
+from its group, including its available cost evidence. A recovery record can retain the ticket identity
+after its response observations are unavailable.
 
 The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnect adds a continuity warning because the feed has no instance identifier. A sequence gap or detected reset adds a timeline marker and schedules a fresh status and exact-ticket read. The exclusive cursor makes a non-advancing first event after reconnect evidence of a possible restart even when its payload repeats. The monitor starts a new segment and deduplicates sequences within it. Engine, residency and queue snapshots are immutable. Entering a queue exits ticket follow and compares the same reporting identifier used on the feed. Long model names can share a reporting identifier. Each successful snapshot sorts gauge rows once, and the terminal reads visible cells by index as events arrive. A failed gauge poll retains the last successful snapshot and its age. Ticket lookup failures mark the last known state stale; an explicit 404 replaces it with unknown or expired. Retry delay ranges from 250 ms to five seconds. An idle connected feed has no heartbeat requirement.
 
@@ -7209,7 +7244,7 @@ rather than assumed; dispatch progress that cannot spin or starve.
 
 | Bar item | State | Where / what is still open |
 |---|---|---|
-| 1 URI + proven readiness + dispatch progress | **closed** | `EngineRuntime.Combine` supplies the URI join (§7.5). Switch readiness requires health, loaded model and fitting window (§5.3.1). Dispatch and the feed relay are signal-driven. A model known to be impossible is refused before queueing with 503 `model_unavailable` (v0.12.25, v0.12.27). Ordinary expiry is due 300 seconds after original monotonic enqueue, with no dispatch at elapsed time ≥300 seconds. This covers unhealthy engines and a healthy forwarding-only engine with a declared model unloaded and `auto_switch = false` (§7, `OrdinaryQueueExpiryTests`). **Still open:** a request accepted while capability was unknown can keep waiting after absence becomes known, within its queue deadline. |
+| 1 URI + proven readiness + dispatch progress | **closed** | `EngineRuntime.Combine` supplies the URI join (§7.5). Switch readiness requires health, loaded model and fitting window (§5.3.1). Dispatch and the feed relay are signal-driven. A model known to be impossible is refused before queueing with 503 `model_unavailable` (v0.12.25, v0.12.27). Ordinary expiry is due 3,600 seconds after original monotonic enqueue, with no dispatch at elapsed time ≥3,600 seconds. This covers unhealthy engines and a healthy forwarding-only engine with a declared model unloaded and `auto_switch = false` (§7, `OrdinaryQueueExpiryTests`). **Still open:** a request accepted while capability was unknown can keep waiting after absence becomes known, within its queue deadline. |
 | 2 transport discipline | **closed on the request side** | bounded bodies ✔ (`max_request_body_bytes`, 413 `request_body_too_large`, §6); cancellation reaches the engine ✔ (§5.5 wire tests); lifecycle phases are timed ✔ (`stop/wait/call_timeout_ms`, health `timeout_ms`); and every request-side wait now has its own ceiling ✔ (`switch_wait_timeout_ms` for a switch the request triggered — over the ceiling the request fails `switch_failed` with its slot handed back; per-engine `response_timeout_ms` for a turn at the engine — over the ceiling it fails `engine_timeout` 504 and the slot is released, or ends in band when the response had already started). `RequestPhaseTimeoutTests` pins all three outcomes, including that a caller's abort still reports `cancelled` and not a timeout, and that a switch survives the waiter that started it. **Still open:** a wedged *engine process* is noticed through health probes rather than through the request path (§5.3.2), a switch reserves an inference slot rather than its own lifecycle reservation (TASK-25), the HTTP relay limits are opt-in (§6 and §7). Enabling 262,144 bytes and 300,000 ms by default requires the representative 10,000-stream per-engine gap replay with zero false idle expiries and a real HTTP/1.1 and HTTP/2 stopped-reader soak (TASK-30). RequestPhaseTimeoutTests and StreamRelayTests pin the configured timeout and output paths offline |
 | 3 switch serialization + error contract | **closed** | single-flight per engine with `_switchState` reset on every failure path (§5.3.1); error codes and casing pinned by `ErrorContractTests` against the §6.1 table |
 | 4 owned lifecycle | **partly open** | provider seam + coordinator + Docker provider shipped (§5.3.1, §15); request-side phase bounds now exist (§5.5), so a select command that hangs no longer parks traffic indefinitely — the waiting request fails at `switch_wait_timeout_ms` while the switch runs on; **open:** a switch still occupies an inference slot instead of its own lifecycle reservation (TASK-25), and the §5.3.1 non-claims — image identity pinning, mounts/GPU, in-place model mutation, latched failures (TASK-26) |

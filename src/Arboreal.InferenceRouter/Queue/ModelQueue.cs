@@ -3,7 +3,8 @@ namespace Arboreal.InferenceRouter;
 /// <summary>One queued request with scheduler metadata.</summary>
 public sealed class QueuedRequest
 {
-    internal static readonly TimeSpan DefaultQueueTime = TimeSpan.FromSeconds(300);
+    internal static readonly TimeSpan DefaultOrdinaryQueueTime = TimeSpan.FromHours(1);
+    internal static readonly TimeSpan DefaultProtectedQueueTime = TimeSpan.FromMinutes(5);
     private PrioritizedRequest _priorityNode = null!;
     internal IReadOnlyDictionary<ModelRoute, CommercialRouteOffer>? CommercialService { get; init; }
     internal Dictionary<ModelRoute, string>? CommercialRefusals { get; set; }
@@ -37,7 +38,7 @@ public sealed class QueuedRequest
     public required RouterThread Thread { get; init; }
     public required long EnqueuedSeq { get; init; }
     internal long EnqueuedAtTimestamp { get; init; }
-    internal TimeSpan QueueTime { get; init; } = DefaultQueueTime;
+    internal TimeSpan QueueTime { get; init; } = DefaultOrdinaryQueueTime;
     internal CancellationToken CallerToken { get; init; }
     internal bool QueueExpired(TimeProvider clock) => QueueExpired(clock.GetElapsedTime(EnqueuedAtTimestamp));
     internal bool QueueExpired(TimeSpan elapsed) => QueueTime <= TimeSpan.Zero || elapsed >= QueueTime;
