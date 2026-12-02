@@ -37,6 +37,10 @@ class Router(BaseHTTPRequestHandler):
                     self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
                     self.wfile.flush()
                     time.sleep(.1)
+        elif self.path == "/admin/tickets/fixture-ticket":
+            self.end_headers()
+            self.wfile.write(json.dumps(dict(Id="fixture-ticket", ThreadId="fixture-thread", Model="fixture-model",
+                                             QueuedAt="2026-01-01T00:00:00Z", State="Executing")).encode())
         elif self.path.startswith("/admin/thread-previews"):
             self.end_headers()
             self.server.preview_reads += 1
@@ -49,7 +53,7 @@ class Router(BaseHTTPRequestHandler):
             self.end_headers()
             engines = [dict(Engine=name, Healthy=True, SwitchingToward=None, Inflight=0,
                             LoadedModels=[name + "-model"]) for name in ("alpha", "zulu")]
-            payload = dict(Engines=engines, QueueDepths={})
+            payload = dict(Engines=engines, QueueDepths={"fixture-model": 1} if self.server.queue_ready else {})
             if self.server.host_phase:
                 engines.extend([
                     dict(Engine="cloud", Healthy=True, Inflight=1, LoadedModels=["provider-model"]),
@@ -88,16 +92,18 @@ def check(binary):
         server.preview_reads = 0
         server.status_reads = 0
         server.host_phase = None
+        server.queue_ready = False
         server.paths = []
+        target = "monitor"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         def tmux(*args):
             return subprocess.check_output(["tmux", "-S", directory + "/socket", *args], text=True)
 
         def screen():
-            return tmux("capture-pane", "-pt", "monitor")
+            return tmux("capture-pane", "-pt", target)
 
         def key(name):
-            tmux("send-keys", "-t", "monitor", name)
+            tmux("send-keys", "-t", target, name)
 
         def expect(*parts, absent=()):
             for _ in range(100):
@@ -153,7 +159,9 @@ def check(binary):
         try:
             tmux("new-session", "-d", "-s", "monitor", "-x", "80", "-y", "24",
                  shlex.join([str(binary.resolve()), "top", "-s", url]))
-            initial = expect("Engines", "Queues", "Events", "alpha  healthy", "zulu-model")
+            expect("[1 Hosts]", "2 Engines", "3 Queues", "4 Events", "5 Threads", "Host inventory unavailable")
+            key("2")
+            initial = expect("[2 Engines]", "alpha  healthy", "zulu-model")
             key("Up")
             time.sleep(.2)
             assert "alpha  healthy" in screen(), screen()
@@ -170,34 +178,34 @@ def check(binary):
             key("Up")
             key("Down")
             expect("zulu  healthy")
-            key("Escape")
-            key("Right")
-            expect("No queued requests")
+            key("3")
+            expect("[3 Queues]", "No queued requests")
             key("Up")
             key("Down")
             time.sleep(.2)
             assert "No queued requests" in screen(), screen()
-            key("Right")
-            expect("engine.health")
+            key("4")
+            expect("[4 Events]", "engine.health")
             key("Left")
             key("Left")
             expect("zulu  healthy")
             # SGR mouse coordinates are one-based and include the window border.
+            column = screen().splitlines()[1].index("3 Queues") + 1
             for edge in ("M", "m"):
-                click = f"\x1b[<0;15;2{edge}".encode()
+                click = f"\x1b[<0;{column};2{edge}".encode()
                 tmux("send-keys", "-t", "monitor", "-H", *(f"{byte:02x}" for byte in click))
-            expect("[Queues]", "No queued requests")
+            expect("[3 Queues]", "No queued requests")
             assert server.preview_reads == 0
             key("Left")
             key("Left")
-            expect("[Hosts]", "Host inventory unavailable")
+            expect("[1 Hosts]", "Host inventory unavailable")
             tmux("resize-window", "-t", "monitor", "-x", "100", "-y", "40")
             server.host_phase = "ready"
-            expect("[Hosts]", "Engine alpha")
+            expect("[1 Hosts]", "Engine alpha")
             expect_host_row("Host", "Kind", "Availability", "In flight", "Serving")
-            expect_host_row("First host", "Local machine", "Partly ready", "0", "alpha-model")
+            expect_host_row("First host", "Local machine", "1/2 engines ready", "0", "alpha-model")
             expect_host_row("Example provider", "Provider", "Unknown", "1", "Configured provider-model")
-            expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
+            expect_host_row("Unassigned", "—", "1/2 engines ready", "5", "loose-model")
             key("Down")
             expect("Enrolled execution host", "Engine zulu", "Manager reachable")
             scroll_host_details()
@@ -240,14 +248,20 @@ def check(binary):
             key("Up")
             expect("Engine zulu", "Manager reachable")
             assert server.preview_reads == 0
-            key("Left")
-            expect("[Threads]", "first prompt", "live reply")
+            key("Tab")
+            key("5")
+            expect("[5 Threads]", "first prompt", "live reply")
             key("Down")
             expect("second prompt", "live reply")
             reads = server.preview_reads
             expect("second prompt", f"live reply {reads + 1}")
-            key("Right")
-            expect("[Hosts]", "Engine zulu")
+            key("Tab")
+            key("1")
+            expect("[1 Hosts]", "Engine zulu")
+            time.sleep(.3)
+            reads = server.preview_reads
+            time.sleep(.8)
+            assert server.preview_reads == reads, "Preview polling continued outside Threads."
             key("Down")
             key("Down")
             expect("Execution host unknown for these engines", "Engine loose-a")
@@ -255,14 +269,30 @@ def check(binary):
             tmux("send-keys", "-t", "monitor", *(["Down"] * 14))
             expect("Engine loose-z", "Switch target next", "Reported models switching-model")
             server.host_phase = "reordered"
-            expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
+            expect_host_row("Unassigned", "—", "1/2 engines ready", "5", "loose-model")
             expect("Engine loose-z", "Switch target next", "Manager not accepting work at")
             tmux("resize-window", "-t", "monitor", "-x", "80", "-y", "32")
-            expect_host_row("Unassigned", "—", "Partly ready", "5", "loose-model")
+            expect_host_row("Unassigned", "—", "1/2 engines ready", "5", "loose-model")
             key("Right")
-            expect("[Engines]", "zulu  healthy")
-            assert all(path.startswith(("/admin/events?", "/admin/status?", "/admin/thread-previews"))
-                       for path in server.paths), server.paths
+            expect("[2 Engines]", "zulu  healthy")
+            server.queue_ready = True
+            key("3")
+            expect("[3 Queues]", "fixture-model", "1 queued")
+            key("Enter")
+            expect("[4 Events]", "reported model fixture-model")
+            key("Escape")
+            expect("[3 Queues]", "fixture-model")
+
+            tmux("new-window", "-d", "-t", "monitor:", "-n", "ticket",
+                 shlex.join([str(binary.resolve()), "top", "-s", url, "--ticket", "fixture-ticket"]))
+            target = "monitor:ticket"
+            expect("[4 Events]", "Following fixture-ticket", "State Executing")
+            key("Escape")
+            expect("[1 Hosts]", "Example provider")
+            key("q")
+            target = "monitor"
+            assert all(path.startswith(("/admin/events?", "/admin/status?", "/admin/thread-previews")) or
+                       path == "/admin/tickets/fixture-ticket" for path in server.paths), server.paths
             key("q")
         finally:
             subprocess.run(["tmux", "-S", directory + "/socket", "kill-server"], check=False)
@@ -374,7 +404,7 @@ def check_relay(binary, credit):
             finally:
                 connection.close()
 
-        first = ["[Threads]", "User", "latest prompt", "Reasoning", "[31mplanning"]
+        first = ["[5 Threads]", "User", "latest prompt", "Reasoning", "[31mplanning"]
         stages = [first, first + ["Tool calls", "look up", "fixture-call"],
                   first + ['{"path":"fixture\\\\notes"}'], first + ["Assistant", "fixture answer"],
                   first + ["Some preview details were omitted."]]
@@ -386,8 +416,8 @@ def check_relay(binary, credit):
                 wait_for(ready, "the healthy fixture model and its verified serving profile")
                 tmux("new-session", "-d", "-s", "monitor", "-x", "100", "-y", "48",
                      shlex.join([str(binary), "top", "-s", route]))
-                wait_for(lambda: "[Engines]" in tmux("capture-pane", "-pt", "monitor"), "the monitor")
-                tmux("send-keys", "-t", "monitor", "Left", "Left")
+                wait_for(lambda: "[1 Hosts]" in tmux("capture-pane", "-pt", "monitor"), "the Hosts tab")
+                tmux("send-keys", "-t", "monitor", "5")
                 in_flight = pool.submit(post)
                 for gate, words in zip(provider.gates[:-1], stages, strict=True):
                     gate.set()

@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.255)
+Status: draft, continuously revised (v0.12.256)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.256 — open `air top` on Hosts, number the tab shortcuts and show ready-engine counts for mixed host readiness (§§11, 14).
 - v0.12.255 — refuse known catalog models on the ordinary private chat route before queue admission when no trusted placement declares or reports them (§§6, 14).
 - v0.12.254 — show reported availability, in-flight work and models per identified host or provider in `air top`. Group engines with an unknown execution host under Unassigned (§§11, 14).
 - v0.12.253 — send the configured default conversation window as Pi's ordinary context minimum and preserve independent numeric preview controls (§13.2).
@@ -5635,14 +5636,14 @@ private destination and model, and separate protected listener. The authority's
 writer manifest pins the exact enrollment bytes. The writer, authority and
 HTTPS ingress use distinct certificate identities.
 
-The terminal monitor has Engines, Queues, Events, Threads and Hosts tables with a shared detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host or leaving Hosts starts at the top of the new detail, with Threads following its selected preview. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
+The terminal monitor numbers its five tables 1 Hosts, 2 Engines, 3 Queues, 4 Events and 5 Threads. A bare digit, the left and right arrows, or a mouse click selects a tab. `air top` opens on Hosts. `air top --ticket ID` opens on Events, and Escape returns to Hosts after clearing the ticket. The tables share a detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host or leaving Hosts starts at the top of the new detail, with Threads following its selected preview. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
 
 Hosts uses the existing status poll. The table shows one row for each identified host or
 provider and one Unassigned row for engines whose execution host is unknown. It shows
 availability from reported engine readiness, the sum of router in-flight counts, and the
-models reported by healthy engines that are not switching. Missing engine gauges are unknown.
+models reported by healthy, nonswitching engines. Mixed readiness shows the number of ready engines out of all associated engines. Missing engine gauges are unknown.
 A count based on only some engines is labeled as known work, and a model summary based on
 only some is labeled partial.
 Provider availability is unknown. For a declared commercial provider, the model summary
@@ -6900,7 +6901,9 @@ actual provider's admission contract.
   engines retain their reported models in the detail only. Group multiple unassigned
   routes and inspect each one. Select a row through disconnect, reorder, resize, a stale
   poll and restored reachability. Scroll within a host across refreshed status and
-  verify selecting another host resets its detail position.
+  verify selecting another host resets its detail position. Check Hosts startup, numbered
+  tabs from table and detail focus, Events startup with `--ticket`, and the return tab
+  after clearing a ticket or queue filter.
 - **Live Threads previews** (`ThreadPreviewTests`, `StreamRelayTests` and
   `tools/air-top/check-navigation.py --relay`): hold ordinary streams after
   reasoning, tool name and argument fragments and verify the selected prompt and
