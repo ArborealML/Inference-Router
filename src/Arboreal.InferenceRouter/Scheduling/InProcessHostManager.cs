@@ -186,6 +186,16 @@ internal sealed partial class InProcessHostManager
     internal ExactTicketAdmission.DomainSnapshot? Snapshot(string engine) => _members.TryGetValue(engine, out var enrollment)
         ? Admission.Snapshot(enrollment.Domain) : _remoteEngines.TryGetValue(engine, out var remote) ? Admission.Snapshot(remote.Domain) : null;
 
+    // Caller holds Admission.Gate, as at the exact acceptance cut.
+    internal bool CanAccept(EngineRuntime runtime, string model, string? profile, RouterTicket ticket)
+    {
+        if (profile is null || Recipe(runtime.Name, model, profile) is null) return false;
+        var remote = _remoteEngines.GetValueOrDefault(runtime.Name);
+        if (remote is not null && !CanReachRemote(runtime.Name)) return false;
+        var domain = remote?.Domain ?? _members[runtime.Name].Domain;
+        return Admission.CanBeginTransition(domain, ticket, _commissioned.GetValueOrDefault(domain), remote is not null);
+    }
+
     internal Transition? TryAccept(string engine, string model, string profile, RouterTicket? ticket, CancellationToken ct,
         VerifiedDispatchTarget? expected = null, InferenceRequest? request = null)
     {

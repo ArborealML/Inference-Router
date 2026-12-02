@@ -329,6 +329,11 @@ public static class RouterConfigLoader
                         "scheduler.switch_wait_timeout_ms must be >= 0 (0 lets a request wait through the whole model load)");
                 sc.SwitchWaitTimeoutMs = v8;
             }
+            if (sched.FairnessWaitMs is { } fairnessWait)
+            {
+                if (fairnessWait < 0) throw new RouterConfigException("scheduler.fairness_wait_ms must be >= 0");
+                sc.FairnessWaitMs = fairnessWait;
+            }
             cfg.Scheduler = sc;
         }
 

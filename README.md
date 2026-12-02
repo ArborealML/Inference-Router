@@ -72,7 +72,7 @@ an authenticating TLS proxy or an enrolled protected listener. See the
 ## Features
 
 - **Inference and model discovery.** Use buffered or SSE chat, legacy text completions, and model discovery covering configured and last-observed models per engine. AIR preserves complete SSE blocks and reports an interrupted stream. Stream buffer and upstream idle limits are configurable. [HTTP reference](SPEC.md#6-http-surface-server-project)
-- **Queues, priorities and capacity.** Named threads share scheduling limits. Raise queued work's priority, request a context minimum or exact serving profile, and see which eligible routes are busy. Independent routes can keep serving while another route waits. Ordinary queue waits default to one hour. [Queue semantics](SPEC.md#55-queue-semantics)
+- **Queues, priorities and capacity.** Named threads share scheduling limits. Raise queued work's priority, request a context minimum or exact serving profile, and see which eligible routes are busy. Independent routes can keep serving while another route waits. After two minutes by default, the oldest eligible ticket takes precedence for competing capacity. Ordinary queue waits default to one hour. [Queue semantics](SPEC.md#55-queue-semantics)
 - **Lifecycle ownership.** Forward to externally managed backends, use a delegated selector, or let AIR manage a pinned Docker recipe. Named profiles can have different launch settings even when their context and slot counts match. A queued request can drive an eligible local model switch and receive the reply on its original connection. [Local model switching](docs/local-model-switching.md)
 - **Hosted model capacity.** Forward-only endpoints can advertise a separate context window for each loaded model. AIR checks the selected model at dispatch, applies a shared configured concurrency cap, and reports a missing capacity declaration or an insufficient window. [Hosted configuration and fit](SPEC.md#76-serving-profiles-and-context-window-escalation)
 - **Shared model selectors.** Enroll exact engine and model pairs under one selector. AIR chooses among the permitted placements using each variant’s context window and current capacity. Scoped discovery reports eligible concrete placements, and exact model IDs keep their existing meaning. [Configuration and protected routing](SPEC.md#7-configuration-toml)
@@ -91,9 +91,10 @@ an authenticating TLS proxy or an enrolled protected listener. See the
 ### In progress
 
 Ordinary named chat on a router-owned local Docker engine can give a matching tool result one
-brief opportunity to reuse the resident. Grace defaults to 500 ms and the chain can start a
-preferred turn while it has used less than 15 seconds of engine service. Higher priority and
-accepted drains still win, and spare slots can run other work. Set `tool_continuation_grace_ms = 0`
+opportunity to reuse the resident. While competing work waits for the last lane, AIR draws every
+500 ms by default. The first draw keeps the lane with 80% probability. Later draws increasingly
+weigh priority and queue age. An eligible tool result can claim immediately. Accepted drains and
+overdue requests take precedence, and spare slots stay available. Set `tool_continuation_grace_ms = 0`
 on the engine to restore ordinary ordering. Paired live client qualification is pending.
 [Queue semantics](SPEC.md#55-queue-semantics)
 

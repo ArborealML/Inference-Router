@@ -152,6 +152,7 @@ public partial class ConfigLoaderTests
         Assert.Equal(100, cfg.DefaultPriority.Sub);
         Assert.Equal(7, cfg.Scheduler.MaxQueuePerModel);
         Assert.Equal(60_000, cfg.Scheduler.SwitchWaitTimeoutMs);
+        Assert.Equal(120_000, cfg.Scheduler.FairnessWaitMs);
         Assert.Equal(256, cfg.Scheduler.PrefixAffinityThresholdChars);
 
         var e = cfg.Engines["fake"];
@@ -222,6 +223,20 @@ public partial class ConfigLoaderTests
         Assert.Equal(te.Catalog.Keys, je.Catalog.Keys);
         Assert.Equal(te.Capabilities.MaxContext, je.Capabilities.MaxContext);
         Assert.Equal(te.Capabilities.Vision, je.Capabilities.Vision);
+    }
+
+    [Fact]
+    public void FairnessWaitConfiguresBothFormatsAndRejectsNegativeValues()
+    {
+        const int WaitMs = 500;
+        var toml = TomlConfig.Replace("[scheduler]", "[scheduler]\nfairness_wait_ms = 500", StringComparison.Ordinal);
+        var json = JsonConfig.Replace("\"scheduler\": {", "\"scheduler\": { \"fairness_wait_ms\": 500,", StringComparison.Ordinal);
+        Assert.Equal(WaitMs, RouterConfigLoader.Load(toml, "test.toml").Scheduler.FairnessWaitMs);
+        Assert.Equal(WaitMs, RouterConfigLoader.Load(json, "test.json", isJson: true).Scheduler.FairnessWaitMs);
+
+        var invalid = toml.Replace("fairness_wait_ms = 500", "fairness_wait_ms = -1", StringComparison.Ordinal);
+        Assert.Contains("scheduler.fairness_wait_ms", Assert.Throws<RouterConfigException>(
+            () => RouterConfigLoader.Load(invalid, "test.toml")).Message, StringComparison.Ordinal);
     }
 
     /// <summary>The catalogue probe path is per-engine: llama.cpp-style servers answer `/models` at the

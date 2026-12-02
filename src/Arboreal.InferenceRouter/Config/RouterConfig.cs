@@ -211,9 +211,9 @@ public sealed class EngineDefinition
     /// engine has started answering, a long generation is never cut off — this bounds a wedged
     /// engine, not a slow completion. Over the limit the ticket fails `engine_timeout` (504).</summary>
     public int ResponseTimeoutMs { get; init; } = 600_000;
-    /// <summary>Opportunity for a matching local tool continuation after physical release. Zero disables it.</summary>
+    /// <summary>Local tool continuation contention interval in milliseconds. Zero disables the preference.</summary>
     public int ToolContinuationGraceMs { get; init; } = 500;
-    /// <summary>Physical service in the parent and preferred descendants before preference yields.</summary>
+    /// <summary>Legacy configuration field retained for compatibility.</summary>
     public int ToolContinuationServiceBudgetMs { get; init; } = 15_000;
     /// <summary>HTTP SSE timeout on a pending upstream read after the first byte. Zero disables it.</summary>
     public int StreamIdleTimeoutMs { get; init; }
@@ -288,6 +288,8 @@ public sealed class SchedulerConfig
     public int MaxQueuePerModel { get; set; } = 64;
     public int MaxInflightPerEngine { get; set; } = 8;
     public int PrefixTrieMaxNodes { get; set; } = 8192;
+    /// <summary>Elapsed queue wait before an eligible ticket has precedence over younger contenders.</summary>
+    public int FairnessWaitMs { get; set; } = 120_000;
     /// <summary>Ceiling on how long an admitted request waits for a model switch it triggered
     /// (0 = wait as long as the switch itself takes, which is bounded by the engine's own
     /// `wait_timeout_ms`). The deadline only bounds queue wait, so without this a request can be

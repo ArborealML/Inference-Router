@@ -692,6 +692,27 @@ public sealed class ExactTicketAdmissionTests
     }
 
     [Fact(Timeout = 20_000)]
+    public async Task FairnessRechecksAnAgeCrossingAtExactPreparation()
+    {
+        await using var rig = new Rig(singleModel: true);
+        await rig.ProbeAsync();
+        rig.Router.RegisterThread("older", ThreadPriority.Background());
+        rig.Router.RegisterThread("younger", ThreadPriority.Interactive());
+        var older = await rig.EnqueueAsync("a", "older");
+        rig.Clock.Timestamp = TimeSpan.FromMilliseconds(119_999).Ticks;
+        var younger = await rig.EnqueueAsync("a", "younger");
+        rig.Router.BeforeFairnessCommitForTests = ticket =>
+        {
+            if (ticket == younger) rig.Clock.Timestamp = TimeSpan.FromMilliseconds(120_000).Ticks;
+        };
+
+        Assert.False(rig.Router.TryDispatchOnce());
+        Assert.True(await rig.Prepared[older.Id].Task.WaitAsync(rig.Token));
+        Assert.False(rig.Started[younger.Id].Task.IsCompleted);
+        Assert.Empty(rig.Selected);
+    }
+
+    [Fact(Timeout = 20_000)]
     public async Task ExactTakeChecksMonotonicExpiryWhileTheExpiryTimerHasNotRun()
     {
         var disposed = 0;

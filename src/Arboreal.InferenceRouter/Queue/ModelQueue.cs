@@ -65,6 +65,7 @@ public sealed class ModelQueue
 {
     private readonly object _lock = new();
     private readonly List<QueuedRequest> _heap = [];
+    private QueuedRequest? _earliestEnqueue;
     private readonly int _capacity;
     private readonly Action<QueuedRequest, string> _onReject;
 
@@ -95,6 +96,8 @@ public sealed class ModelQueue
         lock (_lock)
         {
             if (_heap.Count >= _capacity) return false;
+            if (_heap.Count == 0 || _earliestEnqueue is { } current && item.EnqueuedAtTimestamp < current.EnqueuedAtTimestamp)
+                _earliestEnqueue = item;
             _heap.Add(item);
             _heap.Sort(HeadFirst);
             return true;
@@ -109,7 +112,7 @@ public sealed class ModelQueue
             var index = FirstAdmissibleIndex(admission);
             if (index < 0) return null;
             var item = _heap[index];
-            _heap.RemoveAt(index);
+            RemoveExactTakeUnderGate(index);
             return item;
         }
     }
@@ -128,8 +131,9 @@ public sealed class ModelQueue
         lock (_lock) return new(_heap.Count, [.. _heap.Where(static item => !item.Ticket.PendingEnqueuePublication)]);
     }
 
-    internal int FindExactTakeIndexUnderGate(QueuedRequest request, Predicate<QueuedRequest> competes)
+    internal int FindExactTakeIndexUnderGate(QueuedRequest request, Predicate<QueuedRequest>? competes)
     {
+        if (competes is null) return _heap.IndexOf(request);
         for (var i = 0; i < _heap.Count; i++)
         {
             var current = _heap[i];
@@ -142,6 +146,45 @@ public sealed class ModelQueue
     internal bool HasCompetitor(Predicate<QueuedRequest> competes)
     {
         lock (_lock) return _heap.Exists(competes);
+    }
+
+    internal (bool HasOverdue, long? NextEnqueue) ReadFairnessWindow(TimeProvider clock, long now, TimeSpan threshold)
+    {
+        lock (_lock)
+        {
+            if (_heap.Count == 0) return default;
+            if (_earliestEnqueue is { } first && MayReachFairness(first, threshold) &&
+                clock.GetElapsedTime(first.EnqueuedAtTimestamp, now) < threshold) return (false, first.EnqueuedAtTimestamp);
+            var overdue = false;
+            long? next = null;
+            QueuedRequest? earliest = null;
+            foreach (var request in _heap)
+            {
+                var enqueued = request.EnqueuedAtTimestamp;
+                if (earliest is null || enqueued < earliest.EnqueuedAtTimestamp) earliest = request;
+                if (!MayReachFairness(request, threshold)) continue;
+                if (clock.GetElapsedTime(enqueued, now) >= threshold) overdue = true;
+                else if (next is null || enqueued < next) next = enqueued;
+            }
+            _earliestEnqueue = earliest;
+            return (overdue, next);
+        }
+    }
+
+    private static bool MayReachFairness(QueuedRequest request, TimeSpan threshold) =>
+        !request.Ticket.PendingEnqueuePublication && !request.CallerToken.IsCancellationRequested && request.QueueTime > threshold;
+
+    internal bool HasOverdueCompetitor(TimeProvider clock, long now, TimeSpan threshold, Predicate<QueuedRequest> competes)
+    {
+        lock (_lock)
+        {
+            if (_heap.Count == 0 || _earliestEnqueue is { } first &&
+                clock.GetElapsedTime(first.EnqueuedAtTimestamp, now) < threshold) return false;
+            foreach (var request in _heap)
+                if (MayReachFairness(request, threshold) &&
+                    clock.GetElapsedTime(request.EnqueuedAtTimestamp, now) >= threshold && competes(request)) return true;
+            return false;
+        }
     }
 
     internal bool Contains(QueuedRequest request)
@@ -168,7 +211,11 @@ public sealed class ModelQueue
         return index >= 0 && ReferenceEquals(_heap[index], candidate.Request) ? index : -1;
     }
 
-    internal void RemoveExactTakeUnderGate(int index) => _heap.RemoveAt(index);
+    internal void RemoveExactTakeUnderGate(int index)
+    {
+        if (ReferenceEquals(_heap[index], _earliestEnqueue)) _earliestEnqueue = null;
+        _heap.RemoveAt(index);
+    }
 
     private int FirstAdmissibleIndex(Func<RouterThread, bool> admission)
     {
@@ -183,7 +230,7 @@ public sealed class ModelQueue
         {
             var idx = _heap.FindIndex(q => ReferenceEquals(q.Ticket, ticket));
             if (idx < 0) return false;
-            _heap.RemoveAt(idx);
+            RemoveExactTakeUnderGate(idx);
             return true;
         }
     }
@@ -194,7 +241,7 @@ public sealed class ModelQueue
         {
             var idx = _heap.FindIndex(q => q.Ticket.Id == ticketId);
             if (idx < 0) return false;
-            _heap.RemoveAt(idx);
+            RemoveExactTakeUnderGate(idx);
             return true;
         }
     }
@@ -208,6 +255,7 @@ public sealed class ModelQueue
         {
             var all = new List<QueuedRequest>(_heap);
             _heap.Clear();
+            _earliestEnqueue = null;
             return all;
         }
     }
