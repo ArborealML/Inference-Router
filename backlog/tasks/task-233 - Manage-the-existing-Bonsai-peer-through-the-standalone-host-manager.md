@@ -1,23 +1,23 @@
 ---
 id: TASK-233
 title: Manage the existing Bonsai peer through the standalone host manager
-status: Waiting
+status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-28T23:31:00Z'
-updated_date: '2026-11-29T17:06:00Z'
+updated_date: '2026-12-02T07:46:00Z'
 labels: []
 milestone: m-6
 dependencies:
   - TASK-254
-priority: high
+priority: low
 ordinal: 232000
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Wait for TASK-254 to qualify an independently authorized worker at the Docker create-to-start boundary. The primary router can already stream from the peer’s current private service. Physical acceptance requires the standalone manager to own the same measured worker and preserve safe rollback.
+Deferred until the operator designates an inference peer for this work. The previous peer has been repurposed. Preserve the existing adapter evidence and the independent worker-authorization prerequisite for any future qualification.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
