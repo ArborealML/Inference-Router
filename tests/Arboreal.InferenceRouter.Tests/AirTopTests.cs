@@ -124,13 +124,13 @@ public sealed class AirTopTests
         var rows = top.Read().Hosts;
         Assert.Equal(["Host", "Kind", "Availability", "In flight", "Serving"], rows.ColumnNames);
         Assert.Equal(3, rows.Rows);
-        Assert.Equal(["Local host", "Local machine", "Partly ready", "3 known", "one (partial)"], Assert.IsType<string[]>(rows.At(0)?.Cells));
+        Assert.Equal(["Local host", "Local machine", "1/3 engines ready", "3 known", "one (partial)"], Assert.IsType<string[]>(rows.At(0)?.Cells));
         Assert.Contains("Manager link unavailable", rows.At(0)?.Detail, StringComparison.Ordinal);
         Assert.Contains("Reported models one, offline-model", rows.At(0)?.Detail, StringComparison.Ordinal);
         Assert.Equal(["Cloud provider", "Provider", "Unknown", "4", "Configured provider-model"], Assert.IsType<string[]>(rows.At(1)?.Cells));
         Assert.Contains("Physical capacity unknown", rows.At(1)?.Detail, StringComparison.Ordinal);
         var unassigned = Assert.IsType<TopRow>(rows.At(2));
-        Assert.Equal(["Unassigned", "—", "Partly ready", "8", "other"], Assert.IsType<string[]>(unassigned.Cells));
+        Assert.Equal(["Unassigned", "—", "1/2 engines ready", "8", "other"], Assert.IsType<string[]>(unassigned.Cells));
         Assert.Contains("Engine loose-a", unassigned.Detail, StringComparison.Ordinal);
         Assert.Contains("Reported models switching-model", unassigned.Detail, StringComparison.Ordinal);
         Assert.Contains("Switch target next\nManager not accepting work", unassigned.Detail, StringComparison.Ordinal);

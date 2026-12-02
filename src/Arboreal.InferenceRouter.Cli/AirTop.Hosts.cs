@@ -118,7 +118,7 @@ internal sealed partial class AirTop
     {
         int ready = members.Count(static member => EngineReady(member.Gauge));
         if (ready == members.Length) return "Engines ready";
-        if (ready > 0) return "Partly ready";
+        if (ready > 0) return FormattableString.Invariant($"{ready}/{members.Length} engines ready");
         if (members.Any(static member => member.Gauge?.SwitchingToward is not null)) return "Switching";
         return members.Any(static member => member.Gauge?.Healthy is null) ? "Unknown" : "No ready engine";
     }
