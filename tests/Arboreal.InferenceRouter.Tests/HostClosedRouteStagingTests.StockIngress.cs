@@ -389,7 +389,7 @@ public sealed partial class HostClosedRouteStagingTests
         IngressFixtureBackend backend, IngressCutLink link, IngressRoles roles, CancellationToken ct)
     {
         const string model = "await-readiness";
-        Assert.InRange(roles.WriterSettings.DeadlineMs, 1, (int)QueuedRequest.DefaultQueueTime.TotalMilliseconds - 1);
+        Assert.InRange(roles.WriterSettings.DeadlineMs, 1, (int)QueuedRequest.DefaultProtectedQueueTime.TotalMilliseconds - 1);
         Assert.True(backend.Probes > 0);
         var started = Stopwatch.GetTimestamp();
         var opened = link.Opened;
@@ -399,7 +399,7 @@ public sealed partial class HostClosedRouteStagingTests
         Assert.False(responseTask.IsCompleted);
         using var response = await responseTask.WaitAsync(ct);
         var elapsed = Stopwatch.GetElapsedTime(started);
-        Assert.True(elapsed < QueuedRequest.DefaultQueueTime);
+        Assert.True(elapsed < QueuedRequest.DefaultProtectedQueueTime);
         Assert.Equal(HttpStatusCode.RequestTimeout, response.StatusCode);
         Assert.Equal(original, Assert.Single(response.Headers.GetValues(ProtectedIngressProtocol.Ticket)));
         Assert.False(response.Headers.Contains(ProtectedIngressProtocol.Accepted));
