@@ -2667,14 +2667,16 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   `request.cancelled`. The first terminal claim wins, and any capacity reserved for the ticket is
   released once.
 - **Queue deadline.** Admission captures the original monotonic enqueue timestamp and one effective
-  wait duration. Omitted SDK `MaxQueueTime` and ordinary HTTP use 3,600 seconds. Positive SDK values
-  apply exactly, including values longer than one hour. Zero and negative values expire immediately.
+  wait duration. Omitted SDK `MaxQueueTime` and ordinary HTTP use 3,600 seconds. Protected HTTP
+  defaults to 300 seconds, subject to any earlier authenticated ingress or signed tuning deadline.
+  Positive SDK values apply exactly, including values longer than one hour. Zero and negative
+  values expire immediately.
   The independently armed timer expires a queued ticket even when no engine wakes the dispatcher.
   Publication, queue scans and final take check the same elapsed time. At elapsed time equal to or
   greater than the duration, the ticket cannot dispatch. Reordering, preparation and admission
   retries keep the original deadline. A take before expiry ends the queue wait. First byte,
-  running inference and switch waits use their own lifetimes. An earlier authenticated ingress
-  lifetime or caller cancellation can end the ticket first. Expiry emits one `request.failed`
+  running inference and switch waits use their own lifetimes. Caller cancellation can end the
+  ticket first. Expiry emits one `request.failed`
   after `request.enqueued`, with error code `deadline_exceeded`. Queued cancellation or expiry
   preserves the existing physical retirement requirements for outstanding work.
 - **A model nothing here can serve is refused at admission and never joins a queue**: when every engine has
