@@ -866,8 +866,10 @@ class TurnSelectionTest(unittest.TestCase):
                     if failure == 403:
                         self.assertEqual([], [m for m in pi.send("get_available_models")["models"] if m["provider"] == "air"])
                         self.assertTrue(any("Select an available AIR model" in e.get("message", "") for e in pi.seen))
-                        with self.assertRaisesRegex(AssertionError, "No API key found"):
-                            pi.prompt("Do not send after catalog authorization is denied")
+                        pi.prompt("Do not send after catalog authorization is denied")
+                        error = pi.wait(lambda e: e["type"] == "message_end" and e["message"].get("stopReason") == "error")
+                        self.assertIn("no usable context window", error["message"]["errorMessage"])
+                        pi.settled()
                         self.assertEqual(1, len(router.snapshot()))
                         self.assertEqual(saved, context_records(session))
                     else:
