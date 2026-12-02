@@ -1,0 +1,121 @@
+name: Native package identity rehearsal
+on:
+  push:
+    branches: [verify/native-package-readback]
+permissions:
+  contents: read
+env:
+  DOTNET_NOLOGO: "true"
+  DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "true"
+jobs:
+  preflight:
+    name: Record the rehearsal identifier and published source revision
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: v0.0.0-identity-fixture
+      commit: 8993fab8cd6cf68745621b38e730edd358e02bef
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 8993fab8cd6cf68745621b38e730edd358e02bef
+      - name: Record the independent build inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 8993fab8cd6cf68745621b38e730edd358e02bef
+          printf 'Fixture version v0.0.0-identity-fixture, source %s\n' "$(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: build + smoke (${{ matrix.rid }})
+    needs: preflight
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: linux-x64
+            os: ubuntu-24.04
+            exe: air
+          - rid: win-x64
+            os: windows-2022
+            exe: air.exe
+          # Two legs, deliberately. The account has no macOS runner minutes, so a macos-* job queues
+          # forever rather than failing, and the asset gate below would then wait on an archive no
+          # runner ever produces. macOS stays a local build (`dotnet publish -r osx-arm64`); nothing
+          # is published, claimed or gated on it. Add a leg back only with minutes and a leg that runs.
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Always build the exact commit the tag points at, so a dispatch run cannot drift
+          # onto the default branch.
+          ref: ${{ needs.preflight.outputs.commit }}
+      - name: Install the .NET SDK pinned by global.json
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Publish stripped Native AOT (${{ matrix.rid }})
+        env:
+          AIR_RELEASE_TAG: ${{ needs.preflight.outputs.tag }}
+        run: |
+          set -euo pipefail
+          dotnet publish src/Arboreal.InferenceRouter.Cli -c Release -r ${{ matrix.rid }} \
+            -p:PublishAot=true -p:StripSymbols=true -p:DebugSymbols=false -p:DebugType=None \
+            -p:InvariantGlobalization=true "-p:AirReleaseTag=$AIR_RELEASE_TAG" -v minimal 2>&1 | tee aot-${{ matrix.rid }}.log
+          if grep -E "warning (IL|TRIM)" "aot-${{ matrix.rid }}.log"; then
+            echo "::error::AOT publish produced trim/AOT warnings for ${{ matrix.rid }}"
+            exit 1
+          fi
+        shell: bash
+
+      - name: Stage the binary
+        run: |
+          set -euo pipefail
+          src="src/Arboreal.InferenceRouter.Cli/bin/Release/net11.0/${{ matrix.rid }}/publish/${{ matrix.exe }}"
+          test -f "$src" || { echo "::error::$src missing"; exit 1; }
+          mkdir -p dist
+          cp "$src" "dist/${{ matrix.exe }}"
+          ls -l dist
+        shell: bash
+
+      # The same script runs on every platform, on the machine that will run the binary.
+      # It proves the binary starts, validates config without touching sockets, serves the
+      # OpenAI-compatible surface against a fake engine, relays every streamed frame, and maps
+      # an engine failure to 502/engine_error.
+      - name: Smoke-test the binary on ${{ matrix.os }}
+        run: bash tools/ci/smoke.sh "dist/${{ matrix.exe }}"
+        shell: bash
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          tar -czf "air-${{ matrix.rid }}.tar.gz" -C dist "${{ matrix.exe }}"
+          # -b pins the record format across runners. Windows coreutils defaults to binary
+          # mode and writes "<digest> *<name>"; GNU coreutils on Linux defaults to text mode
+          # and writes "<digest>  <name>". The canary run refused a leg whose digest matched
+          # because a byte compare of the whole line saw the mode marker as a mismatch.
+          sha256sum -b "air-${{ matrix.rid }}.tar.gz" > "air-${{ matrix.rid }}.tar.gz.sha256"
+          ls -l "air-${{ matrix.rid }}.tar.gz"
+        shell: bash
+
+      - name: Verify packaged binary identity
+        env:
+          TAG: ${{ needs.preflight.outputs.tag }}
+          COMMIT: ${{ needs.preflight.outputs.commit }}
+        run: |
+          set -euo pipefail
+          extracted="$(mktemp -d)"
+          trap 'rm -rf -- "$extracted"' EXIT
+          tar -xzf "air-${{ matrix.rid }}.tar.gz" -C "$extracted" -- "${{ matrix.exe }}"
+          bash tools/ci/check-air-version.sh "$extracted/${{ matrix.exe }}" "$TAG" "$COMMIT"
+        shell: bash
+
+      - name: Upload release asset
+        uses: actions/upload-artifact@v4
+        with:
+          name: asset-${{ matrix.rid }}
+          path: |
+            air-${{ matrix.rid }}.tar.gz
+            air-${{ matrix.rid }}.tar.gz.sha256
+          retention-days: 14
+          if-no-files-found: error
