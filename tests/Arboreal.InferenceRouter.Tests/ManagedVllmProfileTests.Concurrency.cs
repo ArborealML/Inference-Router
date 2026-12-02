@@ -330,16 +330,44 @@ public sealed partial class ManagedVllmProfileTests
             using var fixture = new Fixture(adopt: true, concurrencyIncumbent: "one");
             var saved = AdmissionConcurrency.Open(path);
             using (var edit = saved.Stage(new("router", "strata", Model), 4)) saved.Commit(edit);
+            var inspectionStarted = ConfigReloadWireTests.Gate();
+            var releaseInspection = ConfigReloadWireTests.Gate();
+            fixture.BeforeInspectForTests = token =>
+            {
+                inspectionStarted.TrySetResult();
+                return releaseInspection.Task.WaitAsync(token);
+            };
             await using (var router = fixture.Start(concurrency: AdmissionConcurrency.Open(path)))
             {
-                Assert.Equal(RouterCore.ConcurrencyStatus.IdleUnverified, router.ReadConcurrency(null, null).Status);
                 var ordinary = await EnqueueWithContextAsync(router, "ordinary", 262_144);
+                try
+                {
+                    await inspectionStarted.Task.WaitAsync(ct);
+                    // Select the fixture's managed resident while the other engine can publish startup health.
+                    var pending = router.ReadConcurrency("router", "strata");
+                    Assert.Equal(RouterCore.ConcurrencyStatus.IdleUnverified, pending.Status);
+                    Assert.Null(pending.Snapshot);
+                    Assert.Null(pending.Tag);
+                    Assert.Equal(0, fixture.App.CompletionCalls);
+                    Assert.Empty(fixture.Writes);
+                }
+                finally { releaseInspection.TrySetResult(); }
+
                 await ordinary.CompletionTask.WaitAsync(ct);
                 Assert.Equal(TicketState.Completed, ordinary.State);
                 var engine = router.Engines["strata"];
-                await ConfigReloadWireTests.WaitUntilAsync(() => engine.Inflight == 0 && engine.InferenceUses == 0, ct);
-                Assert.Equal("idle_unverified", router.ReadConcurrency(null, null).Snapshot!.State);
+                await ConfigReloadWireTests.WaitUntilAsync(
+                    () => engine.Inflight == 0 && engine.InferenceUses == 0 && router.LocalGroup("strata")!.IsIdle, ct);
+                var verified = router.ReadConcurrency("router", "strata");
+                Assert.Equal(RouterCore.ConcurrencyStatus.Ready, verified.Status);
+                Assert.NotNull(verified.Tag);
+                var snapshot = Assert.IsType<AdmissionConcurrencySnapshot>(verified.Snapshot);
+                Assert.Equal("idle_unverified", snapshot.State);
+                Assert.Equal(4, snapshot.Desired);
+                Assert.Equal(1, snapshot.Effective);
+                Assert.Equal(1, snapshot.PhysicalLanes);
                 Assert.Equal(1, engine.ActiveSlots);
+                Assert.Equal(1, fixture.App.CompletionCalls);
                 Assert.Empty(fixture.Writes);
             }
             Assert.False(File.Exists(path + ".idle"));
