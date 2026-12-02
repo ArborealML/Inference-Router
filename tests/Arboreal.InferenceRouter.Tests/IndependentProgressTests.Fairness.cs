@@ -137,12 +137,14 @@ public sealed partial class IndependentProgressTests
         using var local = new FakeEngineHandler { LoadedModels = ["resident"], HoldCompletions = true, TotalSlots = 2,
             AfterHeldCompletionEnteredForTests = () => entered.TrySetResult() };
         using var remote = new FakeEngineHandler { LoadedModels = ["other"] };
-        var provider = new LocalProvider(onLaunch: _ => local.LoadedModels = ["cold"]);
+        var provider = new LocalProvider(onLaunch: target => local.LoadedModels = [target.Model]);
         await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["other"], 2, clock);
         await ProbeAllAsync(router, ct);
         var active = await router.EnqueueAsync("active", Request("resident", "held"), ct);
         Assert.True(router.TryDispatchOnce());
         await entered.Task.WaitAsync(ct);
+        var startupLaunches = provider.Launches;
+        var group = Assert.IsType<LocalLifecycleGroup>(router.LocalGroup("local"));
 
         try
         {
@@ -155,22 +157,22 @@ public sealed partial class IndependentProgressTests
             clock.AdvanceTo(120_000);
 
             Assert.True(router.TryDispatchRound());
-            Assert.Same(oldest, router.LocalGroup("local")?.ReadDrainInterest().Owner);
+            Assert.Same(oldest, group.ReadDrainInterest().Owner);
             Assert.Equal(TicketState.Queued, warm.State);
             await independent.CompletionTask.WaitAsync(ct);
-            Assert.Equal(0, provider.Launches);
+            Assert.Equal(startupLaunches, provider.Launches);
 
             local.ReleaseGate();
             await active.CompletionTask.WaitAsync(ct);
             var localEngine = router.Engines["local"];
-            while (localEngine.Inflight != 0)
+            while (localEngine.Inflight != 0 || !group.IsIdle)
             {
                 ct.ThrowIfCancellationRequested();
                 await Task.Yield();
             }
             Assert.True(router.TryDispatchOnce());
             await oldest.CompletionTask.WaitAsync(ct);
-            Assert.Equal(1, provider.Launches);
+            Assert.Equal(startupLaunches + 1, provider.Launches);
         }
         finally
         {

@@ -519,6 +519,7 @@ public sealed partial class RouterCore : IInferenceRouter
             ReconcileConcurrency();
             if (DispatchRound() == DispatchResult.Dispatched) continue;
 
+            ArmFairnessWake();
             BeforeDispatchParkForTests?.Invoke(false);
             var wake = _dispatchWake.Arm();
             BeforeDispatchParkForTests?.Invoke(true);

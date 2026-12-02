@@ -7,6 +7,7 @@ public sealed partial class RouterCore
 
     private ITimer? _fairnessTimer;
     private long _fairnessCapturedAt;
+    private long? _nextFairnessEnqueue;
 
     internal bool IsFairnessOverdue(QueuedRequest request) => _scheduler is PrefixAwareScheduler &&
         _clock.GetElapsedTime(request.EnqueuedAtTimestamp) >= FairnessThreshold(CurrentGeneration);
@@ -31,24 +32,36 @@ public sealed partial class RouterCore
                 var enqueued = request.EnqueuedAtTimestamp;
                 if (_clock.GetElapsedTime(enqueued, now) >= threshold)
                     (overdue ??= []).Add(new(index, request));
-                else if (next is null || enqueued < next)
+                else if (request.QueueTime > threshold && (next is null || enqueued < next))
                     next = enqueued;
             }
         }
 
         overdue?.Sort(static (a, b) => a.Request.EnqueuedSeq.CompareTo(b.Request.EnqueuedSeq));
-        var due = next is { } future ? threshold - _clock.GetElapsedTime(future) : Timeout.InfiniteTimeSpan;
-        if (next is not null && due <= TimeSpan.Zero)
-        {
-            // The threshold crossed while taking the snapshot. Run the pass again
-            // without relying on timer delivery for a deadline that is already due.
-            SignalDispatch();
-            due = Timeout.InfiniteTimeSpan;
-        }
-        if (_fairnessTimer is { } timer) timer.Change(due, Timeout.InfiniteTimeSpan);
-        else if (due != Timeout.InfiniteTimeSpan)
-            _fairnessTimer ??= _clock.CreateTimer(static state => ((RouterCore)state!).SignalDispatch(), this, due, Timeout.InfiniteTimeSpan);
+        _nextFairnessEnqueue = next;
         return overdue;
+    }
+
+    private void ArmFairnessWake()
+    {
+        if (_scheduler is not PrefixAwareScheduler) return;
+        lock (_gate)
+        {
+            if (_closing) return;
+            var due = _nextFairnessEnqueue is { } future
+                ? FairnessThreshold(CurrentGeneration) - _clock.GetElapsedTime(future) : Timeout.InfiniteTimeSpan;
+            if (_nextFairnessEnqueue is not null && due <= TimeSpan.Zero)
+            {
+                // A threshold crossed after the scan. Retry immediately; a timer for an
+                // already-due instant need not run before the dispatcher parks.
+                SignalDispatch();
+                due = Timeout.InfiniteTimeSpan;
+            }
+            if (_fairnessTimer is { } timer) timer.Change(due, Timeout.InfiniteTimeSpan);
+            else if (due != Timeout.InfiniteTimeSpan)
+                _fairnessTimer ??= _clock.CreateTimer(static state => ((RouterCore)state!).SignalDispatch(), this,
+                    due, Timeout.InfiniteTimeSpan);
+        }
     }
 
     private bool HasFairnessPredecessor(QueuedRequest candidate, EngineRuntime selected, string model,
