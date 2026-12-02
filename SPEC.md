@@ -8,6 +8,8 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.261 — configure Pi output ceilings, local adapter dialects and thinking levels per placement and enforce the resolved allowance on the final request (§13.2).
+- v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
+- v0.12.258 — wait up to one hour by default for ordinary queue admission, from the original monotonic enqueue (§§5.5, 7, 14.1).
 - v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
 - v0.12.256 — open `air top` on Hosts, number the tab shortcuts and show ready-engine counts for mixed host readiness (§§11, 14).
 - v0.12.255 — refuse known catalog models on the ordinary private chat route before queue admission when no trusted placement declares or reports them (§§6, 14).
@@ -2537,6 +2539,8 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   parent’s input transcript with the emitted assistant text and complete ordered call group, then exactly
   one result per unique call ID. Parallel results can arrive in any order. AIR compares bounded
   fingerprints of the original input message bytes, assistant text and function names, IDs and JSON arguments.
+  Within assistant tool arguments, JSON numbers compare by exact decimal value, with separate
+  fingerprints for positive and negative zero. Equivalent fraction and exponent spellings match.
   Absent, null and empty assistant text are equivalent. Providers and clients may omit carried
   reasoning from that assistant message. Changes to the input transcript, unsupported forms and
   overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
@@ -2667,14 +2671,16 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   `request.cancelled`. The first terminal claim wins, and any capacity reserved for the ticket is
   released once.
 - **Queue deadline.** Admission captures the original monotonic enqueue timestamp and one effective
-  wait duration. Omitted SDK `MaxQueueTime` and ordinary HTTP use 300 seconds. Positive SDK values
-  apply exactly, including values over 300 seconds. Zero and negative values expire immediately.
+  wait duration. Omitted SDK `MaxQueueTime` and ordinary HTTP use 3,600 seconds. Protected HTTP
+  defaults to 300 seconds, subject to any earlier authenticated ingress or signed tuning deadline.
+  Positive SDK values apply exactly, including values longer than one hour. Zero and negative
+  values expire immediately.
   The independently armed timer expires a queued ticket even when no engine wakes the dispatcher.
   Publication, queue scans and final take check the same elapsed time. At elapsed time equal to or
   greater than the duration, the ticket cannot dispatch. Reordering, preparation and admission
   retries keep the original deadline. A take before expiry ends the queue wait. First byte,
-  running inference and switch waits use their own lifetimes. An earlier authenticated ingress
-  lifetime or caller cancellation can end the ticket first. Expiry emits one `request.failed`
+  running inference and switch waits use their own lifetimes. Caller cancellation can end the
+  ticket first. Expiry emits one `request.failed`
   after `request.enqueued`, with error code `deadline_exceeded`. Queued cancellation or expiry
   preserves the existing physical retirement requirements for outstanding work.
 - **A model nothing here can serve is refused at admission and never joins a queue**: when every engine has
@@ -4280,7 +4286,7 @@ under the existing route requirements. Tuning and v2 numeric fit require exact
 model identity. A shared v2 request returns `context_fit_unavailable` before
 enqueue or auxiliary probes. Discovery advertises no v2 capability for the selector.
 
-**Ordinary request queue wait.** With no caller deadline option, expiry is due at 300 seconds from
+**Ordinary request queue wait.** With no caller deadline option, expiry is due at 3,600 seconds from
 the original monotonic enqueue timestamp. No dispatch can occur at or after that boundary. The
 same policy applies when every eligible engine is unhealthy and when a healthy forwarding-only
 engine leaves a declared model unloaded with `auto_switch = false`. The timer gives callers a
@@ -6861,6 +6867,9 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   retire the parent after a dispatch round has already reached the first matching child. Verify
   that the first child claims the opportunity ahead of its same-priority duplicate and both
   waiting peers keep their turns before the duplicate.
+  With one lane and a waiting peer, replay a Pi-style tool result after the assistant argument
+  changes from `1.0` or `1e0` to `1`, for both buffered and streaming parent responses. Cover
+  distinct large integers, signed zero, and changed earlier message bytes.
 
 - **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
   `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and
@@ -7220,7 +7229,7 @@ rather than assumed; dispatch progress that cannot spin or starve.
 
 | Bar item | State | Where / what is still open |
 |---|---|---|
-| 1 URI + proven readiness + dispatch progress | **closed** | `EngineRuntime.Combine` supplies the URI join (§7.5). Switch readiness requires health, loaded model and fitting window (§5.3.1). Dispatch and the feed relay are signal-driven. A model known to be impossible is refused before queueing with 503 `model_unavailable` (v0.12.25, v0.12.27). Ordinary expiry is due 300 seconds after original monotonic enqueue, with no dispatch at elapsed time ≥300 seconds. This covers unhealthy engines and a healthy forwarding-only engine with a declared model unloaded and `auto_switch = false` (§7, `OrdinaryQueueExpiryTests`). **Still open:** a request accepted while capability was unknown can keep waiting after absence becomes known, within its queue deadline. |
+| 1 URI + proven readiness + dispatch progress | **closed** | `EngineRuntime.Combine` supplies the URI join (§7.5). Switch readiness requires health, loaded model and fitting window (§5.3.1). Dispatch and the feed relay are signal-driven. A model known to be impossible is refused before queueing with 503 `model_unavailable` (v0.12.25, v0.12.27). Ordinary expiry is due 3,600 seconds after original monotonic enqueue, with no dispatch at elapsed time ≥3,600 seconds. This covers unhealthy engines and a healthy forwarding-only engine with a declared model unloaded and `auto_switch = false` (§7, `OrdinaryQueueExpiryTests`). **Still open:** a request accepted while capability was unknown can keep waiting after absence becomes known, within its queue deadline. |
 | 2 transport discipline | **closed on the request side** | bounded bodies ✔ (`max_request_body_bytes`, 413 `request_body_too_large`, §6); cancellation reaches the engine ✔ (§5.5 wire tests); lifecycle phases are timed ✔ (`stop/wait/call_timeout_ms`, health `timeout_ms`); and every request-side wait now has its own ceiling ✔ (`switch_wait_timeout_ms` for a switch the request triggered — over the ceiling the request fails `switch_failed` with its slot handed back; per-engine `response_timeout_ms` for a turn at the engine — over the ceiling it fails `engine_timeout` 504 and the slot is released, or ends in band when the response had already started). `RequestPhaseTimeoutTests` pins all three outcomes, including that a caller's abort still reports `cancelled` and not a timeout, and that a switch survives the waiter that started it. **Still open:** a wedged *engine process* is noticed through health probes rather than through the request path (§5.3.2), a switch reserves an inference slot rather than its own lifecycle reservation (TASK-25), the HTTP relay limits are opt-in (§6 and §7). Enabling 262,144 bytes and 300,000 ms by default requires the representative 10,000-stream per-engine gap replay with zero false idle expiries and a real HTTP/1.1 and HTTP/2 stopped-reader soak (TASK-30). RequestPhaseTimeoutTests and StreamRelayTests pin the configured timeout and output paths offline |
 | 3 switch serialization + error contract | **closed** | single-flight per engine with `_switchState` reset on every failure path (§5.3.1); error codes and casing pinned by `ErrorContractTests` against the §6.1 table |
 | 4 owned lifecycle | **partly open** | provider seam + coordinator + Docker provider shipped (§5.3.1, §15); request-side phase bounds now exist (§5.5), so a select command that hangs no longer parks traffic indefinitely — the waiting request fails at `switch_wait_timeout_ms` while the switch runs on; **open:** a switch still occupies an inference slot instead of its own lifecycle reservation (TASK-25), and the §5.3.1 non-claims — image identity pinning, mounts/GPU, in-place model mutation, latched failures (TASK-26) |

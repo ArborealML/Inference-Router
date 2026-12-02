@@ -210,7 +210,8 @@ public sealed partial class RouterCore
         var promptChars = PromptCharsProbe(request.Body, request.Stream && policy is null && Previews is not null, out var preview);
         var createdAt = _clock.GetUtcNow();
         var timestamp = ReadQueueTimestamp();
-        var queueTime = opts?.MaxQueueTime ?? QueuedRequest.DefaultQueueTime;
+        var queueTime = opts?.MaxQueueTime ??
+            (policy is null ? QueuedRequest.DefaultOrdinaryQueueTime : QueuedRequest.DefaultProtectedQueueTime);
         while (true)
         {
             ConfigurationGeneration generation;

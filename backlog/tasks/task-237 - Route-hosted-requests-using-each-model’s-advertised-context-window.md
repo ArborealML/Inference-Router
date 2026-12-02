@@ -1,11 +1,11 @@
 ---
 id: TASK-237
 title: Route hosted requests using each model’s advertised context window
-status: Waiting
+status: Done
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-29T01:53:00Z'
-updated_date: '2026-11-29T05:20:00Z'
+updated_date: '2026-12-02T10:44:00Z'
 labels: []
 milestone: m-20
 dependencies: []
@@ -22,10 +22,10 @@ The shared-name routing correction in TASK-245 wakes final qualification. A host
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 A request with a 262144-token minimum streams once on a hosted model advertising 1048576, including when another model shares that endpoint.
-- [ ] #2 Different windows on the same provider are evaluated independently. Missing, stale, conflicting or insufficient evidence cannot authorize a send. A permanently impossible fit has an actionable outcome.
+- [x] #2 Different windows on the same provider are evaluated independently. Missing, stale, conflicting or insufficient evidence cannot authorize a send. A permanently impossible fit has an actionable outcome.
 - [x] #3 The ordinary context minimum confers no physical profile or slot entitlement. Existing private lifecycle proofs and commercial policy, budget and concurrency limits remain enforced.
 - [x] #4 An unusable hosted profile missing a context window, maximum parallelism, or both returns a typed actionable error naming the affected model and missing fields, without waiting for the queue timeout or sending upstream.
-- [ ] #5 A validated hosted route that is full still queues and wakes. A broken alternative cannot prevent another eligible route from serving; transient provider unavailability remains distinct from permanent configuration errors.
+- [x] #5 A validated hosted route that is full still queues and wakes. A broken alternative cannot prevent another eligible route from serving; transient provider unavailability remains distinct from permanent configuration errors.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -39,5 +39,5 @@ Validate incomplete explicit declarations at config load and reload. At request 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The [hosted route correction](https://github.com/ArborealML/Inference-Router/pull/148) returned one 200 and one upstream POST for a fitting request and 409 with zero sends for incomplete capacity. Three discovery-only and legacy-gauge cases failed at 0f07b88 and passed after 3254865. All 50 focused checks and [replacement CI](https://github.com/ArborealML/Inference-Router/actions/runs/46216445619) passed. A newly launched Pi selected a hosted model and streamed over the original request. The integrated native release still rejects a shared name at a larger floor when its local quant is declared first. The explicit hosted alias reaches the commercial canonical ID. Recheck both engine orders after TASK-245 before closing variant-specific discovery and alternate placement.
+The [hosted route correction](https://github.com/ArborealML/Inference-Router/pull/148) qualified model-specific discovery and actionable incomplete-capacity errors. The [shared routing fixture](https://github.com/ArborealML/Inference-Router/blob/main/tests/Arboreal.InferenceRouter.Tests/DirectChatTransportTests.SharedModels.cs) confirms one send to the fitting 1048576-token placement in either catalog order, refusal on the 8192-token variant for a 16384-token minimum, and correct model identity. Twenty-four focused Release cases passed including hosted per-row window withdrawal, temporary unavailability, invalid capacity and wake of the original queued request when the occupied slot releases. Qualification used disposable local providers.
 <!-- SECTION:NOTES:END -->

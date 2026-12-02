@@ -122,7 +122,7 @@ Classes are `background`, `low`, `normal`, `high`, `interactive`, each with an o
 On the ordinary listener, callers can set priority through
 `X-Inference-Priority` or register it with `POST /admin/threads`. Keep that
 listener on loopback or use an authenticating proxy. An ordinary request has
-five minutes to dispatch by default. Set `max_queue_per_model` in
+one hour to dispatch by default. Set `max_queue_per_model` in
 `[scheduler]` to limit waiting requests per model. The default is 64. The
 [queue contract](../SPEC.md#55-queue-semantics) describes limits and priority.
 

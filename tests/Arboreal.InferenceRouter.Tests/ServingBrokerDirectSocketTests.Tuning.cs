@@ -392,6 +392,9 @@ public sealed partial class ServingBrokerDirectSocketTests
             var remainingBody = reader.ReadToEndAsync(caller.Token);
             if (outcome == "queue-deadline")
             {
+                clock.AdvanceTo(299_999);
+                Assert.False(remainingBody.IsCompleted);
+                Assert.Equal(TicketState.Queued, ticket.State);
                 clock.AdvanceTo(300_000);
                 var terminal = await remainingBody.WaitAsync(ct);
                 Assert.Contains("deadline_exceeded", terminal, StringComparison.Ordinal);
