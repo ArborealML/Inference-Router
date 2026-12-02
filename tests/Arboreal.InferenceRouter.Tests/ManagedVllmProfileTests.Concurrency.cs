@@ -293,7 +293,7 @@ public sealed partial class ManagedVllmProfileTests
             {
                 await inspectionStarted.Task.WaitAsync(ct);
                 Assert.Equal(0, new FileInfo(path + ".idle").Length);
-                Assert.Equal(RouterCore.ConcurrencyStatus.IdleUnverified, second.ReadConcurrency(null, null).Status);
+                Assert.Equal(RouterCore.ConcurrencyStatus.IdleUnverified, second.ReadConcurrency("router", "strata").Status);
                 Assert.Empty(fixture.Writes);
                 Assert.Equal(2, fixture.App.CompletionCalls);
                 if (changeIncarnation) fixture.ChangeGenerationAtInspect = 0;
