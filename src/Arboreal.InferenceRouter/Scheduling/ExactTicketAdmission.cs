@@ -213,6 +213,21 @@ internal sealed class ExactTicketAdmission(
             sample.Route == fence.Acquire.Route && resident is not null && resident.Target == sample.Target &&
             resident.Route == sample.Route;
 
+    // Caller holds Gate. Inspect the same acceptance cut used to start an activation.
+    internal bool CanBeginTransition(DomainIdentity identity, RouterTicket? ticket, CommissionedRouteIssuer? issuer, bool remote)
+    {
+        if (_stopped || !_domains.TryGetValue(identity, out var domain) || domain.Transitioning ||
+            domain.ActivationOwner is not null || domain.Tuning is not null || ticket is not null &&
+            (_preparations.ContainsKey(ticket) || HasActivationOwner(ticket))) return false;
+        if (issuer is null)
+            return remote || domain.Preparations == 0 && !domain.Engines.Exists(static engine => engine.PhysicalUses != 0);
+        var uses = domain.CommissionedIncumbent?.Uses;
+        var authority = issuer.Authority;
+        var epoch = authority.ResourceEpoch;
+        return issuer.IsCurrentScope && epoch > 0 &&
+            (uses is null ? authority.IsKnownVacant(epoch) : uses.Stamp.ResourceEpoch == epoch);
+    }
+
     // Called under the admission gate at the queue acceptance cut. No provider work starts here.
     internal bool TryBeginTransition(DomainIdentity identity, RouterTicket? ticket, CommissionedRouteIssuer? issuer,
         TimeSpan drainBudget, out CommissionedHostCut? cut, bool remote = false)
@@ -220,14 +235,9 @@ internal sealed class ExactTicketAdmission(
         lock (Gate)
         {
             cut = null;
-            if (_stopped || !_domains.TryGetValue(identity, out var domain) || domain.Transitioning ||
-                domain.ActivationOwner is not null || domain.Tuning is not null || ticket is not null &&
-                (_preparations.ContainsKey(ticket) || HasActivationOwner(ticket))) return false;
-            if (issuer is null)
-            {
-                if (!remote && (domain.Preparations != 0 || domain.Engines.Exists(static engine => engine.PhysicalUses != 0))) return false;
-            }
-            else
+            if (!CanBeginTransition(identity, ticket, issuer, remote)) return false;
+            var domain = _domains[identity];
+            if (issuer is not null)
             {
                 var incumbent = domain.CommissionedIncumbent;
                 var uses = incumbent?.Uses;
@@ -646,6 +656,9 @@ internal sealed class ExactTicketAdmission(
             !IsOpen(owner) || !OpeningOwnerEligible(owner, observation.Capability)) &&
             (state.Domain.ActivationOwner is not { } activation || ReferenceEquals(activation, claim.Ticket));
     }
+
+    internal bool HoldsDispatchReservation(Claim claim) => StateFor(claim)?.Engine is { } state &&
+        (state.OpeningOwner == claim || ReferenceEquals(state.Domain.ActivationOwner, claim.Ticket));
 
     private bool OpeningOwnerEligible(Claim owner, EngineCapability capability) =>
         CanPrepare(owner) &&

@@ -7,6 +7,7 @@ relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.266 — give the oldest eligible overdue ticket its next competing admission or legal drain across model queues and priority classes (§§5.5, 7, 14).
 - v0.12.265 — read the release smoke fixture's nested context gauge before admitting chat (§14).
 - v0.12.264 — print the CLI's build version and Git revision and verify the packaged executables before release upload (§§11, 14).
 - v0.12.263 — restore the configured Pi context default when a replayed ceiling is no longer configured, preserving valid choices and explicit numeric floors (§13.2).
@@ -2533,6 +2534,21 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   `scheduler_invalid_selection` (HTTP 503).
   A priority update can change that live predecessor order during a round. A measured switch comparison
   also revalidates the captured pending-priority revision before taking its selected ticket.
+- **Overdue admission.** With the built-in scheduler, `scheduler.fairness_wait_ms` sets when
+  a published ticket's original monotonic enqueue age gives it precedence for a competing
+  grant or legal drain. The default is 120,000 ms. Zero gives immediate precedence, and
+  negative values are invalid. Each round tries overdue tickets by original enqueue sequence
+  across priority classes and model queues. The dispatcher checks the live contenders and
+  the threshold again before granting capacity or accepting a drain. Ordinary priority,
+  queue depth, switch-cost ranking and provisional tool holds yield to an eligible overdue
+  contender on a shared resource. Independent routes remain available.
+  Existing accepted reservations, route policy, capacity and metering checks still apply.
+  A blocked contender keeps its original age through rechecks and priority updates. A successful
+  admission consumes its place. A returning tool request starts with its own enqueue age and
+  sequence. One wake covers the next future threshold. Once an overdue ticket is blocked,
+  readiness, deadline, cancellation and other existing eligibility changes wake the dispatcher.
+  Precedence limits bypass by younger tickets when a legal opportunity exists. Service can
+  still wait on older work, physical releases or model readiness, subject to the original queue deadline.
 - A local group can explicitly accept a drain intent for one queued ticket when its active uses
   must finish before activation. The scheduler considers ready alternatives first. Queue removal or
   reassignment retires the intent. An accepted execution keeps its physical lease until cleanup.
@@ -4650,6 +4666,7 @@ auto_switch = true  # allow the router to load a catalog model through its lifec
 
 [scheduler]
 max_inflight_per_engine = 4
+fairness_wait_ms = 120000
 
 [engine.strata]
 kind = "openai-compatible"
@@ -6936,6 +6953,10 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   the existing generation. Cover exact conditional framing, credential precedence, malformed
   replies, and safe error reporting.
 
+- **Overdue admission** (`IndependentProgressTests.Fairness*`): a manual clock pins
+  the threshold at exact take and the next age wake without polling. Competing models and
+  priority classes use original enqueue order. A legal cold drain protects its oldest
+  contender while a separate engine continues serving.
 - **Ordinary local tool continuations** (`LocalLifecycleGroupTests.ToolContinuationClaimsOnceAndAllWaitingPeersKeepTheirTurns`):
   retire the parent after a dispatch round has already reached the first matching child. Verify
   that the first child claims the opportunity ahead of its same-priority duplicate and both

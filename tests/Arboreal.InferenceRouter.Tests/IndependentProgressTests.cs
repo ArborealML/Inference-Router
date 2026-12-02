@@ -9,7 +9,7 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class IndependentProgressTests
+public sealed partial class IndependentProgressTests
 {
     [Theory(Timeout = 20_000)]
     [InlineData(false)]

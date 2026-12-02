@@ -588,6 +588,8 @@ public sealed partial class RouterCore : IInferenceRouter
         QueueRound[] round;
         ConfigurationGeneration generation;
         long pendingPriorityRevision;
+        long capturedAt;
+        List<OverdueCandidate>? overdue;
         lock (_gate)
         {
             if (_closing) return DispatchResult.Parked;
@@ -598,82 +600,33 @@ public sealed partial class RouterCore : IInferenceRouter
                 .Select(static queue => new QueueRound(queue, queue.CaptureRound()))
                 .OrderBy(static entry => entry.Snapshot.Depth)
                 .ThenBy(static entry => entry.Queue.CreationOrdinal)];
+            capturedAt = _clock.GetTimestamp();
+            overdue = CaptureOverdue(round, generation, capturedAt);
         }
 
         var result = DispatchResult.Parked;
-        var comparison = ReadSwitchComparison(generation, pendingPriorityRevision);
+        if (overdue is not null)
+        {
+            foreach (var (index, request) in overdue)
+            {
+                if (_shutdownToken.IsCancellationRequested) return result;
+                var through = index;
+                var transition = DispatchQueueRequest(round, index, request, generation, comparison: null, ref through);
+                if (transition == DispatchResult.Dispatched) result = DispatchResult.Dispatched;
+                if (stopAfterTransition && transition is { } stopped && stopped != DispatchResult.Parked) return stopped;
+            }
+        }
+
+        var threshold = FairnessThreshold(generation);
+        var comparison = result == DispatchResult.Dispatched ? null : ReadSwitchComparison(generation, pendingPriorityRevision);
         for (var index = 0; index < round.Length; index++)
         {
             var through = index;
             foreach (var request in round[index].Snapshot.Requests)
             {
                 if (_shutdownToken.IsCancellationRequested) return result;
-                if (request.Ticket.IsTerminal || _combinedCommercial && request.Ticket.PendingEnqueuePublication) continue;
-                if (request.Ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
-                {
-                    if (ClaimQueuedEnd(request.Ticket, "policy_group_unavailable") == QueueEndClaim.Removed)
-                        SettleQueueEnd(request.Ticket, "policy_group_unavailable", null);
-                    continue;
-                }
-                if (ReadQueueEnd(request) is not null)
-                {
-                    MaybeFailDeadline(request);
-                    continue;
-                }
-                if (request.PrivateOnly && NoPrivateRoute(generation, request.Ticket.Model, request.LogicalIntent))
-                {
-                    if (ClaimQueuedEnd(request.Ticket, PrivateRouteUnavailableCode) == QueueEndClaim.Removed)
-                        SettleQueueEnd(request.Ticket, PrivateRouteUnavailableCode, null, PrivateRouteUnavailable().Message);
-                    continue;
-                }
-                if (TryFailHostedQueuedRequest(request, generation)) continue;
-                var evaluation = new DispatchEvaluation(request);
-                if (request.Ticket.CommercialPreparation is { } metered &&
-                    !ReferenceEquals(generation.Engines.GetValueOrDefault(metered.Engine.Name), metered.Engine))
-                {
-                    if (ClaimQueuedEnd(request.Ticket, "commercial_spend_authority_unavailable") == QueueEndClaim.Removed)
-                        SettleQueueEnd(request.Ticket, "commercial_spend_authority_unavailable", null);
-                    continue;
-                }
-                if (request.Ticket.CommercialPreparation is not null) WithdrawRevokedCommercialPreparation(request);
-                if (_directChat is EnrolledDirectChat && request.CommercialService is { Count: > 0 } &&
-                    !ReadModelRoutes(generation, request).Any(route =>
-                        route.Engine.CanServeModel(route.Model) &&
-                        (_combinedCommercial && request.Ticket.OwnedPolicy is { } enrolled
-                            ? AllowsOwnedRoute(enrolled, route.Engine) : AllowsOwnedRoute(request.Ticket, route.Engine, route.Model))))
-                {
-                    if (ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
-                        SettleQueueEnd(request.Ticket, "policy_route_denied", null);
-                    continue;
-                }
-                if (Volatile.Read(ref request.Ticket.PrivatePreparation) is { } privatePreparation)
-                {
-                    if (!ReferenceEquals(generation.Engines.GetValueOrDefault(privatePreparation.Engine.Name), privatePreparation.Engine))
-                    {
-                        if (ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
-                            SettleQueueEnd(request.Ticket, "policy_route_denied", null);
-                        continue;
-                    }
-                    if (!privatePreparation.Ready)
-                    {
-                        PublishPreparingWait(round[index].Queue, request, generation, privatePreparation.Engine);
-                        continue;
-                    }
-                }
-                if (!evaluation.HasThreadCapacity)
-                {
-                    // This is the same request-scoped view used by ranking, including route policy.
-                    // A full thread never attempts to acquire an engine or group lease.
-                    var infos = BuildEngineInfos(request, generation, comparison, evaluation, inspectionOnly: true);
-                    evaluation.Routes = infos;
-                    evaluation.RecordUnevaluated(infos);
-                    PublishDispatchWait(round[index].Queue, request,
-                        new("thread_concurrency_limit", request.Thread.DisplayId ?? request.Ticket.ThreadId), evaluation, generation);
-                    continue;
-                }
-
-                if (!PrepareAutomaticFit(request, round[index].Queue, generation)) continue;
-                var transition = DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through);
+                if (overdue is not null && _clock.GetElapsedTime(request.EnqueuedAtTimestamp, capturedAt) >= threshold) continue;
+                if (DispatchQueueRequest(round, index, request, generation, comparison, ref through) is not { } transition) continue;
                 if (transition == DispatchResult.Dispatched)
                 {
                     result = transition;
@@ -687,6 +640,77 @@ public sealed partial class RouterCore : IInferenceRouter
             index = through;
         }
         return result;
+    }
+
+    private DispatchResult? DispatchQueueRequest(QueueRound[] round, int index, QueuedRequest request,
+        ConfigurationGeneration generation, SwitchComparison? comparison, ref int through)
+    {
+        if (request.Ticket.IsTerminal || _combinedCommercial && request.Ticket.PendingEnqueuePublication) return null;
+        if (request.Ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
+        {
+            if (ClaimQueuedEnd(request.Ticket, "policy_group_unavailable") == QueueEndClaim.Removed)
+                SettleQueueEnd(request.Ticket, "policy_group_unavailable", null);
+            return null;
+        }
+        if (ReadQueueEnd(request) is not null)
+        {
+            MaybeFailDeadline(request);
+            return null;
+        }
+        if (request.PrivateOnly && NoPrivateRoute(generation, request.Ticket.Model, request.LogicalIntent))
+        {
+            if (ClaimQueuedEnd(request.Ticket, PrivateRouteUnavailableCode) == QueueEndClaim.Removed)
+                SettleQueueEnd(request.Ticket, PrivateRouteUnavailableCode, null, PrivateRouteUnavailable().Message);
+            return null;
+        }
+        if (TryFailHostedQueuedRequest(request, generation)) return null;
+        var evaluation = new DispatchEvaluation(request);
+        if (request.Ticket.CommercialPreparation is { } metered &&
+            !ReferenceEquals(generation.Engines.GetValueOrDefault(metered.Engine.Name), metered.Engine))
+        {
+            if (ClaimQueuedEnd(request.Ticket, "commercial_spend_authority_unavailable") == QueueEndClaim.Removed)
+                SettleQueueEnd(request.Ticket, "commercial_spend_authority_unavailable", null);
+            return null;
+        }
+        if (request.Ticket.CommercialPreparation is not null) WithdrawRevokedCommercialPreparation(request);
+        if (_directChat is EnrolledDirectChat && request.CommercialService is { Count: > 0 } &&
+            !ReadModelRoutes(generation, request).Any(route =>
+                route.Engine.CanServeModel(route.Model) &&
+                (_combinedCommercial && request.Ticket.OwnedPolicy is { } enrolled
+                    ? AllowsOwnedRoute(enrolled, route.Engine) : AllowsOwnedRoute(request.Ticket, route.Engine, route.Model))))
+        {
+            if (ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
+                SettleQueueEnd(request.Ticket, "policy_route_denied", null);
+            return null;
+        }
+        if (Volatile.Read(ref request.Ticket.PrivatePreparation) is { } privatePreparation)
+        {
+            if (!ReferenceEquals(generation.Engines.GetValueOrDefault(privatePreparation.Engine.Name), privatePreparation.Engine))
+            {
+                if (ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
+                    SettleQueueEnd(request.Ticket, "policy_route_denied", null);
+                return null;
+            }
+            if (!privatePreparation.Ready)
+            {
+                PublishPreparingWait(round[index].Queue, request, generation, privatePreparation.Engine);
+                return null;
+            }
+        }
+        if (!evaluation.HasThreadCapacity)
+        {
+            // This is the same request-scoped view used by ranking, including route policy.
+            // A full thread never attempts to acquire an engine or group lease.
+            var infos = BuildEngineInfos(request, generation, comparison, evaluation, inspectionOnly: true);
+            evaluation.Routes = infos;
+            evaluation.RecordUnevaluated(infos);
+            PublishDispatchWait(round[index].Queue, request,
+                new("thread_concurrency_limit", request.Thread.DisplayId ?? request.Ticket.ThreadId), evaluation, generation);
+            return null;
+        }
+
+        if (!PrepareAutomaticFit(request, round[index].Queue, generation)) return null;
+        return DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through);
     }
 
     private DispatchResult DispatchCandidate(QueueRound[] round, int index, QueuedRequest request,
@@ -751,7 +775,7 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             var decision = routes is null ? custom! : routes[routeIndex].Decision;
             var selection = new Selection(index, request, decision);
-            var compared = comparison is not null && decision.SwitchRequired;
+            var compared = comparison is not null && decision.SwitchRequired && !IsFairnessOverdue(request);
             if (comparison is { } cost && compared)
                 selection = OrderEligibleSwitches(round, ref through, selection, cost, generation) with
                 {
@@ -989,9 +1013,14 @@ public sealed partial class RouterCore : IInferenceRouter
         Action? work;
         lock (admission.Gate)
         lock (_gate)
-        lock (queue.Gate)
+        lock (_commercialCapacity?.Gate ?? _gate)
         {
-            work = IsPreparationCandidate(queue, offer.Selection, offer.Engine, generation) ? admission.ReservePreparationWork(offer.Claim) : null;
+            Dictionary<EngineRuntime, PredecessorRoute>? routes = null;
+            if (HasFairnessPredecessor(candidate, offer.Engine, offer.Selection.Model, generation, FairnessCommit.Preparation,
+                _clock.GetTimestamp(), ref routes)) return false;
+            lock (queue.Gate)
+                work = IsPreparationCandidate(queue, offer.Selection, offer.Engine, generation) && PredecessorRoutesAreCurrent(routes)
+                    ? admission.ReservePreparationWork(offer.Claim) : null;
         }
         if (work is null) return false;
         work();
@@ -1002,7 +1031,7 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         var candidate = selection.Request;
         return IsCurrentQueue(queue, candidate, generation) && IsCurrentPriorityComparison(selection) &&
-            IsPendingAndThreadAdmissible(candidate) && queue.FindExactTakeIndexUnderGate(candidate, earlier =>
+            IsPendingAndThreadAdmissible(candidate) && queue.FindExactTakeIndexUnderGate(candidate, IsFairnessOverdue(candidate) ? null : earlier =>
                 _scheduler is PrefixAwareScheduler ? ExactPredecessorCompetes(earlier, candidate, engine, generation)
                     : IsPendingAndThreadAdmissible(earlier)) >= 0;
     }
@@ -1014,6 +1043,7 @@ public sealed partial class RouterCore : IInferenceRouter
         InProcessHostManager.Transition? accepted;
         lock (manager.Admission.Gate)
         lock (_gate)
+        lock (_commercialCapacity?.Gate ?? _gate)
         {
             if (!IsCurrentQueue(queue, candidate, generation) || !IsCurrentPriorityComparison(offer.Selection) ||
                 !IsPendingAndThreadAdmissible(candidate) || !AllowsOwnedRoute(candidate.Ticket, offer.Engine, offer.Selection.Model) ||
@@ -1021,10 +1051,14 @@ public sealed partial class RouterCore : IInferenceRouter
             if (_scheduler is PrefixAwareScheduler && PrefixAwareScheduler.DescribeTarget(candidate,
                 ReadRouteFit(candidate, offer.Engine, offer.Engine.ReadDispatchObservation(), offer.Selection.Model), generation.Settings) !=
                 new PrefixAwareScheduler.Target(SwitchRequired: true, offer.Recipe.Tier)) return false;
+            Dictionary<EngineRuntime, PredecessorRoute>? routes = null;
+            if (HasFairnessPredecessor(candidate, offer.Engine, offer.Selection.Model, generation, FairnessCommit.Activation,
+                _clock.GetTimestamp(), ref routes)) return false;
             lock (queue.Gate)
             {
-                if (queue.FindExactTakeIndexUnderGate(candidate,
-                        earlier => ExactPredecessorCompetes(earlier, candidate, offer.Engine, generation)) < 0) return false;
+                if (queue.FindExactTakeIndexUnderGate(candidate, IsFairnessOverdue(candidate) ? null :
+                        earlier => ExactPredecessorCompetes(earlier, candidate, offer.Engine, generation)) < 0 ||
+                    !PredecessorRoutesAreCurrent(routes)) return false;
                 accepted = manager.TryAccept(offer.Engine.Name, offer.Selection.Model, offer.Recipe.Tier, candidate.Ticket,
                     execution.Token, offer.Recipe, candidate.Request);
             }
@@ -1074,6 +1108,14 @@ public sealed partial class RouterCore : IInferenceRouter
                 return new(TakeResult.QueueChanged);
             if (!AllowsOwnedRoute(candidate.Ticket, engine, model) || !OwnedPreparedFor(candidate.Ticket, engine, model))
                 return new(TakeResult.Ineligible);
+            if (BeforeQueueTakeForTests is { } beforeTake && queue.Contains(candidate) && IsPendingAndThreadAdmissible(candidate))
+                beforeTake(candidate.Ticket);
+            var now = _clock.GetTimestamp();
+            Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
+            if (IsPendingAndThreadAdmissible(candidate) &&
+                HasFairnessPredecessor(candidate, engine, model, generation, FairnessCommit.Admission, now, ref predecessorRoutes, claim))
+                return new(TakeResult.Ineligible, FinalBlocker: new("fairness_predecessor", engine.Name));
+            var overdue = IsFairnessOverdue(candidate);
             var groupRevision = _localGroups.GetValueOrDefault(engine.Name)?.Revision;
             var resourceAware = _scheduler is PrefixAwareScheduler && claim is null;
             ToolContinuationOffer? preferredTurn = null;
@@ -1087,7 +1129,6 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (baseline.Blocker is null && toolRoute.Blocker is { } held)
                     return new(TakeResult.Ineligible, FinalBlocker: held);
             }
-            Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             QueuedRequest? predecessor = null;
             bool Competes(QueuedRequest earlier)
             {
@@ -1110,13 +1151,14 @@ public sealed partial class RouterCore : IInferenceRouter
 
             // The outer order is captured. Order within each still-live queue is current, including
             // a newly published, higher-ranked request. Never acquire two model-queue gates together.
-            if ((resourceAware || claim is not null && _hostManager is not null) && HasEarlierQueueCompetitor(round, prefix, Competes))
+            if (!overdue && (resourceAware || claim is not null && _hostManager is not null) &&
+                HasEarlierQueueCompetitor(round, prefix, Competes))
                 return RefusedByPredecessor();
             lock (queue.Gate)
             {
                 if (!queue.Contains(candidate)) return new(TakeResult.QueueChanged);
                 var terminal = ReadQueueEnd(candidate);
-                var index = queue.FindExactTakeIndexUnderGate(candidate, Competes);
+                var index = queue.FindExactTakeIndexUnderGate(candidate, overdue ? null : Competes);
                 if (index < 0) return RefusedByPredecessor();
                 if (terminal is not null) return RemoveTerminalCandidate(queue, index, candidate, terminal);
                 if (!HasThreadCapacity(candidate.Thread)) return new(TakeResult.Ineligible);
@@ -1131,7 +1173,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (candidate.AutomaticFit is not null && fitted is null) return new(TakeResult.RouteChanged);
 
                 var takenAt = _clock.GetTimestamp();
-                if (resourceAware && (!engine.IsDispatchObservationCurrent(observation) || !PredecessorRoutesAreCurrent(predecessorRoutes)))
+                if (resourceAware && !engine.IsDispatchObservationCurrent(observation) ||
+                    !PredecessorRoutesAreCurrent(predecessorRoutes))
                     return new(TakeResult.RouteChanged);
 
                 var preferred = ReadPreferredProfile(candidate, engine, observation.Capability, model);
@@ -1175,7 +1218,6 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
 
                 var dispatchRevision = _dispatchWake.Revision;
-                BeforeQueueTakeForTests?.Invoke(candidate.Ticket);
                 if (ReadQueueEnd(candidate) is { } end)
                 {
                     // These use reservations have never started. Prepared commercial or exact
@@ -1379,7 +1421,9 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         var candidate = selection.Request;
         var queue = round[selection.QueueIndex].Queue;
+        lock (_admission?.Gate ?? _gate)
         lock (_gate)
+        lock (_commercialCapacity?.Gate ?? _gate)
         {
             if (probe.Group is not { } group || !IsCurrentQueue(queue, candidate, generation) || !IsCurrentPriorityComparison(selection) ||
                 !IsPendingAndThreadAdmissible(candidate)) return null;
@@ -1392,10 +1436,14 @@ public sealed partial class RouterCore : IInferenceRouter
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             bool Competes(QueuedRequest earlier) => CanCompeteFor(earlier, candidate, engine, selection.Model, generation,
                 ref predecessorRoutes, includeDrain: true);
-            if (HasEarlierQueueCompetitor(round, prefix, Competes)) return null;
+            var now = _clock.GetTimestamp();
+            if (HasFairnessPredecessor(candidate, engine, selection.Model, generation, FairnessCommit.Drain,
+                now, ref predecessorRoutes)) return null;
+            var overdue = IsFairnessOverdue(candidate);
+            if (!overdue && HasEarlierQueueCompetitor(round, prefix, Competes)) return null;
             lock (queue.Gate)
             {
-                if (queue.FindExactTakeIndexUnderGate(candidate, Competes) >= 0 &&
+                if (queue.FindExactTakeIndexUnderGate(candidate, overdue ? null : Competes) >= 0 &&
                     ProbeRoute(candidate, engine, selection.Decision, engine.ReadDispatchObservation(), generation).Drain &&
                     PredecessorRoutesAreCurrent(predecessorRoutes) &&
                     group.TryStartDrain(candidate, engine, probe.Profile, selection.Decision.SwitchRequired, revision, selection.Model))
@@ -1653,7 +1701,8 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             var next = through + 1;
             if (round[next].Snapshot.Depth != round[baseline.QueueIndex].Snapshot.Depth) break;
-            var request = Array.Find(round[next].Snapshot.Requests, IsPendingAndThreadAdmissible);
+            var request = Array.Find(round[next].Snapshot.Requests, request => IsPendingAndThreadAdmissible(request) &&
+                !IsFairnessOverdue(request));
             if (request is null)
             {
                 through = next;
@@ -2988,6 +3037,8 @@ public sealed partial class RouterCore : IInferenceRouter
             _shutdownCompletion = completion;
             Volatile.Write(ref _closing, true);
             CloseToolContinuations();
+            _fairnessTimer?.Dispose();
+            _fairnessTimer = null;
             _concurrencyDrainTimer?.Dispose();
             generation = CurrentGeneration;
             housekeeping = _reloadHousekeeping?.Task;

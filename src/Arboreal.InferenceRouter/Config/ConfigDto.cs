@@ -63,6 +63,7 @@ public sealed class SchedulerDto
     [JsonPropertyName("max_inflight_per_engine")][TomlPropertyName("max_inflight_per_engine")] public int? MaxInflightPerEngine { get; set; }
     [JsonPropertyName("prefix_trie_max_nodes")][TomlPropertyName("prefix_trie_max_nodes")] public int? PrefixTrieMaxNodes { get; set; }
     [JsonPropertyName("chars_per_token_estimate")][TomlPropertyName("chars_per_token_estimate")] public double? CharsPerTokenEstimate { get; set; }
+    [JsonPropertyName("fairness_wait_ms")][TomlPropertyName("fairness_wait_ms")] public int? FairnessWaitMs { get; set; }
     [JsonPropertyName("switch_wait_timeout_ms")][TomlPropertyName("switch_wait_timeout_ms")] public int? SwitchWaitTimeoutMs { get; set; }
 }
 

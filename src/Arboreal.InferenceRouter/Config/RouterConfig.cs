@@ -288,6 +288,8 @@ public sealed class SchedulerConfig
     public int MaxQueuePerModel { get; set; } = 64;
     public int MaxInflightPerEngine { get; set; } = 8;
     public int PrefixTrieMaxNodes { get; set; } = 8192;
+    /// <summary>Elapsed queue wait before an eligible ticket has precedence over younger contenders.</summary>
+    public int FairnessWaitMs { get; set; } = 120_000;
     /// <summary>Ceiling on how long an admitted request waits for a model switch it triggered
     /// (0 = wait as long as the switch itself takes, which is bounded by the engine's own
     /// `wait_timeout_ms`). The deadline only bounds queue wait, so without this a request can be

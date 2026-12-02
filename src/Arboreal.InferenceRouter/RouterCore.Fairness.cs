@@ -1,0 +1,174 @@
+namespace Arboreal.InferenceRouter;
+
+public sealed partial class RouterCore
+{
+    private readonly record struct OverdueCandidate(int QueueIndex, QueuedRequest Request);
+    private enum FairnessCommit { Admission, Activation, Preparation, Drain }
+
+    private ITimer? _fairnessTimer;
+    private long _fairnessCapturedAt;
+
+    internal bool IsFairnessOverdue(QueuedRequest request) => _scheduler is PrefixAwareScheduler &&
+        _clock.GetElapsedTime(request.EnqueuedAtTimestamp) >= FairnessThreshold(CurrentGeneration);
+
+    private static TimeSpan FairnessThreshold(ConfigurationGeneration generation) =>
+        TimeSpan.FromMilliseconds(generation.Settings.Scheduler.FairnessWaitMs);
+
+    // Called under the router gate when capturing a round. A blocked overdue ticket has
+    // already received its age wake. Its next wake comes from normal eligibility changes.
+    private List<OverdueCandidate>? CaptureOverdue(QueueRound[] round, ConfigurationGeneration generation, long now)
+    {
+        if (_scheduler is not PrefixAwareScheduler) return null;
+
+        _fairnessCapturedAt = now;
+        var threshold = FairnessThreshold(generation);
+        List<OverdueCandidate>? overdue = null;
+        long? next = null;
+        for (var index = 0; index < round.Length; index++)
+        {
+            foreach (var request in round[index].Snapshot.Requests)
+            {
+                var enqueued = request.EnqueuedAtTimestamp;
+                if (_clock.GetElapsedTime(enqueued, now) >= threshold)
+                    (overdue ??= []).Add(new(index, request));
+                else if (next is null || enqueued < next)
+                    next = enqueued;
+            }
+        }
+
+        overdue?.Sort(static (a, b) => a.Request.EnqueuedSeq.CompareTo(b.Request.EnqueuedSeq));
+        var due = next is { } future ? threshold - _clock.GetElapsedTime(future) : Timeout.InfiniteTimeSpan;
+        if (next is not null && due <= TimeSpan.Zero)
+        {
+            // The threshold crossed while taking the snapshot. Run the pass again
+            // without relying on timer delivery for a deadline that is already due.
+            SignalDispatch();
+            due = Timeout.InfiniteTimeSpan;
+        }
+        if (_fairnessTimer is { } timer) timer.Change(due, Timeout.InfiniteTimeSpan);
+        else if (due != Timeout.InfiniteTimeSpan)
+            _fairnessTimer = _clock.CreateTimer(static state => ((RouterCore)state!).SignalDispatch(), this, due, Timeout.InfiniteTimeSpan);
+        return overdue;
+    }
+
+    private bool HasFairnessPredecessor(QueuedRequest candidate, EngineRuntime selected, string model,
+        ConfigurationGeneration generation, FairnessCommit commit, long now,
+        ref Dictionary<EngineRuntime, PredecessorRoute>? routes, ExactTicketAdmission.Claim? claim = null)
+    {
+        if (_scheduler is not PrefixAwareScheduler) return false;
+
+        var threshold = FairnessThreshold(generation);
+        if (commit == FairnessCommit.Admission &&
+            (ReferenceEquals(candidate.Ticket.LocalDrain, LocalGroup(selected.Name)) && candidate.Ticket.LocalDrain is not null ||
+             candidate.Ticket.CommercialPreparation is { Prepared: not null } spent && ReferenceEquals(spent.Engine, selected) &&
+                spent.Model == model ||
+             claim is { } exact && _admission!.HoldsDispatchReservation(exact))) return false;
+
+        foreach (var queue in _queues.Values)
+            if (queue.MightHaveOverdue(_clock, now, threshold))
+                return FindFairnessPredecessor(candidate, selected, model, generation, commit, now, threshold, ref routes);
+        return false;
+    }
+
+    private bool FindFairnessPredecessor(QueuedRequest candidate, EngineRuntime selected, string model,
+        ConfigurationGeneration generation, FairnessCommit commit, long now, TimeSpan threshold,
+        ref Dictionary<EngineRuntime, PredecessorRoute>? routes)
+    {
+        var overdue = _clock.GetElapsedTime(candidate.EnqueuedAtTimestamp, now) >= threshold;
+        var observedRoutes = routes;
+        foreach (var queue in _queues.Values)
+        {
+            if (queue.HasOverdueCompetitor(_clock, now, threshold, Competes))
+            {
+                routes = observedRoutes;
+                return true;
+            }
+        }
+        routes = observedRoutes;
+        return false;
+
+        bool Competes(QueuedRequest earlier)
+        {
+            if (ReferenceEquals(earlier, candidate) || overdue && earlier.EnqueuedSeq >= candidate.EnqueuedSeq ||
+                !CanCompeteForFairness(earlier, candidate, selected, model, generation, commit, ref observedRoutes)) return false;
+            if (_clock.GetElapsedTime(earlier.EnqueuedAtTimestamp, _fairnessCapturedAt) < threshold) SignalDispatch();
+            return true;
+        }
+    }
+
+    // This eligibility check shares the same route-fit and admission probes as selection.
+    // Tool holds and soft priorities are revocable when a contender reaches its age threshold.
+    private bool CanCompeteForFairness(QueuedRequest earlier, QueuedRequest candidate, EngineRuntime selected,
+        string selectedModel, ConfigurationGeneration generation, FairnessCommit commit,
+        ref Dictionary<EngineRuntime, PredecessorRoute>? routes)
+    {
+        if (!IsPendingAndThreadAdmissible(earlier)) return false;
+        var group = LocalGroup(selected.Name);
+        var admission = _admission;
+        var sameThread = ReferenceEquals(candidate.Thread, earlier.Thread) && earlier.Thread.Inflight + 1 >= earlier.Thread.MaxInflight;
+        var cold = false;
+        var readyAlternative = false;
+        foreach (var (engine, model) in ReadModelRoutes(generation, earlier))
+        {
+            if (!AllowsOwnedRoute(earlier.Ticket, engine, model) || !OwnedPreparedFor(earlier.Ticket, engine, model) ||
+                !ReadTuningAdvice(earlier, engine).Allowed) continue;
+
+            var routeGroup = LocalGroup(engine.Name);
+            var observed = engine.ReadDispatchObservation();
+            if (!ReferenceEquals(engine, selected))
+            {
+                routes ??= [];
+                routes.TryAdd(engine, new(observed, routeGroup, routeGroup?.Revision ?? 0,
+                    engine.HasNamedUse, engine.InferenceUses));
+            }
+            var fit = ReadRouteFit(earlier, engine, observed, model);
+            if (PrefixAwareScheduler.DescribeTarget(earlier, fit, generation.Settings) is not { } target ||
+                target.SwitchRequired && !HasLifecycleRoute(engine, model)) continue;
+            var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
+            if (probe.Blocker is not null && !probe.Drain) continue;
+
+            var sameEngine = ReferenceEquals(engine, selected);
+            var exactRoute = UsesExactAdmission(engine);
+            var sameManagedDomain = admission?.SharesDomain(selected.Name, engine.Name) == true;
+            var conflicts = sameEngine || sameThread || group is not null && ReferenceEquals(group, routeGroup) || sameManagedDomain ||
+                SharesCommercialScope(engine, model, selected, selectedModel);
+            if (admission is not null && (exactRoute ? admission.IsOtherDomain(earlier.Ticket, engine.Name) :
+                admission.HasOutstanding(earlier.Ticket))) continue;
+
+            if (target.SwitchRequired && _hostManager?.Owns(engine.Name) == true || probe.Drain)
+            {
+                if (conflicts && (probe.Drain && commit != FairnessCommit.Preparation ||
+                    _hostManager?.Owns(engine.Name) == true && _hostManager.CanAccept(engine, model,
+                        probe.Profile?.Name ?? engine.DefaultServingTier(model), earlier.Ticket))) cold = true;
+                continue;
+            }
+
+            if (exactRoute)
+            {
+                var route = CaptureAdmissionRoute(engine, model, target.Profile);
+                var window = EngineRuntime.RequiredWindow(probe.Profile, earlier.ExplicitContextMinimum);
+                if (admission!.Capture(earlier, route, target.SwitchRequired, earlier.ExplicitContextMinimum) is not { } stamped ||
+                    !CanTakePreparedOrPrepare(stamped, engine, observed, window, commit, sameManagedDomain)) continue;
+            }
+            else if (commit == FairnessCommit.Preparation) continue;
+
+            // A resident alternative outside the resource in question prevents a speculative
+            // drain claim. The ordered pass still prefers any ready route that does conflict.
+            if (conflicts) return true;
+            readyAlternative = true;
+        }
+
+        return cold && !readyAlternative;
+    }
+
+    private bool CanTakePreparedOrPrepare(ExactTicketAdmission.Claim claim, EngineRuntime engine,
+        EngineRuntime.DispatchObservation observation, long window, FairnessCommit commit, bool sameDomain)
+    {
+        var admission = _admission!;
+        if (!admission.IsOpen(claim) || !AdmissionWindowFits(admission, claim, observation.Capability, window)) return false;
+        if (admission.IsPrepared(claim)) return commit != FairnessCommit.Preparation &&
+            CanTakePrepared(claim, engine, observation, window);
+        return sameDomain && commit == FairnessCommit.Preparation && admission.CanStartPreparation(claim);
+    }
+
+}

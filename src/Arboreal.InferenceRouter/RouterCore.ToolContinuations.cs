@@ -360,6 +360,11 @@ public sealed partial class RouterCore
         superseded = null;
         if (!baseline.Drain && baseline.Blocker is not null || ReadToolOffer(engine) is not { } offer) return baseline;
         var lastLane = IsLastToolContinuationLane(offer, engine, observation, switchRequired || baseline.Drain);
+        if (IsFairnessOverdue(candidate))
+        {
+            if (lastLane) superseded = offer;
+            return baseline;
+        }
         if (MatchesToolOffer(offer, candidate, engine, model, switchRequired))
         {
             var winner = candidate.PriorityNode.Priority;
