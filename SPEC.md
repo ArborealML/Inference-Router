@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.259)
+Status: draft, continuously revised (v0.12.260)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
 - v0.12.259 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor (§§7, 11).
 - v0.12.258 — wait up to one hour by default for ordinary queue admission from the original monotonic enqueue. Preserve the five-minute protected fallback (§§5.5, 7, 14.1).
 - v0.12.257 — preserve queue order among same-priority matches for a local tool continuation (§§5.5, 14).
@@ -2538,6 +2539,8 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   parent’s input transcript with the emitted assistant text and complete ordered call group, then exactly
   one result per unique call ID. Parallel results can arrive in any order. AIR compares bounded
   fingerprints of the original input message bytes, assistant text and function names, IDs and JSON arguments.
+  Within assistant tool arguments, JSON numbers compare by exact decimal value, with separate
+  fingerprints for positive and negative zero. Equivalent fraction and exponent spellings match.
   Absent, null and empty assistant text are equivalent. Providers and clients may omit carried
   reasoning from that assistant message. Changes to the input transcript, unsupported forms and
   overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
@@ -6880,6 +6883,9 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   retire the parent after a dispatch round has already reached the first matching child. Verify
   that the first child claims the opportunity ahead of its same-priority duplicate and both
   waiting peers keep their turns before the duplicate.
+  With one lane and a waiting peer, replay a Pi-style tool result after the assistant argument
+  changes from `1.0` or `1e0` to `1`, for both buffered and streaming parent responses. Cover
+  distinct large integers, signed zero, and changed earlier message bytes.
 
 - **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
   `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and
