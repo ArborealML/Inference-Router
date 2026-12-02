@@ -50,50 +50,94 @@ public sealed partial class HostClosedRouteStagingTests
         }
 
         await InstallAsync(enrollment, financialProof);
-        // The subprocess owns a disposable terminal. Rotate its proof after a financial frame, then require that it is erased.
+        // The subprocess owns a disposable terminal. Select an exact activity row before opening it.
         const string terminal = """
-            import os, pty, select, subprocess, sys, termios, time
-            binary, enrollment, ticket, proof = sys.argv[1:]
+            import errno, os, pty, select, subprocess, sys, termios, time
+            binary, enrollment, ticket, proof, mode = sys.argv[1:]
             master, slave = pty.openpty()
             termios.tcsetwinsize(slave, (52, 150))
             os.environ["TERM"] = "xterm-256color"
-            with subprocess.Popen([binary, 'top', '--read-enrollment', enrollment],
-                                  stdin=slave, stdout=slave, stderr=slave) as child:
+            args = [binary, 'top', '--read-enrollment', enrollment]
+            if mode == 'exact':
+                args += ['--ticket', ticket]
+            with subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave) as child:
+                pending = bytearray()
+
+                def receive(timeout):
+                    if not select.select([master], [], [], timeout)[0]:
+                        return False
+                    try:
+                        chunk = os.read(master, 16384)
+                    except OSError as error:
+                        if error.errno != errno.EIO:
+                            raise
+                        return False
+                    pending.extend(chunk)
+                    return bool(chunk)
+
                 def expect(value, timeout):
-                    seen = b''
                     deadline = time.monotonic() + timeout
-                    while value not in seen and time.monotonic() < deadline:
-                        if select.select([master], [], [], .1)[0]:
-                            seen += os.read(master, 16384)
-                    return value in seen
+                    while (position := pending.find(value)) < 0 and time.monotonic() < deadline:
+                        receive(.1)
+                    if position < 0:
+                        return False
+                    del pending[:position + len(value)]
+                    return True
+
                 try:
-                    assert expect(b'Group in flight', 12), 'missing scoped engine tab'
-                    os.write(master, b'\x1b[C')
-                    assert expect(b'Group queued', 4), 'missing scoped queue tab'
-                    os.write(master, b'\x1b[C')
-                    assert expect(ticket.encode(), 8), 'paid ticket missing from group activity'
-                    # The latest event can be a group-level notice. Inspect ticket rows in the same view.
-                    for row in range(12):
+                    if mode == 'activity':
+                        assert expect(b'[1 Engines]', 12), 'missing scoped engine tab'
+                        assert expect(b'Group in flight', 4), 'missing scoped engine counts'
+                        os.write(master, b'\x1b[C')
+                        assert expect(b'[2 Queues]', 4), 'missing scoped queue tab'
+                        assert expect(b'Group queued', 4), 'missing scoped queue counts'
+                        os.write(master, b'4')
+                        assert expect(b'[4 Threads]', 4), 'missing scoped Threads tab'
+                        assert expect(b'Thread previews are unavailable in this scope.', 4), 'scoped preview boundary missing'
+                        os.write(master, b'5')
+                        assert expect(b'[5 Funding]', 4), 'missing scoped funding tab'
+                        assert expect(b'Writer current yes', 4), 'missing scoped ledger evidence'
+                        os.write(master, b'3')
+                        assert expect(b'[3 Activity]', 4), 'missing scoped activity tab'
+                        # The detail pane displays the selected event's fields separated by spaces.
+                        # Navigate before Enter so a group-only row cannot move focus to details.
+                        selected = b'  ' + ticket.encode() + b'  '
+                        for row in range(16):
+                            if expect(selected, .4):
+                                break
+                            os.write(master, b'\x1b[B')
+                        else:
+                            raise AssertionError('paid ticket row was not selected in group activity')
                         os.write(master, b'\r')
-                        if expect(b'Verified journal settlement', 2):
-                            break
-                        os.write(master, b'\x1b[B')
                     else:
-                        raise AssertionError('group event did not open a ticket receipt')
-                    with open(proof, 'w') as f:
-                        f.write('x' * 43)
-                    assert child.wait(timeout=8) == 1
-                    after = b''
-                    while select.select([master], [], [], .05)[0]:
-                        after += os.read(master, 8192)
-                    assert b'Scoped operator read unavailable' in after
-                    assert b'journal attempt' not in after.split(b'Scoped operator read unavailable')[-1]
+                        assert expect(b'[3 Activity]', 12), 'exact ticket did not open on Activity'
+                        assert expect(b'Writer current unknown', 8), 'group ledger leaked to the read-only proof'
+
+                    heading = b'Ticket ' + ticket.encode() + b'  Completed (micro USD)'
+                    assert expect(heading, 8), 'the exact ticket receipt did not open'
+                    assert expect(b'Verified journal settlement', 4), 'missing ticket settlement evidence'
+                    if mode == 'activity':
+                        os.write(master, b'q')
+                        assert child.wait(timeout=8) == 0
+                    else:
+                        with open(proof, 'w') as f:
+                            f.write('x' * 43)
+                        assert child.wait(timeout=8) == 1
+                        while receive(.05):
+                            pass
+                        assert b'Scoped operator read unavailable' in pending
+                        assert b'journal attempt' not in pending.split(b'Scoped operator read unavailable')[-1]
                 finally:
                     child.kill()
                     os.close(master)
                     os.close(slave)
             """;
-        await using var top = StockChild.Start("python3", "-I", "-c", terminal, binary, path, ticket, Path.Combine(dir, "read.proof"));
-        Assert.True(await top.WaitForExitAsync(ct) == 0, await top.ReadErrorsAsync());
+        foreach (var mode in new[] { "activity", "exact" })
+        {
+            if (mode == "exact") await InstallAsync(enrollment, readProof);
+            await using var top = StockChild.Start("python3", "-I", "-c", terminal, binary, path, ticket,
+                Path.Combine(dir, "read.proof"), mode);
+            Assert.True(await top.WaitForExitAsync(ct) == 0, await top.ReadErrorsAsync());
+        }
     }
 }
