@@ -8,6 +8,7 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.264 — print the CLI's build version and Git revision and verify the packaged executables before release upload (§§11, 14).
+- v0.12.263 — restore the configured Pi context default when a replayed ceiling is no longer configured, preserving valid choices and explicit numeric floors (§13.2).
 - v0.12.262 — apply supported startup-file changes with the authenticated `air reload` command and report the resulting generation (§§7.7, 11, 14).
 - v0.12.261 — configure Pi output ceilings, local adapter dialects and thinking levels per placement and enforce the resolved allowance on the final request (§13.2).
 - v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
@@ -6608,7 +6609,16 @@ ceiling and the ordinary minimum, provided every placement has a known default. 
 is unknown, Pi can fall back to an observed window. For an exact model that fallback supplies
 only the local ceiling. For a shared selector, Pi sends the fallback window as the ordinary
 minimum so the chosen placement can serve its budget. Saved named choices restore their
-configured token count and retain that count if the old tier is later removed or renamed.
+configured token count and retain it across a tier rename or removal when the same capacity
+is still configured. After replaying a branch, Pi compares its saved ceilings with the exact
+configured windows in a fresh catalog and uses the configured default for any withdrawn
+ceiling before capturing a new request. Pi records the correction when the restored branch
+starts a turn. Pi requires a known configured default across all advertised
+placements to make the correction. Failed or unverified discovery, missing rows and
+observed-only capacity supply no new correction evidence. A transient ordinary refresh
+failure retains the last verified catalog for the same branch and scope. Authorization
+denial and scope changes clear it. The correction preserves the routing mode and any explicit
+floor. Already-captured turns keep their own selection.
 Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
 can serve the request regardless of which configured profile supplied the selected window.
 
