@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-lifecycle'
 created_date: '2026-11-27'
-updated_date: '2026-11-28T20:16:00Z'
+updated_date: '2026-12-02T11:25:00Z'
 labels: []
 milestone: m-17
 dependencies: []
@@ -45,9 +45,5 @@ Qualify ordinary requests with incompatible profiles, a shared cap and an indepe
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-[Independent dispatch](https://github.com/ArborealML/Inference-Router/pull/101) qualified HTTP delivery across held local and remote capacity. [Finite rounds](https://github.com/ArborealML/Inference-Router/pull/88) and [scoped preparation](https://github.com/ArborealML/Inference-Router/pull/94) preserve fairness and exclusive claims. Header429WakesOnlyItsAccountAtTheMonotonicDueTime and SharedLimitBlocksOnlyItsScopeAcrossAliases cover scoped commercial admission.
-
-Plan review at 507746d found the global revision check and all-route validity suppress advice on unrelated wakes, while profile switching and completed private preparation can go untracked. Existing snapshots can outlive their evidence. The revised plan addresses those cases and preserves actual final refusals and plugin outcomes.
-
-The [operator readout](https://github.com/ArborealML/Inference-Router/pull/126) passed 115 focused Release cases at 39ede4e. Protected ticket reads expose current advice. The protected event feed retains committed transitions across restart. Review found an undersized loaded model could appear as eligible without a fitting tier. The correction at cd51840 passed 114 focused checks; both no-tier controls failed on 39ede4e. [Nine isolated cases](https://github.com/ArborealML/Inference-Router/actions/runs/46187733259) passed at 94b9bb0, merged as 8aa1df2. Assertions cover both ingresses, a nonzero restart cursor and exact blocked-body counts. Criterion 9 still requires protected wait events. The exact-ticket stream design keeps its scoped cursor separate from anchored lifecycle replay and shares bounded relay capacity.
+The [ordinary operator readout](https://github.com/ArborealML/Inference-Router/pull/126) reports queue advice. Disposable commercial fixtures held provider, account, model and key limits separately. At each limit, an independent provider completed while the original ticket queued, then that ticket resumed exactly once after release. Its HTTP snapshot and SSE wait event agreed on reason, scope, alias and observation ID. The stock terminal displayed the held account and alias. After completion current advice cleared while the historical event remained. Ten existing focused tests passed. No external provider was contacted. Criterion 9 remains open for protected exact-ticket wait history and scoped operator presentation. Protected lifecycle replay keeps its anchored cursor separate from transient wait observations, and the exact-ticket design must share bounded relay capacity. Existing protected restart and isolation evidence is in the [hosted qualification](https://github.com/ArborealML/Inference-Router/actions/runs/46187733259).
 <!-- SECTION:NOTES:END -->

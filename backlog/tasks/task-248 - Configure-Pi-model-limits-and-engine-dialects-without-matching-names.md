@@ -1,11 +1,11 @@
 ---
 id: TASK-248
 title: Configure Pi model limits and engine dialects without matching names
-status: Ready for Review
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T05:29:00Z'
-updated_date: '2026-12-02T11:00:00Z'
+updated_date: '2026-12-02T11:31:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -24,9 +24,9 @@ The default Pi model is now a native user preference. Generation still derives s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Renaming a configured model or engine preserves its output ceiling, supported reasoning controls and serialized request when its declared capabilities remain the same.
-- [ ] #2 The launcher reserve, Pi registry, prompt-fit check and outgoing request use the configured output limit, bounded by the selected context and any smaller caller limit.
-- [ ] #3 Shipped configuration examples and an installation migration preserve existing behavior; an arbitrary new model can be configured without source edits.
+- [x] #1 Renaming a configured model or engine preserves its output ceiling, supported reasoning controls and serialized request when its declared capabilities remain the same.
+- [x] #2 The launcher reserve, Pi registry, prompt-fit check and outgoing request use the configured output limit, bounded by the selected context and any smaller caller limit.
+- [x] #3 Shipped configuration examples and an installation migration preserve existing behavior; an arbitrary new model can be configured without source edits.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -38,5 +38,5 @@ Resolve reasoning presets and output ceilings from the configured concrete place
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Frozen candidate debca1e4 stores placement presets and ceilings in configuration. Fifty Python fixtures and 12 Node tests passed. A disposable migration preserved 13 models in 78 model/window comparisons. Independent review and qualification against installed extension customizations precede installation.
+The [Pi capability change](https://github.com/ArborealML/Inference-Router/pull/215) passed hosted CI and merged. Thirteen local registrations matched across six windows after migration, including six image-capable entries. Captured POSTs verified the configured or smaller caller ceiling even after payload hooks. The installation retained existing launcher customizations. An isolated Pi using the installed extension passed the renamed-model and renamed-engine wire test. The owner received the reload notice.
 <!-- SECTION:NOTES:END -->

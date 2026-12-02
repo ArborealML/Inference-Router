@@ -1,11 +1,11 @@
 ---
 id: TASK-268
 title: Explain same-thread tool returns that miss an active continuation hold
-status: Waiting
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-12-02T10:35:00Z'
-updated_date: '2026-12-02T11:06:00Z'
+updated_date: '2026-12-02T11:21:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -20,8 +20,8 @@ On a single occupied local lane four requests from the finishing thread arrived 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A controlled trace distinguishes a timely matching tool return, a timely nonmatching request and an expired offer without inspecting a live transcript.
-- [ ] #2 Any confirmed false rejection has a focused regression test and an ordinary peer still gets its bounded turn.
+- [x] #1 A controlled trace distinguishes a timely matching tool return, a timely nonmatching request and an expired offer without inspecting a live transcript.
+- [x] #2 Any confirmed false rejection has a focused regression test and an ordinary peer still gets its bounded turn.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -33,5 +33,5 @@ Use a disposable Pi and a local fixture with an already queued peer. Compare exa
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Wake: hosted build and merge of the [standalone fix](https://github.com/ArborealML/Inference-Router/pull/214). Pi's decimal-to-integer replay previously let a peer bypass a tool return at 25 ms. The repaired one-slot fixture inverts this order and gives the peer the next turn. An independent replay, 7000 numeric checks and 158 focused standalone Release cases passed. The installed standalone native binary was verified by process hash and HTTP 200 after draining accepted work. Earlier live misses cannot be attributed from timestamps alone.
+The [standalone scheduling fix](https://github.com/ArborealML/Inference-Router/pull/214) passed hosted CI and merged. Pi's decimal-to-integer replay previously let a peer bypass a tool return at 25 ms. The repaired one-slot fixture dispatches that return first and the peer next. An independent replay, 7000 decimal comparisons and 158 focused Release cases passed. The installed native binary matched the qualified executable by process hash and returned HTTP 200 after a drain. Earlier live misses cannot be individually attributed from the event timestamps.
 <!-- SECTION:NOTES:END -->
