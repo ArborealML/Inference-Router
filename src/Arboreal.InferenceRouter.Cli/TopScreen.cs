@@ -128,6 +128,7 @@ internal static class TopScreen
             int priorTop = detail.Viewport.Y;
             bool preservePreview = ticket is not null && ticket == lastPreviewTicket && detail.HasFocus;
             bool preserveHost = host is not null && host == lastHost;
+            bool leavingHosts = i != HostsPage && lastHost is not null;
             lastPreviewTicket = ticket;
             lastHost = host;
             updating = true;
@@ -148,6 +149,11 @@ internal static class TopScreen
                 {
                     if (preservePreview) detail.SelectedItem = Math.Clamp(priorLine ?? 0, 0, lines.Length - 1);
                     else detail.MoveEnd(false);
+                }
+                else if (leavingHosts && lines.Length > 0)
+                {
+                    detail.SelectedItem = 0;
+                    detail.ScrollVertical(-detail.Viewport.Y);
                 }
             }
             finally { updating = false; }
