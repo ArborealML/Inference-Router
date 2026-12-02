@@ -5685,8 +5685,8 @@ window. Host inventory and thread previews are unavailable in this mode.
 Group limits, provisional reservations, unresolved exposure and settled amounts are distinct journal
 values in microdollars. Funding also shows whether the writer is current, how many attempts are held
 or quarantined, and how many accounts are uncertain. Each omitted field displays as unknown.
-The enrollment option also accepts `--read-enrollment=FILE`. Changing the Activity selection immediately
-removes the previous selection’s actionable events and ticket detail while the new read is pending. A ticket
+The enrollment option also accepts `--read-enrollment=FILE`. Changing or clearing the Activity selection
+immediately clears the verified ticket title, actionable events and receipt while the new read is pending. A ticket
 shows the available configured-rate estimate, its rate date, the provider's response charge and its
 source, and the verified journal settlement, reservation maximum and disposition for the named attempt.
 Each amount has its own source. A missing amount displays as unknown (JSON null), including a group

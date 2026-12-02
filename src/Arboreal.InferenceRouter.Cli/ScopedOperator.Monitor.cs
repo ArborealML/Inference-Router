@@ -19,7 +19,7 @@ internal static partial class ScopedOperator
         internal void Select(string? target, string? model)
         {
             Selected = new(target, model);
-            Current = Current with { TicketDetail = null, Events = new(Current.Events.ColumnNames, []),
+            Current = Current with { Caption = "AIR | Scoped activity", TicketDetail = null, Events = new(Current.Events.ColumnNames, []),
                 Rows = new(null, Current.Rows.Gauges, []), Filtered = target is not null || model is not null,
                 Scope = target is null ? "Reading selected group activity…" : $"Reading ticket {target}…" };
         }

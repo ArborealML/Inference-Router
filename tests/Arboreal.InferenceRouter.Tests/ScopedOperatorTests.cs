@@ -95,30 +95,34 @@ public sealed class ScopedOperatorTests
         Assert.Contains("Writer current unknown", receipt, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public void SelectingDuringRefreshCannotDisplayOrOpenThePreviousActivity()
+    [Theory]
+    [InlineData("t00000002-0001", null)]
+    [InlineData(null, "selected-model")]
+    [InlineData(null, null)] // Esc clears the selected ticket.
+    public void SelectingDuringRefreshCannotDisplayOrOpenThePreviousActivity(string? target, string? model)
     {
-        var view = new ScopedOperator.MonitorView(null);
+        var view = new ScopedOperator.MonitorView(Ticket);
         var old = view.Selected;
         var row = new TopRow("1", "Event", Ticket, "old ticket", Ticket: Ticket);
-        var prior = view.Current with { Events = new(["Ticket"], [row]), Rows = new(null, [], [row]), TicketDetail = row.Detail };
+        var prior = view.Current with { Caption = $"AIR | Ticket {Ticket} | Scoped group group",
+            Events = new(["Ticket"], [row]), Rows = new(null, [], [row]), TicketDetail = row.Detail };
         view.Publish(old, prior);
         Assert.Equal(Ticket, view.Current.Events.At(0)?.Ticket);
-        view.Select(null, "selected-model");
+        view.Select(target, model);
         var selected = view.Selected;
-        Assert.True(view.Current.Filtered);
-        Assert.Null(view.Current.Events.At(0));
-        Assert.Empty(view.Current.Rows.Activity);
-        Assert.Null(view.Current.TicketDetail);
+        var pending = view.Current;
+        Assert.Equal(target is not null || model is not null, pending.Filtered);
+        Assert.DoesNotContain(Ticket, pending.Caption, StringComparison.Ordinal);
+        Assert.Null(pending.Events.At(0));
+        Assert.Empty(pending.Rows.Activity);
+        Assert.Null(pending.TicketDetail);
         view.Publish(old, prior);
-        Assert.Null(view.Current.Events.At(0));
-        view.Select(null, null);
-        view.Publish(old, prior);
-        Assert.Null(view.Current.Events.At(0));
+        Assert.Same(pending, view.Current);
         view.Revoke();
+        var revoked = view.Current;
         view.Publish(selected, prior);
-        Assert.Null(view.Current.Events.At(0));
-        Assert.Null(view.Current.TicketDetail);
+        Assert.Same(revoked, view.Current);
+        Assert.Null(revoked.TicketDetail);
     }
 
 }

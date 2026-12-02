@@ -58,10 +58,10 @@ public sealed partial class HostClosedRouteStagingTests
             import errno, os, pty, select, subprocess, sys, termios, time
             binary, enrollment, ticket, proof, mode = sys.argv[1:]
             master, slave = pty.openpty()
-            termios.tcsetwinsize(slave, (52, 150))
+            termios.tcsetwinsize(slave, (20 if mode == 'compact' else 52, 150))
             os.environ["TERM"] = "xterm-256color"
             args = [binary, 'top', '--read-enrollment', enrollment]
-            if mode == 'exact':
+            if mode != 'activity':
                 args += ['--ticket', ticket]
             with subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave) as child:
                 pending = bytearray()
@@ -135,10 +135,7 @@ public sealed partial class HostClosedRouteStagingTests
                         assert expect(b'[3 Activity]', 12), 'exact ticket did not open on Activity. ' + diagnostic()
 
                     expect_receipt(8)
-                    if mode == 'activity':
-                        os.write(master, b'q')
-                        assert child.wait(timeout=8) == 0
-                    else:
+                    if mode == 'exact':
                         assert expect(b'Writer current unknown', 4), 'group ledger leaked to the read-only proof. ' + diagnostic()
                         with open(proof, 'w') as f:
                             f.write('x' * 43)
@@ -147,14 +144,17 @@ public sealed partial class HostClosedRouteStagingTests
                             pass
                         assert b'Scoped operator read unavailable' in pending
                         assert b'journal attempt' not in pending.split(b'Scoped operator read unavailable')[-1]
+                    else:
+                        os.write(master, b'q')
+                        assert child.wait(timeout=8) == 0
                 finally:
                     child.kill()
                     os.close(master)
                     os.close(slave)
             """;
-        foreach (var mode in new[] { "activity", "exact" })
+        foreach (var mode in new[] { "activity", "exact", "compact" })
         {
-            if (mode == "exact") await InstallAsync(enrollment, readProof);
+            if (mode != "activity") await InstallAsync(enrollment, readProof);
             await using var top = StockChild.Start("python3", "-I", "-c", terminal, binary, path, ticket,
                 Path.Combine(dir, "read.proof"), mode);
             Assert.True(await top.WaitForExitAsync(ct) == 0, await top.ReadErrorsAsync());
