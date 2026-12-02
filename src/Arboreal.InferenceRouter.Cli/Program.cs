@@ -34,6 +34,7 @@ public static class Program
         if (args.Length == 0) return await RunHelpAsync().ConfigureAwait(false);
         return args[0] switch
         {
+            "--version" => RunVersion(),
             "completion" => await ShellCompletion.RunAsync(args[1..]).ConfigureAwait(false),
             "serve" => await RunServeAsync(args[1..]).ConfigureAwait(false),
             "stop" => await AirBackgroundService.StopAsync(args[1..]).ConfigureAwait(false),
@@ -55,12 +56,19 @@ public static class Program
         };
     }
 
+    private static int RunVersion()
+    {
+        Console.Write("air " + AirBuildIdentity.Version + " (commit " + AirBuildIdentity.Revision + ")\n");
+        return 0;
+    }
+
     private static Task<int> RunHelpAsync()
     {
         Console.WriteLine("""
             arboreal inference router
 
             usage: air [--json] <command> [options]
+                   air --version
 
             Output is readable text by default. Use --json before or after the command for machine output.
             Tune compare --json wraps the existing text in a Report string. Tune plan always writes its

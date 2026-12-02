@@ -33,4 +33,36 @@
     <InternalsVisibleTo Include="Arboreal.InferenceRouter.Tests" />
   </ItemGroup>
 
+  <Target Name="GenerateAirBuildIdentity" BeforeTargets="CoreCompile" DependsOnTargets="InitializeSourceControlInformation">
+    <PropertyGroup>
+      <_AirBuildVersion>development</_AirBuildVersion>
+      <_AirBuildRevision>unknown</_AirBuildRevision>
+      <!-- A source archive nested inside another checkout must not inherit that checkout's revision. -->
+      <_AirBuildRevision Condition="Exists('$(RepoRoot).git') and $([System.Text.RegularExpressions.Regex]::IsMatch('$(SourceRevisionId)', '\A[0-9a-f]{40}\z'))">$(SourceRevisionId)</_AirBuildRevision>
+    </PropertyGroup>
+    <Error Condition="'$(AirReleaseTag)' != '' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(AirReleaseTag)', '\Av[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?\z'))"
+           Text="AirReleaseTag must be a valid release tag (vMAJOR.MINOR.PATCH[-prerelease])." />
+    <Error Condition="'$(AirReleaseTag)' != '' and '$(_AirBuildRevision)' == 'unknown'"
+           Text="An AIR release build requires a full Git revision from the source checkout." />
+    <PropertyGroup>
+      <_AirBuildVersion Condition="'$(AirReleaseTag)' != ''">$(AirReleaseTag)</_AirBuildVersion>
+      <_AirBuildIdentityFile>$(IntermediateOutputPath)AirBuildIdentity.g.cs</_AirBuildIdentityFile>
+      <_AirBuildIdentitySource>
+namespace Arboreal.InferenceRouter.Cli%3B
+
+internal static class AirBuildIdentity
+{
+    internal const string Version = "$(_AirBuildVersion)"%3B
+    internal const string Revision = "$(_AirBuildRevision)"%3B
+}
+      </_AirBuildIdentitySource>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_AirBuildIdentityFile)" Lines="$(_AirBuildIdentitySource)"
+                      Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <Compile Include="$(_AirBuildIdentityFile)" />
+      <FileWrites Include="$(_AirBuildIdentityFile)" />
+    </ItemGroup>
+  </Target>
+
 </Project>

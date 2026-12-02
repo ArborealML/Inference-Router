@@ -11,6 +11,7 @@ and a difference in behaviour between revisions is the step's reading of the sam
 import atexit
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -30,6 +31,7 @@ STEPS = {
     "cleanup": "Remove a half-finished draft",
     "resolve": "Resolve the tag and its commit",
     "preflight_release_check": "Refuse if a release already exists for this tag",
+    "verify_version": "Verify packaged binary identity",
 }
 
 
@@ -43,7 +45,7 @@ def bodies_at(rev):
 
 def extract_bodies(doc):
     out = {}
-    for job in ("release", "preflight"):
+    for job in ("release", "preflight", "build"):
         for step in doc["jobs"][job]["steps"]:
             for key, name in STEPS.items():
                 if step.get("name") == name:
@@ -552,6 +554,44 @@ def gh_log(wd):
     return open(path, encoding="utf-8").read() if os.path.exists(path) else ""
 
 
+def verify_version_cases(body):
+    expected = f"air v0.1.0 (commit {COMMIT_SHA})\n"
+    body = body.replace("${{ matrix.rid }}", "linux-x64").replace("${{ matrix.exe }}", "air")
+    cases = {
+        "match": expected,
+        "wrong_tag": expected.replace("v0.1.0", "v0.1.1"),
+        "wrong_commit": expected.replace(COMMIT_SHA, "b" * 40),
+        "extra_newline": expected + "\n",
+        "control_output": expected + "\x1b[31m::notice::unexpected-output\n",
+    }
+    failures = 0
+    for name, reported in cases.items():
+        wd = os.path.join(ROOT, "version-" + name)
+        tools = os.path.join(wd, "tools", "ci")
+        dist = os.path.join(wd, "dist")
+        os.makedirs(tools)
+        os.makedirs(dist)
+        shutil.copyfile(os.path.join(REPO, "tools", "ci", "check-air-version.sh"),
+                        os.path.join(tools, "check-air-version.sh"))
+        executable = os.path.join(dist, "air")
+
+        def write_version(text):
+            with open(executable, "w", encoding="utf-8") as script:
+                script.write(f"#!/usr/bin/env bash\nset -e\n[[ $# == 1 && $1 == --version ]]\nprintf '%s' {shlex.quote(text)}\n")
+
+        write_version(reported)
+        os.chmod(executable, 0o755)
+        subprocess.run(["tar", "-czf", "air-linux-x64.tar.gz", "-C", "dist", "air"], cwd=wd, check=True)
+        # Even the bad archives have a correctly stamped staged executable left over.
+        write_version(expected)
+        result = run_step(body, wd, step_name="verify_version")
+        ok = ((result.returncode == 0) == (name == "match") and
+              "unexpected-output" not in result.stdout + result.stderr)
+        failures += not ok
+        print(f"{'PASS' if ok else 'FAIL'}  packaged binary: {name} rc={result.returncode}")
+    return failures
+
+
 def main():
     b = bodies()
     fails = 0
@@ -593,6 +633,8 @@ def main():
     if os.environ.get("RELGATE_STAGE_ONLY"):
         print(f"\n{fails} harness failure(s) [stage-step cases only]")
         return 1 if fails else 0
+
+    fails += verify_version_cases(b["verify_version"])
 
     def publish_case(label, env, expect_zero, expect_published, note, bodies=None):
         nonlocal fails

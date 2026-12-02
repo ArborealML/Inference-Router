@@ -148,6 +148,9 @@ executable with a native toolchain installed, run the following command.
 dotnet publish src/Arboreal.InferenceRouter.Cli -c Release -r linux-x64 -p:PublishAot=true
 ```
 
+Run `air --version` to see the release tag or development label and the commit
+embedded in the executable. Builds from source archives report the commit as `unknown`.
+
 Run the focused checks in the [contributor guide](AGENTS.md). The
 [routing library](src/Arboreal.InferenceRouter/) owns queues, scheduling and
 engine state. The [server](src/Arboreal.InferenceRouter.Server/) exposes the
