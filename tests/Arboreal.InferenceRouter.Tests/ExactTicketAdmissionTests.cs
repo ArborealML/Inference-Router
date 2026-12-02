@@ -702,7 +702,7 @@ public sealed class ExactTicketAdmissionTests
         await rig.ProbeAsync();
         var ticket = await rig.EnqueueAsync("a", "expired");
         await rig.PrepareAsync(ticket);
-        rig.Router.BeforeQueueTakeForTests = _ => rig.Clock.Timestamp = TimeSpan.FromSeconds(300).Ticks;
+        rig.Router.BeforeQueueTakeForTests = _ => rig.Clock.Timestamp = TimeSpan.FromSeconds(3_600).Ticks;
 
         Assert.False(rig.Router.TryDispatchOnce());
         await Assert.ThrowsAsync<RouterRequestException>(() => ticket.CompletionTask.WaitAsync(rig.Token));

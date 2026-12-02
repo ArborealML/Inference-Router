@@ -3,7 +3,7 @@ namespace Arboreal.InferenceRouter;
 /// <summary>One queued request with scheduler metadata.</summary>
 public sealed class QueuedRequest
 {
-    internal static readonly TimeSpan DefaultQueueTime = TimeSpan.FromSeconds(300);
+    internal static readonly TimeSpan DefaultQueueTime = TimeSpan.FromHours(1);
     private PrioritizedRequest _priorityNode = null!;
     internal IReadOnlyDictionary<ModelRoute, CommercialRouteOffer>? CommercialService { get; init; }
     internal Dictionary<ModelRoute, string>? CommercialRefusals { get; set; }
