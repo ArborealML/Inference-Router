@@ -277,7 +277,7 @@ def check(binary):
             expect("[2 Engines]", "zulu  healthy")
             server.queue_ready = True
             key("3")
-            expect("[3 Queues]", "fixture-model", "1 queued")
+            expect("[3 Queues]", "│fixture-model│1")
             key("Enter")
             expect("[4 Events]", "reported model fixture-model")
             key("Escape")
