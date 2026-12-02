@@ -1,11 +1,11 @@
 ---
 id: TASK-268
 title: Explain same-thread tool returns that miss an active continuation hold
-status: In Progress
+status: Waiting
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-12-02T10:35:00Z'
-updated_date: '2026-12-02T10:44:00Z'
+updated_date: '2026-12-02T11:06:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -33,5 +33,5 @@ Use a disposable Pi and a local fixture with an already queued peer. Compare exa
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Disposable Pi replays 1.0 and 1e0 as 1 inside tool arguments. With a 25–50 ms return the production matcher rejects the otherwise identical call and dispatches a peer after 500 ms. The unchanged 1 control claims immediately. A changed prior message and a new user turn correctly use ordinary admission. Compare numeric values losslessly in the tool argument fingerprint. Keep distinct values and signed zero distinct. Metadata alone cannot attribute the live cases.
+Wake: hosted build and merge of the [standalone fix](https://github.com/ArborealML/Inference-Router/pull/214). Pi's decimal-to-integer replay previously let a peer bypass a tool return at 25 ms. The repaired one-slot fixture inverts this order and gives the peer the next turn. An independent replay, 7000 numeric checks and 158 focused standalone Release cases passed. The installed standalone native binary was verified by process hash and HTTP 200 after draining accepted work. Earlier live misses cannot be attributed from timestamps alone.
 <!-- SECTION:NOTES:END -->
