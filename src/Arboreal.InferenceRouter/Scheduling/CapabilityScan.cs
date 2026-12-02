@@ -6,7 +6,7 @@ namespace Arboreal.InferenceRouter;
 internal enum NativeLaunchHealth { Pending, Eligible, Unknown, Invalid }
 
 internal sealed record NativeLaunchWatch(SwitchAttemptId Attempt, NativeLaunch Launch, NativeContainerStamp? Baseline,
-    NativeLaunchHealth Health, VllmProcessStamp? ServingProcess = null);
+    NativeLaunchHealth Health, VllmProcessStamp? ServingProcess = null, bool ReusedWithoutIdleProof = false);
 
 internal readonly record struct ServingCapacity(string? Model, long ContextWindow, int TotalSlots, string? Profile)
 {
@@ -125,20 +125,19 @@ internal interface ICapabilitySource
 }
 
 /// <summary>Is this model hopeless here — could no engine in the configuration ever take it? That is a
-/// refusal, so the rule is deliberately one-way: anything unknown (an engine that has never answered the
-/// model probe, a switch still running) or any doubt about the snapshot answers "not hopeless" and the
-/// request waits. Refusing on a moving picture is the failure this class exists to prevent (§5.5).</summary>
+/// refusal, so evidence of a possible route or any doubt about the snapshot answers "not hopeless" and
+/// the request waits. Refusing on a moving picture is the failure this class exists to prevent (§5.5).</summary>
 internal static class CapabilityScan
 {
     /// <summary>A scan that catches a publication mid-pass retries once; a second unstable scan is doubt,
     /// and doubt never refuses.</summary>
     private const int MaxAttempts = 2;
 
-    /// <summary>True only when every engine has answered its probe, none declares the model in its catalog,
-    /// none reports it, none is switching toward it, and no engine published anything while the scan was
-    /// running. Callers that act on true must still claim the ticket (remove it from its queue) before
-    /// failing it: this is a statement about capability, not about queue ownership.</summary>
-    public static bool DefinitelyHopeless(IReadOnlyList<ICapabilitySource> engines, string model)
+    /// <summary>True only when no engine declares or reports the model or is switching toward it, and no
+    /// engine published during the scan. By default every engine must also be healthy. For a known catalog
+    /// name on the private route, an unavailable engine can keep the request waiting with model evidence.
+    /// Callers that act on true must still claim a queued ticket before failing it.</summary>
+    public static bool DefinitelyHopeless(IReadOnlyList<ICapabilitySource> engines, string model, bool requireHealthy = true)
     {
         // Vacuous truth is still a lie: with no engines there is nothing to have answered, so nothing is
         // hopeless. Config validation forbids zero engines, and this stays as the guard rather than a
@@ -152,7 +151,7 @@ internal static class CapabilityScan
             {
                 // One read of one snapshot per engine: this engine's whole answer is from a single instant.
                 var cap = e.Capability;
-                if (!cap.Healthy) return false;
+                if (!cap.Healthy && requireHealthy) return false;
                 if (cap.SwitchingToward is { } toward
                     && string.Equals(toward, model, StringComparison.OrdinalIgnoreCase)) return false;
                 if (e.DeclaresModel(model)) return false;
@@ -164,8 +163,7 @@ internal static class CapabilityScan
                 }
             }
 
-            // Every version unchanged across the whole pass ⇒ no engine published during it (versions only
-            // ever increment), so "all healthy, none can serve" is one state, not a splice of two.
+            // Versions only increase. Equal stamps prove the observations came from one state.
             if (Stamp(engines) == stampBefore) return true;
         }
 

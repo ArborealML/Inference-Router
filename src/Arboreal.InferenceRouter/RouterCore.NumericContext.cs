@@ -87,21 +87,26 @@ public sealed partial class RouterCore
                 else unknown = true;
                 continue;
             }
-            if (Volatile.Read(ref _pendingFitReads) >= MaximumPendingFitReads || !engine.TryEnterMayaPlan())
+            LocalLifecycleGroup.Lease? lease;
+            lock (_gate)
             {
-                pending = true;
-                continue;
-            }
-            var lease = group?.TryReserveResidentRead(request, engine);
-            if (group is not null && lease is null)
-            {
-                engine.ExitMayaPlan();
-                pending = true;
-                continue;
+                if (_serviceRestartCommitted || ConcurrencyFenced(engine) ||
+                    Volatile.Read(ref _pendingFitReads) >= MaximumPendingFitReads || !engine.TryEnterMayaPlan())
+                {
+                    pending = true;
+                    continue;
+                }
+                lease = group?.TryReserveResidentRead(request, engine);
+                if (group is not null && lease is null)
+                {
+                    engine.ExitMayaPlan();
+                    pending = true;
+                    continue;
+                }
+                Interlocked.Increment(ref _pendingFitReads);
             }
             var attempt = new AutomaticMayaFit.Attempt(generation, capability);
             frozen.Attempts[engine] = attempt;
-            Interlocked.Increment(ref _pendingFitReads);
             pending = true;
             _ = Task.Run(() => ReadAutomaticFitAsync(request, engine, frozen, attempt, lease), CancellationToken.None);
         }
@@ -192,11 +197,11 @@ public sealed partial class RouterCore
         new("deadline_exceeded", "the protected request deadline expired");
 
     private void RequireNumericCandidates(ConfigurationGeneration generation, string model, long floor, OwnedTicketPolicy? policy,
-        LogicalModelIntent? logical)
+        LogicalModelIntent? logical, bool privateOnly)
     {
         var anyQualified = false;
         var anyUnknownWindow = false;
-        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical))
+        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical, privateOnly))
         {
             if (!SupportsNumericCandidate(engine, concrete, policy)) continue;
             anyQualified = true;

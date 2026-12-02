@@ -81,8 +81,14 @@ internal sealed class TopTable(string[] headers, TopRow[] items) : ITableSource
 
 internal static class TopScreen
 {
-    private const int ThreadsPage = 3;
-    private const int HostsPage = 4;
+    private enum Page { Hosts, Engines, Queues, Events, Threads }
+
+    private static readonly (Page View, string Title, Key Shortcut)[] OrdinaryTabs =
+        [(Page.Hosts, "1 Hosts", Key.D1), (Page.Engines, "2 Engines", Key.D2), (Page.Queues, "3 Queues", Key.D3),
+         (Page.Events, "4 Events", Key.D4), (Page.Threads, "5 Threads", Key.D5)];
+    private static readonly (Page View, string Title, Key Shortcut)[] ScopedTabs =
+        [(Page.Engines, "1 Engines", Key.D1), (Page.Queues, "2 Queues", Key.D2), (Page.Events, "3 Activity", Key.D3),
+         (Page.Threads, "4 Threads", Key.D4), (Page.Hosts, "5 Funding", Key.D5)];
 
     internal static void Run(Func<TopFrame> read, Action<TopRow> open, Action back, bool follow, Action<bool, string?> watch,
         bool scoped = false, Func<bool>? stopped = null)
@@ -94,12 +100,14 @@ internal static class TopScreen
         table.Style.AlwaysShowHeaders = true;
         using var detail = new ListView { Y = Pos.Bottom(table), Width = Dim.Fill(), Height = Dim.Fill(1) };
         using var help = new Label { Y = Pos.AnchorEnd(1), Width = Dim.Fill(),
-            Text = "←/→ tabs  ↑/↓ rows  Enter inspect  Tab details  Esc back  q quit" };
+            Text = "1–5 or ←/→ tabs  ↑/↓ rows  Enter inspect  Tab details  Esc back  q quit" };
         window.Add(table, detail, help);
-        string[] titles = scoped ? ["Engines", "Queues", "Activity", "Threads", "Funding"] : ["Engines", "Queues", "Events", "Threads", "Hosts"];
-        var labels = new Label[titles.Length];
-        var positions = new (string? Id, int Row, int Top, int Column)[titles.Length];
-        int page = follow ? 2 : 0;
+        var tabs = scoped ? ScopedTabs : OrdinaryTabs;
+        var labels = new Label[tabs.Length];
+        var positions = new (string? Id, int Row, int Top, int Column)[tabs.Length];
+        int events = Array.FindIndex(tabs, static tab => tab.View == Page.Events);
+        int startingTab = follow ? events : 0;
+        int tabIndex = startingTab;
         TopFrame frame = read();
         TopFrame? drawn = null;
         bool updating = false;
@@ -114,25 +122,25 @@ internal static class TopScreen
         void ShowDetail()
         {
             if (updating) return;
-            int i = page;
+            var page = tabs[tabIndex].View;
             var selected = Selected();
-            string? ticket = i == ThreadsPage ? selected?.PreviewTicket : null;
-            string? host = i == HostsPage ? selected?.Id : null;
-            if (!scoped) watch(i == ThreadsPage, ticket);
-            string text = selected?.Detail ?? (i switch
+            string? ticket = !scoped && page == Page.Threads ? selected?.PreviewTicket : null;
+            string? host = page == Page.Hosts ? selected?.Id : null;
+            if (!scoped) watch(page == Page.Threads, ticket);
+            string text = selected?.Detail ?? (page switch
             {
-                1 => "No queued requests.",
-                2 => "No observed events.",
-                ThreadsPage => scoped ? "No group threads reported. Thread previews are unavailable in this scope." : "No streamed chat requests yet.",
-                HostsPage => frame.HostsMessage,
+                Page.Queues => "No queued requests.",
+                Page.Events => "No observed events.",
+                Page.Threads => scoped ? "No group threads reported. Thread previews are unavailable in this scope." : "No streamed chat requests yet.",
+                Page.Hosts => frame.HostsMessage,
                 _ => "Waiting for engine status.",
             });
-            if (i == ThreadsPage && frame.PreviewError is { } error) text = "Preview unavailable (" + error + ")\n" + text;
-            if (i == 2) text = (frame.TicketDetail is { } ticketDetail ? ticketDetail + "\n" : "") + frame.Scope + "\n" + text;
+            if (page == Page.Threads && frame.PreviewError is { } error) text = "Preview unavailable (" + error + ")\n" + text;
+            if (page == Page.Events) text = (frame.TicketDetail is { } ticketDetail ? ticketDetail + "\n" : "") + frame.Scope + "\n" + text;
             int width = Math.Max(1, detail.Viewport.Width - 1);
             int height = Math.Max(1, detail.Viewport.Height);
             if (width == lastWidth && string.Equals(text, lastDetail, StringComparison.Ordinal) &&
-                host == lastHost && (i != HostsPage || height == lastHostHeight)) return;
+                host == lastHost && (page != Page.Hosts || height == lastHostHeight)) return;
             lastWidth = width;
             lastDetail = text;
             int priorHeight = lastHostHeight;
@@ -142,13 +150,14 @@ internal static class TopScreen
             int priorTop = detail.Viewport.Y;
             bool preservePreview = ticket is not null && ticket == lastPreviewTicket && detail.HasFocus;
             bool preserveHost = host is not null && host == lastHost;
+            bool leavingHosts = page != Page.Hosts && lastHost is not null;
             lastPreviewTicket = ticket;
             lastHost = host;
             updating = true;
             try
             {
                 detail.SetSource<string>(new(lines));
-                if (i == HostsPage && lines.Length > 0)
+                if (page == Page.Hosts && lines.Length > 0)
                 {
                     int line = preserveHost ? Math.Clamp(priorLine ?? 0, 0, lines.Length - 1) : 0;
                     int maxTop = Math.Max(0, lines.Length - height);
@@ -163,30 +172,35 @@ internal static class TopScreen
                     if (preservePreview) detail.SelectedItem = Math.Clamp(priorLine ?? 0, 0, lines.Length - 1);
                     else detail.MoveEnd(false);
                 }
+                else if (leavingHosts && lines.Length > 0)
+                {
+                    detail.SelectedItem = 0;
+                    detail.ScrollVertical(-detail.Viewport.Y);
+                }
             }
             finally { updating = false; }
         }
         void RememberPosition() =>
-            positions[page] = (Selected()?.Id, Row(), table.RowOffset, table.ColumnOffset);
+            positions[tabIndex] = (Selected()?.Id, Row(), table.RowOffset, table.ColumnOffset);
 
-        TopTable CurrentTable() => page switch
+        TopTable CurrentTable() => tabs[tabIndex].View switch
         {
-            0 => frame.Engines,
-            1 => frame.Queues,
-            2 => frame.Events,
-            HostsPage => frame.Hosts,
+            Page.Engines => frame.Engines,
+            Page.Queues => frame.Queues,
+            Page.Events => frame.Events,
+            Page.Hosts => frame.Hosts,
             _ => frame.Threads,
         };
 
         void RenderTable()
         {
             var source = CurrentTable();
-            var position = positions[page];
+            var position = positions[tabIndex];
             updating = true;
             table.Table = source;
             if (source.Rows > 0)
             {
-                int next = page == 2 && position.Row == 0 ? 0 : source.Locate(position.Id, position.Row);
+                int next = tabIndex == events && position.Row == 0 ? 0 : source.Locate(position.Id, position.Row);
                 table.SetSelection(0, next, false);
                 table.RowOffset = Math.Clamp(position.Top + next - position.Row, 0, source.Rows - 1);
                 table.ColumnOffset = position.Column;
@@ -198,16 +212,19 @@ internal static class TopScreen
         void SelectPage(int next)
         {
             RememberPosition();
-            page = next;
+            tabIndex = next;
             for (int i = 0; i < labels.Length; i++)
-                labels[i].Text = i == page ? "[" + titles[i] + "]" : titles[i];
+                labels[i].Text = i == tabIndex ? "[" + tabs[i].Title + "]" : tabs[i].Title;
             RenderTable();
             table.SetFocus();
         }
-        for (int i = 0; i < titles.Length; i++)
+        int tabX = 0;
+        for (int i = 0; i < tabs.Length; i++)
         {
             int target = i;
-            var label = new Label { X = i * 11, Width = 11, Height = 1 };
+            int width = tabs[i].Title.Length + 3; // Selection brackets and a gap.
+            var label = new Label { X = tabX, Width = width, Height = 1 };
+            tabX += width;
             label.MouseEvent += (_, mouse) =>
             {
                 if (!mouse.IsSingleClicked) return;
@@ -220,7 +237,11 @@ internal static class TopScreen
         bool Draw()
         {
             frame = read();
-            if (stopped?.Invoke() == true) app.RequestStop();
+            if (stopped?.Invoke() == true)
+            {
+                frame = read();
+                app.RequestStop();
+            }
             if (ReferenceEquals(frame, drawn)) return true;
             drawn = frame;
             window.Title = frame.Caption;
@@ -235,13 +256,15 @@ internal static class TopScreen
         }
         detail.ViewportChanged += (_, _) => ShowDetail();
         table.ValueChanged += (_, _) => ShowDetail();
-        int returnPage = 0;
+        int returnTab = 0;
         app.Keyboard.KeyDown += (_, key) =>
         {
-            int i = page;
-            if (key == Key.Q || key == Key.C.WithCtrl) app.RequestStop();
+            int currentTab = tabIndex;
+            int shortcutTab = Array.FindIndex(tabs, tab => key == tab.Shortcut);
+            if (shortcutTab >= 0) SelectPage(shortcutTab);
+            else if (key == Key.Q || key == Key.C.WithCtrl) app.RequestStop();
             else if (key == Key.CursorLeft || key == Key.CursorRight)
-                SelectPage((i + (key == Key.CursorRight ? 1 : titles.Length - 1)) % titles.Length);
+                SelectPage((currentTab + (key == Key.CursorRight ? 1 : tabs.Length - 1)) % tabs.Length);
             else if (key == Key.CursorUp || key == Key.CursorDown)
             {
                 bool down = key == Key.CursorDown;
@@ -265,28 +288,28 @@ internal static class TopScreen
             {
                 if (row.Queue is not null || row.Ticket is not null)
                 {
-                    if (!frame.Filtered || row.Queue is not null) returnPage = i;
+                    if (!frame.Filtered || row.Queue is not null) returnTab = currentTab;
                     open(row);
                     Draw();
-                    SelectPage(2);
+                    SelectPage(events);
                 }
                 else detail.SetFocus();
             }
             else if (key == Key.Esc)
             {
                 if (detail.HasFocus) table.SetFocus();
-                else if (i == 2 && frame.Filtered)
+                else if (currentTab == events && frame.Filtered)
                 {
                     back();
                     Draw();
-                    if (!frame.Filtered) SelectPage(returnPage);
+                    if (!frame.Filtered) SelectPage(returnTab);
                 }
             }
             else return;
             key.Handled = true;
         };
         Draw();
-        SelectPage(follow ? 2 : 0);
+        SelectPage(startingTab);
         app.AddTimeout(TimeSpan.FromMilliseconds(200), Draw);
         app.Run(window);
     }

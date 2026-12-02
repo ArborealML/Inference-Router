@@ -111,6 +111,9 @@ public sealed partial class DockerLifecycleProvider : IEngineLifecycleProvider, 
     internal bool ProjectsCapturedConfig(string engineName, DockerLifecycleConfig configuration) =>
         ReferenceEquals(_cfg, configuration) && string.Equals(_scope.EngineName, engineName, StringComparison.Ordinal);
 
+    internal static void ValidateDaemonAddress(string configured, string engineName) =>
+        _ = ResolveDaemon(configured, engineName);
+
     internal void ValidateScope(string engineName, DockerLifecycleConfig expected)
     {
         if (!string.Equals(_scope.EngineName, engineName, StringComparison.Ordinal))

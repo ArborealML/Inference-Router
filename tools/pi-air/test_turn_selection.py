@@ -1,5 +1,6 @@
 """Check AIR turn selection with the installed Pi and a loopback router fixture."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -15,6 +16,10 @@ import unittest
 ROOT = Path(__file__).resolve().parent
 WINDOWS = {"compact": 8192, "narrow": 32768, "standard": 65536, "wide": 131072}
 MODELS = ["hy4.fixture", "qwen.fixture", "child.fixture", "mixed.fixture", "qwen-3.8-27b"]
+DEEPSEEK = "deepseek-v4.1-flash-1017-maya-xs-v2"
+EFFORT_TOOLS = "Call two tools and retry the continuation"
+EFFORT_HISTORY = {"maya": {"dialect": "llama", "models": {DEEPSEEK: {"effortHistory": "deepseek-v1"}}}}
+
 LARGE_PROMPT = "Large input " + "x" * 35000
 CAP_PROMPT = "Start capped turn"
 CAP_FIT_PROMPT = "Near window with cap " + "x" * 26000
@@ -42,6 +47,9 @@ class FakeRouter(ThreadingHTTPServer):
         self.parallel_tiers = parallel_tiers
         self.engines_override = None
         self.status_engines = []
+        self.private_catalog = False
+        self.private_protocol = None
+        self.private_preflights = []
 
     @contextmanager
     def running(self):
@@ -71,6 +79,16 @@ class RouterHandler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_OPTIONS(self):
+        if self.path != "/v1/chat/completions/private":
+            self.send_error(404)
+            return
+        self.server.private_preflights.append((self.path, self.headers.get("Content-Length")))
+        self.send_response(204)
+        if self.server.private_protocol is not None:
+            self.send_header("X-Air-Private-Route-Protocol", self.server.private_protocol)
+        self.end_headers()
+
     def do_GET(self):
         if self.path.startswith("/admin/events?"):
             self.send_response(200)
@@ -78,7 +96,10 @@ class RouterHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.server.stop_feed.wait()
             return
-        if self.path == "/admin/catalog":
+        if self.path == "/admin/catalog/private" and not self.server.private_catalog:
+            self.write_response(404, "application/json", b"")
+            return
+        if self.path in {"/admin/catalog", "/admin/catalog/private"}:
             profiles = [{"Name": name, "MaxContext": window, "MaxSlots": 1}
                         for name, window in WINDOWS.items()]
             if self.server.numeric:
@@ -114,7 +135,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw_body = self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.loads(raw_body)
         messages = body.get("messages", [])
         summary = any(message["role"] == "system" and
                       message_text(message["content"]).startswith("You are a context summarization assistant.")
@@ -122,7 +144,7 @@ class RouterHandler(BaseHTTPRequestHandler):
         users = [message_text(message["content"]) for message in messages if message["role"] == "user"]
         last_user = users[-1] if users else None
         count = self.server.record({
-            "body": body, "template": body.get("chat_template_kwargs", {}),
+            "body": body, "raw_body": raw_body, "template": body.get("chat_template_kwargs", {}),
             "progress": body.get("return_progress"), "usage_stats": body.get("stream_options", {}).get("continuous_usage_stats"),
             "path": self.path, "model": body.get("model"), "user": last_user, "users": users,
             "thread": self.headers["X-Inference-Thread"], "profile": self.headers["X-Inference-Profile"],
@@ -131,13 +153,21 @@ class RouterHandler(BaseHTTPRequestHandler):
             "preferred": self.headers["X-Inference-Preferred-Profile"],
             "has_tool_result": any(message["role"] == "tool" for message in messages), "summary": summary,
         })
-        if self.path != "/v1/chat/completions":
+        if self.path != "/v1/chat/completions" and not (
+                self.path == "/v1/chat/completions/private" and self.server.private_protocol == "private-only-v1"):
             self.send_error(404)
             return
-        if (last_user in {"start Hy4", CAP_PROMPT} and count == 2) or (summary and self.server.retry_summaries and count == 1):
+        if (last_user in {"start Hy4", CAP_PROMPT, EFFORT_TOOLS} and count == 2) or (summary and self.server.retry_summaries and count == 1):
             self.write_response(503, "application/json", b'{"error":{"message":"fixture overloaded"}}')
             return
-        if last_user in HELD_PROMPTS and count == 1:
+        if last_user == EFFORT_TOOLS and count == 1:
+            delta = {"role": "assistant", "tool_calls": [
+                {"index": i, "id": "call_effort_" + str(i), "type": "function",
+                 "function": {"name": "fixture_hold", "arguments": json.dumps({"immediate": i == 1})}}
+                for i in range(2)
+            ]}
+            finish = "tool_calls"
+        elif last_user in HELD_PROMPTS and count == 1:
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "call_fixture", "type": "function",
                 "function": {"name": "fixture_hold", "arguments": "{}"},
@@ -240,10 +270,10 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None):
+def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
-            "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 10, "provider": {"maxRetries": 0}},
+            "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": retry_delay_ms, "provider": {"maxRetries": 0}},
             "compaction": compaction or {"enabled": False},
         }))
         entry = os.environ.get("AIR_PI_TEST_ENTRY", str(ROOT / "index.mjs"))
@@ -269,9 +299,284 @@ def pi_session(router, compaction=None, numeric_preview=False, session=None, cap
                 pi.close()
 
 
+class EffortHistoryTest(unittest.TestCase):
+    @staticmethod
+    def model(model_id, aliases=()):
+        return {"Id": model_id, "Aliases": list(aliases), "DefaultProfile": "standard",
+                "Profiles": [{"Name": "standard", "MaxContext": 65536, "MaxSlots": 2}]}
+
+    def router(self, **kwargs):
+        router = FakeRouter(**kwargs)
+        router.engines_override = [{"Name": "maya", "Models": [self.model(MODELS[0]), self.model(DEEPSEEK)]}]
+        return router
+
+    def run_prompt(self, pi, prompt):
+        pi.prompt(prompt)
+        pi.settled()
+
+    def markers(self, post):
+        messages = post["body"]["messages"]
+        return [(i, message["content"]) for i, message in enumerate(messages)
+                if message["role"] == "system" and message["content"].startswith("Reasoning Effort: ")]
+
+    def expect_markers(self, post, *expected):
+        self.assertEqual("v1", post["template"].get("air_effort_history"))
+        messages = post["body"]["messages"]
+        self.assertEqual(list(expected), [
+            (message_text(messages[i - 1]["content"]), content)
+            for i, content in self.markers(post)
+        ])
+
+    @staticmethod
+    def marker(budget):
+        return f"Reasoning Effort: {budget} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
+
+    def test_stock_pi_records_only_the_first_boundary_and_effort_transitions(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            for prompt, level in [("one", "high"), ("two", "high"), ("three", "max"), ("four", "max")]:
+                pi.send("set_thinking_level", level=level)
+                self.run_prompt(pi, prompt)
+            one, two, three, four = router.snapshot()
+            high = ("one", self.marker(75))
+            maximum = ("three", self.marker(100))
+            for post, scalar, markers in [(one, "high", [high]), (two, "high", [high]),
+                                          (three, "max", [high, maximum]), (four, "max", [high, maximum])]:
+                self.expect_markers(post, *markers)
+                self.assertEqual(scalar, post["template"]["reasoning_effort"])
+            for earlier, later in [(one, two), (three, four)]:
+                prefix = earlier["body"]["messages"]
+                self.assertEqual(prefix, later["body"]["messages"][:len(prefix)])
+
+    def test_parallel_tool_results_and_retry_keep_the_effective_effort(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY, retry_delay_ms=800) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            pi.hold(EFFORT_TOOLS)
+            pi.send("set_thinking_level", level="max")
+            pi.prompt("/fixture-release")
+            pi.wait(lambda event: event["type"] == "auto_retry_start")
+            pi.send("set_thinking_level", level="off")
+            pi.settled()
+            self.run_prompt(pi, "Now off")
+            first, continuation, retry, last = router.snapshot()
+            initial = (EFFORT_TOOLS, self.marker(75))
+            self.expect_markers(first, initial)
+            self.assertEqual(continuation["raw_body"], retry["raw_body"])
+            self.assertEqual("max", retry["template"]["reasoning_effort"])
+            messages = retry["body"]["messages"]
+            position, marker = self.markers(retry)[-1]
+            self.assertEqual(self.marker(100), marker)
+            self.assertEqual(2, len(self.markers(retry)))
+            self.assertEqual(["assistant", "tool", "tool", "system"],
+                             [message["role"] for message in messages[position - 3:position + 1]])
+            self.assertEqual(["call_effort_0", "call_effort_1"],
+                             [message["tool_call_id"] for message in messages[position - 2:position]])
+            previous = message_text(messages[position - 1]["content"])
+            self.expect_markers(last, initial, (previous, self.marker(100)), ("Now off", "Reasoning Effort: off\n\n"))
+            self.assertIs(last["template"]["enable_thinking"], False)
+            self.assertNotIn("reasoning_effort", last["template"])
+
+    def test_resume_and_fork_keep_only_projected_history_with_known_effort(self):
+        with tempfile.TemporaryDirectory() as directory, self.router().running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                for prompt, level in [("unknown old turn", "high"), ("legacy setting", "low"), ("abandoned branch", "max")]:
+                    pi.send("set_thinking_level", level=level)
+                    self.run_prompt(pi, prompt)
+            entries = [json.loads(line) for line in session.read_text().splitlines()]
+            assistants = [entry for entry in entries if entry.get("message", {}).get("role") == "assistant"]
+            self.assertEqual(["high", "low", "max"], [entry["message"].get("providerThinkingLevel") for entry in assistants])
+            for entry in entries[:entries.index(assistants[0])]:
+                if entry["type"] == "thinking_level_change":
+                    entry.update(type="custom", customType="fixture-unknown-setting", data={})
+                    del entry["thinkingLevel"]
+            for old in assistants[:2]:
+                old["message"].pop("providerThinkingLevel")
+                old["message"].pop("thinkingLevel")
+            # Capture a projected content edit before the fork point. The older assistant
+            # now lacks both native metadata and raw object identity in the prepared request.
+            fork_entry = next(entry for entry in entries if entry.get("message", {}).get("role") == "user" and
+                              message_text(entry["message"]["content"]) == "abandoned branch")
+            edit = {"type": "context_edit", "id": "ed17ed17", "parentId": fork_entry["parentId"],
+                    "timestamp": fork_entry["timestamp"], "targetId": assistants[1]["id"],
+                    "replacement": {"content": [{"type": "text", "text": "retained edit"}]}}
+            late_setting = {"type": "thinking_level_change", "id": "1a7e1a7e", "parentId": assistants[1]["parentId"],
+                            "timestamp": fork_entry["timestamp"], "thinkingLevel": "high"}
+            entries.insert(entries.index(assistants[1]), late_setting)
+            assistants[1]["parentId"] = late_setting["id"]
+            entries.insert(entries.index(fork_entry), edit)
+            fork_entry["parentId"] = edit["id"]
+            session.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="max")
+                self.run_prompt(pi, "Resumed")
+                resumed = router.snapshot()[-1]
+                self.expect_markers(resumed, ("legacy setting", self.marker(50)), ("abandoned branch", self.marker(100)))
+                self.assertIn({"role": "assistant", "content": "retained edit"}, resumed["body"]["messages"])
+                pi.send("fork", entryId=fork_entry["id"])
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                self.run_prompt(pi, "Forked")
+                forked = router.snapshot()[-1]
+                self.expect_markers(forked, ("legacy setting", self.marker(50)), ("Forked", self.marker(75)))
+                self.assertNotEqual(resumed["thread"], forked["thread"])
+                self.assertNotIn("abandoned branch", forked["users"])
+                self.assertIn("unknown old turn", forked["users"])
+
+    def test_retained_legacy_effort_survives_large_compacted_ancestry_and_clock_reordering(self):
+        with tempfile.TemporaryDirectory() as directory, self.router().running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                self.run_prompt(pi, "Seed the saved session")
+            entries = [json.loads(line) for line in session.read_text().splitlines()]
+            assistant = next(entry["message"].copy() for entry in reversed(entries)
+                             if entry.get("message", {}).get("role") == "assistant")
+            assistant.pop("thinkingLevel", None)
+            assistant.pop("providerThinkingLevel", None)
+            epoch = 1900000000
+
+            def append(kind, seconds, **data):
+                entry_id = f"{len(entries) + 0x10000000:08x}"
+                entries.append({"type": kind, "id": entry_id, "parentId": entries[-1]["id"],
+                                "timestamp": datetime.fromtimestamp(epoch + seconds, timezone.utc).isoformat(), **data})
+                return entry_id
+
+            for i in range(16000):
+                append("thinking_level_change", 100 + i, thinkingLevel="high" if i % 2 else "max")
+                append("message", 100 + i, message={**assistant, "timestamp": (epoch + i + 100) * 1000})
+            # Later branch entries can have earlier clocks. Equal timestamps prefer the
+            # later setting, and settings made during the response are skipped.
+            for level, seconds in [("high", 60), ("high", 30), ("low", 30), ("max", 80)]:
+                append("thinking_level_change", seconds, thinkingLevel=level)
+            retained = append("message", 40, message={"role": "user", "content": "Retained user", "timestamp": (epoch + 40) * 1000})
+            append("message", 85, message={**assistant, "timestamp": (epoch + 50) * 1000})
+            append("compaction", 90, firstKeptEntryId=retained, tokensBefore=32000, summary="Summarized older turns")
+            session.write_text("".join(json.dumps(entry) + "\n" for entry in entries))
+            with pi_session(router, session=session, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                self.run_prompt(pi, "Live after the cut")
+            post = router.snapshot()[-1]
+            self.expect_markers(post, ("Retained user", self.marker(50)), ("Live after the cut", self.marker(75)))
+            self.assertEqual(["Retained user", "Live after the cut"], post["users"][-2:])
+            self.assertEqual(1, sum(message["role"] == "assistant" for message in post["body"]["messages"]))
+            self.assertNotIn("Seed the saved session", post["users"])
+
+    def test_context_warning_precedes_pending_effort_at_the_same_boundary(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            self.run_prompt(pi, "Near the selected context ceiling " + "x" * 135000)
+            post = router.snapshot()[-1]
+            messages = post["body"]["messages"]
+            self.assertEqual("v1", post["template"].get("air_effort_history"))
+            self.assertEqual([(len(messages) - 1, self.marker(75))], self.markers(post))
+            self.assertEqual("system", messages[-2]["role"])
+            self.assertTrue(messages[-2]["content"].startswith("AIR reduced the output limit"))
+            self.assertLess(post["output_limit"], 32768)
+
+    def test_payload_changes_cannot_send_effort_history_to_an_unqualified_target(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            for change in ["model", "effort"]:
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("Try replacement " + change)
+                event = pi.wait(lambda event: event["type"] == "message_end" and
+                                event["message"].get("stopReason") == "error")
+                self.assertIn("model or thinking controls changed", event["message"]["errorMessage"])
+                pi.settled()
+            self.assertEqual([], router.snapshot())
+            self.run_prompt(pi, "Successful after refusal")
+            self.expect_markers(router.snapshot()[-1], ("Successful after refusal", self.marker(75)))
+
+    def test_middleware_cannot_remove_rewrite_or_move_a_historical_marker(self):
+        with self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+            pi.model(DEEPSEEK)
+            pi.send("set_thinking_level", level="high")
+            self.run_prompt(pi, "Original high")
+            pi.send("set_thinking_level", level="max")
+            for change in ["drop-marker", "rewrite-marker", "move-marker"]:
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("Attempt " + change)
+                error = pi.wait(lambda event: event["type"] == "message_end" and
+                                event["message"].get("stopReason") == "error")
+                self.assertIn("effort history markers or boundaries changed", error["message"]["errorMessage"])
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()), change)
+            pi.prompt("/fixture-change-payload temperature")
+            self.run_prompt(pi, "Unrelated sampling change")
+            post = router.snapshot()[-1]
+            self.expect_markers(post, ("Original high", self.marker(75)), ("Unrelated sampling change", self.marker(100)))
+            self.assertEqual(0.25, post["body"]["temperature"])
+
+    def test_middleware_cannot_move_a_marker_into_results_or_retarget_result_ids(self):
+        for change in ["move-inside-results", "swap-tool-ids"]:
+            with self.subTest(change=change), self.router().running() as router, pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                pi.hold(EFFORT_TOOLS)
+                pi.send("set_thinking_level", level="max")
+                pi.prompt("/fixture-change-payload " + change)
+                pi.prompt("/fixture-release")
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()))
+                self.assertTrue(any("effort history markers or boundaries changed" in event.get("message", {}).get("errorMessage", "")
+                                    for event in pi.seen if event["type"] == "message_end"))
+
+    def test_unqualified_alias_auxiliary_and_floor_requests_omit_the_dialect(self):
+        with self.router().running() as router:
+            router.engines_override.append({"Name": "gateway", "Models": [self.model("hosted", [DEEPSEEK])]})
+            with pi_session(router, capabilities=EFFORT_HISTORY) as pi:
+                pi.model(DEEPSEEK)
+                self.run_prompt(pi, "Hosted alias exists")
+                self.assertNotIn("chat_template_kwargs", router.snapshot()[-1]["body"])
+                self.assertFalse(self.markers(router.snapshot()[-1]))
+            router.engines_override.pop()
+            router.numeric = True
+            with pi_session(router, {"enabled": False, "keepRecentTokens": 1}, capabilities=EFFORT_HISTORY,
+                            numeric_preview=True) as pi:
+                pi.model(DEEPSEEK)
+                pi.send("set_thinking_level", level="high")
+                self.run_prompt(pi, "Qualified prompt")
+                self.expect_markers(router.snapshot()[-1], ("Qualified prompt", self.marker(75)))
+                self.run_prompt(pi, "Retained recent prompt")
+                router.release_held_response.set()
+                pi.prompt("/fixture-child inherited-effort")
+                inherited = router.snapshot()[-1]
+                self.assertEqual(DEEPSEEK, inherited["model"])
+                self.assertEqual("inherited child", inherited["user"])
+                self.assertNotIn("air_effort_history", inherited["template"])
+                self.assertFalse(self.markers(inherited))
+                pi.send("compact")
+                summary = router.snapshot()[-1]
+                self.assertTrue(summary["summary"])
+                self.assertNotIn("air_effort_history", summary["template"])
+                self.assertFalse(self.markers(summary))
+                self.run_prompt(pi, "After compaction")
+                compacted = router.snapshot()[-1]
+                self.assertEqual("v1", compacted["template"].get("air_effort_history"))
+                self.assertEqual([(2, self.marker(75))], self.markers(compacted))
+                self.assertEqual({"role": "assistant", "content": "ok"}, compacted["body"]["messages"][3])
+                self.assertNotIn("Qualified prompt", compacted["users"])
+                pi.prompt("/context floor 32768")
+                pi.send("set_thinking_level", level="off")
+                self.run_prompt(pi, "Numeric floor")
+                floor = router.snapshot()[-1]
+                self.assertEqual("32768", floor["floor"])
+                self.assertNotIn("air_effort_history", floor["template"])
+                self.assertFalse(self.markers(floor))
+
+
 class NumericContextTest(unittest.TestCase):
     def test_ceiling_is_local_and_one_floor_reaches_the_original_only(self):
         with FakeRouter(numeric=True).running() as router, pi_session(router, numeric_preview=True) as pi:
+            pi.prompt("Use the ordinary default before selecting a preview ceiling")
+            pi.settled()
             pi.prompt("/context 1m")
             pi.prompt("/context floor auto")
             self.assertTrue(any("Automatic exact fit is unavailable" in event.get("message", "") for event in pi.seen))
@@ -284,13 +589,17 @@ class NumericContextTest(unittest.TestCase):
             pi.prompt("/priority high")
             pi.prompt("Send one independent floor")
             pi.settled()
-            self.assertEqual([None, "65536"], [post["floor"] for post in router.snapshot()])
-            self.assertEqual([None, "high"], [post["priority"] for post in router.snapshot()])
-            self.assertEqual([32768, 32768], [post["output_limit"] for post in router.snapshot()])
-            for request in router.snapshot():
+            pi.prompt("/context floor off")
+            pi.prompt("Return to the preview ceiling without a floor")
+            pi.settled()
+            posts = router.snapshot()
+            self.assertEqual([None, None, "65536", None], [post["floor"] for post in posts])
+            self.assertEqual(["65536", None, None, None], [post["context"] for post in posts])
+            self.assertEqual([None, None, "high", "high"], [post["priority"] for post in posts])
+            self.assertEqual([32768] * 4, [post["output_limit"] for post in posts])
+            for request in posts:
                 self.assertIsNone(request["profile"])
                 self.assertIsNone(request["preferred"])
-                self.assertIsNone(request["context"])
 
     def test_reload_keeps_floor_separate_from_a_legacy_ceiling(self):
         with FakeRouter().running() as router, pi_session(router, numeric_preview=True) as pi:
@@ -332,7 +641,7 @@ class NumericContextTest(unittest.TestCase):
             first, second = router.snapshot()
             self.assertEqual("65536", first["floor"])
             self.assertIsNone(second["floor"])
-            self.assertEqual((None, None), (second["profile"], second["context"]))
+            self.assertEqual((None, "65536"), (second["profile"], second["context"]))
 
     def test_saved_ceiling_alone_does_not_activate_preview_when_disabled(self):
         with tempfile.TemporaryDirectory() as directory, FakeRouter(numeric=True).running() as router:
@@ -346,7 +655,7 @@ class NumericContextTest(unittest.TestCase):
                 pi.settled()
             first, second = router.snapshot()
             self.assertEqual((None, None, None), (first["profile"], first["context"], first["floor"]))
-            self.assertEqual((None, None, None), (second["profile"], second["context"], second["floor"]))
+            self.assertEqual((None, "65536", None), (second["profile"], second["context"], second["floor"]))
 
     def test_unadvertised_ingress_cannot_receive_numeric_request(self):
         with FakeRouter(numeric=True).running() as router, pi_session(router, numeric_preview=True) as pi:
@@ -407,10 +716,66 @@ class NumericContextTest(unittest.TestCase):
             pi.prompt("Using the legacy selection")
             pi.settled()
             post, = router.snapshot()
-            self.assertEqual((None, None, None), (post["profile"], post["context"], post["floor"]))
+            self.assertEqual((None, "65536", None), (post["profile"], post["context"], post["floor"]))
 
 
 class TurnSelectionTest(unittest.TestCase):
+    def test_configured_default_matches_explicit_window_with_a_smaller_resident(self):
+        with FakeRouter().running() as router:
+            model = {"Id": MODELS[0], "DefaultProfile": "512k-1", "Aliases": [], "Profiles": [
+                {"Name": "128k-4", "MaxContext": 131072, "MaxSlots": 4},
+                {"Name": "512k-1", "MaxContext": 524288, "MaxSlots": 1},
+                {"Name": "512k-2", "MaxContext": 524288, "MaxSlots": 2},
+            ]}
+            router.engines_override = [{"Name": "maya", "Models": [model]}]
+            router.status_engines = [{"Engine": "maya", "Healthy": True, "LoadedModels": [MODELS[0]],
+                                      "ActiveContextWindow": 131072}]
+            with pi_session(router) as pi:
+                thread = pi.send("get_state")["sessionId"]
+                for choice, window in [(None, 524288), ("512k", 524288), ("128k", 131072), ("default", 524288)]:
+                    if choice:
+                        pi.prompt("/context " + choice)
+                    self.assertEqual(window, pi.send("get_state")["model"]["contextWindow"])
+                    pi.prompt("Check " + (choice or "inherited default"))
+                    pi.settled()
+                notice = next(event["message"] for event in reversed(pi.seen)
+                              if "AIR minimum" in event.get("message", ""))
+                self.assertEqual(f"{MODELS[0]} · Pi ceiling 524288 · AIR minimum 524288", notice)
+                posts = router.snapshot()
+                self.check_requests(posts, thread, [
+                    (MODELS[0], 524288, "Check inherited default", False),
+                    (MODELS[0], 524288, "Check 512k", False),
+                    (MODELS[0], 131072, "Check 128k", False),
+                    (MODELS[0], 524288, "Check default", False),
+                ])
+                self.assertTrue(all(post["floor"] is None for post in posts))
+
+    def test_unknown_placement_default_keeps_an_observed_ceiling_without_a_minimum(self):
+        with FakeRouter().running() as router:
+            shared = "fixture-shared"
+            model = {"Id": MODELS[0], "Aliases": [shared], "LogicalSelectors": [shared], "Profiles": [
+                {"Name": "512k-1", "MaxContext": 524288, "MaxSlots": 1},
+            ]}
+            router.engines_override = [
+                {"Name": "maya", "Models": [{**model, "DefaultProfile": "512k-1"}]},
+                {"Name": "strata", "Models": [model]},
+            ]
+            router.status_engines = [{"Engine": "strata", "Healthy": True, "LoadedModels": [MODELS[0]],
+                                      "ActiveContextWindow": 131072}]
+            with pi_session(router) as pi:
+                thread = pi.send("get_state")["sessionId"]
+                self.assertEqual(131072, pi.send("get_state")["model"]["contextWindow"])
+                pi.prompt("Use the observed exact model window")
+                pi.settled()
+                pi.model(shared)
+                self.assertEqual(131072, pi.send("get_state")["model"]["contextWindow"])
+                pi.prompt("Use the observed selector window")
+                pi.settled()
+                self.check_requests(router.snapshot(), thread, [
+                    (MODELS[0], None, "Use the observed exact model window", False),
+                    (shared, 131072, "Use the observed selector window", False),
+                ])
+
     def test_explicit_shared_selector_uses_variant_context(self):
         with FakeRouter().running() as router:
             shared = "fixture-shared"
@@ -448,7 +813,7 @@ class TurnSelectionTest(unittest.TestCase):
                 pi.settled()
                 pi.prompt("/fixture-record-stale-window")
 
-            model = {"Id": MODELS[0], "DefaultProfile": "256k-1", "Aliases": [], "Profiles": [
+            model = {"Id": MODELS[0], "DefaultProfile": "1m-1", "Aliases": [], "Profiles": [
                 {"Name": "256k-1", "MaxContext": 262144, "MaxSlots": 1},
                 {"Name": "1m-1", "MaxContext": 1048576, "MaxSlots": 1},
             ]}
@@ -464,7 +829,7 @@ class TurnSelectionTest(unittest.TestCase):
                 pi.prompt("Use a new minimum")
                 pi.settled()
             posts = router.snapshot()
-            self.assertEqual([None, "262144", "262144", None, "262144"], [post["context"] for post in posts])
+            self.assertEqual(["262144", "262144", "262144", "1048576", "262144"], [post["context"] for post in posts])
             for post in posts:
                 self.assertEqual(thread, post["thread"])
                 self.assertIsNone(post["profile"])
@@ -728,7 +1093,7 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.check_requests(requests[1:2], other_thread, [("child.fixture", 32768, "parallel user", False)])
             self.check_requests(requests[:1] + requests[2:], thread, [
-                ("hy4.fixture", None, "interrupt Hy4", False),
+                ("hy4.fixture", 65536, "interrupt Hy4", False),
                 ("qwen.fixture", 131072, "Run a custom turn", True),
             ])
 
@@ -771,7 +1136,7 @@ class TurnSelectionTest(unittest.TestCase):
             self.assertEqual(1, len(failures))
             self.assertIn("prompt and output reserve exceed this window", failures[0])
 
-    def test_mixed_default_windows_keep_automatic_routing(self):
+    def test_mixed_default_windows_send_the_common_minimum_without_pinning(self):
         with FakeRouter().running() as router, pi_session(router) as pi:
             thread = pi.send("get_state")["sessionId"]
             pi.model("mixed.fixture")
@@ -785,7 +1150,7 @@ class TurnSelectionTest(unittest.TestCase):
             self.assertEqual([thread] * 3, [post["thread"] for post in requests])
             self.assertEqual([None, None, None], [post["profile"] for post in requests])
             self.assertEqual([None, None, None], [post["preferred"] for post in requests])
-            self.assertEqual([None, None, "131072"], [post["context"] for post in requests])
+            self.assertEqual(["65536", "65536", "131072"], [post["context"] for post in requests])
 
     def test_pending_smaller_window_cannot_trigger_compaction_before_follow_up(self):
         settings = {"enabled": True, "reserveTokens": 7000, "keepRecentTokens": 1}
@@ -849,16 +1214,16 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.assertEqual([False, False, True, True, False], [post["summary"] for post in requests])
             self.check_requests(requests[:2] + requests[-1:], thread, [
-                ("hy4.fixture", None, "Earlier user message", False),
-                ("hy4.fixture", None, LARGE_PROMPT, False),
-                ("hy4.fixture", None, LARGE_PROMPT, True),
+                ("hy4.fixture", 65536, "Earlier user message", False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, True),
             ])
             summaries = requests[2:4]
             self.assertTrue(summaries[0]["thread"])
             self.assertNotEqual(thread, summaries[0]["thread"])
             self.assertEqual(summaries[0], summaries[1])
             for post in summaries:
-                self.assertEqual(("hy4.fixture", None, None),
+                self.assertEqual(("hy4.fixture", None, "65536"),
                                  (post["model"], post["profile"], post["context"]))
                 self.assertIn("Earlier user message", post["user"])
                 self.assertNotIn(LARGE_PROMPT, post["user"])
@@ -879,9 +1244,9 @@ class TurnSelectionTest(unittest.TestCase):
             pi.settled()
             self.assertFalse(any(event["type"] == "compaction_start" for event in pi.seen))
             self.check_requests(router.snapshot(), thread, [
-                ("hy4.fixture", None, "Earlier user message", False),
-                ("hy4.fixture", None, LARGE_PROMPT, False),
-                ("hy4.fixture", None, LARGE_PROMPT, True),
+                ("hy4.fixture", 65536, "Earlier user message", False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, True),
             ])
 
     def test_manual_compaction_uses_selected_window_and_separate_thread(self):
@@ -897,8 +1262,8 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.assertEqual([False, False, True, True], [post["summary"] for post in requests])
             self.check_requests(requests[:2], thread, [
-                ("hy4.fixture", None, "Earlier user message", False),
-                ("hy4.fixture", None, "Recent user message", False),
+                ("hy4.fixture", 65536, "Earlier user message", False),
+                ("hy4.fixture", 65536, "Recent user message", False),
             ])
             summaries = requests[2:]
             for post in summaries:
@@ -941,7 +1306,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("hy4.fixture", 8192, "interrupt Hy4", True),
             ])
             self.check_requests(requests[1:2], children["inherited"], [
-                ("child.fixture", None, "inherited child", False),
+                ("child.fixture", 65536, "inherited child", False),
             ])
             self.check_requests(requests[2:-1], children["independent"], [
                 ("child.fixture", 32768, "independent child", False),

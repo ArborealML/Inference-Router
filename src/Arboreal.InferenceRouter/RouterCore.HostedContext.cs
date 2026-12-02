@@ -6,13 +6,13 @@ public sealed partial class RouterCore
     // refusal. A down, full, or unconfirmed alternative is still allowed to wake.
     private static RouterRequestException? ReadHostedRouteFailure(ConfigurationGeneration generation, string model,
         long required, bool explicitMinimum, IReadOnlyDictionary<ModelRoute, CommercialRouteOffer>? commercialService,
-        LogicalModelIntent? logical)
+        LogicalModelIntent? logical, bool privateOnly)
     {
         if (!generation.HasHostedForwarder) return null;
 
         var version = SumCapabilityVersions(generation);
         RouterRequestException? refusal = null;
-        foreach (var route in ReadModelRoutes(generation, model, logical))
+        foreach (var route in ReadModelRoutes(generation, model, logical, privateOnly))
         {
             var (engine, concrete) = route;
             if (engine.DirectChat is not null)
@@ -60,7 +60,7 @@ public sealed partial class RouterCore
         {
             if (!ReferenceEquals(generation, CurrentGeneration) || ReadQueueEnd(request) is not null) return false;
             failure = ReadHostedRouteFailure(generation, request.Ticket.Model, request.RequiredContextTokens,
-                request.ExplicitContextMinimum > 0, request.CommercialService, request.LogicalIntent);
+                request.ExplicitContextMinimum > 0, request.CommercialService, request.LogicalIntent, request.PrivateOnly);
             if (failure is null || ClaimQueuedEnd(request.Ticket, failure.Code) != QueueEndClaim.Removed) return false;
         }
         SettleQueueEnd(request.Ticket, failure.Code, request.QueueTime, failure.Message);

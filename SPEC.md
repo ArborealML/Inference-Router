@@ -1,13 +1,29 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.243)
+Status: draft, continuously revised (v0.12.258)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.243 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor (§§7, 11).
+- v0.12.258 — add enrolled operator status, exact-ticket costs and a scoped terminal monitor (§§7, 11).
+- v0.12.256 — open `air top` on Hosts, number the tab shortcuts and show ready-engine counts for mixed host readiness (§§11, 14).
+- v0.12.255 — refuse known catalog models on the ordinary private chat route before queue admission when no trusted placement declares or reports them (§§6, 14).
+- v0.12.254 — show reported availability, in-flight work and models per identified host or provider in `air top`. Group engines with an unknown execution host under Unassigned (§§11, 14).
+- v0.12.253 — send the configured default conversation window as Pi's ordinary context minimum and preserve independent numeric preview controls (§13.2).
+- v0.12.252 — route ordinary sensitive Pi requests only to explicitly trusted AIR engine and model placements (§§6, 7, 13.2, 14).
+- v0.12.251 — drain accepted inference and verify the ready successor of the local Linux AIR background user service across the clean exit between invocations (§§6, 11, 14).
+- v0.12.250 — resume saved concurrency expansion from a consumed clean-idle receipt and freshly verified native resident. Bind each control edit to a per-target revision (§§6, 7.6).
+- v0.12.249 — persist an operator admission target for a managed host, engine and concrete model. Reconcile it with verified capacity and current context demand through a drain before native expansion (§§6, 7.6, 11).
+- v0.12.248 — give a matching ordinary local tool continuation one bounded opportunity on the current resident, including after the parent’s successful HTTP connection closes (§§5.5, 7, 7.7).
+- v0.12.247 — preserve and verify DeepSeek reasoning-effort boundaries in opted-in Pi conversations (§13.2).
+
+- v0.12.246 — display binary effective Pi session sensitivity and keep it on while protected authority is unavailable (§13.2).
+
+- v0.12.245 — attribute zero incremental cost to interrupted requests assigned to explicitly unmetered hosts (§§7, 13.2).
+
+- v0.12.244 — persist sensitivity for ordinary Pi sessions and expose user changes to peer extensions and accept a distinct workstation user grant for direct group lowering (§§6, 13.2).
 
 - v0.12.242 — anchor and preserve the ordered workstation sensitivity operation history (§§5.6.2, 11, 14).
 
@@ -2514,6 +2530,41 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   reassignment retires the intent. An accepted execution keeps its physical lease until cleanup.
   The existing dispatch revision, arm and recheck protocol parks after a round finds no progress.
   Arrivals, queue expiry or cancellation, readiness and releases wake the next round.
+- **Ordinary local tool continuations.** The built-in scheduler can hold one free slot on a
+  router-owned local Docker resident after a named ordinary chat completes with one choice and an
+  unambiguous `tool_calls` finish. A continuation must use the same router thread instance and extend the
+  parent’s input transcript with the emitted assistant text and complete ordered call group, then exactly
+  one result per unique call ID. Parallel results can arrive in any order. AIR compares bounded
+  fingerprints of the original input message bytes, assistant text and function names, IDs and JSON arguments.
+  Absent, null and empty assistant text are equivalent. Providers and clients may omit carried
+  reasoning from that assistant message. Changes to the input transcript, unsupported forms and
+  overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
+  requests, and external or separately commissioned routes cannot create or claim an opportunity.
+
+  Ordinary buffered responses and default SSE qualify from successful upstream terminal settlement
+  followed by physical cleanup. When the configured HTTP SSE delivery path confirms the writer's
+  outcome, confirmation must have settled successfully before cleanup. A producer that retires
+  first releases capacity immediately and leaves that request on ordinary scheduling. Cleanup
+  publishes an opportunity under the admission gate. Cancellation observed before successful
+  settlement disqualifies the parent. After successful settlement, closure of the original connection
+  leaves the opportunity with the named thread. AIR compares the continuation again at exact take,
+  including when it queued while the parent was still running.
+  The resident engine, capability and configuration must still match. The take consumes the
+  opportunity once, including if the selected request later cancels. An accepted drain or
+  an eligible higher-priority contender wins. Same-priority and lower-priority requests can
+  use spare slots and independent routes. A conflicting switch is eligible for ordinary drain
+  admission at expiry.
+
+  One nonrenewable opportunity per physical resource group starts at monotonic physical release
+  and ends at the configured grace deadline. Once the opportunity defers a dispatch or drain
+  or grants its preferred take, the group uses ordinary admission for the contenders queued
+  through the end of the opportunity. A still-queued contender retains its place through
+  queue reorders, temporary incapacity and changes of resident. The service budget charges the
+  parent and each preferred descendant from forward start through cleanup. Admission at or above
+  that budget receives ordinary scheduling. A running generation can finish normally.
+  Queue advice may report `tool_continuation_grace`. The
+  `Arboreal.InferenceRouter.ToolContinuations` meter aggregates claims, expiries, fairness yields,
+  and deliberate idle-slot time.
 - **Offline exact-ticket admission.** The injected sender and enrolled manager qualify the queue handshake.
   Schedule outside the router lock. The host admission gate, router lock and model queue lock
   order the live check and exact removal. Validate the ranked route generation, model-bound
@@ -3652,6 +3703,14 @@ an already-insensitive group, stale revision or changed binding, `429` for a ful
 journal, `403` for unavailable approval capability and `503` for an unreachable authority.
 Store identities are serialized as dashed UUID strings.
 
+On the enrolled workstation listener, `POST /admin/policy/sensitivity/lower` accepts that same
+lowering request and intake response. It requires the separate group-bound `LowerSensitivity`
+permission. The independent authority verifies the presented user proof against the enrolled
+`Lowering` digest and the exact owner, group, store and revision before durably approving the
+operation. The writer applies it through the existing policy journal. Pi confirms the new level
+by reading the same store and group at a later revision. Read, inference and agent escalation
+proofs cannot submit a direct lowering.
+
 `POST /admin/policy/root` accepts a verified `CreateRoot` scope enrolled for one
 owner and new-root intent. The request has an empty body and omits the group header.
 A successful `200` supplies `X-Inference-Policy-Group` and a body with `PolicyStore`,
@@ -3696,6 +3755,24 @@ OpenAI-compatible (path-for-verbatim):
   streams complete SSE blocks verbatim. `StreamFrameIdentityTests` compares the client's bytes with the upstream's
   at every split of a short fixture and all 64 alignments of a longer fixture.
 - `POST /v1/completions` — same for legacy completions.
+- `POST /v1/chat/completions/private` is the ordinary trusted-only chat route. It
+  accepts a JSON chat object with unique fields and a nonempty string if `model`
+  is supplied. AIR resolves aliases and ranks placements within the trusted set.
+  AIR appends `/chat/completions` to the selected upstream endpoint. If no
+  trusted placement can serve the model, AIR refuses with
+  `private_route_unavailable`. Before admission the refusal is HTTP 403.
+  For a known catalog ID or alias with no eligible declaration or model roster
+  entry after private resolution, unrelated offline engines do not keep the
+  request waiting. Unrecognized names can still wait for an eligible engine's
+  first observation. An eligible declaration or observed model can wait for
+  readiness.
+  Request-derived fit reads and upstream inference use only eligible placements.
+  On this route, built-in forwarding disables redirects, ambient proxies, and
+  cookies. Engines with an injected HTTP handler are ineligible. `OPTIONS` on
+  this exact path returns 204 with
+  `X-Air-Private-Route-Protocol: private-only-v1` on an ordinary listener.
+  `GET /admin/catalog/private` projects the trusted engine and model placements
+  in the ordinary catalog shape, with a separate ETag.
 - `GET /v1/models` returns the OpenAI model list envelope with the last reported loaded row for
   each model and engine, in roster order. Public discovery appends configured canonical IDs absent from
   that engine's roster (case-insensitive), including before the first successful probe. These rows
@@ -3747,6 +3824,9 @@ Admin/control (not OpenAI-compatible, our own contract):
   The router reserves space before accepting a POST, with at most 32 pending and 288 total
   operations. When either limit prevents admission, it returns retryable 503
   `too_many_switch_operations` before starting the waiter. Only expired records can be reclaimed.
+- During a local service restart drain (§11), new `POST /v1/chat/completions`,
+  `POST /v1/completions` and `POST /admin/switch` requests receive HTTP 503,
+  the lowercase error code `service_draining` and `Retry-After: 1`.
 - `GET /admin/config/reload` reads the current configuration generation. `POST /admin/config/reload`
   applies the startup file to that generation (§7.7). Both routes require the startup reload bearer
   credential. Both return 200, `Cache-Control: no-store`, a strong `ETag` and a PascalCase
@@ -3771,6 +3851,29 @@ Admin/control (not OpenAI-compatible, our own contract):
   204 and keeps the generation. A malformed request returns 400 `invalid_target_reset`.
   An unknown, unlatched or busy target returns 409 `target_reset_unavailable`. Authentication,
   staleness and shutdown use the reload error envelope and codes above.
+- `GET /admin/concurrency` reads the unique currently verified managed resident on the ordinary
+  listener. Optional exact `host` and `engine` query selectors disambiguate multiple residents.
+  `PUT /admin/concurrency` saves `{"target":N}` for a positive signed 32-bit integer.
+  `DELETE /admin/concurrency` clears the saved target. Both mutations require exact `host` and
+  `engine` selectors and the current strong `If-Match` value from the read, which binds the serving
+  instance, configuration generation, resident observation and a revision for each successful
+  change to the target. Clearing a target advances the revision.
+  The three methods require the startup reload Bearer on supported file-backed listeners.
+  Success returns 200, `Cache-Control: no-store`, an `ETag` and the PascalCase fields
+  `Host`, `Engine`, `Model`, `ContextWindow`, `Desired` (nullable), `Effective`, `PhysicalLanes`
+  (nullable), `AttainableLanes` and `State`. State is `default`, `verified_active`,
+  `at_context_limit`, `target_unavailable`, `ambiguous_recipe`, `pending_drain`, `switching`,
+  `drain_timed_out`, `expansion_failed` or `idle_unverified`.
+  `at_context_limit` means a verified configured recipe is serving fewer lanes than the desired
+  target and current context requirements permit no further increase.
+  During a switch, `ContextWindow` describes the previous resident, `Effective` is zero until
+  admission reopens, and `PhysicalLanes` is unknown once physical mutation is authorized.
+  Invalid input returns 400 `invalid_concurrency_request`. Ambiguity and no matching verified
+  resident return 409 `concurrency_ambiguous` and `concurrency_unavailable` respectively. A changed
+  precondition returns 412 `concurrency_stale`. Storage failures return 503 `concurrency_storage_failed`.
+  A saved group target awaiting verified startup residency and retirement proof returns 409
+  `concurrency_idle_unverified`. Once the model is verified, a healthy reused resident can report
+  `idle_unverified` and continue ordinary admission while inherited retirement is unknown.
 - `GET /admin/catalog` reads one applied configuration. The response contains `Instance`,
   `Generation`, `DefaultModel` and `Engines`. Each engine names its `Name` and configured
   `Models`, including cold entries. Each model carries `Id`, `Aliases`, nullable
@@ -4210,6 +4313,14 @@ configuration hash and commercial enrollment stamp bind the declaration. A chang
 requires a matching protected enrollment, including its existing durable spend
 and accounting requirements. The projected body and its digest are unchanged.
 
+**Ordinary sensitive routing.** On an `engine` declaration, `trusted = true`
+sets the default for all placements served by that engine. A concrete model's
+catalog entry can override it with `trusted = true` or `trusted = false`. The
+default is false. Direct chat providers declared in `commercial_provider` are
+ineligible. Trust is an operator declaration and does not derive from metering,
+endpoint locality, or lifecycle ownership. Editing trust on an existing engine
+or model requires restart.
+
 **Request cost evidence.** For an ordinary forward-only engine, use
 `[engine.<name>.accounting]` (or the equivalent JSON object). For an enrolled
 direct chat provider, put `charge` and usage selectors in its existing `response`
@@ -4407,6 +4518,9 @@ See the [forward-only inventory fixture](samples/router.hosts-inventory.toml).
 
 When the selected host is unmetered, the completed ticket reports `Kind = "local"`
 and zero incremental microUSD, including for a remote or externally managed host.
+Cancelled and failed tickets can carry the same zero receipt after assignment to an explicitly
+unmetered host. Pi accepts only this verified receipt on those terminal states when the provider
+returns usable output, including a tool call.
 A metered host uses the existing receipt and tariff rules; absence of charge evidence
 leaves the amount unknown. Omission of `metering_host` preserves the legacy route
 classification. Possible previous charges on another route preclude reporting zero.
@@ -4443,6 +4557,11 @@ integer under `[engine.<name>]`. Both settings default to zero. A zero idle time
 leaves the upstream idle limit disabled. Changes to the root byte count or a retained
 engine's idle timeout require restart. A newly added eligible external engine may declare
 its own idle limit.
+An ordinary router-owned local Docker engine accepts `tool_continuation_grace_ms` and
+`tool_continuation_service_budget_ms` in TOML and JSON. The defaults are 500 and 15000,
+respectively. Grace is nonnegative and zero restores ordinary ordering. The service budget
+must be positive. Both fields are live settings. An apply revokes active opportunities.
+
 `lifecycle_owner` accepts `external`, `delegated` and `router` in TOML and JSON. Remove `remote`
 when setting it, including `remote = false`. Explicit `external` requires no controller or selector.
 Explicit `delegated` requires a usable selector and no Docker controller. Explicit `router` requires
@@ -4807,6 +4926,44 @@ Semantics:
   `scheduler.max_inflight_per_engine` and the slots it reports (`total_slots`);
   until the gauge is known the configured ceiling alone applies. A profile
   switch therefore lowers admission as soon as the engine reports fewer slots.
+- **Operator concurrency targets** apply to a file-backed ordinary router and persist for a
+  recognized local native host, engine and canonical model. The machine inventory ID identifies
+  the host when configured. A local native Docker socket with a loopback serving endpoint uses
+  `router` when no machine ID is configured. AIR uses the tighter of the desired target and
+  normal capacity for each new reservation. Existing requests keep their reservations through
+  physical cleanup. The state file defaults to the startup config path with
+  `.concurrency.json` appended. `ARBOREAL_ROUTER_CONCURRENCY_FILE` selects a writable alternate file.
+  AIR atomically replaces the saved state before publishing the change to admission. A write
+  failure keeps the previous setting. A model's target carries across configuration reloads,
+  restarts, profile changes and context changes.
+- **Physical expansion** uses the verified native resident. When a configured recipe can serve more
+  lanes for the same concrete model, AIR selects the smallest fitting lane count that reaches the
+  target or the largest fitting lane count available. Equal lane counts favor the larger context.
+  Multiple exact recipes with the same selected context and lane count defer expansion.
+  The current context is the default floor. A queued smaller explicit requirement can establish
+  a lower floor when all eligible queued requirements are known and no pending profile pin
+  or larger requirement blocks the transition. Ordinary Pi context selections use
+  `X-Inference-Required-Context`. The opt-in Maya numeric fit protocol can require more than
+  its declared floor and therefore retains the current context during this reconciliation.
+  An empty queue retains the current context.
+  AIR also applies the remembered target when an ordinary cold launch selects a context.
+  Exact profile requests keep their selected recipe.
+  For a physical expansion, AIR fences new admissions in the lifecycle group or standalone
+  engine and drains the accepted requests, including outstanding physical exchanges and
+  reservations. The configured switch wait bounds the drain, with a 30-second fallback.
+  After drain, AIR verifies the same native incumbent and rechecks the latest intent and queue
+  requirements before stopping it. AIR reuses the exact native launch and readiness transaction.
+  On drain timeout the old resident can admit again under the saved cap. A replacement intent
+  supersedes a pending drain and applies after an already authorized native transaction settles.
+  A timed-out or failed attempt is suppressed for the same resident and recipe. To retry after
+  retirement is established, clear the target and set it again.
+  An idle grouped native resident can resume a remembered expansion after a clean restart. The
+  old router records a receipt only after it closes admission and observes all physical uses
+  retired. Startup consumes the receipt before admitting work and uses read-only inspection
+  and readiness checks to confirm the same recipe, container incarnation and measured capacity.
+  Without a usable receipt, a reused incumbent with a saved startup target remains ineligible
+  for physical expansion until the router can verify a fresh launch. The saved admission cap
+  still applies once the model is verified.
 - **Escalation**: the scheduler selects the *smallest* profile with `max_context >= required`.
   A loaded model needs an observed window that meets that tier. A smaller reported window can
   trigger a switch when `auto_switch = true`. An unknown window on a loaded model leaves a
@@ -4838,8 +4995,8 @@ Semantics:
   Display inference supplies neither recipe identity nor admission authority.
 - **Observability**: `engine.profile` events report committed positive window or inferred-profile
   changes. `EngineStats` reads `active_profile` / `active_context_window` / `active_slots` from one snapshot.
-- **Non-goal for now**: automatic *de*-escalation (shrinking a window when big-context
-  demand goes away). Escalation is demand-driven; release policy is an open question (§15).
+- **Default context retention** keeps a warm fitting context during ordinary scheduling outside
+  the operator expansion path above. A general release policy remains open (§15).
 
 Set `health_probe.slots_source = "vllm_argv"` for the supported local vLLM launcher. The source
 requires an explicit router-owned local Docker group with a local Unix daemon, pinned Linux
@@ -4980,6 +5137,7 @@ overrides and servers started without the reload credential have no reload route
 | `default_model` | Live. Applies to new requests with neither an explicit model nor thread affinity. |
 | Addition or removal of externally managed engines | Router-wide work idle only. Can combine with a new default in the same apply. |
 | Addition of native engines to an existing local group or aliases to existing group models | Router-wide work idle only. |
+| `tool_continuation_grace_ms`, `tool_continuation_service_budget_ms` | Live. Active opportunities are revoked at publication. |
 | Other retained engine edits, relative engine order changes, other native or delegated membership changes, and all other settings | Restart required. Includes endpoint, credentials, lifecycle plans, listener, scheduler, limits and configured threads. |
 
 An engine membership edit preserves the relative order of retained engines and appends additions in
@@ -5479,15 +5637,23 @@ private destination and model, and separate protected listener. The authority's
 writer manifest pins the exact enrollment bytes. The writer, authority and
 HTTPS ingress use distinct certificate identities.
 
-The terminal monitor has Engines, Queues, Events, Threads and Hosts tables with a shared detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host starts at the top of its detail. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
+The terminal monitor numbers its five tables 1 Hosts, 2 Engines, 3 Queues, 4 Events and 5 Threads. A bare digit, the left and right arrows, or a mouse click selects a tab. `air top` opens on Hosts. `air top --ticket ID` opens on Events, and Escape returns to Hosts after clearing the ticket. The tables share a detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host or leaving Hosts starts at the top of the new detail, with Threads following its selected preview. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
 
-Hosts uses the existing status poll. Its detail shows per-engine models, work and
-capacity as observed, with unknown values marked explicitly. Failed ordinary
-polls retain the last permitted snapshot marked stale. A successful status without
-usable inventory replaces the previous inventory, and authorization rejection
-clears it. Thread previews are requested only while the Threads tab is visible.
+Hosts uses the existing status poll. The table shows one row for each identified host or
+provider and one Unassigned row for engines whose execution host is unknown. It shows
+availability from reported engine readiness, the sum of router in-flight counts, and the
+models reported by healthy, nonswitching engines. Mixed readiness shows the number of ready engines out of all associated engines. Missing engine gauges are unknown.
+A count based on only some engines is labeled as known work, and a model summary based on
+only some is labeled partial.
+Provider availability is unknown. For a declared commercial provider, the model summary
+lists configured models. Manager reachability remains a separate observation in the detail
+pane. Selecting a row displays per-engine models, work, and capacity. Enter or Tab focuses
+the scrollable details, including the individual Unassigned engines and their manager links.
+Failed ordinary polls retain the last permitted snapshot marked stale. A successful status
+without usable inventory replaces the previous inventory, and authorization rejection clears
+it. Thread previews are requested only while the Threads tab is visible.
 
 `air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. The selected thread shows the latest user prompt, provider reasoning, emitted tool names and argument text, and assistant output as they arrive. Tool-call previews show the provider's requested calls. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
 
@@ -5503,10 +5669,12 @@ and CommercialInference. The CLI sends only GET requests and accepts the enrollm
 Every refresh checks the enrolled TLS leaf, host name and validity, reads bare status with the proof
 and group, and verifies the effective policy store. With a ticket it also requires its exact identifier.
 The monitor refreshes the selected view in place and exits on an unavailable read or changed binding;
-restart it to use rotated enrollment. Engines, Queues and Threads use the group-scoped status.
-Funding shows the group ledger. Activity retains the latest 128 events observed through the scoped feed;
-Enter follows a ticket in that group. Sequence numbers can skip across groups. Activity is a bounded
-observation window. Host inventory and thread previews are unavailable in this mode.
+restart it to use rotated enrollment. The scoped tabs are 1 Engines, 2 Queues, 3 Activity, 4 Threads
+and 5 Funding. The monitor opens on Engines, or on Activity when started with `--ticket ID`.
+Engines, Queues and Threads use the group-scoped status. Funding shows the group ledger. Activity
+retains the latest 128 events observed through the scoped feed. Enter follows the selected event's
+exact ticket when present. Sequence numbers can skip across groups. Activity is a bounded observation
+window. Host inventory and thread previews are unavailable in this mode.
 
 Group limits, provisional reservations, unresolved exposure and settled amounts are distinct journal
 values in microdollars. Funding also shows whether the writer is current, how many attempts are held
@@ -5526,10 +5694,12 @@ The monitor resumes the unfiltered feed with the last JSON `Seq`. Every reconnec
 air completion bash|powershell|zsh|fish
 air serve [--config f.toml] [--listen url] [--foreground]
 air stop [--force]
+air restart
 air chat [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air complete [--server url] [--thread id] [--priority high:200] [--model name] [--system text] [--no-stream] [--json] [prompt ...]
 air models [--server url]
 air switch --engine e --model m [--server url]
+air concurrency [get|set N|clear] [--host ID] [--engine NAME] [--server url] [--token-file FILE] [--json]
 air status [--server url]
 air top [--server url] [--ticket ID]
 air events [--server url] [--since seq]
@@ -5541,6 +5711,11 @@ air tune plan [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-con
 air tune run [--config FILE] --engine ENGINE --model MODEL --profile TIER --seed HEX --max-concurrency 1 --host-record FILE --out FILE [--admission FILE]
 air tune run --progressive [--exhaustive] [--config FILE] --engine ENGINE --model MODEL --seed HEX --max-concurrency N --host-record FILE --out FILE
 ```
+
+`air concurrency` reads the current target. `set N` and `clear` first read the exact resident and then
+submit the change with its precondition. Supply the router's reload credential through `--token-file`
+or `ARBOREAL_ROUTER_RELOAD_TOKEN`. The command reports the current context, desired and effective
+targets, observed and attainable physical lanes, and drain state.
 
 `air completion SHELL` writes the shell registration script to stdout. Its read-only backend
 accepts the current word and preceding arguments as separate strings and emits one candidate per
@@ -5568,6 +5743,30 @@ three omitted they open `~/arboreal/inference-router/router.toml` in the user's 
 On Linux, ordinary `air serve` starts a transient systemd user service named
 `arboreal-inference-router.service` and returns when the HTTP host signals readiness.
 `air stop` waits for graceful shutdown. `air stop --force` sends SIGKILL to processes in that unit.
+
+`air restart` uses the local owner's systemd user session and an invocation-specific Unix socket
+in the unit's owner-only runtime directory. It takes no path, listener, server or token options.
+A running unit started by an older release requires one ordinary stop and start with the new
+`air serve` before it can participate. Foreground and protected serving roles use their own supervisors.
+
+Restart closes new inference and administrative switch admission while the original queued
+requests, active responses, model switches and detached inference exchanges finish. The
+dispatcher stays active, and ticket lookup and cancellation stay available. The chat and
+completion endpoints and explicit switch submission return HTTP 503 with `Retry-After: 1` and
+the usual lowercase error envelope with code `service_draining`. Configuration reload, target
+reset and concurrency edits cannot publish during the drain. Event subscriptions remain usable
+during the drain and close when the committed router stops.
+
+At handoff AIR validates the startup configuration file and reads the same working directory,
+listener and environment from the unchanged systemd unit on restart. A disconnect or invalid
+configuration before commit restores admission. Only one restart command owns the drain.
+The committed process exits with its dedicated restart status after shutdown. Systemd then
+starts the same unit and waits for `READY=1`. The command reports success only after confirming
+a different ready invocation that read the validated configuration. A clean inactive state
+between invocations keeps the readiness wait open. The bounded wait covers the old host's
+shutdown, the unit's 90-second startup timeout and controller readback. A reported service
+failure, an elapsed deadline or a configuration mismatch returns a nonzero result.
+Interrupting the CLI's readiness wait after commit leaves the service manager's restart in progress.
 Use `--foreground` for external supervision. Other platforms and the explicitly enrolled
 protected serving roles run the host in the CLI process. Client verbs construct HTTP requests and
 read the router's responses directly.
@@ -6405,11 +6604,13 @@ requests `include_usage` when all candidate routes explicitly support it.
 
 Pi's `/context` command lists each token window once. An ordinary explicit selection sets Pi's
 local ceiling for transcript, compaction and output budgeting and sends its value as
-`X-Inference-Required-Context`. `/context default` uses the catalog or observed window for
-the local ceiling. For a shared selector, Pi forwards that ceiling as an ordinary
-minimum so the request uses a placement that can serve its budget. Exact model
-defaults send no context header. Saved named choices restore their configured
-token count and retain that count if the old tier is later removed or renamed.
+`X-Inference-Required-Context`. When a session inherits the default or uses `/context default`,
+Pi uses the smallest configured default across the model's advertised placements as both the
+ceiling and the ordinary minimum, provided every placement has a known default. If a default
+is unknown, Pi can fall back to an observed window. For an exact model that fallback supplies
+only the local ceiling. For a shared selector, Pi sends the fallback window as the ordinary
+minimum so the chosen placement can serve its budget. Saved named choices restore their
+configured token count and retain that count if the old tier is later removed or renamed.
 Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
 can serve the request regardless of which configured profile supplied the selected window.
 
@@ -6424,8 +6625,8 @@ the same withdrawal rule. Inference still requires its separately scoped inferen
 
 With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can
 set a local-only ceiling. `/context floor <tokens>` persists an independent hard floor for that
-branch and model, and `/context floor off` restores ordinary routing. Discovery preserves an
-existing ordinary minimum until the user makes a preview choice. A saved explicit floor
+branch and model. `/context floor off` restores ordinary routing with the preview ceiling kept
+local. Discovery preserves the ordinary minimum until the user makes a preview choice. A saved explicit floor
 refuses inference with the preview disabled until the caller clears the floor or enables the
 preview again. With the preview disabled, a saved preview ceiling alone leaves the ordinary
 selection in effect.
@@ -6522,6 +6723,31 @@ When Pi reloads a model with different reasoning capabilities, it reconciles the
 thinking level with the refreshed model before sending another turn. Explicit unsupported request
 controls still fail before dispatch.
 
+**DeepSeek effort history.** An ordinary Pi agent request uses this dialect when every
+candidate placement for its request spelling, including aliases, explicitly declares
+`effortHistory: "deepseek-v1"` under its exact model and a `llama` engine dialect.
+Pi keeps the native request-level thinking controls and adds
+`chat_template_kwargs.air_effort_history: "v1"`. The first known effort, and each change
+thereafter, appears as a standalone system message immediately before the affected assistant
+or the next generation. The exact numeric content is
+`Reasoning Effort: N (range 1-100, the higher the value, the more thorough the reasoning)\n\n`.
+Low, high and max mean 50, 75 and 100. Off uses `Reasoning Effort: off\n\n` and keeps the
+native request-level `enable_thinking: false` when the upcoming response is off.
+A continuation marker follows the complete tool result group. A context warning at the same
+boundary precedes the effort marker.
+
+Pi builds markers anew from the active projected transcript. For an assistant from the same
+AIR model, it uses `providerThinkingLevel` first, then `thinkingLevel`. An older retained
+assistant can use a saved thinking setting from before that response began if Pi can identify
+its original record on the active branch. Unknown historical effort has no marker. A retry keeps the pending
+response's original effective level even if the user changes their setting. After the response,
+Pi persists that effective level in the assistant's native provider metadata for future replay.
+Summaries, direct provider calls, inherited callbacks, protected writer requests and explicit
+numeric floors keep their existing wire dialect. Pi refuses dispatch if the candidate wire
+capabilities change, or a payload hook changes the captured model, native thinking controls,
+or the effort markers and their message or tool-result boundaries. Other payload fields can
+still be changed by hooks.
+
 The private Pi writer enrollment accepts the observed Pi streaming envelope with user
 text parts, bounded text reasoning history, matched function call and tool result
 records, local thinking options and progress/timing flags. The inference credential
@@ -6535,13 +6761,24 @@ numeric context floor requires a qualified fit path and is unavailable for this 
 
 **Pi sensitivity commands.** Pi handles `/sensitive` and `/sensitivity` as commands before inference.
 A bare command reads the confirmed level and revision for the AIR policy group bound to the current Pi session.
-It reports `unknown` when the binding or confirmation is unavailable. Both spellings accept `on` or
+The footer shows `s: y` for on or `s: n` for off. A protected session reports effective on while confirmation is unavailable. Both spellings accept `on` or
 `sensitive` to request escalation with the separate protected group escalation proof. The one-way
 `set_thread_sensitivity` tool uses the same escalation path. The operation uses the last confirmed
 revision and retains its operation ID across an ambiguous response. Pi retries an unresolved
 operation only in its original store and scope. A legacy unresolved operation without a store
 identifier requires external reconciliation. Dependent AIR sends require the matching acknowledgment
 and fresh sensitive state in that store, or an already-confirmed sensitive group.
+
+An ordinary Pi session with no policy binding starts with sensitivity off. Both command
+spellings accept on and off and persist the latest guard value. Each transition
+cancels the previous ordinary request lifetime. On selects trusted-only discovery and
+requires a fresh bodyless capability check before each chat submission, including
+tool continuations, summaries and retries. Pi submits on the distinct trusted-only path
+and stops if the listener cannot confirm support. Off selects ordinary routing for
+subsequent requests. Ordinary guard recovery follows the active Pi branch. A sibling’s off record cannot release its guard. A peer query for an ordinary
+session returns its sensitivity and `scope: "session"` with a session revision starting at 1 and advancing on each transition.
+A missing previously established protected binding or unavailable required root continues
+to yield unknown and blocks ordinary fallback.
 
 The reader resolves an explicit binding file or the conventional private per-user binding file
 before each observation. A trusted launcher may instead provision a fresh root with a pinned
@@ -6556,14 +6793,19 @@ separately enrolled exact binding. A missing saved path or mismatched root ident
 With either command, `off` or `insensitive` reads policy first. An already-insensitive group needs
 no mutation or approval. A confirmed sensitive group with an enrolled policy change proof can submit
 an intent to the bound AIR listener. Pi retains the operation ID at the observed store, group and
-revision for retries. A matching intake receipt means the request awaits separate human approval.
+revision for retries. With a `lowerProofFile` binding, the slash command sends the user grant and waits for confirmed
+group policy without a separate prompt. A binding with only the escalation proof retains the
+separate human approval flow. A matching intent intake receipt in that flow awaits approval.
 Pi reports a lowered policy after a fresh, confirmed scoped read. When Pi previously required
 sensitivity for the session, it releases that guard only on a confirmed insensitive read at a
 strictly newer revision in the same store and group as the request. For an accepted request, Pi
 polls scoped status while the session is active for up to one minute from intake. A confirmed off
 result emits the peer refresh event after outstanding read callbacks finish. Closing or switching
 sessions stops that wait. A restored session can resume the remaining wait. An unresolved
-escalation keeps dependent inference blocked.
+escalation keeps dependent inference blocked. Peer readers receive effective session sensitivity on while an outstanding guard conflicts with an older insensitive group observation. An ambiguous direct off command retries the same operation at the same revision. A confirmed newer off resolves it, and a newer sensitive revision requires a fresh user decision.
+If an earlier off could still commit, a later on keeps inference blocked across reload and requires a fresh on after the earlier revision changes.
+An explicit off accepts a fresh insensitive observation from the same bound group and store when no escalation is pending. Pi updates the footer to `s: n` before acknowledging the command and retains the protected inference route.
+Peer reads check the current guard again when delivering the observation.
 
 After exact intake and a fresh same-store, same-revision sensitive read, Pi can show the
 token-free workstation approval command for that operation. The optional popup requires
@@ -6586,15 +6828,15 @@ A peer extension can send `air:sensitivity:read:v1` with the current
 Pi session ID and a reply callback. AIR loads the saved session's externally authorized
 HTTPS origin, group and enrolled read-proof reference from its private operator binding.
 The scoped `GET /admin/status` request uses that proof and the canonical group header.
-Its result contains only `sensitivity` and, for a known value, the positive policy `revision`.
-Only a fresh, confirmed `Policy.Effective` produces `sensitive` or `insensitive`. Missing
+A confirmed group result contains `sensitivity` and the positive policy `revision`.
+Pi requires a fresh, confirmed `Policy.Effective` to report a group revision. Missing protected
 bindings, unavailable, unconfirmed or malformed status, and older or contradictory revisions
-produce `unknown`. Pi retains the highest observed revision and its store for the bound group
+yield effective on for the active protected session, with `scope: "session"` and a Pi revision. Pi retains the highest observed revision and its store for the bound group
 across reloads and credential rotation. A read-only binding can query a legacy store-less response
 until it confirms a store identity. To activate mutation or inference, Pi needs a store-identified
 response at a consistent revision. One read can be in flight per active binding. Later queries can share a
 fresh read started after their arrival. Replies follow read order. The bounded waiting list
-returns `unknown` when full. The active binding stays valid through ordinary turns in the same session.
+returns effective on when full for the active session. The active binding stays valid through ordinary turns in the same session.
 Switches, forks, tree changes and reload discard outstanding reads and resolve scope
 from the current session. A matching saved-session binding is required on restore.
 
@@ -6627,6 +6869,15 @@ enriched with `air:{engine,profile,availability,loaded}`; the stable `air_error`
 and cohort/residency hysteresis in the scheduler (§12.3 hook).
 
 ## 14. Testing & acceptance
+
+- **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
+  `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and
+  untrusted forwarding engines. Cover model trust overrides, private aliases,
+  catalog withdrawal, zero untrusted generations, and refusal of a redirect to a
+  different origin. Refuse a commercial-only catalog name or alias before
+  queueing when trusted engines are idle or unavailable, without request probes
+  or commercial attempts. Exercise a listener without the protocol, Pi retries
+  and compaction, and resuming ordinary routing after off.
 
 - **Automatic Maya fit** (`AutomaticContextFitTests`, `NumericContextIngressTests`,
   `DockerResidentAdoptionTests`): use ordinary and scoped chat ingress. Compare
@@ -6674,13 +6925,17 @@ accepted ownership, retirement before reassignment or deadline settlement, and o
 wait observation across ticket status and the feed. Commercial-provider backoff requires the
 actual provider's admission contract.
 
-- **Hosts inventory** (`HostInventoryTests`, `RemoteHostAdmissionTests`,
+- **Hosts inventory** (`HostInventoryTests`, `AirTopTests`, `RemoteHostAdmissionTests`,
   `DirectChatTransportTests` and `tools/air-top/check-navigation.py`): exercise
   two execution machines with shared and independent manager links, explicit
-  hints, a configured provider, an unassigned route and scoped status. Select a
-  row through disconnect, reorder, resize, a stale poll and restored reachability.
-  Scroll within a host across refreshed status and verify selecting another host
-  resets its detail position.
+  hints, a configured provider, missing gauges and scoped status. Verify the table's
+  availability, in-flight sum and model summary. Confirm that unhealthy and switching
+  engines retain their reported models in the detail only. Group multiple unassigned
+  routes and inspect each one. Select a row through disconnect, reorder, resize, a stale
+  poll and restored reachability. Scroll within a host across refreshed status and
+  verify selecting another host resets its detail position. Check Hosts startup, numbered
+  tabs from table and detail focus, Events startup with `--ticket`, and the return tab
+  after clearing a ticket or queue filter.
 - **Live Threads previews** (`ThreadPreviewTests`, `StreamRelayTests` and
   `tools/air-top/check-navigation.py --relay`): hold ordinary streams after
   reasoning, tool name and argument fragments and verify the selected prompt and
@@ -6798,6 +7053,9 @@ actual provider's admission contract.
   `ConfigReloadWireTests`): literal 400 envelopes for nonobject roots and invalid string kinds, no
   thread registration or switch operation on refusal, available topology changes after malformed
   switch input, and the existing target-reset authentication and tag checks.
+- **Background service restart** (`ServiceRestartTests`): exercise a busy drain with queued
+  work and streaming responses, a competing restart, cancellation, invalid configuration and
+  ready replacement readback over the owner-local control socket.
 - **Configuration reload** (`ConfigReloadWireTests`, `ConfigReloadRaceTests`): authenticated
   file apply, generation readback and rejection, exact stream bytes and a held native switch,
   queue and shutdown ordering, idle external retirement, detached response disposal, and
@@ -7040,8 +7298,8 @@ heuristics). Spec revisions cite them.
    convention (camelCase vs snake_case) before the Pi extension (§13) and the
    Blazor client (§12.5) start depending on it; a change is a breaking wire edit,
    so decide once.
-2. **De-escalation / release policy** — when may the router shrink a context
-   window back to a cheaper tier (§7.6 non-goal today)? Needs hysteresis: a
+2. **De-escalation / release policy** — when may the router shrink a context window
+   outside the operator concurrency target path (§7.6)? Needs hysteresis: a
    switch is expensive, and the window also invalidates prefix caches.
 3. **Cohort + residency policy** — how long a model/profile stays loaded for a
    thread cohort that may return, and how that interacts with priority classes

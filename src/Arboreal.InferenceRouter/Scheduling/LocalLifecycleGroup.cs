@@ -14,6 +14,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
     private QueuedRequest? _waiting;
     private Task<EngineRuntime.ObservedSwitchResult>? _switch;
     private (string Engine, string Model)? _resident;
+    private bool _concurrencyDraining;
     private long _revision;
     internal string Name => name;
     internal long Revision => Volatile.Read(ref _revision);
@@ -30,9 +31,40 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
 
     internal void Attach(EngineRuntime engine) => _engines.Add(engine.Name, engine);
 
+    internal void SetConcurrencyDrain(bool draining)
+    {
+        lock (_gate)
+        {
+            if (_concurrencyDraining == draining) return;
+            _concurrencyDraining = draining;
+            Interlocked.Increment(ref _revision);
+        }
+    }
+
+    internal async ValueTask<bool> OtherEnginesVacantAsync(EngineRuntime engine, LifecycleTarget target, CancellationToken ct)
+    {
+        foreach (var peer in _engines.Values)
+        {
+            if (ReferenceEquals(peer, engine)) continue;
+            var inventory = await peer.LocalLifecycle.OwnedPeersAsync(target, ct).ConfigureAwait(false);
+            if (inventory.Any(value => value.QueryFailed || !value.OwnedByUs || value.ContainerState is not ("exited" or "created")))
+                return false;
+        }
+        return true;
+    }
+
     internal bool IsResident(string engine, string model)
     {
         lock (_gate) return _resident is { } resident && resident.Engine == engine && resident.Model == model;
+    }
+
+    internal void PublishIdleResidency(EngineRuntime engine, string model)
+    {
+        lock (_gate)
+        {
+            _resident = (engine.Name, model);
+            Interlocked.Increment(ref _revision);
+        }
     }
 
     internal enum Availability { Warm, Cold, Draining, Owned, Switching }
@@ -45,7 +77,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
     private Availability ProbeUnderGate(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string model)
     {
         if (_switch is { IsCompleted: false }) return Availability.Switching;
-        if ((_waiting is not null && !ReferenceEquals(_waiting, request)) ||
+        if (_concurrencyDraining || (_waiting is not null && !ReferenceEquals(_waiting, request)) ||
             (_draining is not null && !ReferenceEquals(_draining, request))) return Availability.Owned;
 
         // The measured window and lanes, rather than an inferred tier label, establish resident fit.
@@ -270,17 +302,8 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
                 return ReferenceEquals(Engine, engine) && group._uses.Contains(this) && group._resident == (engine.Name, model);
         }
 
-        internal async ValueTask<bool> OtherEnginesVacantAsync(LifecycleTarget target, CancellationToken ct)
-        {
-            foreach (var peer in group._engines.Values)
-            {
-                if (ReferenceEquals(peer, Engine)) continue;
-                var inventory = await peer.LocalLifecycle.OwnedPeersAsync(target, ct).ConfigureAwait(false);
-                if (inventory.Any(value => value.QueryFailed || !value.OwnedByUs || value.ContainerState is not ("exited" or "created")))
-                    return false;
-            }
-            return true;
-        }
+        internal ValueTask<bool> OtherEnginesVacantAsync(LifecycleTarget target, CancellationToken ct) =>
+            group.OtherEnginesVacantAsync(Engine, target, ct);
 
         // This is an admission charge, retired only by its conclusive transport cleanup.
         internal void Release()

@@ -1,11 +1,11 @@
 ---
 id: TASK-252
 title: Retain approved workstation operation history across journal advances
-status: Testing
+status: Done
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-29T14:29:00Z'
-updated_date: '2026-11-29T17:06:00Z'
+updated_date: '2026-11-29T17:33:00Z'
 labels: []
 milestone: m-19
 dependencies: []
@@ -16,12 +16,12 @@ ordinal: 251000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The independently confirmed history and offline anchoring candidate is under qualification. Verify exact replay and previous enrollment recovery.
+Validated ordered approval history now survives restart and recovery of the previous enrollment. The authority verifies the already approved operation prefix before it accepts the next journal head.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An unchanged policy rejects inserted lowering records, removal of approved history and an altered prefix on an otherwise valid advance. An approved transition and exact replay continue to work.
+- [x] #1 An unchanged policy rejects inserted lowering records, removal of approved history and an altered prefix on an otherwise valid advance. An approved transition and exact replay continue to work.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -33,7 +33,5 @@ Persist a versioned bounded count and fingerprint with the independently confirm
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Independent review confirmed the evidence reader returns only the tail. A new group requires zero operations, while unchanged policy may legitimately append a same-state escalation. A legacy anchor can use the exact confirmed predecessor digest even if its bytes still occupy the proposed file. Reconstructed or missing history cannot establish that anchor.
-
-The [implementation](https://github.com/ArborealML/Inference-Router/pull/195) passed ten focused Release cases, including an actual lost commit reply, exact predecessor recovery, stale history, capacity and approved lowering. Native release integration and independent commit review are pending.
+The [integrated history fix](https://github.com/ArborealML/Inference-Router/pull/195) passed 12 focused Release checks and the [complete hosted suite, native build and stock executable checks](https://github.com/ArborealML/Inference-Router/actions/runs/46289055460). The independent review of 8159226 confirmed legacy preimage checks and the resumable, nonzero exit after cancellation between two groups. That cancellation was injected through the CLI and state path. Installed-process signal delivery was outside this measurement.
 <!-- SECTION:NOTES:END -->

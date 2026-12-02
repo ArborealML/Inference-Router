@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import ANY
 import uuid
 
 from install import extension_source
@@ -21,11 +22,15 @@ from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS
 
 ROOT = Path(__file__).parent.resolve()
 UNKNOWN = {"sensitivity": "unknown"}
+CONSERVATIVE_ON = {"sensitivity": "sensitive", "scope": "session", "revision": ANY}
+SESSION_OFF = {"sensitivity": "insensitive", "scope": "session", "revision": 1}
+SESSION_ON = {"sensitivity": "sensitive", "scope": "session", "revision": 2}
 GROUP = "a" * 32
 STORE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 OTHER_STORE = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 PROOF = "R" * 43
 ESCALATE = "E" * 43
+LOWER = "L" * 43
 INFER = "I" * 43
 BOOTSTRAP = "B" * 43
 
@@ -63,6 +68,7 @@ class ScopedStatus(ThreadingHTTPServer):
                                           for name, window in WINDOWS.items()]} for model in MODELS]}]}
         self.mutations = []
         self.intents = []
+        self.user_lowerings = []
         self.intent_result = None
         self.chats = []
         self.roots = []
@@ -250,6 +256,21 @@ class StatusHandler(BaseHTTPRequestHandler):
                 return reply(200, stream, "text/event-stream", ticket=ticket,
                              cost_group="b" * 32 if fault == "wrong-group" else GROUP)
             return reply(200, stream, "text/event-stream")
+        if self.path == "/admin/policy/sensitivity/lower":
+            server.user_lowerings.append((proof == "Bearer " + LOWER, group, body))
+            if group != GROUP or proof != "Bearer " + LOWER:
+                return reply(403, {"error": {"code": "verified_scope_required"}})
+            revision, sensitive, _ = server.status
+            if not sensitive or body.get("expectedRevision") != revision or body.get("sensitive") is not False:
+                return reply(409, {"error": {"code": "policy_revision_conflict"}})
+            if server.intent_result == "lost-before":
+                return reply(503, {"error": {"code": "authority_unavailable"}})
+            if server.intent_result != "deferred":
+                server.status = (revision + 1, False, "confirmed")
+            if server.intent_result == "lost-after":
+                return reply(503, {"error": {"code": "authority_unavailable"}})
+            return reply(202, {"Operation": body["operation"], "PolicyStore": server.store, "Group": GROUP,
+                               "ExpectedRevision": revision, "Sensitive": False})
         if self.path == "/admin/policy/sensitivity/intent":
             server.intents.append((proof == "Bearer " + ESCALATE, group, body))
             if group != GROUP or proof != "Bearer " + ESCALATE or server.intent_result in {"refused", "withdrawn"}:
@@ -323,7 +344,254 @@ def wait_for_result(path, labels, session, result=None, after=0):
     raise AssertionError(f"No matching sensitivity result for {labels}: {path.read_text() if path.exists() else "no callbacks"}")
 
 
+def sensitivity_footer(pi):
+    pi.send("get_state")
+    return [event["statusText"] for event in pi.seen if event.get("method") == "setStatus" and
+            event.get("statusKey") == "air-sensitivity" and event.get("statusText")][-1]
+
+
 class SessionSensitivityTest(unittest.TestCase):
+    def test_ordinary_sensitive_chat_and_compaction_negotiate_trusted_route(self):
+        with tempfile.TemporaryDirectory(prefix="air-sensitive-routing-") as scratch, FakeRouter(numeric=True).running() as router:
+            directory = Path(scratch)
+            entry = directory / "air.mjs"
+            entry.write_bytes(extension_source())
+            agent_dir = directory / "agent"
+            agent_dir.mkdir()
+            (agent_dir / "settings.json").write_text(json.dumps({
+                "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": 1, "provider": {"maxRetries": 0}},
+                "compaction": {"enabled": False, "keepRecentTokens": 1},
+            }))
+            env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent_dir),
+                   "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1", "AIR_API_KEY": "fixture"}
+            router.private_catalog = True
+            private_path = "/v1/chat/completions/private"
+            with pi_process(directory, env, [entry], directory / "session.jsonl") as pi:
+                pi.prompt("ordinary seed")
+                pi.settled()
+                pi.prompt("/sensitive on")
+                pi.prompt("unsupported listener")
+                pi.settled()
+                self.assertEqual([(private_path, None)] * 2, router.private_preflights)
+                self.assertEqual(["/v1/chat/completions"], [post["path"] for post in router.snapshot()])
+
+                router.private_protocol = "private-only-v1"
+                pi.prompt("use a trusted route")
+                pi.settled()
+                pi.send("compact")
+                posts = router.snapshot()
+                self.assertGreaterEqual(len(posts), 3)
+                self.assertEqual("use a trusted route", posts[1]["user"])
+                self.assertTrue(all(post["summary"] for post in posts[2:]))
+                self.assertTrue(all(post["path"] == private_path for post in posts[1:]))
+                checks = [(private_path, None)] * (len(posts) + 1)
+                self.assertEqual(checks, router.private_preflights)
+
+                pi.prompt("/sensitivity off")
+                pi.prompt("ordinary after off")
+                pi.settled()
+                self.assertEqual("/v1/chat/completions", router.snapshot()[-1]["path"])
+                self.assertEqual(checks, router.private_preflights)
+
+    def test_ordinary_user_commands_persist_the_latest_session_guard(self):
+        with tempfile.TemporaryDirectory(prefix="air-ordinary-sensitivity-") as scratch, FakeRouter(numeric=True).running() as router:
+            directory = Path(scratch)
+            entry = directory / "air.mjs"
+            entry.write_bytes(extension_source())
+            results, saved = directory / "results.jsonl", directory / "session.jsonl"
+            agent_dir = directory / "agent"
+            agent_dir.mkdir()
+            env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent_dir),
+                   "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1", "AIR_API_KEY": "fixture",
+                   "PI_AIR_SENSITIVITY_FIXTURE_RESULTS": str(results)}
+            extensions = [entry, ROOT / "sensitivity-reader-fixture.mjs"]
+            def read(pi, label, expected):
+                pi.prompt("/fixture-read-sensitivity " + label)
+                session = pi.send("get_state")["sessionId"]
+                self.assertEqual(wait_for_result(results, {label}, session, expected), expected)
+            with pi_process(directory, env, extensions, saved) as pi:
+                read(pi, "new", SESSION_OFF)
+                pi.prompt("ordinary seed")
+                pi.settled()
+                pi.prompt("/sensitivity on")
+                read(pi, "on", SESSION_ON)
+            # Last custom entry in file order is an off on a sibling, while the selected leaf descends from on.
+            entries = [json.loads(line) for line in saved.read_text().splitlines()]
+            guard = next(row for row in reversed(entries) if row.get("data", {}).get("sessionSetting", {}).get("sensitive"))
+            unrelated_off = {**guard, "id": "abcdd001", "parentId": guard["parentId"],
+                             "data": {"required": False, "sessionSetting": {"sensitive": False, "revision": 3}}}
+            leaf = {**guard, "id": "abcdd002", "parentId": guard["id"], "customType": "fixture-active-leaf", "data": {}}
+            with saved.open("a") as output:
+                for row in (unrelated_off, leaf):
+                    output.write(json.dumps(row) + "\n")
+            before = len(router.snapshot())
+            with pi_process(directory, env, extensions, saved) as pi:
+                read(pi, "resumed-on", SESSION_ON)
+                pi.prompt("blocked while sensitive")
+                pi.settled()
+                self.assertEqual(before, len(router.snapshot()))
+                pi.prompt("/sensitive off")
+                read(pi, "off", {**SESSION_OFF, "revision": 3})
+            with pi_process(directory, env, extensions, saved) as pi:
+                read(pi, "resumed-off", {**SESSION_OFF, "revision": 3})
+                pi.prompt("ordinary again")
+                pi.settled()
+                self.assertEqual(before + 1, len(router.snapshot()))
+
+    def test_direct_user_lowering_confirms_store_and_revision_without_prompt(self):
+        with tempfile.TemporaryDirectory(prefix="air-direct-user-lowering-") as scratch:
+            directory = Path(scratch)
+            agent = directory / "agent"
+            agent.mkdir()
+            entry, bindings, saved = directory / "air.mjs", directory / "bindings.json", directory / "session.jsonl"
+            entry.write_bytes(extension_source())
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            for name, value in (("read", PROOF), ("escalate", ESCALATE), ("lower", LOWER)):
+                protected_write(directory / name, value)
+            with ScopedStatus(directory).running() as status, FakeRouter(numeric=True).running() as ordinary:
+                env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "AIR_API_KEY": "fixture", "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
+                with pi_process(directory, env, [entry], saved) as pi:
+                    pi.prompt("ordinary seed")
+                    pi.settled()
+                    session = pi.send("get_state")["sessionId"]
+                row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
+                       "group": GROUP, "readProofFile": str(directory / "read"), "escalateProofFile": str(directory / "escalate"),
+                       "lowerProofFile": str(directory / "lower"), "caFile": str(status.certificate)}
+                protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+                status.status = (12, True, "confirmed")
+                with pi_process(directory, env, [entry], saved) as pi:
+                    def notice(command, text):
+                        offset = len(pi.seen)
+                        pi.prompt(command)
+                        match = lambda event: event.get("method") == "notify" and text in event.get("message", "")
+                        if not any(match(event) for event in pi.seen[offset:]):
+                            pi.wait(match)
+                    status.intent_result = "lost-before"
+                    notice("/sensitive off", "did not confirm receipt")
+                    status.intent_result = None
+                    notice("/sensitivity off", "AIR confirmed off at policy revision 13")
+                    self.assertEqual(status.user_lowerings[0], status.user_lowerings[1])
+                    status.status = (14, True, "confirmed")
+                    status.intent_result = "lost-after"
+                    notice("/sensitive off", "did not confirm receipt")
+                    notice("/sensitive off", "Already off.")
+                    self.assertEqual(3, len(status.user_lowerings))
+                    status.status = (16, True, "confirmed")
+                    status.intent_result = "lost-before"
+                    notice("/sensitive off", "did not confirm receipt")
+                    status.status = (18, True, "confirmed")
+                    notice("/sensitive off", "group or revision changed")
+                    self.assertEqual(4, len(status.user_lowerings))
+                    notice("/sensitive on", "already confirms this policy group is sensitive")
+                    status.status = (19, False, "confirmed")
+                    offset = len(pi.seen)
+                    notice("/sensitive off", "Already off.")
+                    events = pi.seen[offset:]
+                    acknowledged = next(i for i, event in enumerate(events) if event.get("method") == "notify"
+                                        and "Already off." in event.get("message", ""))
+                    labels = [event.get("statusText") for event in events[:acknowledged]
+                              if event.get("method") == "setStatus" and event.get("statusKey") == "air-sensitivity"]
+                    self.assertEqual("s: n", labels[-1])
+                    self.assertFalse(any("approval" in event.get("message", "") for event in pi.seen if event.get("method") == "notify"))
+                authorized, group, operation = status.user_lowerings[0]
+                self.assertTrue(authorized)
+                self.assertEqual(GROUP, group)
+                self.assertEqual(12, operation["expectedRevision"])
+                self.assertFalse(operation["sensitive"])
+                self.assertEqual([], status.intents)
+                self.assertEqual([], status.chats)
+                self.assertEqual(1, len(ordinary.snapshot()))
+
+    def test_enrolled_commands_order_delayed_off_and_peer_delivery(self):
+        with tempfile.TemporaryDirectory(prefix="air-sensitivity-order-") as scratch:
+            directory = Path(scratch)
+            agent = directory / "agent"
+            agent.mkdir()
+            (agent / "settings.json").write_text(json.dumps({"retry": {"enabled": False}}))
+            entry, bindings, saved = directory / "air.mjs", directory / "bindings.json", directory / "session.jsonl"
+            results = directory / "results.jsonl"
+            entry.write_bytes(extension_source())
+            protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+            for name, proof in (("read", PROOF), ("raise", ESCALATE), ("lower", LOWER), ("infer", INFER)):
+                protected_write(directory / name, proof)
+            with ScopedStatus(directory).running() as status, FakeRouter(numeric=True).running() as ordinary:
+                env = {"HOME": scratch, "PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
+                       "AIR_API_KEY": "fixture", "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings), "PI_AIR_SENSITIVITY_FIXTURE_RESULTS": str(results)}
+                def start():
+                    return pi_process(directory, env, [entry, ROOT / "sensitivity-reader-fixture.mjs"], saved)
+                def notice(pi, cmd, text):
+                    start_at = len(pi.seen)
+                    pi.prompt(cmd)
+                    match = lambda row: row.get("method") == "notify" and text in row.get("message", "")
+                    if not any(match(row) for row in pi.seen[start_at:]):
+                        pi.wait(match)
+                def check_peer(pi, label, expected):
+                    pi.prompt("/fixture-read-sensitivity " + label)
+                    self.assertEqual(wait_for_result(results, {label}, session), expected)
+                with start() as pi:
+                    pi.prompt("ordinary seed")
+                    pi.settled()
+                    session = pi.send("get_state")["sessionId"]
+                    wait_for_result(results, {"refresh", "load"}, session, SESSION_OFF)
+                    row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
+                           "group": GROUP, "caFile": str(status.certificate), "readProofFile": str(directory / "read"),
+                           "escalateProofFile": str(directory / "raise"), "lowerProofFile": str(directory / "lower"),
+                           "inferenceProofFile": str(directory / "infer")}
+                    protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+                    status.status = (12, True, "confirmed")
+                    status.hold.clear()
+                    pi.prompt("/fixture-read-sensitivity held-before-on")
+                    self.assertEqual(("/admin/status", True, GROUP), status.requests.get(timeout=3))
+                    req = pi.request("prompt", message="/sensitive on")
+                    def requested():
+                        return any(json.loads(line).get("data", {}).get("required") is True
+                                   for line in saved.read_text().splitlines())
+                    deadline = time.monotonic() + 2
+                    while not requested() and time.monotonic() < deadline:
+                        time.sleep(.01)
+                    try:
+                        self.assertTrue(requested())
+                    finally:
+                        status.hold.set()
+                    pi.response(req)
+                    self.assertEqual(wait_for_result(results, {"held-before-on"}, session), CONSERVATIVE_ON)
+                    check_peer(pi, "confirmed-on", {"sensitivity": "sensitive", "revision": 12})
+                    # A different authorized actor lowers first. This user explicitly accepts the confirmed state.
+                    status.status = (13, False, "confirmed")
+                    check_peer(pi, "old-guard", CONSERVATIVE_ON)
+                    notice(pi, "/sensitive off", "Already off.")
+                    check_peer(pi, "accepted-off", {"sensitivity": "insensitive", "revision": 13})
+                    self.assertFalse(status.user_lowerings)
+                with start() as pi:
+                    check_peer(pi, "restored-off", {"sensitivity": "insensitive", "revision": 13})
+                    notice(pi, "/sensitive on", "confirmed sensitive at policy revision 14")
+                    status.intent_result = "deferred"
+                    notice(pi, "/sensitive off", "Waiting for the confirmed policy revision.")
+                    notice(pi, "/sensitive on", "earlier off command could still commit")
+                with start() as pi:
+                    status.status = (15, False, "confirmed")
+                    check_peer(pi, "late-off-after-reload", CONSERVATIVE_ON)
+                    begin = len(pi.seen)
+                    pi.prompt("blocked after delayed lowering")
+                    pi.settled()
+                    self.assertTrue(any(event["type"] == "message_end" and event["message"].get("stopReason") == "error"
+                                        for event in pi.seen[begin:]))
+                    self.assertEqual([], status.chats)
+                    notice(pi, "/sensitive on", "confirmed sensitive at policy revision 16")
+                    check_peer(pi, "restored-on", {"sensitivity": "sensitive", "revision": 16})
+                    pi.prompt("after confirmed escalation")
+                    pi.settled()
+                    self.assertEqual(1, len(status.chats))
+                    status.intent_result = "lost-before"
+                    notice(pi, "/sensitive off", "did not confirm receipt")
+                    notice(pi, "/sensitive on", "earlier off command could still commit")
+                    self.assertEqual(2, len(status.mutations))
+                    self.assertEqual(2, len(status.user_lowerings))
+                    self.assertEqual(1, len(ordinary.snapshot()))
+
     def test_scoped_picker_withdraws_all_rows_on_failed_bind_and_refresh(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-scoped-catalog-") as scratch:
             directory = Path(scratch)
@@ -473,13 +741,13 @@ class SessionSensitivityTest(unittest.TestCase):
                         offset = len(pi.seen)
                         status.intent_result = outcome
                         notice("/sensitive off", warning)
-                        notice("/sensitivity", "sensitive (policy revision 12)")
+                        notice("/sensitivity", "on (policy revision 12)")
                         require_no_approval(offset)
 
                     offset = len(pi.seen)
                     status.intent_result = "advanced"
                     notice("/sensitivity off", "accepted the request for separate human approval")
-                    notice("/sensitive", "insensitive (policy revision 13)")
+                    notice("/sensitive", "off (policy revision 13)")
                     require_no_approval(offset)
 
                     status.status = (14, True, "confirmed")
@@ -502,7 +770,7 @@ class SessionSensitivityTest(unittest.TestCase):
                         self.assertFalse(pi.send("switch_session", sessionPath=str(other))["cancelled"])
                     finally:
                         status.hold.set()
-                    notice("/sensitive", "AIR sensitivity: unknown.")
+                    notice("/sensitive", "AIR sensitivity: off for this Pi session.")
                     require_no_approval(offset)
                     self.assertEqual(ordinary_posts, len(ordinary.snapshot()))
                     self.assertEqual([], status.chats)
@@ -535,7 +803,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 with pi_process(directory, env, [reader, entry], legacy_file) as pi:
                     state = pi.send("get_state")
                     session = state["sessionId"]
-                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, session), UNKNOWN)
+                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, session, SESSION_OFF), SESSION_OFF)
                     pi.prompt("existing ordinary transcript")
                     pi.settled()
                     self.assertTrue(legacy_file.exists())
@@ -580,7 +848,7 @@ class SessionSensitivityTest(unittest.TestCase):
                     fork_at = next(item["id"] for item in entries if item.get("message", {}).get("role") == "user")
                     self.assertFalse(pi.send("fork", entryId=fork_at)["cancelled"])
                     fork = pi.send("get_state")["sessionId"]
-                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, fork), UNKNOWN)
+                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, fork, CONSERVATIVE_ON), CONSERVATIVE_ON)
                     self.assertEqual([(True, None, b"")], status.roots)
                 offset = len(results.read_text().splitlines())
                 with pi_process(directory, env, [reader, entry], session_file) as pi:
@@ -588,7 +856,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 root_state.unlink()
                 offset = len(results.read_text().splitlines())
                 with pi_process(directory, env, [reader, entry], session_file) as pi:
-                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, root_id, after=offset), UNKNOWN)
+                    self.assertEqual(wait_for_result(results, {"load", "refresh"}, root_id, CONSERVATIVE_ON, after=offset), CONSERVATIVE_ON)
                     pi.prompt("a resumed transcript cannot take a fresh root")
                     pi.settled()
                 self.assertEqual([(True, None, b"")], status.roots)
@@ -649,7 +917,7 @@ class SessionSensitivityTest(unittest.TestCase):
                 row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
                        "group": GROUP, "readProofFile": str(directory / "read"), "caFile": str(status.certificate)}
                 with start(saved) as pi:
-                    notice(pi, "/sensitive on", "unknown")
+                    notice(pi, "/sensitive on", "AIR can use trusted routes only.")
                     self.assertEqual([], status.mutations)
                     publish(row)
                     notice(pi, "/sensitivity on", "No separate escalation proof")
@@ -663,6 +931,9 @@ class SessionSensitivityTest(unittest.TestCase):
                 with start(saved) as pi:
                     status.fail = "stale"
                     notice(pi, "/sensitivity sensitive", "revision changed")
+                    pi.prompt("/fixture-read-sensitivity guarded-after-refusal")
+                    self.assertEqual(wait_for_result(Path(env["PI_AIR_SENSITIVITY_FIXTURE_RESULTS"]),
+                        {"guarded-after-refusal"}, session), CONSERVATIVE_ON)
                     notice(pi, "/fixture-sensitivity-auxiliary", "error")
                     response = pi.request("compact")
                     pi.wait(lambda event: event.get("id") == response and event["type"] == "response")
@@ -700,13 +971,13 @@ class SessionSensitivityTest(unittest.TestCase):
                     mutations_before_replay = list(status.mutations)
                     status.fail = None
                     status.store = OTHER_STORE
-                    notice(pi, "/sensitive on", "AIR sensitivity: unknown.")
+                    notice(pi, "/sensitive on", "AIR sensitivity: on for this Pi session.")
                     self.assertEqual(mutations_before_replay, status.mutations)
                     status.store = STORE
                     notice(pi, "/sensitive on", "confirmed sensitive at policy revision 12")
                     self.assertEqual(status.mutations[-2], status.mutations[-1])
                     self.assertTrue(all(valid and group == GROUP for valid, group, _ in status.mutations))
-                    notice(pi, "/sensitivity", "sensitive (policy revision 12)")
+                    notice(pi, "/sensitivity", "on (policy revision 12)")
                     self.assertEqual([], status.chats)
                     prompt(pi, "private ordinary")
                     notice(pi, "/fixture-sensitivity-auxiliary", "stop")
@@ -747,13 +1018,13 @@ class SessionSensitivityTest(unittest.TestCase):
                     status.intent_result = None
                     notice(pi, "/sensitive off", "AIR accepted the request for separate human approval.")
                     self.assertEqual([status.intents[0]] * 4, status.intents)
-                    notice(pi, "/sensitive", "sensitive (policy revision 12)")
+                    notice(pi, "/sensitive", "on (policy revision 12)")
                     before = len(status.chats)
                     for store, revision in ((None, 13), (OTHER_STORE, 13), (STORE, 11), (STORE, 12)):
                         with self.subTest(store=store, revision=revision):
                             status.store = store
                             status.status = (revision, False, "confirmed")
-                            notice(pi, "/sensitivity off", "AIR sensitivity: unknown.")
+                            notice(pi, "/sensitivity off", "AIR sensitivity: on for this Pi session.")
                             prompt(pi, "unverified lowering")
                             self.assertEqual(before, len(status.chats))
                     results = directory / "results"
@@ -1095,9 +1366,9 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertEqual(status.requests.get(timeout=5), ("/admin/status", True, GROUP))
                 scope = "Applies to the AIR policy group bound to this Pi session."
                 for command in ("/sensitive", "/sensitivity"):
-                    display(f"AIR sensitivity: insensitive (policy revision 11). {scope}", command)
+                    display(f"AIR sensitivity: off (policy revision 11). {scope}", command)
                     offset = len(results.read_text().splitlines())
-                    display(f"AIR sensitivity: insensitive (policy revision 11). {scope} Already off.", command + " off")
+                    display(f"AIR sensitivity: off (policy revision 11). {scope} Already off.", command + " off")
                     self.assertEqual(wait_for_result(results, {"refresh"}, session, insensitive, after=offset), insensitive)
                 self.assertEqual([], status.mutations)
                 self.assertEqual([], status.intents)
@@ -1115,33 +1386,35 @@ class SessionSensitivityTest(unittest.TestCase):
                 status.store = STORE
                 status.status = (12, True, "confirmed")
                 read("changed", sensitive)
-                display("AIR sensitivity: sensitive (policy revision 12). Applies to the AIR policy group bound to this Pi session.")
+                display("AIR sensitivity: on (policy revision 12). Applies to the AIR policy group bound to this Pi session.")
                 rotated = directory / "rotated-read-proof"
                 protected_write(rotated, PROOF)
                 publish({**binding, "readProofFile": str(rotated)})
                 status.status = (11, False, "confirmed")
-                read("stale-after-proof-path-rotation", UNKNOWN)
+                read("stale-after-proof-path-rotation", CONSERVATIVE_ON)
                 publish(binding)
                 status.status = (11, False, "confirmed")
-                read("stale", UNKNOWN)
+                read("stale", CONSERVATIVE_ON)
                 status.status = (12, False, "confirmed")
-                read("conflict", UNKNOWN)
+                read("conflict", CONSERVATIVE_ON)
                 status.store = None
                 status.status = (13, True, "confirmed")
-                read("store-identity-removed", UNKNOWN)
+                read("store-identity-removed", CONSERVATIVE_ON)
                 status.store = STORE
                 status.status = (13, False, "pending")
-                read("pending", UNKNOWN)
+                read("pending", CONSERVATIVE_ON)
+                self.assertEqual("s: y", sensitivity_footer(pi))
+                display("AIR sensitivity: on for this Pi session. AIR has not confirmed the group policy.")
                 status.status = None
-                read("legacy-status", UNKNOWN)
+                read("legacy-status", CONSERVATIVE_ON)
                 status.status = (12, True, "confirmed")
                 while not status.requests.empty():
                     status.requests.get_nowait()
                 publish({key: value for key, value in binding.items() if key != "caFile"})
-                read("untrusted-certificate", UNKNOWN)
+                read("untrusted-certificate", CONSERVATIVE_ON)
                 self.assertTrue(status.requests.empty())
                 publish({**binding, "group": "b" * 32})
-                read("wrong-group", UNKNOWN)
+                read("wrong-group", CONSERVATIVE_ON)
                 self.assertTrue(status.requests.empty())
                 publish(binding)
                 pi.prompt("/fixture-read-other-sensitivity " + unbound)
@@ -1175,13 +1448,16 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertEqual(wait_for_result(results, {"held"}, session), UNKNOWN)
                 self.assertEqual(wait_for_result(results, {"read-in-flight"}, session), UNKNOWN)
                 status.hold.set()
-                read("unbound", UNKNOWN, unbound)
-                unknown = "AIR sensitivity: unknown. No verified policy group binding or confirmed status is available for this Pi session."
-                for command in ("/sensitive", "/sensitivity"):
-                    display(unknown, command)
-                    display(unknown, command + " off")
-                    display(unknown + " Dependent AIR inference is blocked until this session has confirmed sensitivity and an enrolled inference transport.",
-                            command + " on")
+                read("unbound", SESSION_OFF, unbound)
+                for index, command in enumerate(("/sensitive", "/sensitivity")):
+                    display("AIR sensitivity: off for this Pi session.", command)
+                    display("AIR sensitivity: on for this Pi session. AIR can use trusted routes only.", command + " on")
+                    read("unbound-on-" + command, {**SESSION_ON, "revision": 2 + index * 2}, unbound)
+                    pi.prompt("sensitive query must stay inside this process")
+                    pi.settled()
+                    self.assertEqual(baseline_posts, len(inference.snapshot()))
+                    display("AIR sensitivity: off for this Pi session.", command + " off")
+                    read("unbound-off-" + command, {**SESSION_OFF, "revision": 3 + index * 2}, unbound)
                 self.assertTrue(status.requests.empty())
                 self.assertEqual([], status.mutations)
                 self.assertEqual([], status.intents)
@@ -1198,17 +1474,17 @@ class SessionSensitivityTest(unittest.TestCase):
                 self.assertFalse(pi.send("fork", entryId=fork_at)["cancelled"])
                 forked = pi.send("get_state")["sessionId"]
                 self.assertNotEqual(forked, session)
-                read("fork", UNKNOWN, forked)
+                read("fork", CONSERVATIVE_ON, forked)
                 self.assertTrue(status.requests.empty())
 
             publish({**binding, "readProofFile": str(rotated)})
             status.status = (13, False, "confirmed")
             with pi_process(directory, env, extensions, session_file) as pi:
                 pi.prompt("/fixture-read-sensitivity stale-after-reload")
-                self.assertEqual(wait_for_result(results, {"stale-after-reload"}, session), UNKNOWN)
+                self.assertEqual(wait_for_result(results, {"stale-after-reload"}, session), CONSERVATIVE_ON)
                 status.status = (14, False, "confirmed")
                 pi.prompt("/fixture-read-sensitivity conflict-after-reload")
-                self.assertEqual(wait_for_result(results, {"conflict-after-reload"}, session), UNKNOWN)
+                self.assertEqual(wait_for_result(results, {"conflict-after-reload"}, session), CONSERVATIVE_ON)
 
 
 if __name__ == "__main__":

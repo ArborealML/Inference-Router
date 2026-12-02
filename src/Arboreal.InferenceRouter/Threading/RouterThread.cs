@@ -63,6 +63,9 @@ public sealed class RouterThread
         Interlocked.Decrement(ref _inflight);
         Interlocked.Increment(ref _adviceRevision);
     }
+    // Router gate protects serial tool-continuation lineage across all routes.
+    internal long ToolContinuationLineage;
+    internal int ToolContinuationUses;
     internal long Enqueued, Completed;
     internal long Rejected;
 }
@@ -88,6 +91,7 @@ public sealed record RouterRequestOptions
     /// <summary>Context tokens this request needs. When absent the router estimates from prompt
     /// chars (scheduler.chars_per_token_estimate); a value above the active window escalates.</summary>
     public long? RequiredContext { get; init; }
+    internal bool PrivateOnly { get; init; }
     internal long? NumericContextMinimum { get; init; }
     internal bool AutomaticContextFit { get; init; }
     /// <summary>The exact configured serving profile requested by this caller.</summary>
@@ -123,6 +127,7 @@ public sealed class RouterTicket
     internal TaskCompletionSource? AutomaticPreparationEnded { get; init; }
     public string ThreadId { get; }
     internal string? ScopedThreadKey { get; init; }
+    internal bool PrivateOnly { get; init; }
     internal bool AcceptedByQueue { get; set; }
     internal TaskCompletionSource<RouterTicket>? WriterAdmission { get; set; }
     internal DateTimeOffset? WriterDeadline { get; init; }
@@ -149,6 +154,7 @@ public sealed class RouterTicket
     internal volatile bool CommercialMayHaveSent;
     internal volatile DirectChatEvidence? CommercialEvidence;
     internal volatile TicketCostEvidence? InferenceCost;
+    internal bool IsExplicitlyUnmetered { get; set; }
     internal bool IsPrivateCostRoute { get; set; }
     internal int PrivateAttemptDisposition;
     public string Model { get; }
@@ -168,7 +174,7 @@ public sealed class RouterTicket
         }
     }
 
-    private TicketState _state;
+    private volatile TicketState _state;
     public string? Engine { get; internal set; }
     internal bool SelectedCommercial { get; set; }
     public string? Error { get; internal set; }

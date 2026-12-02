@@ -95,6 +95,10 @@ internal static class WorkstationPolicyWriter
             return await authority.ConfirmWorkstationCallerAsync(session, store.Identity, group.Owner, group.Group, evidence, ct)
                 .ConfigureAwait(false);
         },
+        SubmitUserLowering = async (group, operation, revision, proof, ct) => group.Owner == enrollment.Owner &&
+            authority.IsCurrent && await authority.RequestSensitivityLoweringAsync(
+                new(store.Identity, enrollment.HumanLoweringGrant, group.Owner, group.Group, operation, revision, Sensitive: false), ct, proof)
+                .ConfigureAwait(false),
         SubmitLoweringIntent = async (group, operation, revision, isNew, ct) => group.Owner == enrollment.Owner &&
             authority.IsCurrent && (!isNew || await authority.RequestSensitivityLoweringAsync(
                 new(store.Identity, enrollment.HumanLoweringGrant, group.Owner, group.Group, operation, revision, Sensitive: false), ct)

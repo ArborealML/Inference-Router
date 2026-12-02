@@ -75,6 +75,7 @@ public sealed class ThreadDto
 
 public sealed class EngineDto
 {
+    [JsonPropertyName("trusted")][TomlPropertyName("trusted")] public bool? Trusted { get; set; }
     [JsonPropertyName("metering_host")][TomlPropertyName("metering_host")] public string? MeteringHost { get; set; }
     [JsonPropertyName("kind")][TomlPropertyName("kind")] public string? Kind { get; set; }
     [JsonPropertyName("endpoint")][TomlPropertyName("endpoint")] public string? Endpoint { get; set; }
@@ -88,6 +89,10 @@ public sealed class EngineDto
     public string? ModelsContextWindowPath { get; set; }
     [JsonPropertyName("loaded_requires_status_loaded")][TomlPropertyName("loaded_requires_status_loaded")] public bool? LoadedRequiresStatusLoaded { get; set; }
     [JsonPropertyName("maya_context_fit")][TomlPropertyName("maya_context_fit")] public MayaContextFitDto? MayaContextFit { get; set; }
+    [JsonPropertyName("tool_continuation_grace_ms")][TomlPropertyName("tool_continuation_grace_ms")]
+    public int? ToolContinuationGraceMs { get; set; }
+    [JsonPropertyName("tool_continuation_service_budget_ms")][TomlPropertyName("tool_continuation_service_budget_ms")]
+    public int? ToolContinuationServiceBudgetMs { get; set; }
     [JsonPropertyName("response_timeout_ms")][TomlPropertyName("response_timeout_ms")] public int? ResponseTimeoutMs { get; set; }
     [JsonPropertyName("stream_idle_timeout_ms")][TomlPropertyName("stream_idle_timeout_ms")] public int? StreamIdleTimeoutMs { get; set; }
     [JsonPropertyName("remote")][TomlPropertyName("remote")] public bool? Remote { get; set; }
@@ -257,6 +262,7 @@ public sealed class CapabilitiesDto
 
 public sealed class ModelDto
 {
+    [JsonPropertyName("trusted")][TomlPropertyName("trusted")] public bool? Trusted { get; set; }
     [JsonPropertyName("aliases")][TomlPropertyName("aliases")] public List<string>? Aliases { get; set; }
     [JsonPropertyName("profiles")][TomlPropertyName("profiles")] public List<string>? Profiles { get; set; }
     [JsonPropertyName("profile")][TomlPropertyName("profile")] public string? Profile { get; set; }

@@ -9,6 +9,9 @@ public sealed class QueuedRequest
     internal Dictionary<ModelRoute, string>? CommercialRefusals { get; set; }
     internal CommercialCapacity.Attempt? CommercialAttempt { get; set; }
     internal bool ReservedSwitch { get; set; }
+    internal RouterCore.ToolContinuationAttempt? ToolContinuationAttempt { get; set; }
+    internal bool ToolContinuationParsed { get; set; }
+    internal ToolContinuationTranscript.Candidate? ToolContinuationInput { get; set; }
     internal bool UsesPreferredProfile { get; set; }
     internal bool ReservedProfileUse { get; set; }
     internal ServingProfile? PreferredColdTarget { get; set; }
@@ -23,6 +26,7 @@ public sealed class QueuedRequest
     internal MayaFitEvidence? SelectedFit { get; set; }
     public required RouterTicket Ticket { get; init; }
     public required InferenceRequest Request { get; init; }
+    internal bool PrivateOnly => Ticket.PrivateOnly;
     internal string? OriginalModel { get; init; }
     internal LogicalModelIntent? LogicalIntent => Ticket.LogicalIntent;
     public required PrioritizedRequest PriorityNode

@@ -41,11 +41,11 @@ installer and use `/reload` in Pi.
 - **Select a model** with Pi’s built-in `/model`. Both loaded and cold configured models appear. A fresh session prefers a healthy resident. If none is resident it starts on the configured default when available. Pi restores its saved model on resume. Catalog and engine notifications update the picker while the session is open. Reconnection and `/reload` fetch the current snapshot.
 - **Choose a shared selector** when AIR advertises one. It appears beside its exact model variants, and `/context` lists the available windows for that selector. Pi sends the chosen window as its ordinary minimum, including the window selected by `/context default`. A bound session reads the picker from its enrolled group. [Shared selector configuration](../../SPEC.md#7-configuration-toml)
 - **Read throughput** in the AIR footer. Pi shows Reading Context, Reasoning, Responding, Preparing Tool, or Executing Tool as those events arrive. Only Reading Context shows a percentage, for example `Reading Context (47.5%)`. Prompt completion includes cached tokens; throughput measures newly processed tokens. During prefill, Maya and Strata can report newly processed tokens and elapsed prompt time. During decode, Pi uses per-token timings or streaming usage counts where available. A tilde marks a text-based estimate (four characters per token). A dash means no usable sample has arrived; a backend without prompt-progress events cannot show live prefill. For a model shared by different backend families, AIR selects the engine after admission. Pi omits family-specific request flags and uses the progress or timings the stream supplies. Final backend timings replace estimates. Use `/air-status` for the ticket ID.
-- **Set the conversation ceiling** with `/context 64k`, `/context 1m` or `/context default`. `/context` lists each token window once and shows the observed resident window separately. The ceiling controls Pi's transcript, compaction and output budget. An explicit ordinary selection also asks AIR for that many tokens. AIR selects the serving profile and slot count. A saved named selection restores its token count.
+- **Set the conversation ceiling** with `/context 64k`, `/context 1m` or `/context default`. `/context` lists each token window once and shows the observed resident window separately. The ceiling controls Pi's transcript, compaction and output budget. An ordinary explicit selection or a known catalog default also asks AIR for that many tokens. AIR selects the serving profile and slot count. A saved named selection restores its token count.
 - **Require a minimum window** with `/context floor 64k`. The floor is independent of the ceiling and persists per session branch and model. Use `/context floor off` to resume ordinary AIR routing. The current floor contract applies to the enrolled DeepSeek text shape described in the [router specification](../../SPEC.md#numeric-context-fit-for-enrolled-maya). A listener without numeric support cannot receive an explicit floor.
 - **Change the next turn** with `/model` or `/context`. A turn captures its model, ceiling, context minimum or floor, and priority. Tool continuations and retries inherit the capture. A direct registry call uses its own invocation selection, and summaries keep their own thread identity. A queued follow-up uses the selection when Pi starts it. Selecting and queueing are local operations.
 - **Fit the transcript** before downsizing. If the transcript and output reserve exceed the ceiling, use `/compact` before lowering it. Pi can reduce the output limit and add a compaction notice when the local budget has room for that notice. The backend still qualifies the original numeric request under its own render and fit contract.
-- **Check sensitivity** with `/sensitive` or `/sensitivity`. Both show the level and revision AIR confirmed for this session’s group. Use `on` to escalate or `off` to request separate human approval when the group is sensitive. An unbound session or an unavailable confirmation displays `unknown`.
+- **Check sensitivity** with `/sensitive` or `/sensitivity`. Both show the current session or confirmed group sensitivity. Use `on` to escalate and `off` to lower. The footer displays `s: y` for on and `s: n` for off.
 - **Set the request priority** with `/priority normal`, `/priority high` or `/priority low`. Use `/priority default` to defer to the router’s configured priority. The session saves the choice for its branch.
 - **Follow a request** in the Pi footer or with `/air-status`. The extension reads the ticket returned by the original inference response. While the displayed ticket is queued, the composer shows **Waiting**. Dispatch restores Pi’s usual working indicator. The footer clears when the stream ends. Pi shows the result in the transcript, and the command can read the latest ticket on this branch after completion. `/air-cancel` aborts this session’s active inference connection. If several calls overlap on one branch, run `/air-cancel` to list their IDs and use `/air-cancel ID` for the intended call. Pi’s ordinary abort also propagates to AIR.
 - **See session cost** with `/session`. AIR attributes each response to its completed ticket and selected route, including later responses in the same tool turn. Pi saves the reported, estimated, local or settled source alongside the assistant message. If AIR cannot attribute an amount, the session total omits it. Configure hosted response evidence and rates in AIR. [Cost configuration](../../SPEC.md#7-configuration-toml) A completed ticket for an explicitly unmetered host records zero incremental cost. If Pi cannot verify the receipt, it leaves the amount unknown.
@@ -53,7 +53,7 @@ installer and use `/reload` in Pi.
 
 Live Pi qualification verified 32k and 256k inference. With two requests in flight, cancelling the selected ticket left the other request running through completion.
 
-The extension uses read-only admin discovery and ticket snapshots. Pi streams the original response through its OpenAI adapter. AIR launcher settings disable automatic transport and agent-error retries. The client sends its session ID as `X-Inference-Thread`. It verifies the actual listener's catalog header before sending an explicit `X-Inference-Context` floor. Exact models with `/context default` and preview mode with the floor off send ordinary inference without a context header. An ordinary explicit selection keeps using `X-Inference-Required-Context` when the listener gains numeric preview support. Enable the floor-only preview for a disposable Pi session with `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1`. A manual numeric choice starts the preview for that model. A saved floor refuses inference when the preview is disabled. Clear it with `/context floor off` or enable the preview again. Automatic exact fit is unavailable.
+The extension uses read-only admin discovery and ticket snapshots. Pi streams the original response through its OpenAI adapter. AIR launcher settings disable automatic transport and agent-error retries. The client sends its session ID as `X-Inference-Thread`. It verifies the actual listener's catalog header before sending an explicit `X-Inference-Context` floor. Ordinary requests send `X-Inference-Required-Context` for an explicit window or a default known across the model's advertised placements. An exact model with only an observed window uses it for local budgeting. A selected preview ceiling with the floor off applies only to Pi's local budget. Ordinary selections keep using their minimum when the listener gains numeric preview support. Enable the floor-only preview for a disposable Pi session with `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1`. A manual numeric choice starts the preview for that model. A saved floor refuses inference when the preview is disabled. Clear it with `/context floor off` or enable the preview again. Automatic exact fit is unavailable.
 
 Run the catalog checks with `node --test tools/pi-air/catalog.test.mjs`. With Pi 1.3 on the path, `python3 tools/pi-air/test_prompt_budget.py` verifies a same-session extension upgrade and that a new prompt exceeding the selected window reaches the user as an error before an inference or automatic compaction request reaches the loopback fixture.
 
@@ -72,6 +72,22 @@ Save a capability file at `~/arboreal/inference-router/pi-wire-capabilities.json
 ```
 
 `none` enables the Pi off choice. An empty effort list leaves reasoning to the upstream. A mixed local and hosted model also leaves reasoning to the upstream because the two routes encode it differently. Set an engine's `dialect` to `llama` or `hyper` only for a qualified local adapter. A required structured-output parameter needs support on every route. An unavailable requirement fails before the POST. For providers with a final usage frame, `stream_options` requests `include_usage: true` when every candidate route declares support. Hosted estimates use AIR's confirmed per-model rates and their recorded timestamp. Protected cost attribution uses the session’s enrolled HTTPS origin and dedicated policy-group read proof.
+
+For a local DeepSeek renderer that implements effort history v1, declare the capability
+on every eligible placement of the model, including routes reached through aliases.
+
+```json
+{"engines":{"example-local":{"dialect":"llama","models":{
+  "deepseek-model":{"effortHistory":"deepseek-v1"}
+}}}}
+```
+
+Pi places the first known effort and later changes at their assistant boundaries while
+sending the current setting in the usual template controls. It reconstructs those markers
+from the projected conversation when you resume or fork. Ordinary agent replies and tool
+continuations can use v1. Protected writer requests, explicit numeric floors, summaries
+and direct or inherited provider calls use the existing wire format. Remove the capability
+and reload Pi to return ordinary agent requests to the existing format.
 
 ## Read current session sensitivity from another extension
 
@@ -103,7 +119,7 @@ Use the approved direct or forwarded HTTPS origin of the mutable protected write
 and hostname. The file authorizes the saved session and its normal conversation turns.
 An independently authorized restored session can reuse its binding at the same path and ID.
 A fork, a new session, or a restored copy at another path needs its own authorization.
-An unbound session returns `unknown`.
+An ordinary unbound session starts off. A protected session that loses its binding reports effective on.
 
 For a new authorized root, a trusted launcher may start stock Pi with
 `--session-id PI_ROOT_UUID --session-dir /path/to/private/sessions` and set
@@ -134,9 +150,18 @@ binding or their own previously saved root association. Forks and new session ID
 their own enrollment. A process started with a root manifest requires an exact root or
 separately authorized session binding before inference.
 
+An ordinary Pi session starts with sensitivity off. Both `/sensitive on|off` and
+`/sensitivity on|off` update that session, including after resume or extension reload.
+While on, Pi discovers and uses only trusted AIR routes. Set `trusted = true` on an
+AIR engine to trust its models by default. A concrete catalog entry can set its own
+`trusted` value to override that engine default. Pi checks listener support before
+sending prompt bytes. Peer reads for ordinary
+sessions return `{sensitivity: "sensitive" | "insensitive", scope: "session", revision: N}`.
+The session revision starts at 1 and advances on each transition.
+
 The peer extension can query through Pi's event bus. It receives a callback with
 `{sensitivity: "sensitive", revision: N}`, `{sensitivity: "insensitive", revision: N}`,
-or `{sensitivity: "unknown"}`.
+or the session-scoped form above. An inactive or mismatched session query can return `{sensitivity: "unknown"}`.
 
 ```js
 let newestRead = 0;
@@ -154,16 +179,16 @@ Register for `air:sensitivity:refresh:v1` when loading the peer extension. This 
 has no payload and also follows confirmed off commands. Query on `session_start` and
 again on refresh using the current context.
 That handles either extension load order. The peer should discard a callback if its own
-view has switched sessions, or show `unknown` if no bridge replies. Each available
+view has switched sessions. Without a bridge reply, the peer has no authority to treat the conversation as off. Each available
 read fetches fresh scoped status. Queries arriving during a read wait for a new read and
-receive replies in order. If the waiting list is full, a query returns `unknown`. Query
+receive replies in order. If the waiting list is full, the active session returns effective on. Query
 again after a policy change or when refreshing an open view. The event bus carries no group or proof
 and is shared by extensions already trusted to run inside the Pi process.
 
-The first query can return `unknown` while the session binds. It also returns `unknown`
+A protected session defaults to effective on while binding. It also reports on
 when the protected writer denies the read, the request times out, or the writer cannot
 confirm its effective policy. Pi retains its latest observed revision and store across
-reloads and proof rotation. It reports `unknown` for older or conflicting revisions.
+reloads and proof rotation. It reports effective on for older or conflicting revisions.
 Read-only bindings can still query a listener that omits the store ID. Mutation and
 protected inference require an identified store and a consistent confirmed revision.
 After Pi verifies a store, subsequent reads require that identity.
@@ -183,11 +208,15 @@ response can be retried with `/sensitivity on`, including after reload of the sa
 Pi reuses the original operation ID and revision in its original store and group.
 A stale revision requires a new explicit request. An unresolved escalation saved by an
 older Pi client without a store ID needs operator reconciliation.
-The footer reports the latest group observation and whether inference is blocked.
+The footer stays at `s: y` while escalation awaits confirmation. Use `/sensitive` for policy details.
 
 Both command spellings accept `off` or `insensitive`. If AIR already confirms the group is
 insensitive, the command reports its revision. If AIR confirms it is sensitive, the command
-uses the escalation proof to submit a request for separate human approval. It reports receipt
+uses the optional `lowerProofFile` when the workstation authority has enrolled its SHA-256 digest
+as `Lowering` alongside the caller’s existing proof digests. This distinct proof grants only
+lowering for its activated group. The user command submits the exact operation and revision,
+checks confirmed policy and refreshes peers without opening an approval prompt. Without
+this grant, the command uses the escalation proof to request separate human approval. It reports receipt
 only after AIR accepts the request. If receipt is uncertain, retry `/sensitive off` to reuse
 the original operation at that revision. Pi checks for confirmed lowering for up to one
 minute while the session is active and refreshes peers when it sees the approval take

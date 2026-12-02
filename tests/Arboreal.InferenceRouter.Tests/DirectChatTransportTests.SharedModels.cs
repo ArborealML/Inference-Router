@@ -436,9 +436,10 @@ public sealed partial class DirectChatTransportTests
         };
     }
 
-    private static string SharedEngine(string name, string endpoint, string model, string? alias = null) => $$"""
+    private static string SharedEngine(string name, string endpoint, string model, string? alias = null, bool? trusted = null) => $$"""
 
         [engine.{{name}}]
+        {{(trusted is true ? "trusted = true" : "")}}
         kind = "openai-compatible"
         endpoint = "{{endpoint}}/v1"
         remote = true

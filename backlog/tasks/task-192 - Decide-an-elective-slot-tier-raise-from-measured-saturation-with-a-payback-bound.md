@@ -7,7 +7,7 @@ status: To Do
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-11-26T01:06:00Z'
-updated_date: '2026-11-28T11:08:00Z'
+updated_date: '2026-11-30T11:30:00Z'
 labels: []
 milestone: m-22
 dependencies:
@@ -18,6 +18,10 @@ dependencies:
   - TASK-195
   - TASK-216
   - TASK-191
+references:
+  - src/Arboreal.InferenceRouter/Scheduling/PrefixAwareScheduler.cs
+  - src/Arboreal.InferenceRouter/Scheduling/LocalLifecycleGroup.cs
+  - src/Arboreal.InferenceRouter.Cli/AirTuneProgressive.Waves.cs
 priority: high
 ordinal: 184000
 ---
@@ -46,11 +50,14 @@ AIR independently selects context, physical lanes and admission target for actua
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Use adopted finite table and simple full/partial-wave estimator; active, reserved and queued demand count once across eligible alternatives. Start with admission-only changes; physical transitions reuse manager authority and TASK-190/197/198. Require service floors, conservative benefit, persistent failure backoff and bounded drain/outage. TASK-191 supplies safe startup. Test synthetic data first; enable each mode only after its applicable real TASK-154 evidence is adopted through TASK-216; unqualified modes stay disabled. Distinguish admission-only and physical changes.
+1. Observe ordinary dispatch without reserving work. Compare configured same-host, model, quant and context recipes, initially one qualified one-lane/two-lane pair. Count each original ticket once under its own route eligibility, queue order, thread permits, deadlines, pins and tool-return fairness. Exclude speculative arrivals. Abstain if alternate routing or displaced work cannot be accounted for. Use spare verified lanes first.
+2. Compare last completion of identical active and ready work from now. Keeping the resident refills slots normally. Expansion drains conflicting uses, relaunches, verifies readiness and serves remaining work. Use adopted host measurements for exact recipes, occupancy, partial batches, workload sizes, rolling refill and cache conditions. Charge cold prefill once. Unknown evidence retains the resident. Require sustained conservative savings beyond uncertainty and bounded peer wait.
+3. Bind the explicit target, evidence, resident generation and group revision to one eligible original queued owner. The existing host manager drains only its conflict group. Before any residency-changing action, fence ownership and recompute remaining benefit from now; require independent pending work for both lanes. Lost owner or advantage reopens admission before mutation. After mutation reconcile even on cancellation. Preserve streams and ticket identity; publish capacity only after exact recipe, context and physical slots verify.
+4. Bound every drain attempt, including aborts, by host/model attempt and closure budgets, cooldown and one overall deadline including recovery. Persist backoff across restart. Report desired and verified lanes, both time estimates, uncertainty, skips, closures and outages. Test with a fake clock; replay fixed versus adaptive bursts, cancellations, tool returns, competing routes and warm/cold prefixes. Enable only for the qualified pair by configuration.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Preserve TASK-189 no-op, TASK-195 identity and TASK-196 explanation. Supersedes upsize-only policy.
+Independent review of e40d7415 requested revisions. The plan now keeps an exact queued owner, counts displaced work, separates remaining costs at final recheck and budgets aborted drains. Observer first; production requires measured evidence and safe recovery. Startup selection, context changes and downsizing retain their existing scope.
 <!-- SECTION:NOTES:END -->

@@ -8,7 +8,7 @@ internal static class ShellCompletion
 {
     private static readonly string[] Shells = ["bash", "powershell", "zsh", "fish"];
     private static readonly string[] Commands =
-        ["serve", "stop", "chat", "complete", "models", "status", "top", "events", "threads", "switch", "config", "tickets", "tune", "completion", "help"];
+        ["serve", "stop", "restart", "chat", "complete", "models", "status", "top", "events", "threads", "switch", "config", "tickets", "tune", "concurrency", "completion", "help"];
     private static readonly string[] ServerOptions = ["-s", "--server"];
     private static string[] Options(string command) => command switch
     {
@@ -19,6 +19,7 @@ internal static class ShellCompletion
         "events" => [.. ServerOptions, "--since"],
         "threads" => [.. ServerOptions, "-i", "--id", "--thread", "-p", "--priority"],
         "switch" => [.. ServerOptions, "-e", "--engine", "-m", "--model"],
+        "concurrency" => [.. ServerOptions, "-e", "--engine", "--host", "--token-file"],
         "config" => ["-c", "--config"],
         "serve" => ["-c", "--config", "-l", "--listen", "--foreground"],
         "stop" => ["--force"],
@@ -66,6 +67,7 @@ internal static class ShellCompletion
         string command = words[0];
         if (!Commands.Contains(command, StringComparer.Ordinal)) return [];
         if (command == "completion") return words.Length == 1 ? Shells : [];
+        if (command == "concurrency" && words.Length == 1) return [.. Options(command), "get", "set", "clear", "--json"];
         if (command == "tune")
         {
             if (words.Length == 1) return ["compare", "plan", "run", "--json"];
@@ -78,7 +80,7 @@ internal static class ShellCompletion
         if (options.Contains(previous, StringComparer.Ordinal) && previous is not ("--no-stream" or "--progressive" or "--exhaustive") &&
             (prefix.Length == 0 || prefix[0] != '-'))
         {
-            if (previous is "-c" or "--config" or "--baseline" or "--candidate" or "--host-record" or "--out" or "--admission")
+            if (previous is "-c" or "--config" or "--baseline" or "--candidate" or "--host-record" or "--out" or "--admission" or "--token-file")
                 return PathCandidates(prefix);
             if (previous == "--max-concurrency")
                 return command == "tune run" && !words.Contains("--progressive", StringComparer.Ordinal)
@@ -97,7 +99,7 @@ internal static class ShellCompletion
             return models.Where(model => name is not null && (model.Id.Equals(name, StringComparison.OrdinalIgnoreCase) ||
                 model.Aliases.Contains(name, StringComparer.OrdinalIgnoreCase))).SelectMany(model => model.Profiles.Select(profile => profile.Name));
         }
-        return (command == "top" ? options : options.Append("--json")).Where(option => !prior.Contains(option, StringComparer.Ordinal));
+        return (command is "top" or "restart" ? options : options.Append("--json")).Where(option => !prior.Contains(option, StringComparer.Ordinal));
     }
 
     private static IEnumerable<string> PathCandidates(string prefix)

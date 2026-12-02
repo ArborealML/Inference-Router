@@ -171,6 +171,7 @@ public sealed record ServingProfile
 
 public sealed record EngineModelDefinition
 {
+    internal bool? Trusted { get; init; }
     public required string Name { get; init; }
     public string[] Aliases { get; init; } = [];
     public string[] Profiles { get; init; } = [];
@@ -185,6 +186,7 @@ public sealed record MayaContextFitDefinition(string Renderer, string Model, str
 
 public sealed class EngineDefinition
 {
+    internal bool Trusted { get; init; }
     public required string Name { get; init; }
     public EngineKind Kind { get; init; }
     public required Uri Endpoint { get; init; }       // base incl. /v1
@@ -209,6 +211,10 @@ public sealed class EngineDefinition
     /// engine has started answering, a long generation is never cut off — this bounds a wedged
     /// engine, not a slow completion. Over the limit the ticket fails `engine_timeout` (504).</summary>
     public int ResponseTimeoutMs { get; init; } = 600_000;
+    /// <summary>Opportunity for a matching local tool continuation after physical release. Zero disables it.</summary>
+    public int ToolContinuationGraceMs { get; init; } = 500;
+    /// <summary>Physical service in the parent and preferred descendants before preference yields.</summary>
+    public int ToolContinuationServiceBudgetMs { get; init; } = 15_000;
     /// <summary>HTTP SSE timeout on a pending upstream read after the first byte. Zero disables it.</summary>
     public int StreamIdleTimeoutMs { get; init; }
     /// <summary>Legacy forward-only flag. A false value does not grant lifecycle authority.</summary>

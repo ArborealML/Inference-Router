@@ -145,10 +145,10 @@ public sealed partial class RouterCore
     }
 
     private static (string Engine, ServingProfile Tier)? LargestInsufficientConfiguredTier(
-        ConfigurationGeneration generation, string model, long requiredContext, LogicalModelIntent? logical)
+        ConfigurationGeneration generation, string model, long requiredContext, LogicalModelIntent? logical, bool privateOnly)
     {
         (string Engine, ServingProfile Tier)? largest = null;
-        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical))
+        foreach (var (engine, concrete) in ReadModelRoutes(generation, model, logical, privateOnly))
         {
             if (engine.MayHaveHostedWindow(concrete, engine.Capability)) return null;
             if (!engine.DeclaresModel(concrete)) continue;
@@ -198,6 +198,7 @@ public sealed partial class RouterCore
         var displayId = threadId;
         if (policy is not null && threadId is not null) threadId = ScopedThreadKey(policy.Key, threadId);
         var opts = request.Options;
+        var privateOnly = opts?.PrivateOnly == true;
         var automatic = opts?.AutomaticContextFit == true;
         var numeric = automatic || opts?.NumericContextMinimum is not null;
         if (numeric && policy?.Capability.HasFlag(PrivateDestinationCapability.PiTextChat) == true)
@@ -217,33 +218,35 @@ public sealed partial class RouterCore
             string? affinity;
             lock (_gate)
             {
-                if (_closing) throw new RouterRequestException("cancelled", "router shutting down");
+                CheckServiceAdmission();
                 generation = CurrentGeneration;
                 observedThread = threadId is null ? null : _threads.GetValueOrDefault(threadId);
                 affinity = observedThread?.ModelAffinity;
             }
 
             var requested = request.Model ?? affinity ?? generation.Settings.DefaultModel;
-            if (generation.Engines.Count == 0 && generation.Settings.CommercialProviders.Count != 0)
+            if (!privateOnly && generation.Engines.Count == 0 && generation.Settings.CommercialProviders.Count != 0)
                 throw ControlledDirectChat.Unavailable();
-            var logical = ReadLogicalIntent(requested, generation, policy);
+            var logical = ReadLogicalIntent(requested, generation, policy, privateOnly);
             if (logical is not null && (automatic || request.Tuning is not null)) throw MayaContextFit.Unavailable();
             var model = logical?.Definition.Name ??
-                (policy is null ? ResolveCanonical(requested, generation) : ResolveOwnedModel(requested, generation, policy));
+                (policy is null ? ResolveCanonical(requested, generation, privateOnly) : ResolveOwnedModel(requested, generation, policy));
             var estimated = EstimateContextTokens(promptChars, generation.Settings.Scheduler.CharsPerTokenEstimate);
             var required = automatic ? explicitContext : request.Tuning?.RequiredContext ?? (opts?.Profile is not null ? Math.Max(estimated, explicitContext)
                 : explicitContext > 0 ? explicitContext : estimated);
-            var commercialService = numeric ? null : ReadCommercialService(generation, model, request, estimated, policy, logical);
+            if (privateOnly && NoPrivateRoute(generation, model, logical)) throw PrivateRouteUnavailable();
+            var commercialService = numeric || privateOnly ? null : ReadCommercialService(generation, model, request, estimated, policy, logical);
             AutomaticMayaFit? frozen = null;
             if (automatic)
             {
-                if (!generation.Engines.Values.Any(engine => SupportsNumericCandidate(engine, model, policy, automatic: true)))
+                if (!generation.Engines.Values.Any(engine => (!privateOnly || engine.AllowsPrivateInference(model)) &&
+                    SupportsNumericCandidate(engine, model, policy, automatic: true)))
                     throw MayaContextFit.Unavailable();
                 var body = ModelRewriter.Rewrite(request.Body, model, request.Stream, out var choices);
                 frozen = new(body, choices, output);
             }
-            else if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy, logical);
-            var routes = ReadModelRoutes(generation, model, logical);
+            else if (numeric) RequireNumericCandidates(generation, model, explicitContext, policy, logical, privateOnly);
+            var routes = ReadModelRoutes(generation, model, logical, privateOnly);
             var commercialOnlyUnsupported = commercialService is { Count: 0 } &&
                 routes.Any(route => route.Engine.DirectChat is not null && route.Engine.DeclaresModel(route.Model) &&
                     (policy is null || AllowsOwnedRoute(policy, route.Engine))) &&
@@ -262,7 +265,7 @@ public sealed partial class RouterCore
             ThreadPriority priority;
             lock (_gate)
             {
-                if (_closing) throw new RouterRequestException("cancelled", "router shutting down");
+                CheckServiceAdmission();
                 if (policy is not null && _ownedPolicy?.IsCurrent(policy) != true)
                     throw new RouterRequestException("policy_group_unavailable", "the policy changed before the request was admitted");
                 var thread = threadId is null ? null : _threads.GetValueOrDefault(threadId);
@@ -271,9 +274,9 @@ public sealed partial class RouterCore
                     !string.Equals(affinity, thread?.ModelAffinity, StringComparison.Ordinal)) continue;
 
                 var hostedFailure = (policy is null || logical is not null) && !numeric && opts?.Profile is null ?
-                    ReadHostedRouteFailure(generation, model, required, explicitContext > 0, commercialService, logical) : null;
+                    ReadHostedRouteFailure(generation, model, required, explicitContext > 0, commercialService, logical, privateOnly) : null;
                 var noFit = !numeric && policy is null && !hopeless && hostedFailure is null && explicitContext > 0 &&
-                    _scheduler is PrefixAwareScheduler ? LargestInsufficientConfiguredTier(generation, model, explicitContext, logical) : null;
+                    _scheduler is PrefixAwareScheduler ? LargestInsufficientConfiguredTier(generation, model, explicitContext, logical, privateOnly) : null;
 
                 if (!profileFits)
                     throw new RouterRequestException("invalid_profile", FormattableString.Invariant(
@@ -299,6 +302,7 @@ public sealed partial class RouterCore
                     RequestedPreferredProfile = policy is null && !numeric && request.Tuning is null ? opts?.PreferredProfile : null,
                     ReportedRequestContext = policy is null && required > 0 ? required : null,
                     OwnedPolicy = policy,
+                    PrivateOnly = privateOnly,
                     LogicalIntent = logical,
                     WriterDeadline = admission?.Deadline,
                     TuningManagedTimeoutMs = request.Tuning?.ManagedOperationTimeoutMs,

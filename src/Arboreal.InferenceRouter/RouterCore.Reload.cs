@@ -8,7 +8,10 @@ public sealed partial class RouterCore
         Dictionary<string, EngineRuntime> engines)
     {
         internal Dictionary<string, string> ExactNames { get; } = BuildExactNames(settings);
-        internal Dictionary<string, string?> Aliases { get; } = BuildAliases(settings);
+        internal Dictionary<string, string?> Aliases { get; } = BuildAliases(settings.Engines.Values);
+        internal Dictionary<string, string> PrivateExactNames { get; } = BuildPrivateNames(settings, engines, useAliases: false)
+            .ToDictionary(static pair => pair.Key, static pair => pair.Value!, StringComparer.OrdinalIgnoreCase);
+        internal Dictionary<string, string?> PrivateAliases { get; } = BuildPrivateNames(settings, engines, useAliases: true);
         internal Dictionary<string, string> ModelListNames { get; } = BuildModelListNames(settings);
 
         private static Dictionary<string, string> BuildModelListNames(RouterConfig config)
@@ -35,10 +38,29 @@ public sealed partial class RouterCore
             return names;
         }
 
-        private static Dictionary<string, string?> BuildAliases(RouterConfig config)
+        private static Dictionary<string, string?> BuildPrivateNames(RouterConfig config,
+            Dictionary<string, EngineRuntime> engines, bool useAliases)
+        {
+            var names = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (engine, definition) in config.Engines)
+                foreach (var (name, model) in definition.Catalog)
+                {
+                    if (!engines[engine].AllowsPrivateInference(name)) continue;
+                    if (useAliases)
+                    {
+                        foreach (var alias in model.Aliases)
+                            if (!names.TryAdd(alias, name) && !string.Equals(names[alias], name, StringComparison.OrdinalIgnoreCase))
+                                names[alias] = null;
+                    }
+                    else names.TryAdd(name, name);
+                }
+            return names;
+        }
+
+        private static Dictionary<string, string?> BuildAliases(IEnumerable<EngineDefinition> engines)
         {
             var aliases = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
-            foreach (var engine in config.Engines.Values)
+            foreach (var engine in engines)
                 foreach (var (name, model) in engine.Catalog)
                     foreach (var alias in model.Aliases)
                         if (!aliases.TryAdd(alias, name) && !string.Equals(aliases[alias], name, StringComparison.OrdinalIgnoreCase))
@@ -61,6 +83,7 @@ public sealed partial class RouterCore
     private ConfigurationGeneration _generation;
     private bool _closing;
     private int _engineAdminUses;
+    private readonly Dictionary<EngineRuntime, int> _engineAdminUsers = [];
     private TaskCompletionSource? _reloadHousekeeping;
     internal Action? BeforeReloadCommitForTests;
     internal Action<EngineRuntime>? AfterReloadStageForTests;
@@ -79,16 +102,28 @@ public sealed partial class RouterCore
     {
         lock (_gate)
         {
-            var engine = _closing || _localGroups.ContainsKey(name) || _hostManager?.Owns(name) == true
+            var engine = _closing || _serviceDraining || _localGroups.ContainsKey(name) || _hostManager?.Owns(name) == true
                 ? null : CurrentGeneration.Engines.GetValueOrDefault(name);
-            if (engine is not null) _engineAdminUses++;
+            if (engine is not null)
+            {
+                if (ConcurrencyFenced(engine)) return null;
+                _engineAdminUses++;
+                _engineAdminUsers[engine] = _engineAdminUsers.GetValueOrDefault(engine) + 1;
+            }
             return engine;
         }
     }
 
-    internal void ReleaseEngineAdmin()
+    internal void ReleaseEngineAdmin(EngineRuntime engine)
     {
-        lock (_gate) _engineAdminUses--;
+        lock (_gate)
+        {
+            _engineAdminUses--;
+            var remaining = _engineAdminUsers[engine] - 1;
+            if (remaining == 0) _engineAdminUsers.Remove(engine);
+            else _engineAdminUsers[engine] = remaining;
+        }
+        SignalDispatch();
     }
 
     internal NativeTargetResetStatus ResetNativeTarget(string instance, long expectedGeneration, string engineName,
@@ -96,7 +131,7 @@ public sealed partial class RouterCore
     {
         lock (_gate)
         {
-            if (_closing) return NativeTargetResetStatus.Closing;
+            if (_closing || _serviceDraining) return NativeTargetResetStatus.Closing;
             var current = CurrentGeneration;
             if (_nativeResetStartupInstance is null || instance != _nativeResetStartupInstance ||
                 current.Number != expectedGeneration)
@@ -123,6 +158,7 @@ public sealed partial class RouterCore
         {
             previous = CurrentGeneration;
             if (_closing) return (ConfigReloadStatus.Closing, previous.Number);
+            if (_serviceDraining) return (ConfigReloadStatus.Busy, previous.Number);
             if (previous.Number != expected) return (ConfigReloadStatus.Stale, previous.Number);
         }
         var file = previous.File;
@@ -145,6 +181,7 @@ public sealed partial class RouterCore
             lock (_gate)
             {
                 if (_closing) return (ConfigReloadStatus.Closing, CurrentGeneration.Number);
+                if (_serviceDraining) return (ConfigReloadStatus.Busy, CurrentGeneration.Number);
                 if (!ReferenceEquals(previous, CurrentGeneration)) return (ConfigReloadStatus.Stale, CurrentGeneration.Number);
                 return (caller.IsCancellationRequested ? ConfigReloadStatus.Cancelled : change, previous.Number);
             }
@@ -193,6 +230,7 @@ public sealed partial class RouterCore
             lock (_gate)
             {
                 if (_closing) return (ConfigReloadStatus.Closing, CurrentGeneration.Number);
+                if (_serviceDraining) return (ConfigReloadStatus.Busy, CurrentGeneration.Number);
                 if (!ReferenceEquals(previous, CurrentGeneration)) return (ConfigReloadStatus.Stale, CurrentGeneration.Number);
                 if (_reloadHousekeeping is not null || (topology && !IsReloadIdle(previous)))
                     return (ConfigReloadStatus.Busy, previous.Number);
@@ -224,6 +262,7 @@ public sealed partial class RouterCore
                     foreach (var engine in removed) engine.FenceExternalRetirement();
                     _reloadHousekeeping = housekeeping;
                     Volatile.Write(ref _generation, next);
+                    MaintainToolContinuations(next);
                     published = true;
                 }
                 finally

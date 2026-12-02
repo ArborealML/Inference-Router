@@ -16,6 +16,9 @@ namespace Arboreal.InferenceRouter.Server;
 /// DTO binding); responses are raw passthrough bytes; admin DTOs use AirServerJson.</summary>
 public static partial class ServerApp
 {
+    private const string PrivateChatPath = "/v1/chat/completions/private";
+    private const string PrivateRouteProtocol = "X-Air-Private-Route-Protocol";
+    private const string PrivateRouteVersion = "private-only-v1";
     public static bool TryReadConfigOption(ReadOnlySpan<string> args, out string? path, List<string>? remaining = null)
     {
         path = null;
@@ -68,14 +71,14 @@ public static partial class ServerApp
         bool startDispatcher = true,
         DirectChatDispatch? directChat = null, IPEndPoint? protectedListen = null,
         ProtectedIngressWriter? protectedIngress = null, TimeProvider? routerClock = null, ProtectedWriterTuning? tuning = null,
-        WorkstationPolicyServing? workstation = null)
+        WorkstationPolicyServing? workstation = null, BackgroundConfiguration? background = null)
     {
         configPath = RouterConfigLoader.ResolveFilePath(configPath);
-        var credential = configOverride is null && hostManager is null
+        var credential = background is not null ? background.ReloadToken : configOverride is null && hostManager is null
             ? reloadTokenForTests ?? Environment.GetEnvironmentVariable("ARBOREAL_ROUTER_RELOAD_TOKEN")
             : null;
         FileReloadEndpoint? reload = null;
-        ReloadConfiguration? loaded = workstation?.Configuration;
+        ReloadConfiguration? loaded = background?.Reload ?? workstation?.Configuration;
         string? targetResetInstance = null;
         var instance = Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture);
         if (!string.IsNullOrWhiteSpace(credential))
@@ -88,7 +91,11 @@ public static partial class ServerApp
             if (string.Equals(resetOptIn, "true", StringComparison.OrdinalIgnoreCase))
                 targetResetInstance = instance;
         }
-        var config = configOverride ?? loaded?.Config ?? RouterConfigLoader.LoadFile(configPath);
+        var config = background?.Config ?? configOverride ?? loaded?.Config ?? RouterConfigLoader.LoadFile(configPath);
+        var concurrency = background?.Concurrency ?? (configOverride is null && hostManager is null && (ownedComposition is null || workstation is not null)
+            ? AdmissionConcurrency.Open(Environment.GetEnvironmentVariable("ARBOREAL_ROUTER_CONCURRENCY_FILE") ??
+                Path.GetFullPath(configPath) + ".concurrency.json")
+            : null);
         if (httpHandlerFactoryForTests is not null) config.HttpHandlerFactory = httpHandlerFactoryForTests;
         if (workstation is null
             ? config.OwnedPrivatePolicy != (ownedComposition is not null) || protectedIngress is not null && ownedComposition is null
@@ -123,7 +130,7 @@ public static partial class ServerApp
             lifecycleFactory, reload: loaded, nativeResetStartupInstance: targetResetInstance,
             hostManager: hostManager, ownedPolicy: ownedComposition?.Policy, directChat: directChat,
             protectedFixedPlacement: fixedRemote, openWriterJournal: protectedIngress is null ? null : protectedIngress.OpenJournal,
-            combinedCommercial: combinedCommercial, workstationRoute: workstation?.Route));
+            combinedCommercial: combinedCommercial, workstationRoute: workstation?.Route, concurrency: concurrency));
         builder.Services.AddSingleton(streamClock);
         builder.Services.AddSingleton(new AdminSwitchOperations(adminSwitchClockForTests ?? TimeProvider.System));
 
@@ -149,21 +156,27 @@ public static partial class ServerApp
 #pragma warning disable IL2026 // CA2026-like: RDG-rewritten Map* request delegates
 #pragma warning disable IL3050 // Dynamic code (ReflectionMetadata) in Map* — RDG replaces it
         // OpenAI-compatible surface (passthrough).
-        app.MapPost("/v1/chat/completions", (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock));
-        app.MapPost("/v1/completions", (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock));
+        app.MapPost("/v1/chat/completions", (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock, trackServiceResponse: background is not null));
+        app.MapPost("/v1/completions", (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock, trackServiceResponse: background is not null));
+        app.MapMethods(PrivateChatPath, [HttpMethods.Options], (HttpContext ctx, RouterCore r) => HandlePrivateRouteCapability(ctx, r));
+        app.MapPost(PrivateChatPath, (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock,
+            trackServiceResponse: background is not null, privateOnly: true));
         app.MapGet("/v1/models", (HttpContext ctx, RouterCore r) => HandleModels(ctx, r));
 
         // Admin / control surface.
         app.MapGet("/admin/catalog", (HttpContext ctx, RouterCore r) => HandleCatalog(ctx, r, instance));
+        app.MapGet("/admin/catalog/private", (HttpContext ctx, RouterCore r) => HandleCatalog(ctx, r, instance, privateOnly: true));
         if (ownedComposition is not null)
         {
             app.MapPost(SensitivityPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r));
+            app.MapPost(UserLoweringPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r, ownedComposition));
             app.MapPost(LoweringIntentPath, (HttpContext ctx, RouterCore r) => HandleOwnedSensitivityAsync(ctx, r, ownedComposition));
             app.MapPost(RootBindingPath, (HttpContext ctx) => HandleOwnedRootAsync(ctx, ownedComposition));
         }
         app.MapGet("/admin/status", (HttpContext ctx, RouterCore r) => HandleStatus(ctx, r));
         app.MapGet("/admin/thread-previews", (HttpContext ctx, RouterCore r) => HandleThreadPreviews(ctx, r));
-        app.MapGet("/admin/events", (HttpContext ctx, RouterCore r) => HandleEvents(ctx, r));
+        var stopObservers = background is null ? CancellationToken.None : app.Lifetime.ApplicationStopping;
+        app.MapGet("/admin/events", (HttpContext ctx, RouterCore r) => HandleEvents(ctx, r, stopObservers));
         app.MapPost("/admin/threads", (HttpContext ctx, RouterCore r) => HandleThreads(ctx, r));
         app.MapPost("/admin/switch", (HttpContext ctx, RouterCore r, AdminSwitchOperations operations) =>
             HandleSwitch(ctx, r, operations));
@@ -173,11 +186,17 @@ public static partial class ServerApp
         {
             app.MapGet("/admin/config/reload", (HttpContext ctx, RouterCore r) => reload.GetAsync(ctx, r));
             app.MapPost("/admin/config/reload", (HttpContext ctx, RouterCore r) => reload.ApplyAsync(ctx, r));
+            if (concurrency is not null)
+            {
+                app.MapGet("/admin/concurrency", (HttpContext ctx, RouterCore r) => reload.ConcurrencyAsync(ctx, r));
+                app.MapPut("/admin/concurrency", (HttpContext ctx, RouterCore r) => reload.ConcurrencyAsync(ctx, r));
+                app.MapDelete("/admin/concurrency", (HttpContext ctx, RouterCore r) => reload.ConcurrencyAsync(ctx, r));
+            }
             if (targetResetInstance is not null)
                 app.MapPost("/admin/config/target-reset", (HttpContext ctx, RouterCore r) => reload.ResetTargetAsync(ctx, r));
         }
         app.MapGet("/admin/tickets/{id}", (string id, HttpContext ctx, RouterCore r) => HandleTicket(ctx, r, id));
-        app.MapGet("/admin/tickets/{id}/events", (string id, HttpContext ctx, RouterCore r) => HandleEvents(ctx, r, id));
+        app.MapGet("/admin/tickets/{id}/events", (string id, HttpContext ctx, RouterCore r) => HandleEvents(ctx, r, stopObservers, id));
         app.MapDelete("/admin/tickets/{id}", (string id, HttpContext ctx, RouterCore r) => HandleCancel(ctx, r, id));
 
         app.MapGet("/healthz", () => Results.Text("ok"));
@@ -204,12 +223,27 @@ public static partial class ServerApp
 
     // ── inference endpoints ─────────────────────────────────────────────────
 
-    private static async Task HandleInference(HttpContext ctx, RouterCore router, TimeProvider streamClock,
-        byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null, Action? checkCutoff = null)
+    private static Task HandlePrivateRouteCapability(HttpContext ctx, RouterCore router)
     {
+        if (router.RequiresOwnedPolicy || ReadOwnedRequest(ctx) is not null) return OwnedScopeError(ctx);
+        ctx.Response.Headers.CacheControl = "no-store";
+        ctx.Response.Headers[PrivateRouteProtocol] = PrivateRouteVersion;
+        ctx.Response.StatusCode = StatusCodes.Status204NoContent;
+        return Task.CompletedTask;
+    }
+
+    private static async Task HandleInference(HttpContext ctx, RouterCore router, TimeProvider streamClock,
+        byte[]? tuningBody = null, Lifecycle.TuningAuthorizedSample? tuning = null, Action? checkCutoff = null,
+        bool trackServiceResponse = false, bool privateOnly = false)
+    {
+        if (router.ServiceDraining)
+        {
+            await WriteServiceDrainingAsync(ctx).ConfigureAwait(false);
+            return;
+        }
         var ct = ctx.RequestAborted;
         var owned = ReadOwnedRequest(ctx);
-        if (router.RequiresOwnedPolicy && owned is null)
+        if ((router.RequiresOwnedPolicy && owned is null) || (privateOnly && owned is not null))
         {
             await WriteErrorAsync(ctx, 403, "verified_scope_required", "a verified owned inference scope is required").ConfigureAwait(false);
             return;
@@ -247,7 +281,11 @@ public static partial class ServerApp
         PrivateDestinationCapability? requiredCapability = null;
         try
         {
-            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions { AllowDuplicateProperties = owned is null && numericContext is null });
+            using var doc = JsonDocument.Parse(payload, new JsonDocumentOptions
+            {
+                AllowDuplicateProperties = !privateOnly && owned is null && numericContext is null,
+            });
+            if (privateOnly) ValidatePrivateChatModel(doc.RootElement);
             if (owned is not null)
                 requiredCapability = RouterCore.CheckOwnedWorkload(doc.RootElement,
                     !ctx.Request.Path.Value!.TrimEnd('/').Equals("/v1/completions", StringComparison.OrdinalIgnoreCase));
@@ -266,11 +304,26 @@ public static partial class ServerApp
         }
         catch (RouterRequestException ex)
         {
-            await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
+            await WriteErrorAsync(ctx, privateOnly && ex.Code == "invalid_request" ? 400 : MapStatus(ex.Code), ex.Code, ex.Message)
+                .ConfigureAwait(false);
             return;
         }
 
         var affinity = ctx.Request.Headers["X-Inference-Affinity"].ToString() is { Length: > 0 } a ? a : null;
+
+        if (trackServiceResponse)
+        {
+            if (!router.TryTrackServiceResponse())
+            {
+                await WriteServiceDrainingAsync(ctx).ConfigureAwait(false);
+                return;
+            }
+            ctx.Response.OnCompleted(static state =>
+            {
+                ((RouterCore)state).ReleaseServiceResponse();
+                return Task.CompletedTask;
+            }, router);
+        }
 
         checkCutoff?.Invoke();
         RouterTicket ticket;
@@ -286,6 +339,7 @@ public static partial class ServerApp
                 Options = new RouterRequestOptions
                 {
                     Priority = declaredPriority,
+                    PrivateOnly = privateOnly,
                     CacheAffinityHash = owned is null ? affinity : null,
                     ThreadTitle = owned is null ? ReadThreadLabel(ctx, "X-Inference-Thread-Title") : null,
                     TmuxSession = owned is null ? ReadThreadLabel(ctx, "X-Inference-Tmux-Session") : null,
@@ -306,6 +360,11 @@ public static partial class ServerApp
                 ticket = await router.EnqueueOwnedHttpAsync(threadId, request, new OwnedTicketPolicy(group, owned.Scope,
                     requiredCapability!.Value), ct, privateAdmission).ConfigureAwait(false);
             }
+        }
+        catch (RouterRequestException ex) when (ex.Code == RouterCore.ServiceDrainingCode)
+        {
+            await WriteServiceDrainingAsync(ctx).ConfigureAwait(false);
+            return;
         }
         catch (RouterRequestException ex)
         {
@@ -362,6 +421,19 @@ public static partial class ServerApp
                 await WriteErrorAsync(ctx, MapStatus(ex.Code), ex.Code, ex.Message).ConfigureAwait(false);
             }
             finally { ticket.RemoteBufferedDelivery?.TrySetResult(delivered); }
+        }
+    }
+
+    private static void ValidatePrivateChatModel(JsonElement body)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+            throw new RouterRequestException("invalid_request", "trusted chat requires a JSON object");
+
+        foreach (var field in body.EnumerateObject())
+        {
+            if (field.Name.Equals("model", StringComparison.OrdinalIgnoreCase) &&
+                (!field.NameEquals("model") || field.Value.ValueKind != JsonValueKind.String || field.Value.GetString() is not { Length: > 0 }))
+                throw new RouterRequestException("invalid_request", "trusted chat requires a nonempty string named model when supplied");
         }
     }
 
@@ -685,7 +757,7 @@ public static partial class ServerApp
         "commercial_provider_model_unavailable" => 404,
         "policy_journal_full" or "policy_journal_quarantined" or "commercial_rate_limited" => 429,
         "verified_scope_required" or "policy_group_unavailable" or "policy_route_denied" or
-            "policy_capability_unavailable" or "policy_restriction_invalid" => 403,
+            "policy_capability_unavailable" or "policy_restriction_invalid" or RouterCore.PrivateRouteUnavailableCode => 403,
         "owned_thread_limit" => 429,
         "queue_overflow" => 429,
         "deadline_exceeded" => 408,
@@ -756,12 +828,14 @@ public static partial class ServerApp
         await ctx.Response.Body.WriteAsync(ms.ToArray().AsMemory(), ctx.RequestAborted).ConfigureAwait(false);
     }
 
-    private static Task HandleCatalog(HttpContext ctx, RouterCore router, string instance)
+    private static Task HandleCatalog(HttpContext ctx, RouterCore router, string instance, bool privateOnly = false)
     {
         var owned = ReadOwnedRequest(ctx);
-        if (router.RequiresOwnedPolicy && owned?.Group is null) return OwnedScopeError(ctx);
+        if ((router.RequiresOwnedPolicy && owned?.Group is null) || (privateOnly && owned is not null))
+            return OwnedScopeError(ctx);
         var generation = router.CurrentGeneration;
-        var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}\"");
+        var suffix = privateOnly ? "-private" : "";
+        var tag = FormattableString.Invariant($"\"catalog-{instance}-{generation.Number}{suffix}\"");
         if (owned is null || !router.HasWorkstationPolicy)
             ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
         if (owned is null)
@@ -775,19 +849,22 @@ public static partial class ServerApp
             }
         }
         var settings = generation.Settings;
-        var engines = VisibleModelEngines(router, generation, owned).OrderBy(static engine => engine.Name, StringComparer.Ordinal)
+        var engines = VisibleModelEngines(router, generation, owned)
+            .Where(engine => !privateOnly || engine.HasPrivateInference)
+            .OrderBy(static engine => engine.Name, StringComparer.Ordinal)
             .Select(runtime =>
             {
                 var engine = runtime.Definition;
                 var observation = runtime.Capability;
                 IEnumerable<EngineModelDefinition> models = engine.Catalog.Values
-                    .Where(model => owned is null || router.CanSeeOwnedModel(engine.Name, model.Name))
+                    .Where(model => (!privateOnly || runtime.AllowsPrivateInference(model.Name)) &&
+                        (owned is null || router.CanSeeOwnedModel(engine.Name, model.Name)))
                     .OrderBy(static model => model.Name, StringComparer.Ordinal);
                 if (owned?.Group is not null) models = models.Take(128);
                 return new CatalogEngine(engine.Name, models.Select(model =>
                 {
                     var selectors = router.ReadModelSelectors(generation, runtime, model.Name);
-                    return new CatalogModel(model.Name, RouterCore.ReadModelAliases(generation, model, selectors),
+                    return new CatalogModel(model.Name, RouterCore.ReadModelAliases(generation, model, selectors, privateOnly),
                         model.Profile ?? (engine.Lifecycle == EngineLifecycleKind.Docker && model.ServingProfiles.Count == 1
                             ? model.ServingProfiles[0].Name : null), model.ServingProfiles,
                         router.HasAutomaticContextFit(generation, engine.Name, model.Name, owned?.Group, owned?.Scope)
@@ -796,7 +873,7 @@ public static partial class ServerApp
                         runtime.DirectChat?.Models.GetValueOrDefault(model.Name)?.MaxContext, selectors);
                 }).ToArray());
             }).ToArray();
-        var defaultModel = owned is null || engines.Any(engine => engine.Models.Any(model =>
+        var defaultModel = (owned is null && !privateOnly) || engines.Any(engine => engine.Models.Any(model =>
             model.Id == settings.DefaultModel || model.Aliases.Contains(settings.DefaultModel, StringComparer.OrdinalIgnoreCase)))
             ? settings.DefaultModel : string.Empty;
         var catalog = new CatalogSnapshot(instance, generation.Number, defaultModel, engines);
@@ -833,7 +910,7 @@ public static partial class ServerApp
             AirServerJson.AirServerContext.Default.ThreadPreviewSnapshot, ctx.RequestAborted);
     }
 
-    private static Task HandleEvents(HttpContext ctx, RouterCore router, string? ticketOverride = null)
+    private static Task HandleEvents(HttpContext ctx, RouterCore router, CancellationToken stopping, string? ticketOverride = null)
     {
         var owned = ReadOwnedRequest(ctx);
         if (router.RequiresOwnedPolicy && owned?.Group is null) return OwnedScopeError(ctx);
@@ -841,7 +918,7 @@ public static partial class ServerApp
         var key = owned?.Group?.Key;
         if (key is { } scope && filter.TicketId is { } ticket && router.TryGetTicket(ticket, scope) is null &&
             !router.HasOwnedEvent(scope, ticket)) return WriteErrorAsync(ctx, 404, "not_found", "ticket not found");
-        return WriteEventStreamAsync(ctx, router, filter, key);
+        return WriteEventStreamAsync(ctx, router, filter, key, stopping);
     }
 
     /// <summary>Filters come from the query string so one route serves the global feed, a thread's
@@ -870,7 +947,7 @@ public static partial class ServerApp
         };
     }
 
-    private static async Task WriteEventStreamAsync(HttpContext ctx, RouterCore router, RouterEventFilter filter, PolicyGroupKey? ownedGroup)
+    private static async Task WriteEventStreamAsync(HttpContext ctx, RouterCore router, RouterEventFilter filter, PolicyGroupKey? ownedGroup, CancellationToken stopping)
     {
         // A feed is a subscription the client keeps open, so a full ring is refused with a plain 503
         // before any SSE headers go out. A 200 that ends at once is indistinguishable from a filter
@@ -889,23 +966,25 @@ public static partial class ServerApp
         ctx.Response.Headers.ContentType = "text/event-stream";
         ctx.Response.Headers.CacheControl = ownedGroup is null ? "no-cache" : "no-store";
         var writer = ctx.Response.BodyWriter;
+        using var lifetime = stopping.CanBeCanceled ? CancellationTokenSource.CreateLinkedTokenSource(ctx.RequestAborted, stopping) : null;
+        var ct = lifetime?.Token ?? ctx.RequestAborted;
         // Headers out before the first event: a filtered stream that matches nothing (an unknown
         // ticket, a quiet engine) must still answer 200 and hold the stream open, not appear to hang.
-        await writer.FlushAsync(ctx.RequestAborted).ConfigureAwait(false);
         try
         {
-            var events = ownedGroup is { } key ? router.SubscribeOwnedEvents(filter, key, ctx.RequestAborted)
-                : router.SubscribeEvents(filter, ctx.RequestAborted);
+            await writer.FlushAsync(ct).ConfigureAwait(false);
+            var events = ownedGroup is { } key ? router.SubscribeOwnedEvents(filter, key, ct)
+                : router.SubscribeEvents(filter, ct);
             await foreach (var e in events.ConfigureAwait(false))
             {
-                await AirJson.WriteSseFrameAsync(writer, e, AirServerJson.AirServerContext.Default.RouterEvent, ctx.RequestAborted)
+                await AirJson.WriteSseFrameAsync(writer, e, AirServerJson.AirServerContext.Default.RouterEvent, ct)
                     .ConfigureAwait(false);
-                await writer.FlushAsync(ctx.RequestAborted).ConfigureAwait(false);
+                await writer.FlushAsync(ct).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException)
         {
-            // client disconnect
+            // Client disconnect or local service shutdown.
         }
     }
 
@@ -1021,6 +1100,11 @@ public static partial class ServerApp
 
     private static async Task HandleSwitch(HttpContext ctx, RouterCore router, AdminSwitchOperations operations)
     {
+        if (router.ServiceDraining)
+        {
+            await WriteServiceDrainingAsync(ctx).ConfigureAwait(false);
+            return;
+        }
         if (router.RequiresOwnedPolicy)
         {
             await WriteErrorAsync(ctx, 403, "policy_capability_unavailable", "the owned private composition provides forward-only engines")
@@ -1029,7 +1113,7 @@ public static partial class ServerApp
         }
         var body = await ReadBodyAsync(ctx, router, ctx.RequestAborted).ConfigureAwait(false);
         if (body is null) return;
-        var ownsAdminUse = false;
+        EngineRuntime? reservedEngine = null;
         AdminSwitchOperations.Operation? accepted = null;
         try
         {
@@ -1050,11 +1134,12 @@ public static partial class ServerApp
                 !TryReadAdminString(root, "model", out var model) || engineName is null || model is null ||
                 router.AcceptEngineAdmin(engineName) is not { } engine)
             {
-                await WriteErrorAsync(ctx, 400, "invalid_request", "engine and model are required (engine must exist)")
+                if (router.ServiceDraining) await WriteServiceDrainingAsync(ctx).ConfigureAwait(false);
+                else await WriteErrorAsync(ctx, 400, "invalid_request", "engine and model are required (engine must exist)")
                     .ConfigureAwait(false);
                 return;
             }
-            ownsAdminUse = true;
+            reservedEngine = engine;
             if (engine.Switching && engine.SwitchingToward != model)
             {
                 await WriteErrorAsync(ctx, 409, "switch_in_progress",
@@ -1095,7 +1180,7 @@ public static partial class ServerApp
         finally
         {
             if (accepted is not null) operations.CloseAck(accepted);
-            else if (ownsAdminUse) router.ReleaseEngineAdmin();
+            else if (reservedEngine is not null) router.ReleaseEngineAdmin(reservedEngine);
         }
     }
 

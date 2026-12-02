@@ -12,9 +12,10 @@ namespace Arboreal.InferenceRouter.Server;
 
 internal enum WorkstationConversationKind { Fresh = 1, Legacy = 2 }
 
-internal sealed record WorkstationProofs(string Bootstrap, string Read, string Escalation, string Inference)
+internal sealed record WorkstationProofs(string Bootstrap, string Read, string Escalation, string Inference,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Lowering = null)
 {
-    internal string[] Digests() => [Bootstrap, Read, Escalation, Inference];
+    internal string[] Digests() => Lowering is null ? [Bootstrap, Read, Escalation, Inference] : [Bootstrap, Read, Escalation, Inference, Lowering];
 
     internal bool IsValid()
     {
@@ -36,10 +37,11 @@ internal sealed record WorkstationCaller(Guid Session, string Owner, Workstation
         if (digest == Proofs.Bootstrap)
             return new(Owner, OwnedInferencePermission.CreateRoot | OwnedInferencePermission.Read,
                 newRootIntent: Session.ToString("N"), allow: [privateEngine], newRootSensitive: Kind == WorkstationConversationKind.Legacy);
-        if (Group is null) return null;
+        if (Group is null || !Proofs.Digests().Contains(digest, StringComparer.Ordinal)) return null;
         var permission = digest == Proofs.Inference
             ? OwnedInferencePermission.Inference
-            : digest == Proofs.Read ? OwnedInferencePermission.Read : OwnedInferencePermission.EscalateSensitivity;
+            : digest == Proofs.Read ? OwnedInferencePermission.Read : digest == Proofs.Lowering
+                ? OwnedInferencePermission.LowerSensitivity : OwnedInferencePermission.EscalateSensitivity;
         return new(Owner, permission, existingGroup: Group, allow: [privateEngine]);
     }
 }
@@ -128,7 +130,7 @@ internal sealed class WorkstationPolicyState : IOwnedPolicyHeadAuthority, IOwned
                 callers.Callers.Where(static caller => caller.Group is not null).GroupBy(static caller => caller.Group, StringComparer.Ordinal)
                     .Any(static records => records.Count() != 1) ||
                 callers.Callers.Select(caller => caller.Session).Distinct().Count() != callers.Callers.Length ||
-                callers.Callers.SelectMany(caller => caller.Proofs.Digests()).Distinct(StringComparer.Ordinal).Count() != callers.Callers.Length * 4)
+                callers.Callers.SelectMany(caller => caller.Proofs.Digests()).Distinct(StringComparer.Ordinal).Count() != callers.Callers.Sum(static caller => caller.Proofs.Digests().Length))
                 throw Unavailable();
             var groups = new Dictionary<PolicyGroupKey, Cell<WorkstationGroupState>>();
             foreach (var path in groupFiles)

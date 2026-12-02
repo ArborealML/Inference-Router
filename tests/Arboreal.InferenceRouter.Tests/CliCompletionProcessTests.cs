@@ -40,6 +40,10 @@ public sealed class CliCompletionProcessTests
         Assert.Contains("--user", start.ArgumentList);
         Assert.Contains("--unit=" + unit, start.ArgumentList);
         Assert.Contains("--service-type=notify", start.ArgumentList);
+        Assert.Contains("--property=RestartForceExitStatus=75", start.ArgumentList);
+        Assert.Contains("--property=SuccessExitStatus=75", start.ArgumentList);
+        Assert.Contains("--property=RuntimeDirectoryMode=0700", start.ArgumentList);
+        Assert.Contains("--property=RuntimeDirectory=" + AirServiceRestart.RuntimeDirectory, start.ArgumentList);
         Assert.Equal(["serve", "--foreground", "--config", config, "--listen", address], start.ArgumentList.TakeLast(6));
         var stop = AirBackgroundService.StopCommand(force: false);
         Assert.Equal("/usr/bin/systemctl", stop.FileName);

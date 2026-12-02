@@ -149,8 +149,9 @@ public sealed partial class WorkstationPolicyStateTests
                     var intent = new CommercialSensitivityIntent(policy.Identity, enrollment.HumanLoweringGrant, group.Owner, group.Group,
                         "lower", raised.Revision, Sensitive: false);
                     Assert.True(await authority.RequestSensitivityLoweringAsync(intent, ct));
+                    var userProof = "Bearer " + new string('u', 43);
                     var other = new WorkstationCaller(Guid.NewGuid(), enrollment.Owner,
-                        new(new('5', 64), new('6', 64), new('7', 64), new('8', 64)), WorkstationConversationKind.Legacy);
+                        new(new('5', 64), new('6', 64), new('7', 64), new('8', 64), ProtectedCallerVerifier.ProofDigest(userProof)), WorkstationConversationKind.Legacy);
                     Assert.True(await state.BindCallerAsync(other, ct));
                     var otherBootstrap = Assert.IsType<VerifiedInferenceScope>(
                         await authority.VerifyWorkstationCallerAsync(other.Proofs.Bootstrap, ct));
@@ -162,7 +163,7 @@ public sealed partial class WorkstationPolicyStateTests
                     {
                         Group = otherGroup.Group, Operation = "lower-other", ExpectedRevision = otherGroup.Revision,
                     };
-                    Assert.True(await authority.RequestSensitivityLoweringAsync(otherIntent, ct));
+
 
                     var endpoint = new Uri("http://127.0.0.1:1/v1");
                     var destination = new PrivateDestinationEnrollment(PrivateEngine, endpoint, "/models", "/props", PrivateDestinationCapability.Chat);
@@ -205,7 +206,14 @@ public sealed partial class WorkstationPolicyStateTests
                         var obsolete = intent with { Operation = "lower-obsolete" };
                         Assert.True(await authority.RequestSensitivityLoweringAsync(obsolete, ct));
                         Assert.True(await state.ApproveLoweringAsync(obsolete, ct));
-                        Assert.True(await state.ApproveLoweringAsync(otherIntent, ct));
+                        var userScope = Assert.IsType<VerifiedInferenceScope>(
+                            await authority.VerifyWorkstationCallerAsync(ProtectedCallerVerifier.ProofDigest(userProof), ct));
+                        Assert.True(userScope.Permits(OwnedInferencePermission.LowerSensitivity));
+                        Assert.False(userScope.Permits(OwnedInferencePermission.Inference));
+                        Assert.False(read.Permits(OwnedInferencePermission.LowerSensitivity));
+                        Assert.False(await authority.RequestSensitivityLoweringAsync(intent, ct, userProof));
+                        Assert.False(await authority.RequestSensitivityLoweringAsync(otherIntent, ct, "Bearer " + new string('x', 43)));
+                        Assert.True(await authority.RequestSensitivityLoweringAsync(otherIntent, ct, userProof));
                         var otherApplied = await otherCommitted.Task.WaitAsync(ct);
                         Assert.Equal(otherIntent.Operation, otherApplied.Command.Operation);
                         Assert.Equal(otherIntent.ExpectedRevision + 1, otherApplied.Revision);

@@ -10,7 +10,8 @@ public sealed partial class EngineRuntime
     private static NativeLaunchWatch? UnknownNativeWatch(NativeLaunchWatch? watch) =>
         watch is { Health: NativeLaunchHealth.Eligible } ? watch with { Health = NativeLaunchHealth.Unknown } : watch;
 
-    private bool RecordPendingNativeLaunch(SwitchState state, NativeLaunch launch, NativeContainerObservation baseline)
+    private bool RecordPendingNativeLaunch(SwitchState state, NativeLaunch launch, NativeContainerObservation baseline,
+        bool reused)
     {
         lock (_transitionGate)
         {
@@ -18,7 +19,8 @@ public sealed partial class EngineRuntime
             var current = Capability;
             var watch = new NativeLaunchWatch(state.Timing!.Id, launch,
                 baseline.Status == NativeContainerStatus.Running ? baseline.Stamp : null,
-                baseline.Status == NativeContainerStatus.Invalid ? NativeLaunchHealth.Invalid : NativeLaunchHealth.Pending);
+                baseline.Status == NativeContainerStatus.Invalid ? NativeLaunchHealth.Invalid : NativeLaunchHealth.Pending,
+                ReusedWithoutIdleProof: reused);
             Volatile.Write(ref _cap, WithoutProbeProof(current) with { NativeWatch = watch });
             return true;
         }

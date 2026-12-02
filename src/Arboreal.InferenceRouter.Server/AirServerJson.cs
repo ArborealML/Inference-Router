@@ -23,6 +23,7 @@ internal static partial class AirServerJson
     [JsonSerializable(typeof(SwitchOperationSnapshot))]
     [JsonSerializable(typeof(CatalogSnapshot))]
     [JsonSerializable(typeof(ReloadAck))]
+    [JsonSerializable(typeof(AdmissionConcurrencySnapshot))]
     [JsonSerializable(typeof(ErrorBody))]
     [JsonSerializable(typeof(string))]
     internal sealed partial class AirServerContext : JsonSerializerContext;
