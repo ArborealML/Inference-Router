@@ -24,7 +24,7 @@ public sealed partial class IndependentProgressTests
         var younger = await router.EnqueueAsync(high.ThreadId, Request("shared", "younger"), ct);
         low.SetPriority(ThreadPriority.Low());
         if (crosses)
-            router.BeforeQueueTakeForTests = ticket =>
+            router.BeforeAdmissionCommitForTests = ticket =>
             {
                 if (ticket == younger) clock.AdvanceTo(120_000, fireTimers: false);
             };

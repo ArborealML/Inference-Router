@@ -52,6 +52,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal Action? BeforeCostCommitForTests;
     internal Action<string, EngineRuntime.SwitchOutcome>? AfterModelReadinessForTests;
     internal Action<RouterTicket>? BeforeAdmissionCommitForTests;
+    internal Action? AfterPredecessorProbeForTests;
     internal Action<RouterTicket>? BeforeQueueTakeForTests;
     internal Action<RouterTicket>? BeforeAutomaticFitSendForTests;
     internal Action<RouterTicket>? BeforeSelectedExecutionForTests;
@@ -1108,8 +1109,6 @@ public sealed partial class RouterCore : IInferenceRouter
                 return new(TakeResult.QueueChanged);
             if (!AllowsOwnedRoute(candidate.Ticket, engine, model) || !OwnedPreparedFor(candidate.Ticket, engine, model))
                 return new(TakeResult.Ineligible);
-            if (BeforeQueueTakeForTests is { } beforeTake && queue.Contains(candidate) && IsPendingAndThreadAdmissible(candidate))
-                beforeTake(candidate.Ticket);
             var now = _clock.GetTimestamp();
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             if (IsPendingAndThreadAdmissible(candidate) &&
@@ -1172,6 +1171,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 var fitted = candidate.AutomaticFit is null ? null : ReadAutomaticFit(candidate, engine, observation.Capability, generation);
                 if (candidate.AutomaticFit is not null && fitted is null) return new(TakeResult.RouteChanged);
 
+                AfterPredecessorProbeForTests?.Invoke();
                 var takenAt = _clock.GetTimestamp();
                 if (resourceAware && !engine.IsDispatchObservationCurrent(observation) ||
                     !PredecessorRoutesAreCurrent(predecessorRoutes))
@@ -1218,6 +1218,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
 
                 var dispatchRevision = _dispatchWake.Revision;
+                BeforeQueueTakeForTests?.Invoke(candidate.Ticket);
                 if (ReadQueueEnd(candidate) is { } end)
                 {
                     // These use reservations have never started. Prepared commercial or exact

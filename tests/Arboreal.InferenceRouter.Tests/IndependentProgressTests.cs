@@ -926,22 +926,16 @@ public sealed partial class IndependentProgressTests
         var ct = bound.Token;
         using var selected = new FakeEngineHandler { LoadedModels = ["second"] };
         using var other = new FakeEngineHandler { LoadedModels = [] };
-        var clock = new ExactTakeClock();
-        await using var router = MakeRouter(selected, other, null, ["second"], ["first"], maxSlots: 1, clock);
+        await using var router = MakeRouter(selected, other, null, ["second"], ["first"], maxSlots: 1);
         await ProbeAllAsync(router, ct);
         var earlier = await router.EnqueueAsync("shared", Request("first", "earlier"), ct);
         var later = await router.EnqueueAsync("shared", Request("second", "later"), ct);
         using var cut = new ConfigReloadRaceTests.Cut();
-        router.BeforeAdmissionCommitForTests = ticket =>
-        {
-            Assert.Same(later, ticket);
-            clock.AtNextTimestamp = cut.Hold;
-        };
+        router.AfterPredecessorProbeForTests = cut.Hold;
 
         var dispatch = Task.Run(router.TryDispatchRound, ct);
         try
         {
-            // TryTake timestamps the candidate after probing earlier contenders for this slot.
             await cut.Entered.Task.WaitAsync(ct);
             other.LoadedModels = ["first"];
             Assert.True(await router.Engines["remote"].ProbeHealthOnceAsync(ct));
@@ -952,7 +946,7 @@ public sealed partial class IndependentProgressTests
         Assert.False(await dispatch.WaitAsync(ct));
         Assert.Equal(TicketState.Queued, later.State);
         Assert.Equal(0, selected.CompletionCalls);
-        router.BeforeAdmissionCommitForTests = null;
+        router.AfterPredecessorProbeForTests = null;
         Assert.True(router.TryDispatchOnce());
         await earlier.CompletionTask.WaitAsync(ct);
         Assert.Equal("earlier", Assert.Single(other.ExecutionOrder));
@@ -1014,17 +1008,6 @@ public sealed partial class IndependentProgressTests
     }
 
     private static TaskCompletionSource NewBarrier() => new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    private sealed class ExactTakeClock : TimeProvider
-    {
-        internal Action? AtNextTimestamp;
-
-        public override long GetTimestamp()
-        {
-            Interlocked.Exchange(ref AtNextTimestamp, null)?.Invoke();
-            return base.GetTimestamp();
-        }
-    }
 
     private sealed class LocalProvider(TaskCompletionSource? entered = null, Action<LifecycleTarget>? onLaunch = null) : IEngineLifecycleProvider
     {

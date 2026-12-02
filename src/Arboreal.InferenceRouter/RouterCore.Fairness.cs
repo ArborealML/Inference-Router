@@ -47,7 +47,7 @@ public sealed partial class RouterCore
         }
         if (_fairnessTimer is { } timer) timer.Change(due, Timeout.InfiniteTimeSpan);
         else if (due != Timeout.InfiniteTimeSpan)
-            _fairnessTimer = _clock.CreateTimer(static state => ((RouterCore)state!).SignalDispatch(), this, due, Timeout.InfiniteTimeSpan);
+            _fairnessTimer ??= _clock.CreateTimer(static state => ((RouterCore)state!).SignalDispatch(), this, due, Timeout.InfiniteTimeSpan);
         return overdue;
     }
 
@@ -107,19 +107,25 @@ public sealed partial class RouterCore
         var admission = _admission;
         var sameThread = ReferenceEquals(candidate.Thread, earlier.Thread) && earlier.Thread.Inflight + 1 >= earlier.Thread.MaxInflight;
         var cold = false;
-        var readyAlternative = false;
+        KeyValuePair<EngineRuntime, PredecessorRoute>? readyAlternative = null;
         foreach (var (engine, model) in ReadModelRoutes(generation, earlier))
         {
             if (!AllowsOwnedRoute(earlier.Ticket, engine, model) || !OwnedPreparedFor(earlier.Ticket, engine, model) ||
                 !ReadTuningAdvice(earlier, engine).Allowed) continue;
 
             var routeGroup = LocalGroup(engine.Name);
+            var sameEngine = ReferenceEquals(engine, selected);
+            var exactRoute = UsesExactAdmission(engine);
+            var sameManagedDomain = admission?.SharesDomain(selected.Name, engine.Name) == true;
+            var conflicts = sameEngine || sameThread || group is not null && ReferenceEquals(group, routeGroup) || sameManagedDomain ||
+                SharesCommercialScope(engine, model, selected, selectedModel);
             var observed = engine.ReadDispatchObservation();
-            if (!ReferenceEquals(engine, selected))
+            var routeObservation = new PredecessorRoute(observed, routeGroup, routeGroup?.Revision ?? 0,
+                engine.HasNamedUse, engine.InferenceUses);
+            if (conflicts && !sameEngine)
             {
                 routes ??= [];
-                routes.TryAdd(engine, new(observed, routeGroup, routeGroup?.Revision ?? 0,
-                    engine.HasNamedUse, engine.InferenceUses));
+                routes.TryAdd(engine, routeObservation);
             }
             var fit = ReadRouteFit(earlier, engine, observed, model);
             if (PrefixAwareScheduler.DescribeTarget(earlier, fit, generation.Settings) is not { } target ||
@@ -127,11 +133,6 @@ public sealed partial class RouterCore
             var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !probe.Drain) continue;
 
-            var sameEngine = ReferenceEquals(engine, selected);
-            var exactRoute = UsesExactAdmission(engine);
-            var sameManagedDomain = admission?.SharesDomain(selected.Name, engine.Name) == true;
-            var conflicts = sameEngine || sameThread || group is not null && ReferenceEquals(group, routeGroup) || sameManagedDomain ||
-                SharesCommercialScope(engine, model, selected, selectedModel);
             if (admission is not null && (exactRoute ? admission.IsOtherDomain(earlier.Ticket, engine.Name) :
                 admission.HasOutstanding(earlier.Ticket))) continue;
 
@@ -155,10 +156,14 @@ public sealed partial class RouterCore
             // A resident alternative outside the resource in question prevents a speculative
             // drain claim. The ordered pass still prefers any ready route that does conflict.
             if (conflicts) return true;
-            readyAlternative = true;
+            readyAlternative ??= new(engine, routeObservation);
         }
 
-        return cold && !readyAlternative;
+        if (!cold) return false;
+        if (readyAlternative is not { } alternative) return true;
+        routes ??= [];
+        routes.TryAdd(alternative.Key, alternative.Value);
+        return false;
     }
 
     private bool CanTakePreparedOrPrepare(ExactTicketAdmission.Claim claim, EngineRuntime engine,
@@ -170,5 +175,4 @@ public sealed partial class RouterCore
             CanTakePrepared(claim, engine, observation, window);
         return sameDomain && commit == FairnessCommit.Preparation && admission.CanStartPreparation(claim);
     }
-
 }
