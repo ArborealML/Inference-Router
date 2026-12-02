@@ -94,11 +94,13 @@ public sealed partial class ConfigReloadWireTests : IDisposable
     }
 
     [Fact(Timeout = 30_000)]
-    public async Task DefaultCutoverKeepsTheOriginalStreamBytesAndBusyRemovalPreservesTheGeneration()
+    public async Task CliDefaultCutoverKeepsTheOriginalStreamBytesAndBusyRemovalPreservesTheGeneration()
     {
         using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var ct = bound.Token;
         var path = Path.Combine(_dir.FullName, "router.toml");
+        var tokenFile = Path.Combine(_dir.FullName, "reload credential.txt");
+        await File.WriteAllTextAsync(tokenFile, Token + "\r\n", ct);
         var cut = Gate();
         var finish = Gate();
         var first = "data: {\"delta\":\"é🌲\"}\r\n\r\n"u8.ToArray();
@@ -122,9 +124,30 @@ public sealed partial class ConfigReloadWireTests : IDisposable
             await cut.Task.WaitAsync(ct);
             Assert.Equal(first, await ReadUpstreamBlockAsync(body, ct));
             await File.WriteAllTextAsync(path, "default_model = \"b\"\n" + declarations, ct);
-            using var changed = await ApplyAsync(http, firstTag, ct);
-            Assert.Equal(HttpStatusCode.OK, changed.StatusCode);
-            Assert.Equal("{\"Generation\":2}", await changed.Content.ReadAsStringAsync(ct));
+            var changed = await CliCompletionProcessTests.RunCliAsync("reload",
+                ["--server", app.Urls.Single(), "--token-file", tokenFile, "--json"], null, ct, process =>
+                {
+                    process.Environment["AIR_ROUTER_URL"] = "invalid-server";
+                    process.Environment["ARBOREAL_ROUTER_RELOAD_TOKEN"] = "wrong-environment-credential";
+                    Assert.DoesNotContain(Token, process.ArgumentList);
+                });
+            Assert.Equal(0, changed.ExitCode);
+            Assert.Empty(changed.Stderr);
+            Assert.Equal("{\"Generation\":2}" + Environment.NewLine, Encoding.UTF8.GetString(changed.Stdout));
+            var (changedTag, generation) = await ReadGenerationAsync(http, ct);
+            Assert.NotEqual(firstTag, changedTag);
+            Assert.Equal(2L, generation);
+
+            var unchanged = await CliCompletionProcessTests.RunCliAsync("reload", [], null, ct, process =>
+            {
+                process.Environment["AIR_ROUTER_URL"] = app.Urls.Single();
+                process.Environment["ARBOREAL_ROUTER_RELOAD_TOKEN"] = Token;
+                Assert.DoesNotContain(Token, process.ArgumentList);
+            });
+            Assert.Equal(0, unchanged.ExitCode);
+            Assert.Empty(unchanged.Stderr);
+            Assert.Equal("Configuration generation 2." + Environment.NewLine, Encoding.UTF8.GetString(unchanged.Stdout));
+            Assert.Equal((changedTag, 2L), await ReadGenerationAsync(http, ct));
 
             using var freshBody = new StringContent("""{"prompt":"fresh"}""", Encoding.UTF8, "application/json");
             using var fresh = await http.PostAsync("/v1/completions", freshBody, ct);
@@ -133,7 +156,7 @@ public sealed partial class ConfigReloadWireTests : IDisposable
             Assert.Equal("""{"stream":true,"prompt":"old","model":"a"}""", Assert.Single(a.Requests));
 
             await File.WriteAllTextAsync(path, "default_model = \"b\"\n" + External("two", "b"), ct);
-            using var busy = await ApplyAsync(http, changed.Headers.ETag!.Tag, ct);
+            using var busy = await ApplyAsync(http, changedTag, ct);
             await AssertErrorAsync(busy, HttpStatusCode.Conflict, "reload_busy", ct);
             Assert.Equal(2L, (await ReadGenerationAsync(http, ct)).Generation);
             Assert.True(router.Engines.ContainsKey("one"));
@@ -147,7 +170,7 @@ public sealed partial class ConfigReloadWireTests : IDisposable
             await WaitUntilAsync(() => router.Engines.Values.All(engine => engine.Inflight == 0 && engine.InferenceUses == 0), ct);
 
             var old = router.Engines["one"];
-            using var removed = await ApplyAsync(http, changed.Headers.ETag.Tag, ct);
+            using var removed = await ApplyAsync(http, changedTag, ct);
             Assert.Equal(HttpStatusCode.OK, removed.StatusCode);
             Assert.Equal(3L, (await ReadGenerationAsync(http, ct)).Generation);
             Assert.False(router.Engines.ContainsKey("one"));

@@ -8,7 +8,7 @@ internal static class ShellCompletion
 {
     private static readonly string[] Shells = ["bash", "powershell", "zsh", "fish"];
     private static readonly string[] Commands =
-        ["serve", "stop", "restart", "chat", "complete", "models", "status", "top", "events", "threads", "switch", "config", "tickets", "tune", "concurrency", "completion", "help"];
+        ["serve", "stop", "restart", "reload", "chat", "complete", "models", "status", "top", "events", "threads", "switch", "config", "tickets", "tune", "concurrency", "completion", "help"];
     private static readonly string[] ServerOptions = ["-s", "--server"];
     private static string[] Options(string command) => command switch
     {
@@ -19,6 +19,7 @@ internal static class ShellCompletion
         "threads" => [.. ServerOptions, "-i", "--id", "--thread", "-p", "--priority"],
         "switch" => [.. ServerOptions, "-e", "--engine", "-m", "--model"],
         "concurrency" => [.. ServerOptions, "-e", "--engine", "--host", "--token-file"],
+        "reload" => [.. ServerOptions, "--token-file"],
         "config" => ["-c", "--config"],
         "serve" => ["-c", "--config", "-l", "--listen", "--foreground"],
         "stop" => ["--force"],
