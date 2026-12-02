@@ -313,8 +313,9 @@ export default async function air(pi) {
         const optedIn = numericPreview && choice?.numeric;
         const ceiling = optedIn ? choice.ceiling : choice?.window;
         const unavailable = !row || (choice?.unavailable && !ceiling);
-        const capacity = unavailable ? undefined : ceiling ?? (tier(row).window || observedWindow(row, engines));
-        const minimum = optedIn ? null : choice?.window ?? (row?.logical ? capacity : undefined);
+        const configuredWindow = row && ceiling == null ? tier(row).window || undefined : undefined;
+        const capacity = unavailable ? undefined : ceiling ?? configuredWindow ?? observedWindow(row, engines);
+        const minimum = optedIn || unavailable ? undefined : ceiling ?? (row.logical ? capacity : configuredWindow);
         const floor = choice?.floor;
         const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : "ordinary";
         return {model, capacity, maxTokens: capacity && outputBudget(capacity, model.id), minimum, floor, contextMode, priority};
@@ -1026,13 +1027,14 @@ export default async function air(pi) {
         const window = input === "default" ? null : parseContextTokens(input);
         if (window === undefined || window !== null && !known.includes(window))
             return notify("Choose a configured window in tokens or use /context default.", "warning");
-        const next = window ?? resolveSelection(model, null).capacity;
-        if (!next || (context.isIdle() && !contextFits(context, next, ctx.model.contextWindow, () => projectedTokens(context), row.id)))
+        const choice = {window};
+        const {capacity, minimum} = resolveSelection(model, choice);
+        if (!capacity || (context.isIdle() && !contextFits(context, capacity, ctx.model.contextWindow, () => projectedTokens(context), row.id)))
             return notify("The transcript and output reserve do not fit this context. Use /compact first.", "warning");
-        choices.set(row.id, {window});
+        choices.set(row.id, choice);
         pi.appendEntry(entryType, {model: row.id, kind: "window-v1", window});
         await publish();
-        notify(row.id + " · Pi ceiling " + next + " · AIR minimum " + (window ?? "default"));
+        notify(row.id + " · Pi ceiling " + capacity + " · AIR minimum " + (minimum ?? "none"));
     }
     pi.registerCommand("context", {description: numericPreview
         ? "Preview a numeric context ceiling and explicit AIR floor" : "Show or select the AIR model’s context window",

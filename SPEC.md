@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.252)
+Status: draft, continuously revised (v0.12.253)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.253 — send the configured default conversation window as Pi's ordinary context minimum and preserve independent numeric preview controls (§13.2).
 - v0.12.252 — route ordinary sensitive Pi requests only to explicitly trusted AIR engine and model placements (§§6, 7, 13.2, 14).
 - v0.12.251 — drain accepted inference and verify the ready successor of the local Linux AIR background user service across the clean exit between invocations (§§6, 11, 14).
 - v0.12.250 — resume saved concurrency expansion from a consumed clean-idle receipt and freshly verified native resident. Bind each control edit to a per-target revision (§§6, 7.6).
@@ -6555,11 +6556,13 @@ requests `include_usage` when all candidate routes explicitly support it.
 
 Pi's `/context` command lists each token window once. An ordinary explicit selection sets Pi's
 local ceiling for transcript, compaction and output budgeting and sends its value as
-`X-Inference-Required-Context`. `/context default` uses the catalog or observed window for
-the local ceiling. For a shared selector, Pi forwards that ceiling as an ordinary
-minimum so the request uses a placement that can serve its budget. Exact model
-defaults send no context header. Saved named choices restore their configured
-token count and retain that count if the old tier is later removed or renamed.
+`X-Inference-Required-Context`. When a session inherits the default or uses `/context default`,
+Pi uses the smallest configured default across the model's advertised placements as both the
+ceiling and the ordinary minimum, provided every placement has a known default. If a default
+is unknown, Pi can fall back to an observed window. For an exact model that fallback supplies
+only the local ceiling. For a shared selector, Pi sends the fallback window as the ordinary
+minimum so the chosen placement can serve its budget. Saved named choices restore their
+configured token count and retain that count if the old tier is later removed or renamed.
 Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
 can serve the request regardless of which configured profile supplied the selected window.
 
@@ -6574,8 +6577,8 @@ the same withdrawal rule. Inference still requires its separately scoped inferen
 
 With `PI_AIR_NUMERIC_CONTEXT_PREVIEW=1` and a supporting listener, a manual context choice can
 set a local-only ceiling. `/context floor <tokens>` persists an independent hard floor for that
-branch and model, and `/context floor off` restores ordinary routing. Discovery preserves an
-existing ordinary minimum until the user makes a preview choice. A saved explicit floor
+branch and model. `/context floor off` restores ordinary routing with the preview ceiling kept
+local. Discovery preserves the ordinary minimum until the user makes a preview choice. A saved explicit floor
 refuses inference with the preview disabled until the caller clears the floor or enables the
 preview again. With the preview disabled, a saved preview ceiling alone leaves the ordinary
 selection in effect.

@@ -575,6 +575,8 @@ class EffortHistoryTest(unittest.TestCase):
 class NumericContextTest(unittest.TestCase):
     def test_ceiling_is_local_and_one_floor_reaches_the_original_only(self):
         with FakeRouter(numeric=True).running() as router, pi_session(router, numeric_preview=True) as pi:
+            pi.prompt("Use the ordinary default before selecting a preview ceiling")
+            pi.settled()
             pi.prompt("/context 1m")
             pi.prompt("/context floor auto")
             self.assertTrue(any("Automatic exact fit is unavailable" in event.get("message", "") for event in pi.seen))
@@ -587,13 +589,17 @@ class NumericContextTest(unittest.TestCase):
             pi.prompt("/priority high")
             pi.prompt("Send one independent floor")
             pi.settled()
-            self.assertEqual([None, "65536"], [post["floor"] for post in router.snapshot()])
-            self.assertEqual([None, "high"], [post["priority"] for post in router.snapshot()])
-            self.assertEqual([32768, 32768], [post["output_limit"] for post in router.snapshot()])
-            for request in router.snapshot():
+            pi.prompt("/context floor off")
+            pi.prompt("Return to the preview ceiling without a floor")
+            pi.settled()
+            posts = router.snapshot()
+            self.assertEqual([None, None, "65536", None], [post["floor"] for post in posts])
+            self.assertEqual(["65536", None, None, None], [post["context"] for post in posts])
+            self.assertEqual([None, None, "high", "high"], [post["priority"] for post in posts])
+            self.assertEqual([32768] * 4, [post["output_limit"] for post in posts])
+            for request in posts:
                 self.assertIsNone(request["profile"])
                 self.assertIsNone(request["preferred"])
-                self.assertIsNone(request["context"])
 
     def test_reload_keeps_floor_separate_from_a_legacy_ceiling(self):
         with FakeRouter().running() as router, pi_session(router, numeric_preview=True) as pi:
@@ -635,7 +641,7 @@ class NumericContextTest(unittest.TestCase):
             first, second = router.snapshot()
             self.assertEqual("65536", first["floor"])
             self.assertIsNone(second["floor"])
-            self.assertEqual((None, None), (second["profile"], second["context"]))
+            self.assertEqual((None, "65536"), (second["profile"], second["context"]))
 
     def test_saved_ceiling_alone_does_not_activate_preview_when_disabled(self):
         with tempfile.TemporaryDirectory() as directory, FakeRouter(numeric=True).running() as router:
@@ -649,7 +655,7 @@ class NumericContextTest(unittest.TestCase):
                 pi.settled()
             first, second = router.snapshot()
             self.assertEqual((None, None, None), (first["profile"], first["context"], first["floor"]))
-            self.assertEqual((None, None, None), (second["profile"], second["context"], second["floor"]))
+            self.assertEqual((None, "65536", None), (second["profile"], second["context"], second["floor"]))
 
     def test_unadvertised_ingress_cannot_receive_numeric_request(self):
         with FakeRouter(numeric=True).running() as router, pi_session(router, numeric_preview=True) as pi:
@@ -710,10 +716,66 @@ class NumericContextTest(unittest.TestCase):
             pi.prompt("Using the legacy selection")
             pi.settled()
             post, = router.snapshot()
-            self.assertEqual((None, None, None), (post["profile"], post["context"], post["floor"]))
+            self.assertEqual((None, "65536", None), (post["profile"], post["context"], post["floor"]))
 
 
 class TurnSelectionTest(unittest.TestCase):
+    def test_configured_default_matches_explicit_window_with_a_smaller_resident(self):
+        with FakeRouter().running() as router:
+            model = {"Id": MODELS[0], "DefaultProfile": "512k-1", "Aliases": [], "Profiles": [
+                {"Name": "128k-4", "MaxContext": 131072, "MaxSlots": 4},
+                {"Name": "512k-1", "MaxContext": 524288, "MaxSlots": 1},
+                {"Name": "512k-2", "MaxContext": 524288, "MaxSlots": 2},
+            ]}
+            router.engines_override = [{"Name": "maya", "Models": [model]}]
+            router.status_engines = [{"Engine": "maya", "Healthy": True, "LoadedModels": [MODELS[0]],
+                                      "ActiveContextWindow": 131072}]
+            with pi_session(router) as pi:
+                thread = pi.send("get_state")["sessionId"]
+                for choice, window in [(None, 524288), ("512k", 524288), ("128k", 131072), ("default", 524288)]:
+                    if choice:
+                        pi.prompt("/context " + choice)
+                    self.assertEqual(window, pi.send("get_state")["model"]["contextWindow"])
+                    pi.prompt("Check " + (choice or "inherited default"))
+                    pi.settled()
+                notice = next(event["message"] for event in reversed(pi.seen)
+                              if "AIR minimum" in event.get("message", ""))
+                self.assertEqual(f"{MODELS[0]} · Pi ceiling 524288 · AIR minimum 524288", notice)
+                posts = router.snapshot()
+                self.check_requests(posts, thread, [
+                    (MODELS[0], 524288, "Check inherited default", False),
+                    (MODELS[0], 524288, "Check 512k", False),
+                    (MODELS[0], 131072, "Check 128k", False),
+                    (MODELS[0], 524288, "Check default", False),
+                ])
+                self.assertTrue(all(post["floor"] is None for post in posts))
+
+    def test_unknown_placement_default_keeps_an_observed_ceiling_without_a_minimum(self):
+        with FakeRouter().running() as router:
+            shared = "fixture-shared"
+            model = {"Id": MODELS[0], "Aliases": [shared], "LogicalSelectors": [shared], "Profiles": [
+                {"Name": "512k-1", "MaxContext": 524288, "MaxSlots": 1},
+            ]}
+            router.engines_override = [
+                {"Name": "maya", "Models": [{**model, "DefaultProfile": "512k-1"}]},
+                {"Name": "strata", "Models": [model]},
+            ]
+            router.status_engines = [{"Engine": "strata", "Healthy": True, "LoadedModels": [MODELS[0]],
+                                      "ActiveContextWindow": 131072}]
+            with pi_session(router) as pi:
+                thread = pi.send("get_state")["sessionId"]
+                self.assertEqual(131072, pi.send("get_state")["model"]["contextWindow"])
+                pi.prompt("Use the observed exact model window")
+                pi.settled()
+                pi.model(shared)
+                self.assertEqual(131072, pi.send("get_state")["model"]["contextWindow"])
+                pi.prompt("Use the observed selector window")
+                pi.settled()
+                self.check_requests(router.snapshot(), thread, [
+                    (MODELS[0], None, "Use the observed exact model window", False),
+                    (shared, 131072, "Use the observed selector window", False),
+                ])
+
     def test_explicit_shared_selector_uses_variant_context(self):
         with FakeRouter().running() as router:
             shared = "fixture-shared"
@@ -751,7 +813,7 @@ class TurnSelectionTest(unittest.TestCase):
                 pi.settled()
                 pi.prompt("/fixture-record-stale-window")
 
-            model = {"Id": MODELS[0], "DefaultProfile": "256k-1", "Aliases": [], "Profiles": [
+            model = {"Id": MODELS[0], "DefaultProfile": "1m-1", "Aliases": [], "Profiles": [
                 {"Name": "256k-1", "MaxContext": 262144, "MaxSlots": 1},
                 {"Name": "1m-1", "MaxContext": 1048576, "MaxSlots": 1},
             ]}
@@ -767,7 +829,7 @@ class TurnSelectionTest(unittest.TestCase):
                 pi.prompt("Use a new minimum")
                 pi.settled()
             posts = router.snapshot()
-            self.assertEqual([None, "262144", "262144", None, "262144"], [post["context"] for post in posts])
+            self.assertEqual(["262144", "262144", "262144", "1048576", "262144"], [post["context"] for post in posts])
             for post in posts:
                 self.assertEqual(thread, post["thread"])
                 self.assertIsNone(post["profile"])
@@ -1031,7 +1093,7 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.check_requests(requests[1:2], other_thread, [("child.fixture", 32768, "parallel user", False)])
             self.check_requests(requests[:1] + requests[2:], thread, [
-                ("hy4.fixture", None, "interrupt Hy4", False),
+                ("hy4.fixture", 65536, "interrupt Hy4", False),
                 ("qwen.fixture", 131072, "Run a custom turn", True),
             ])
 
@@ -1074,7 +1136,7 @@ class TurnSelectionTest(unittest.TestCase):
             self.assertEqual(1, len(failures))
             self.assertIn("prompt and output reserve exceed this window", failures[0])
 
-    def test_mixed_default_windows_keep_automatic_routing(self):
+    def test_mixed_default_windows_send_the_common_minimum_without_pinning(self):
         with FakeRouter().running() as router, pi_session(router) as pi:
             thread = pi.send("get_state")["sessionId"]
             pi.model("mixed.fixture")
@@ -1088,7 +1150,7 @@ class TurnSelectionTest(unittest.TestCase):
             self.assertEqual([thread] * 3, [post["thread"] for post in requests])
             self.assertEqual([None, None, None], [post["profile"] for post in requests])
             self.assertEqual([None, None, None], [post["preferred"] for post in requests])
-            self.assertEqual([None, None, "131072"], [post["context"] for post in requests])
+            self.assertEqual(["65536", "65536", "131072"], [post["context"] for post in requests])
 
     def test_pending_smaller_window_cannot_trigger_compaction_before_follow_up(self):
         settings = {"enabled": True, "reserveTokens": 7000, "keepRecentTokens": 1}
@@ -1152,16 +1214,16 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.assertEqual([False, False, True, True, False], [post["summary"] for post in requests])
             self.check_requests(requests[:2] + requests[-1:], thread, [
-                ("hy4.fixture", None, "Earlier user message", False),
-                ("hy4.fixture", None, LARGE_PROMPT, False),
-                ("hy4.fixture", None, LARGE_PROMPT, True),
+                ("hy4.fixture", 65536, "Earlier user message", False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, True),
             ])
             summaries = requests[2:4]
             self.assertTrue(summaries[0]["thread"])
             self.assertNotEqual(thread, summaries[0]["thread"])
             self.assertEqual(summaries[0], summaries[1])
             for post in summaries:
-                self.assertEqual(("hy4.fixture", None, None),
+                self.assertEqual(("hy4.fixture", None, "65536"),
                                  (post["model"], post["profile"], post["context"]))
                 self.assertIn("Earlier user message", post["user"])
                 self.assertNotIn(LARGE_PROMPT, post["user"])
@@ -1182,9 +1244,9 @@ class TurnSelectionTest(unittest.TestCase):
             pi.settled()
             self.assertFalse(any(event["type"] == "compaction_start" for event in pi.seen))
             self.check_requests(router.snapshot(), thread, [
-                ("hy4.fixture", None, "Earlier user message", False),
-                ("hy4.fixture", None, LARGE_PROMPT, False),
-                ("hy4.fixture", None, LARGE_PROMPT, True),
+                ("hy4.fixture", 65536, "Earlier user message", False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, False),
+                ("hy4.fixture", 65536, LARGE_PROMPT, True),
             ])
 
     def test_manual_compaction_uses_selected_window_and_separate_thread(self):
@@ -1200,8 +1262,8 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.assertEqual([False, False, True, True], [post["summary"] for post in requests])
             self.check_requests(requests[:2], thread, [
-                ("hy4.fixture", None, "Earlier user message", False),
-                ("hy4.fixture", None, "Recent user message", False),
+                ("hy4.fixture", 65536, "Earlier user message", False),
+                ("hy4.fixture", 65536, "Recent user message", False),
             ])
             summaries = requests[2:]
             for post in summaries:
@@ -1244,7 +1306,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("hy4.fixture", 8192, "interrupt Hy4", True),
             ])
             self.check_requests(requests[1:2], children["inherited"], [
-                ("child.fixture", None, "inherited child", False),
+                ("child.fixture", 65536, "inherited child", False),
             ])
             self.check_requests(requests[2:-1], children["independent"], [
                 ("child.fixture", 32768, "independent child", False),
