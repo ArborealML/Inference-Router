@@ -17,7 +17,7 @@ from unittest.mock import ANY
 import uuid
 
 from install import extension_source
-from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS
+from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS, context_records
 
 
 ROOT = Path(__file__).parent.resolve()
@@ -619,9 +619,14 @@ class SessionSensitivityTest(unittest.TestCase):
                        "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
                        "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
                 with pi_process(directory, env, [entry], saved) as pi:
+                    pi.prompt("/context 32k")
                     pi.prompt("Open fixture session")
                     pi.settled()
                     session = pi.send("get_state")["sessionId"]
+                saved_choices = context_records(saved)
+                self.assertEqual(32768, saved_choices[-1]["window"])
+                ordinary.engines_override = [{"Name": "ordinary-fixture", "Models": [
+                    {"Id": MODELS[0], "Aliases": [], "Profiles": [], "ConfiguredContextWindow": 262144}]}]
                 row = {"sessionId": session, "sessionFile": str(saved), "origin": f"https://127.0.0.1:{status.server_port}",
                        "group": GROUP, "readProofFile": str(read_proof), "inferenceProofFile": str(inference_proof),
                        "caFile": str(status.certificate)}
@@ -654,6 +659,7 @@ class SessionSensitivityTest(unittest.TestCase):
                         pi.model(MODELS[0])
                     self.assertGreaterEqual(len(status.catalog_reads), 1)
                     self.assertEqual([], status.chats)
+                    self.assertEqual(saved_choices, context_records(saved))
 
                     status.catalog_denied = False
                     wait_for_picker(pi, lambda models: {"fixture-paid", "private-shared"} <= models)
@@ -688,6 +694,7 @@ class SessionSensitivityTest(unittest.TestCase):
                     self.assertGreaterEqual(len(status.catalog_reads), 3)
                     self.assertTrue(all(verified and group == GROUP for verified, group in status.catalog_reads))
                     self.assertEqual(1, len(ordinary.snapshot()))
+                    self.assertEqual(saved_choices, context_records(saved))
 
     def test_workstation_approval_fallback_requires_the_current_exact_intent(self):
         with tempfile.TemporaryDirectory(prefix="air-pi-approval-") as scratch:

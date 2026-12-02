@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.261)
+Status: draft, continuously revised (v0.12.263)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.263 — restore the configured Pi context default when a replayed ceiling is no longer configured, preserving valid choices and explicit numeric floors (§13.2).
 - v0.12.261 — configure Pi output ceilings, local adapter dialects and thinking levels per placement and enforce the resolved allowance on the final request (§13.2).
 - v0.12.260 — match equivalent JSON number values in assistant tool arguments for ordinary local continuation scheduling (§§5.5, 14).
 - v0.12.258 — wait up to one hour by default for ordinary queue admission, from the original monotonic enqueue (§§5.5, 7, 14.1).
@@ -6587,7 +6588,14 @@ ceiling and the ordinary minimum, provided every placement has a known default. 
 is unknown, Pi can fall back to an observed window. For an exact model that fallback supplies
 only the local ceiling. For a shared selector, Pi sends the fallback window as the ordinary
 minimum so the chosen placement can serve its budget. Saved named choices restore their
-configured token count and retain that count if the old tier is later removed or renamed.
+configured token count and retain it across a tier rename or removal when the same capacity
+is still configured. After replaying a branch, Pi compares its saved ceilings with the exact
+configured windows in a fresh catalog and uses the configured default for any withdrawn
+ceiling before capturing a new request. Pi records the correction when the restored branch
+starts a turn. Pi requires a known configured default across all advertised
+placements to make the correction. Failed or unverified discovery, missing rows and
+observed-only capacity leave the saved choices intact. The correction preserves the routing
+mode and any explicit floor. Already-captured turns keep their own selection.
 Pi leaves the serving profile and parallelism to AIR. An already-fitting resident
 can serve the request regardless of which configured profile supplied the selected window.
 

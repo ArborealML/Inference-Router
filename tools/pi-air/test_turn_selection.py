@@ -41,6 +41,11 @@ def message_text(content):
     return "".join(part["text"] for part in content if part["type"] == "text")
 
 
+def context_records(session):
+    return [entry["data"] for entry in map(json.loads, session.read_text().splitlines())
+            if entry.get("customType") == "air-context"]
+
+
 class FakeRouter(ThreadingHTTPServer):
     def __init__(self, retry_summaries=False, numeric=False, parallel_tiers=False):
         super().__init__(("127.0.0.1", 0), RouterHandler)
@@ -53,6 +58,7 @@ class FakeRouter(ThreadingHTTPServer):
         self.numeric = numeric
         self.parallel_tiers = parallel_tiers
         self.engines_override = None
+        self.catalog_status = 200
         self.status_engines = []
         self.private_catalog = False
         self.private_protocol = None
@@ -107,6 +113,9 @@ class RouterHandler(BaseHTTPRequestHandler):
             self.write_response(404, "application/json", b"")
             return
         if self.path in {"/admin/catalog", "/admin/catalog/private"}:
+            if self.server.catalog_status != 200:
+                self.write_response(self.server.catalog_status, "application/json", b"")
+                return
             profiles = [{"Name": name, "MaxContext": window, "MaxSlots": 1}
                         for name, window in WINDOWS.items()]
             if self.server.numeric:
@@ -123,7 +132,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                 ]
             self.write_response(200, "application/json", json.dumps({
                 "Instance": "fixture", "Generation": 1, "DefaultModel": MODELS[0],
-                "Engines": self.server.engines_override or [
+                "Engines": self.server.engines_override if self.server.engines_override is not None else [
                     {"Name": "maya", "Models": models},
                     {"Name": "hyper_classic", "Models": [
                         {"Id": "mixed.fixture", "DefaultProfile": "wide", "Aliases": [], "Profiles": profiles},
@@ -727,6 +736,91 @@ class NumericContextTest(unittest.TestCase):
 
 
 class TurnSelectionTest(unittest.TestCase):
+    def test_obsolete_saved_ceiling_restores_the_current_configured_default(self):
+        for preview, floor, default in [(False, None, 262144), (True, None, 524288), (True, 65536, 262144)]:
+            with self.subTest(preview=preview, floor=floor), tempfile.TemporaryDirectory() as directory, \
+                    FakeRouter(numeric=preview).running() as router:
+                session = Path(directory) / "session.jsonl"
+                with pi_session(router, numeric_preview=preview, session=session) as pi:
+                    pi.prompt("/context 32k")
+                    if floor:
+                        pi.prompt("/context floor " + str(floor))
+                    pi.prompt("Use the saved window before the catalog change")
+                    pi.settled()
+                    thread = pi.send("get_state")["sessionId"]
+                old, = router.snapshot()
+                self.assertEqual((None if preview else "32768", str(floor) if floor else None, 8192),
+                                 (old["context"], old["floor"], old["output_limit"]))
+
+                profiles = [{"Name": str(window), "MaxContext": window, "MaxSlots": 4}
+                            for window in (262144, 524288, 1048576)]
+                model = {"Id": MODELS[0], "DefaultProfile": str(default), "Aliases": [], "Profiles": profiles}
+                router.engines_override = [{"Name": "maya", "Models": [model]}]
+                # Runtime observations do not make a withdrawn configured choice valid.
+                router.status_engines = [{"Engine": "maya", "Healthy": True, "LoadedModels": [MODELS[0]],
+                                          "ActiveContextWindow": 32768}]
+                before_request = context_records(session)
+                with pi_session(router, numeric_preview=preview, session=session) as pi:
+                    self.assertEqual(thread, pi.send("get_state")["sessionId"])
+                    self.assertEqual(before_request, context_records(session))
+                    pi.prompt("First request after restoring the branch")
+                    pi.settled()
+                    self.assertEqual(2, len(router.snapshot()))
+                    restored = router.snapshot()[-1]
+                    self.assertEqual((thread, None if preview else str(default), str(floor) if floor else None,
+                                      32768, None, None), (restored["thread"], restored["context"], restored["floor"],
+                                                            restored["output_limit"], restored["profile"], restored["preferred"]))
+                    self.assertEqual(default, pi.send("get_state")["model"]["contextWindow"])
+                after_request = context_records(session)
+                self.assertEqual(before_request, after_request[:-1])
+                self.assertEqual(len(before_request) + 1, len(after_request))
+
+                # Read the saved correction after the original window returns.
+                profiles.append({"Name": "safe", "MaxContext": 32768, "MaxSlots": 1})
+                with pi_session(router, numeric_preview=preview, session=session) as pi:
+                    pi.prompt("Keep the restored default after reopening")
+                    pi.settled()
+                    self.assertEqual(default, pi.send("get_state")["model"]["contextWindow"])
+                self.assertEqual(after_request, context_records(session))
+
+                with pi_session(router, numeric_preview=preview) as pi:
+                    pi.prompt("A fresh session still uses the configured default")
+                    pi.settled()
+                fresh = router.snapshot()[-1]
+                self.assertEqual((str(default), None, 32768), (fresh["context"], fresh["floor"], fresh["output_limit"]))
+
+    def test_indecisive_catalog_keeps_the_saved_ceiling(self):
+        with tempfile.TemporaryDirectory() as directory, FakeRouter().running() as router:
+            session = Path(directory) / "session.jsonl"
+            with pi_session(router, session=session) as pi:
+                pi.prompt("/context 32k")
+                pi.prompt("Save the choice before losing catalog evidence")
+                pi.settled()
+            saved = context_records(session)
+            for status, engines in [(503, None), (200, [])]:
+                with self.subTest(status=status), pi_session(router) as pi:
+                    pi.send("get_state")
+                    router.catalog_status, router.engines_override = status, engines
+                    try:
+                        self.assertFalse(pi.send("switch_session", sessionPath=str(session))["cancelled"])
+                        self.assertEqual([], [m for m in pi.send("get_available_models")["models"] if m["provider"] == "air"])
+                        with self.assertRaisesRegex(AssertionError, "No API key found"):
+                            pi.prompt("Unavailable catalog cannot supply a fallback")
+                        self.assertEqual(saved, context_records(session))
+                        self.assertEqual(1, len(router.snapshot()))
+                    finally:
+                        router.catalog_status, router.engines_override = 200, None
+
+            model = {"Id": MODELS[0], "Aliases": [], "Profiles": [], "ObservedContextWindow": 262144}
+            router.engines_override = [{"Name": "maya", "Models": [model]}]
+            with pi_session(router, session=session) as pi:
+                pi.prompt("An observed window supplies fit without retiring the saved choice")
+                pi.settled()
+                self.assertEqual(32768, pi.send("get_state")["model"]["contextWindow"])
+            _, observed = router.snapshot()
+            self.assertEqual(("32768", 8192), (observed["context"], observed["output_limit"]))
+            self.assertEqual(saved, context_records(session))
+
     def test_configured_default_matches_explicit_window_with_a_smaller_resident(self):
         with FakeRouter().running() as router:
             model = {"Id": MODELS[0], "DefaultProfile": "512k-1", "Aliases": [], "Profiles": [
