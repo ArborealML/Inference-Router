@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -277,10 +278,90 @@ internal static class ToolContinuationTranscript
             case JsonValueKind.String:
                 writer.WriteStringValue(value.GetString());
                 return true;
+            case JsonValueKind.Number:
+                WriteCanonicalNumber(writer, value.GetRawText());
+                return true;
             default:
                 value.WriteTo(writer);
                 return true;
         }
+    }
+
+    // The validated token becomes an integer coefficient and an optional decimal exponent.
+    // Both remain proportional to the input spelling, even when the exponent is enormous.
+    private static void WriteCanonicalNumber(Utf8JsonWriter writer, ReadOnlySpan<char> number)
+    {
+        int marker = number.IndexOfAny('e', 'E');
+        var coefficient = marker < 0 ? number : number[..marker];
+        var exponent = marker < 0 ? ReadOnlySpan<char>.Empty : number[(marker + 1)..];
+        bool negative = coefficient[0] == '-';
+        if (negative) coefficient = coefficient[1..];
+        int point = coefficient.IndexOf('.');
+        int fractionalDigits = point < 0 ? 0 : coefficient.Length - point - 1;
+
+        // Space for an exponent and sign introduced by removing the decimal point.
+        int capacity = number.Length + 16;
+        char[]? rented = null;
+        Span<char> normalized = capacity <= 128 ? stackalloc char[capacity] :
+            (rented = ArrayPool<char>.Shared.Rent(capacity));
+        try
+        {
+            int start = negative ? 1 : 0;
+            if (negative) normalized[0] = '-';
+            int length = start;
+            foreach (char digit in coefficient)
+                if (digit != '.' && (digit != '0' || length > start)) normalized[length++] = digit;
+            if (length == start)
+            {
+                writer.WriteRawValue(negative ? "-0"u8 : "0"u8, skipInputValidation: true);
+                return;
+            }
+            int end = length;
+            while (normalized[end - 1] == '0') end--;
+            int exponentLength = WriteCanonicalExponent(normalized[end..], exponent, length - end - fractionalDigits);
+            writer.WriteRawValue(normalized[..(end + exponentLength)], skipInputValidation: true);
+        }
+        finally
+        {
+            if (rented is not null) ArrayPool<char>.Shared.Return(rented);
+        }
+    }
+
+    private static int WriteCanonicalExponent(Span<char> output, ReadOnlySpan<char> exponent, int adjustment)
+    {
+        bool negative = !exponent.IsEmpty && exponent[0] == '-';
+        if (!exponent.IsEmpty && exponent[0] is '+' or '-') exponent = exponent[1..];
+        exponent = exponent.TrimStart('0');
+        output[0] = 'e';
+        if (exponent.Length <= 9)
+        {
+            int magnitude = exponent.IsEmpty ? 0 : int.Parse(exponent, CultureInfo.InvariantCulture);
+            int adjusted = (negative ? -magnitude : magnitude) + adjustment;
+            if (adjusted == 0) return 0;
+            if (!adjusted.TryFormat(output[1..], out int written, provider: CultureInfo.InvariantCulture))
+                throw new InvalidOperationException("Canonical decimal exponent exceeds its buffer.");
+            return written + 1;
+        }
+
+        // The argument byte limit bounds the adjustment. A ten-digit magnitude cannot cross
+        // zero, so apply the signed adjustment using a single carry or borrow through its digits.
+        int start = 1;
+        if (negative) output[start++] = '-';
+        var digits = output.Slice(start, exponent.Length + 1);
+        digits[0] = '0';
+        exponent.CopyTo(digits[1..]);
+        int carry = negative ? -adjustment : adjustment;
+        for (int index = digits.Length - 1; carry != 0; index--)
+        {
+            int total = digits[index] - '0' + carry;
+            int digit = (total % 10 + 10) % 10;
+            digits[index] = (char)('0' + digit);
+            carry = (total - digit) / 10;
+        }
+        ReadOnlySpan<char> magnitudeText = digits;
+        magnitudeText = magnitudeText.TrimStart('0');
+        magnitudeText.CopyTo(digits);
+        return start + magnitudeText.Length;
     }
 
     private static string? IdsFingerprint(string[] ids)

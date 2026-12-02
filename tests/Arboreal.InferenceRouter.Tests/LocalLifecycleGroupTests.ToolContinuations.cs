@@ -29,6 +29,72 @@ public sealed partial class LocalLifecycleGroupTests
         """ + "\n\n";
 
     [Theory(Timeout = 20_000)]
+    [InlineData(false, "1.0", "1", false, true)]
+    [InlineData(true, "1.0", "1", false, true)]
+    [InlineData(false, "1e0", "1", false, true)]
+    [InlineData(true, "1e0", "1", false, true)]
+    [InlineData(false, "9007199254740993", "9007199254740992", false, false)]
+    [InlineData(true, "9007199254740993", "9007199254740992", false, false)]
+    [InlineData(false, "-0.0", "0", false, false)]
+    [InlineData(true, "-0.0", "0", false, false)]
+    [InlineData(false, "1.0", "1", true, false)]
+    [InlineData(true, "1.0", "1", true, false)]
+    public async Task ToolContinuationMatchesPiReserializedArgumentNumbers(bool stream, string emitted, string returned,
+        bool changedHistory, bool qualifies)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var originalResponse = stream ? s_streamedToolFinish : BufferedToolFinish;
+        var response = stream
+            ? originalResponse.Replace(""":1,\"b""", $$""":{{emitted}},\"b""", StringComparison.Ordinal)
+            : originalResponse.Replace("""\"a\":1""", $$"""\"a\":{{emitted}}""", StringComparison.Ordinal);
+        Assert.NotEqual(originalResponse, response);
+        var parentAnswer = backend.Plan(response, stream);
+        var nextAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+
+        try
+        {
+            var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
+            await parentAnswer.Entered.Task.WaitAsync(ct);
+            var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+            parentAnswer.Release();
+            await parent.CompletionTask.WaitAsync(ct);
+            await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+
+            var history = changedHistory ? ParentMessage.Replace("\"content\":", "\"content\": ", StringComparison.Ordinal)
+                : ParentMessage;
+            var messages = ChildMessages(history).Replace("""\"a\":1""", $$"""\"a\":{{returned}}""", StringComparison.Ordinal);
+            var child = await QueueContinuation(router, "parent", messages, ct);
+            using var observe = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            var waiting = feed.WaitAsync(child, "tool_continuation_grace", observe.Token);
+            var first = await Task.WhenAny(nextAnswer.Entered.Task, waiting).WaitAsync(ct);
+            await observe.CancelAsync();
+            Assert.Same(qualifies ? nextAnswer.Entered.Task : waiting, first);
+            if (!qualifies)
+            {
+                Assert.Equal([parent.Id], feed.Selections());
+                clock.AdvanceTo(500);
+            }
+            await nextAnswer.Entered.Task.WaitAsync(ct);
+            var expectedFirst = qualifies ? child : peer;
+            var expectedSecond = qualifies ? peer : child;
+            Assert.Equal([parent.Id, expectedFirst.Id], feed.Selections());
+            nextAnswer.Release();
+            await Task.WhenAll(peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
+            Assert.Equal([parent.Id, expectedFirst.Id, expectedSecond.Id], feed.Selections());
+        }
+        finally
+        {
+            parentAnswer.Release();
+            nextAnswer.Release();
+        }
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ToolContinuationClaimsOnceAndAllWaitingPeersKeepTheirTurns(bool stream)
@@ -477,6 +543,37 @@ public sealed partial class LocalLifecycleGroupTests
         Assert.NotNull(observer.GetToolContinuationOutput());
         Assert.Equal(ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(buffered), "model"), observer.GetToolContinuationOutput());
     }
+
+    [Theory]
+    [InlineData("100.000", "1e+0002", true)]
+    [InlineData("-1.25000", "-125e-2", true)]
+    [InlineData("0.0001", "100e-6", true)]
+    [InlineData("0e-10000000000000", "0.00", true)]
+    [InlineData("-0.00e+300", "-0", true)]
+    [InlineData("0e20", "-0", false)]
+    [InlineData("1e+0", "1.0000000000000000000000000000000000000000001", false)]
+    [InlineData("9007199254740993e-1", "9007199254740992e-1", false)]
+    [InlineData("1", "\"1\"", false)]
+    public void ToolContinuationFingerprintPreservesExactDecimalValues(string first, string second, bool equal)
+    {
+        Assert.Equal(equal, NumberFingerprint(first) == NumberFingerprint(second));
+    }
+
+    [Fact]
+    public void ToolContinuationFingerprintCarriesAndBorrowsAcrossLongExponents()
+    {
+        var nines = new string('9', 16_384);
+        var next = "1" + new string('0', nines.Length);
+        Assert.Equal(NumberFingerprint("10e" + nines), NumberFingerprint("1e" + next));
+        Assert.Equal(NumberFingerprint("0.1e" + next), NumberFingerprint("1e" + nines));
+        Assert.Equal(NumberFingerprint("0.1e-" + nines), NumberFingerprint("1e-" + next));
+        Assert.Equal(NumberFingerprint("10e-" + next), NumberFingerprint("1e-" + nines));
+        Assert.NotEqual(NumberFingerprint("1e" + next), NumberFingerprint("1e" + nines));
+    }
+
+    private static ToolContinuationTranscript.Output NumberFingerprint(string literal) =>
+        Assert.IsType<ToolContinuationTranscript.Output>(
+            ToolContinuationTranscript.Fingerprint("", [new("call_0", "lookup", $$"""{"nested":[{"value":{{literal}}}]}""")]));
 
     [Fact]
     public void ToolContinuationTranscriptSupportsLargeRequestsAndCompleteParallelResults()
