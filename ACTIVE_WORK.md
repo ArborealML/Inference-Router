@@ -6,13 +6,15 @@ If an item must wait, record what will unblock it on the board and take the next
 
 ## Execution order
 
-1. Compare both scheduling orders in shadow and in paired reviewer workloads. [Work item](<backlog/tasks/task-72 - Drain-the-waiting-queue-by-age-weighted-value-before-switching-without-ping-pong.md>).
+1. After the baseline establishes compatible hardware measurements and the owner approves a paired trial, compare actual completion times for the same reviewers under baseline and measured ordering. [Work item](<backlog/tasks/task-72 - Drain-the-waiting-queue-by-age-weighted-value-before-switching-without-ping-pong.md>).
 
 The [first physical measurement](<backlog/tasks/task-275 - Measure-one-drained-physical-switch-and-return-through-ordinary-streaming-requests.md>) waits for the owner to choose a drained window. Keep measured ordering disabled during this baseline.
 
 Pi run settlement, cancellation and supersession now retire the matching scheduling preference. Seven Pi RPC cases, six HTTP/SSE checks and 88 focused scheduler cases passed. [Merged change](https://github.com/ArborealML/Inference-Router/pull/221).
 
 Physical switch and first-useful-output timing passed 379 focused Release checks and Linux native qualification. [Merged measurements](https://github.com/ArborealML/Inference-Router/pull/222).
+
+Measured ordering passed 210 focused Release checks. In the paired 400 ms tool-gap fixture, the last completion moved from 570 to 560 ms and the challenger waited 40 ms instead of 440 ms. Returning to the first model required another switch. Shadow preserved baseline outcomes. The configuration defaults to off. [Scheduling comparison](https://github.com/ArborealML/Inference-Router/pull/223).
 
 ## Morning handoff
 

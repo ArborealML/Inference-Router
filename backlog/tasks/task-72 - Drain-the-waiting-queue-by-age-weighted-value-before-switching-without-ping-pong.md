@@ -3,11 +3,11 @@ id: TASK-72
 title: >-
   Drain the waiting queue by age-weighted value before switching, without
   ping-pong
-status: In Progress
+status: Waiting
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-11-18T01:22:00Z'
-updated_date: '2026-12-04T03:45:00Z'
+updated_date: '2026-12-04T04:11:00Z'
 labels: []
 milestone: m-5
 dependencies:
@@ -25,7 +25,7 @@ ordinal: 72000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The scheduling implementer is correcting precedence and cache-reuse predictions in the measured group scheduler. The live comparison awaits a separate owner-approved window.
+Wake when TASK-275 returns its physical baseline measurements. Use them to establish which provider counters are available. A paired live policy comparison needs sufficient compatible history and separate owner approval.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -48,9 +48,9 @@ Compare the same eligible cohort in resident-first and alternate-first order wit
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The baseline scheduler preserves distinct session identities, retires a completed physical HTTP use before admitting an alternate and passed the three offline deadline cases at e13ba1f. Sustained switch-rate proof and live host timings remain open.
+The [opt-in scheduling change](https://github.com/ArborealML/Inference-Router/pull/223) passed 210 focused Release cases with analyzers. In two counterbalanced fake-engine runs with a 400 ms tool gap, baseline and shadow finished at 570 ms. Measured ordering finished at 560 ms, reduced the challenger wait from 440 to 40 ms and added a switch and 30 ms of cold prefill. With a 50 ms tool gap the resident served first. Through ordinary streaming Pi headers the last-completion rule chose 13 s over 15 s despite a worse mean. Three targets, sparse history, first draw and overdue precedence were exercised.
 
-The opt-in policy compares the last completion and uses mean as a tie-breaker. Keep legacy batch-order controls, counterbalance workloads, preserve per-peer waits and count overdue bypass. Ordinary Pi reviewers must qualify through the actual streaming request handler. Sparse evidence keeps the baseline policy.
+Review corrected priority bypass, impossible warm prefix reuse, a winner losing eligibility and a potential deadlock between tool demand and tuning. Final review verified exact warm admission and ordinary drain fences. The analyzer failure in the [earlier build](https://github.com/ArborealML/Inference-Router/actions/runs/47261088132) was corrected. The full suite, native build and stock executable checks passed in [Linux CI](https://github.com/ArborealML/Inference-Router/actions/runs/47263707407).
 
-Independent review of the initial candidate identified priority inversion across models, warm prefix credit after an intervening admission and incomplete eligibility rechecks before deferral. Fix and exercise all three before permitting measured-mode trials. The [hosted build](https://github.com/ArborealML/Inference-Router/actions/runs/47261088132) at 69ca362a also failed CA1861 on two constant arrays in the scheduling fixture. The scheduling implementer owns correction and the normal Release analyzer build. For paired trials keep initial cache, lanes and arrivals matched. Retain failures and overdue bypasses. The real capture window awaits owner approval.
+Legacy fixed-batch controls, bounded sustained arrivals, overdue/expiry and independent physical Pi sessions remain separate criteria. The e13ba1f baseline verified alternate admission after physical release and the three offline deadline cases. Keep initial cache, lanes, arrivals and payloads matched, retain censored cases, measure actual last completion, and require repeatable gain with no additional overdue bypass before recommending activation. The default stays off.
 <!-- SECTION:NOTES:END -->
