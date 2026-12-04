@@ -4,9 +4,12 @@ namespace Arboreal.InferenceRouter;
 
 // One router's admission boundary for engines sharing an operator-declared resource group.
 // It does not claim exclusion over unrelated processes or other Docker clients.
-internal sealed class LocalLifecycleGroup(string name, Action wake)
+internal sealed partial class LocalLifecycleGroup(string name, Action wake, TimeProvider? clock = null)
 {
     private readonly Action _wake = wake;
+    private readonly TimeProvider _timingClock = clock ?? TimeProvider.System;
+    private PhysicalTimingHistory? _timing;
+    internal void AttachTimingHistory(PhysicalTimingHistory history) => _timing = history;
     private readonly object _gate = new();
     private readonly Dictionary<string, EngineRuntime> _engines = new(StringComparer.Ordinal);
     private readonly HashSet<Lease> _uses = [];
@@ -99,6 +102,8 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
             if (_revision != expectedRevision || ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel) != Availability.Draining)
                 return false;
             _draining = request;
+            _drainTiming = StartTiming(request, engine, model ?? request.Ticket.DispatchModel, profile);
+            _drainTiming?.StartDrain();
             Interlocked.Increment(ref _revision);
             return true;
         }
@@ -106,12 +111,16 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
 
     internal void RetireDrain(RouterTicket ticket)
     {
+        GroupTiming? retired;
         lock (_gate)
         {
             if (!ReferenceEquals(_draining?.Ticket, ticket)) return;
             _draining = null;
+            retired = _drainTiming;
+            _drainTiming = null;
             Interlocked.Increment(ref _revision);
         }
+        RecordRetiredDrain(retired);
         _wake();
     }
 
@@ -126,8 +135,18 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
             var cold = available == Availability.Cold;
             var lease = new Lease(this, request, engine, profile, cold, budget);
             _uses.Add(lease);
-            if (ReferenceEquals(_draining, request)) _draining = null;
-            if (cold) _waiting = request;
+            if (ReferenceEquals(_draining, request))
+            {
+                lease.Timing = _drainTiming;
+                _drainTiming = null;
+                _draining = null;
+            }
+            if (cold)
+            {
+                lease.Timing ??= StartTiming(request, engine, model ?? request.Ticket.DispatchModel, profile);
+                lease.Timing?.BeginActivation();
+                _waiting = request;
+            }
             Interlocked.Increment(ref _revision);
             return lease;
         }
@@ -138,7 +157,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         lock (_gate)
         {
             if (ProbeUnderGate(request, engine, null, false, request.Ticket.DispatchModel) != Availability.Warm) return null;
-            var lease = new Lease(this, request, engine, null, false, default);
+            var lease = new Lease(this, request, engine, null, false, default) { IsProbe = true };
             _uses.Add(lease);
             Interlocked.Increment(ref _revision);
             return lease;
@@ -169,6 +188,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         owner.MutationToken = lifetime.Token;
         await Task.Yield();
         var succeeded = false;
+        SwitchServingProof? proof = null;
         try
         {
             owner.Request.Ticket.CompletedSwitchSteps = 0;
@@ -223,12 +243,15 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
                 if (owner.Adopt is not null) continue;
                 lifetime.Token.ThrowIfCancellationRequested();
                 if (!owner.CanRecover) throw new InvalidOperationException("The switch owner ended before peer stop.");
+                owner.Timing?.StartTeardown();
                 var stopped = peer.LocalLifecycle is DockerLifecycleProvider native
                     ? await native.StopLocalPeersAsync(peers, owner, lifetime.Token).ConfigureAwait(false)
                     : await peer.LocalLifecycle.StopAsync(target, peers, lifetime.Token).ConfigureAwait(false);
+                owner.Timing?.ObserveSiblingStops(stopped);
                 if (!stopped.Succeeded) throw new InvalidOperationException(stopped.ToString());
                 peer.WithdrawLocalResident(stoppedPeer: true);
             }
+            owner.Timing?.EndTeardown(PhysicalTimingOutcome.Complete);
             lifetime.Token.ThrowIfCancellationRequested();
             owner.Request.Ticket.CompletedSwitchSteps = 2;
             engine.WithdrawLocalResident();
@@ -238,6 +261,7 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
                 exactProfile: owner.Request.RequiresExactProfile(owner.Profile)).ConfigureAwait(false);
             lifetime.Token.ThrowIfCancellationRequested();
             succeeded = observed.Result.IsReady;
+            proof = observed.Proof;
             return observed;
         }
         catch (OperationCanceledException) when (lifetime.IsCancellationRequested && !stop.IsCancellationRequested)
@@ -253,6 +277,9 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         }
         finally
         {
+            owner.Timing?.Finish(succeeded ? PhysicalTimingOutcome.Complete : lifetime.IsCancellationRequested
+                ? PhysicalTimingOutcome.Cancelled : PhysicalTimingOutcome.Failed, proof,
+                succeeded ? owner.Engine.ReadDispatchObservation() : null);
             lock (_gate)
             {
                 _resident = succeeded ? (owner.Engine.Name, owner.Request.Ticket.DispatchModel) : null;
@@ -277,6 +304,8 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
         internal EngineRuntime Engine => engine;
         internal ServingProfile? Profile => profile;
         internal EnginePeer? Adopt { get; set; }
+        internal GroupTiming? Timing { get; set; }
+        internal bool IsProbe { get; init; }
         internal bool Cold => cold;
         internal OwnerSwitchBudget Budget => budget;
         internal CancellationToken Execution { get; private set; }
@@ -311,7 +340,12 @@ internal sealed class LocalLifecycleGroup(string name, Action wake)
             lock (group._gate)
             {
                 if (!group._uses.Remove(this)) return;
-                if (ReferenceEquals(group._waiting, request) && group._switch is null) group._waiting = null;
+                group._drainTiming?.ObserveDrainRelease(IsProbe, group._uses.Count == 0);
+                if (ReferenceEquals(group._waiting, request) && group._switch is null)
+                {
+                    group._waiting = null;
+                    Timing?.Finish(PhysicalTimingOutcome.Cancelled, proof: null);
+                }
                 if (group._switch is { IsCompleted: true }) group._switch = null;
                 Interlocked.Increment(ref group._revision);
             }

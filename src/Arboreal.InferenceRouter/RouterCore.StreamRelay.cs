@@ -257,7 +257,7 @@ public sealed partial class RouterCore
                     return;
                 }
                 observer = StartStreamObservation(ticket, upstreamModel, expectedChoices,
-                    candidate.ToolContinuationAttempt?.Resident is not null);
+                    candidate.ToolContinuationAttempt?.Resident is not null, ticket.HasUsefulWorkFor(response));
                 var cost = engine.Accounting is { } plan ? new ProviderCostObservation(plan, response.Headers) : null;
                 var error = await PumpStreamAsync(engine, ticket, response.Content, ticket.StreamChannel!, observer, gate,
                     ct, lifetime, cost: cost).ConfigureAwait(false);

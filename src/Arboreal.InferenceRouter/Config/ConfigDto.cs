@@ -56,6 +56,7 @@ public sealed class PriorityDto
 
 public sealed class SchedulerDto
 {
+    [JsonPropertyName("measurement_history_path")][TomlPropertyName("measurement_history_path")] public string? MeasurementHistoryPath { get; set; }
     [JsonPropertyName("prefix_affinity_threshold_chars")][TomlPropertyName("prefix_affinity_threshold_chars")] public int? PrefixAffinityThresholdChars { get; set; }
     [JsonPropertyName("affinity_weight")][TomlPropertyName("affinity_weight")] public double? AffinityWeight { get; set; }
     [JsonPropertyName("prefill_cost_alpha")][TomlPropertyName("prefill_cost_alpha")] public double? PrefillCostAlpha { get; set; }

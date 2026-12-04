@@ -83,6 +83,8 @@ public sealed partial class RouterCore : IInferenceRouter
                         Func<WriterRequestJournal?>? openWriterJournal = null, bool combinedCommercial = false,
                         WorkstationLocalRoute? workstationRoute = null, AdmissionConcurrency? concurrency = null)
     {
+        var measurementPath = config.Scheduler.MeasurementHistoryPath is { } historyPath
+            ? PhysicalTimingHistory.ValidatePath(historyPath) : null;
         if (workstationRoute is null && config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
         var fixedRemote = protectedFixedPlacement && hostManager?.IsRemoteOnly == true;
@@ -165,7 +167,7 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 if (engine.Definition.LifecycleGroup is not { } groupName || hostManager?.Owns(engine.Name) == true) continue;
                 if (!groups.TryGetValue(groupName, out var group))
-                    groups.Add(groupName, group = new(groupName, SignalDispatch));
+                    groups.Add(groupName, group = new(groupName, SignalDispatch, _clock));
                 group.Attach(engine);
                 _localGroups[engine.Name] = group;
             }
@@ -190,6 +192,11 @@ public sealed partial class RouterCore : IInferenceRouter
             _commercialCapacity?.Dispose();
             _ = DisposeUnstartedEnginesAsync(engines.Values);
             throw;
+        }
+        if (ownedPolicy is null && measurementPath is not null && config.Scheduler.MeasurementCompatibility is { } compatible)
+        {
+            _physicalTiming = new(measurementPath, compatible, _clock);
+            foreach (var group in _localGroups.Values) group.AttachTimingHistory(_physicalTiming);
         }
     }
 
@@ -1252,6 +1259,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     EndToolOffer(domain, used, _clock.GetTimestamp(), claimed: preferredTurn is not null);
                 RemoveDispatchCandidate(queue, index, candidate);
                 candidate.SelectedFit = fitted;
+                if (_physicalTiming is not null) candidate.MeasurementCompatibility = generation.Settings.Scheduler.MeasurementCompatibility;
                 if (candidate.LogicalIntent is not null) candidate.Ticket.SelectedModel = model;
 
                 candidate.UsesPreferredProfile = preferred is not null;
@@ -2376,7 +2384,6 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 Volatile.Write(ref ticket.ContextFit, automatic is null ? fit : fit with { NativePlan = null });
             }
-            engine.ObserveFirstForward(proof, ticket.DispatchModel, ct);
             if (RecordWriterDirectUse(ticket, engine.Name, request.RequestUri!, body) is not null)
             {
                 try
@@ -2406,7 +2413,19 @@ public sealed partial class RouterCore : IInferenceRouter
                     throw EngineRuntime.ProfileNoLongerReady();
                 if (candidate.Request.Options?.Profile is null)
                     engine.RequireHostedModelFit(ticket.DispatchModel, candidate.RequiredContextTokens);
-                return await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);
+                var measured = ObservePhysicalForward(candidate, engine, proof, forwardToken);
+                try
+                {
+                    var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, forwardToken).ConfigureAwait(false);
+                    if (measured is not null) ticket.BindUsefulWorkResponse(measured, response);
+                    return response;
+                }
+                catch
+                {
+                    if (measured is not null)
+                        SettlePhysicalUsefulWork(ticket, ct.IsCancellationRequested ? TicketState.Cancelled : TicketState.Failed, measured);
+                    throw;
+                }
             }
             catch (Exception error) when (error is HttpRequestException or IOException && !ct.IsCancellationRequested)
             {
@@ -2520,7 +2539,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             using var registration = shutdown?.Register() ?? default;
             var observer = StartStreamObservation(ticket, upstreamModel, expectedChoices,
-                candidate.ToolContinuationAttempt?.Resident is not null);
+                candidate.ToolContinuationAttempt?.Resident is not null, ticket.HasUsefulWorkFor(res));
             var error = await PumpStreamAsync(engine, ticket, res.Content, channel, observer, gate, ct, shutdown: shutdown, cost: cost)
                 .ConfigureAwait(false);
             // The ticket's terminal transition closes the channel after the safe prefix is queued.
@@ -2536,6 +2555,11 @@ public sealed partial class RouterCore : IInferenceRouter
         else
         {
             var bytes = await res.Content.ReadAsByteArrayAsync(bodyCt).ConfigureAwait(false);
+            if (ticket.HasUsefulWorkFor(res))
+            {
+                var endedAt = _clock.GetTimestamp();
+                ticket.AddBufferedUsefulWork(InferenceWorkEvidence.ReadBuffered(bytes, upstreamModel) with { UpstreamEndedAt = endedAt });
+            }
             if (cost is not null && bytes.Length <= 1024 * 1024)
                 ObserveBufferedCost(ticket, engine.Name, upstreamModel, cost, bytes);
             FinishWriterDirectUse(ticket);
@@ -2548,10 +2572,10 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private SemanticStreamObserver StartStreamObservation(RouterTicket ticket, string upstreamModel, ulong expectedChoices,
-        bool observeToolContinuation = false)
+        bool observeToolContinuation = false, bool observeUsefulWork = false)
     {
         var observer = new SemanticStreamObserver(_clock, upstreamModel, expectedChoices,
-            observeToolContinuation: observeToolContinuation);
+            observeToolContinuation: observeToolContinuation, observeUsefulWork: observeUsefulWork);
         ticket.AttachStreamObserver(observer);
         return observer;
     }
@@ -2773,6 +2797,7 @@ public sealed partial class RouterCore : IInferenceRouter
         RetainTerminalTicket(ticket);
         if (continuationParent is not null) SettleToolContinuationEvidence(continuationParent);
         ticket.StoreTerminalState(TicketState.Completed);
+        SettlePhysicalUsefulWork(ticket, TicketState.Completed);
         Previews?.UpdateState(ticket);
         // Count the ticket finished BEFORE waking the caller: a caller that awaits its own ticket and
         // then reads /admin/status must see its own request accounted for, not a stale snapshot.
@@ -2833,6 +2858,7 @@ public sealed partial class RouterCore : IInferenceRouter
         ticket.ErrorCode = code;
         ticket.Error = message;
         ticket.StoreTerminalState(terminal);
+        SettlePhysicalUsefulWork(ticket, terminal);
         Previews?.UpdateState(ticket);
         _events.Append(new RouterEvent
         {
@@ -3042,6 +3068,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _shutdownCompletion = completion;
             Volatile.Write(ref _closing, true);
             CloseToolContinuations();
+            CloseToolReturnSamples();
             _fairnessTimer?.Dispose();
             _fairnessTimer = null;
             _concurrencyDrainTimer?.Dispose();
@@ -3086,6 +3113,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _events.Unsubscribe(_wakeOnEngineState);
             foreach (var engine in generation.Engines.Values) await engine.DisposeAsync().ConfigureAwait(false);
             _shutdown.Dispose();
+            if (_physicalTiming is { } history) await history.CloseAsync().ConfigureAwait(false);
             try { _concurrency?.SaveIdleResidents(idleResidents); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {

@@ -282,6 +282,8 @@ public sealed record ThreadDefinition
 
 public sealed class SchedulerConfig
 {
+    public string? MeasurementHistoryPath { get; set; }
+    internal string? MeasurementCompatibility { get; set; }
     public int PrefixAffinityThresholdChars { get; set; } = PrefixAwareScheduler.AffinityThresholdChars;
     public double AffinityWeight { get; set; } = PrefixAwareScheduler.AffinityWeight;
     public double PrefillCostAlpha { get; set; } = 1.0;

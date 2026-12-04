@@ -27,7 +27,11 @@ public sealed partial class RouterCore
             var now = _clock.GetTimestamp();
             var runs = _piToolRuns ??= [];
             foreach (var (id, expired) in runs)
-                if (!IsPiToolRunCurrent(expired, now)) runs.Remove(id);
+            {
+                if (IsPiToolRunCurrent(expired, now)) continue;
+                runs.Remove(id);
+                CensorPiToolReturnSample(expired, now);
+            }
             if (runs.Count == MaxPiToolRuns) return null;
 
             var capability = Guid.NewGuid();
@@ -58,6 +62,7 @@ public sealed partial class RouterCore
             _piToolRuns.Remove(capability);
             if (IsPiToolRunCurrent(run, now)) ToolContinuationMetrics.RecordPiRunEnd(reason);
             run.Ended = true;
+            CensorPiToolReturnSample(run, now);
             if (_toolContinuationDomains is not { } domains) return;
             foreach (var domain in domains.Values)
                 if (domain.Offer is { } offer && ReferenceEquals(offer.Run, run))
