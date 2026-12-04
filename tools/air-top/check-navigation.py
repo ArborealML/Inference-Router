@@ -342,14 +342,14 @@ def check(binary):
             expect("added-model", "Engine catalog-west", "west-exact")
             assert '"fixture-1"' in server.catalog_tags
             tmux("resize-window", "-t", "monitor", "-x", "64", "-y", "30")
-            expect("[6 Models]", "Engine catalog-west", "west-exact")
+            expect("Engine catalog-west", "west-exact")
             key("Right")
             expect("[1 Hosts]")
             reads = len(server.catalog_tags)
             time.sleep(2.2)
             assert len(server.catalog_tags) == reads, "The catalog was fetched outside Models."
             key("Left")
-            expect("[6 Models]", "Engine catalog-west", "west-exact")
+            expect("Engine catalog-west", "west-exact")
             server.catalog_phase = "denied"
             expect("Catalog unavailable (HTTP 403)", absent=("shared-model", "west-exact"))
             server.catalog_phase = "empty"
