@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.267)
+Status: draft, continuously revised (v0.12.268)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.268 — give an ordinary Pi run its own tool preference and release it on abort, settlement, or supersession (§§5.5, 6, 13.2, 14).
 - v0.12.267 — roll for a verified local tool return while eligible work waits for the same lane, with a priority- and age-weighted handoff and no parent service cutoff (§§5.5, 7, 14).
 - v0.12.266 — give the oldest eligible overdue ticket its next competing admission or legal drain across model queues and priority classes (§§5.5, 7, 14).
 - v0.12.265 — read the release smoke fixture's nested context gauge before admitting chat (§14).
@@ -2582,6 +2583,12 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   take. An accepted drain or an overdue eligible contender takes precedence. Other requests can use
   spare slots and independent routes.
 
+  A client can bind the preference to an ordinary Pi run (§6). The verified return must use the same
+  run and pass the existing transcript check. When that run ends, AIR revokes its offer within the
+  admission gate and wakes waiting work. The queued peer fence still applies. If the parent is still
+  running or releasing physical resources, it follows the usual ticket and lease lifecycle without
+  opening a new offer. Requests that omit the run header use the named thread's existing behavior.
+
   One opportunity per physical resource group starts at physical release. AIR waits one interval
   of contention before drawing to keep the lane, with 500 ms as the default interval. Contention
   requires other eligible work that can dispatch or register a drain and needs the reserved lane.
@@ -4084,6 +4091,27 @@ existing limit. A legacy client can migrate to request-scoped admission by omitt
 
 `X-Inference-Priority` carries the optional priority override. `X-Inference-Affinity` carries an
 optional normalized-prefix hash. Server-side prefix normalization is authoritative (§7.6).
+
+**Pi run control.** An ordinary loopback catalog response, including a 304, advertises
+`X-Air-Tool-Run-Protocol: tool-run-v1`. Send `POST /v1/air/tool-run` with `X-Inference-Thread` to
+open a registration. A 204 response returns a secret 32-digit hexadecimal capability in
+`X-Inference-Tool-Run`. AIR accepts up to 4,096 outstanding registrations. A registration lasts
+for one hour from opening, measured by a monotonic clock. The same case-sensitive thread name is
+required throughout and is limited to 256 characters on the control endpoint. At the first bind,
+AIR records the exact thread instance.
+
+Include `X-Inference-Tool-Run` on each chat request for that run. Unknown, malformed, expired,
+ended and mismatched capabilities receive ordinary admission without a tool preference. AIR
+keeps the capability local to router admission and control. It never goes to the upstream engine,
+ticket snapshots or event feeds. Protected inference has its own transport.
+
+Send `DELETE /v1/air/tool-run` with the same thread and capability to end the preference.
+`X-Inference-Tool-Run-End` must be `user_cancelled`, `settled` or `superseded`. After valid header
+checks, AIR returns 204 even when the capability is unknown or already ended. A successful end
+for the matching run releases the preference before the next scheduled roll. The ordinary ticket
+still follows its existing lifecycle. AIR counts the first accepted end reason per run through
+`tool_continuation.pi_runs_cancelled`, `tool_continuation.pi_runs_settled` and
+`tool_continuation.pi_runs_superseded`.
 
 `X-Inference-Profile: <name>` selects one case-sensitive named serving tier for this inference
 request. AIR resolves the model or alias in the applied generation. The tier on a candidate
@@ -6768,6 +6796,12 @@ earlier request.
   it. Pi clears the capture on settlement or session or branch change. Pi validates an ordinary minimum against configured windows and each
   healthy catalog-visible resident for that model. If none fits, Pi refuses before sending.
   The ticket snapshot identifies the assigned engine.
+- **Pi run cancellation.** When the ordinary loopback listener advertises run control, Pi opens
+  one registration before the verified main request. The same registration covers tool results
+  and retries. When Pi delivers a new user message, it ends the previous registration and starts
+  a fresh one for the next request. Pi listens to the active agent signal while tools run.
+  Abort sends the end request on a separate connection. Pi also ends the registration on settlement,
+  branch change, or shutdown. Auxiliary calls cannot reuse a parent registration.
 - The Pi extension associates the known canonical model IDs with distinct named efforts. Qwen and Swift offer off/low/medium/xhigh, DeepSeek and GLM off/low/high/max, MiniMax off/low/medium/high/xhigh/max, and Hy4 off/high. Other IDs use Pi defaults.
 - The AIR footer shows request state and the foreground inference stream’s backend-reported prompt and generation speeds in tokens per second. The AIR footer places speed statistics before phase and model. Pi labels observed prompt reading, reasoning output, answer output, tool-call preparation and local tool execution. For a model with mixed backend families Pi omits family-specific instrumentation flags. Late prefill counters cannot return the display to Reading Context after output begins. Local request abort suppresses a fallback failure notification. Only the Reading Context phase displays completion, to one decimal place. Prompt completion uses processed tokens including cache divided by total prompt tokens. Prefill speed excludes cached tokens and uses the engine prompt clock. Decode uses engine timings or streamed token-count deltas. When a stream supplies text alone, Pi estimates decode speed from output arriving after the first delta (four characters per token), marked with a tilde. A missing measurement displays a dash. Measurements reset on the next foreground request or branch change. The ticket ID remains available through `/air-status`.
 - The Qwen 27B model (`qwen-3.8-27b`) offers `off`, `low`, `medium` and `xhigh` in Pi. Pi maps an unavailable `minimal` to `low` and `high` to `xhigh`. Switching back to a model whose highest level is `high` maps `xhigh` to `high` under Pi’s normal model-selection rules.
@@ -6983,6 +7017,12 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   threshold, the later priority and age weights, handoff, and stable draw counts through repeated
   wakes, late wakes and contender churn. Check that queue age overrides the draw, a verified return
   can immediately follow a long parent, and other requests use spare lanes during the hold.
+
+- **Pi run cancellation** (`LocalLifecycleGroupTests.PiToolRun*`, `tools/pi-air/test_turn_selection.py`):
+  freeze the scheduler clock and clear the preference while a peer waits. Cover an end before bind,
+  an in-flight cleanup race, expiry, duplicate or stale signals, and the exact run and transcript.
+  With Pi RPC, hold a tool past the abort signal and observe the run end before the tool can finish.
+  Check that retries reuse the run and that a child or fresh prompt uses a separate registration.
 
 - **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
   `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and

@@ -24,6 +24,10 @@ const numericHeader = "X-Inference-Context";
 const numericCapability = "X-Air-Context-Protocol";
 const numericProtocol = "numeric-floor-v1";
 const policyGroupHeader = "X-Inference-Policy-Group";
+const toolRunHeader = "X-Inference-Tool-Run";
+const toolRunEndHeader = "X-Inference-Tool-Run-End";
+const toolRunProtocol = "X-Air-Tool-Run-Protocol";
+const toolRunVersion = "tool-run-v1";
 const costProtocol = "X-Air-Cost-Protocol";
 const costVersion = "usd-micro-v1";
 const airTicket = /^t[0-9a-f]{8,21}-[0-9a-f]{4}$/;
@@ -267,7 +271,7 @@ export default async function air(pi) {
     let privateCatalog = false;
     let scopedDiscovery = false, catalogRead = 0, catalogFeed, loadingCatalog;
     let engines = [];
-    let numericAvailable = false;
+    let numericAvailable = false, toolRunAvailable = false, toolRun;
     let choices = new Map();
     let restoredChoices = new Map();
     let budgetRefused = false;
@@ -304,6 +308,51 @@ export default async function air(pi) {
     });
     const boundedSignal = signal => signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000);
     const notify = (message, level = "info") => ctx?.ui.notify(clean(message), level);
+
+    async function toolRunControl(method, thread, capability, reason) {
+        try {
+            const headers = new Headers({"X-Inference-Thread": thread});
+            if (auth) headers.set("Authorization", "Bearer " + auth);
+            if (capability) headers.set(toolRunHeader, capability);
+            if (reason) headers.set(toolRunEndHeader, reason);
+            const response = await fetch(base + "/air/tool-run", {
+                method, headers, redirect: "error", cache: "no-store", signal: AbortSignal.timeout(1500),
+            });
+            const issued = response.headers.get(toolRunHeader);
+            await response.body?.cancel();
+            if (response.status === 204 && issued && /^[0-9a-f]{32}$/.test(issued)) return issued;
+        } catch { /* Failed registration falls back to admission without a tool hold. */ }
+    }
+
+    function finishToolRun(run, reason) {
+        if (!run || run.ended) return run?.ending;
+        run.ended = true;
+        run.signal.removeEventListener("abort", run.abort);
+        run.ending = run.opening?.then(capability => capability && toolRunControl("DELETE", run.thread, capability, reason));
+        return run.ending;
+    }
+
+    function captureToolRun(thread, signal) {
+        if (!toolRun || toolRun.thread !== thread || toolRun.branch !== branch) {
+            void finishToolRun(toolRun, "superseded");
+            const run = {thread, branch, abort: () => void finishToolRun(run, "user_cancelled")};
+            toolRun = run;
+        }
+        if (!toolRun.ended && toolRun.signal !== signal) {
+            toolRun.signal?.removeEventListener("abort", toolRun.abort);
+            toolRun.signal = signal;
+            if (signal.aborted) toolRun.abort();
+            else signal.addEventListener("abort", toolRun.abort, {once: true});
+        }
+        return toolRun;
+    }
+
+    function retireToolRun(reason) {
+        const run = toolRun;
+        toolRun = undefined;
+        return finishToolRun(run, reason);
+    }
+
     function projectedTokens(context) {
         const {messages} = context.sessionManager.buildSessionProjection();
         return messages.reduce((total, message) => total + estimateTokens(message), 0);
@@ -388,6 +437,7 @@ export default async function air(pi) {
             signal?.throwIfAborted();
             if (!current()) return;
             const supportsNumeric = result.headers.get(numericCapability) === numericProtocol;
+            toolRunAvailable = result.headers.get(toolRunProtocol) === toolRunVersion;
             const changed = scopedCatalog !== undefined || supportsNumeric !== numericAvailable ||
                 next !== catalog || JSON.stringify(live) !== JSON.stringify(engines);
             scopedCatalog = undefined;
@@ -423,6 +473,7 @@ export default async function air(pi) {
         scopedCatalog = etag = undefined;
         engines = [];
         numericAvailable = false;
+        toolRunAvailable = false;
         registerCatalog();
     }
 
@@ -605,6 +656,7 @@ export default async function air(pi) {
         if (requestBranch && requestBranch !== branch) throw new Error("AIR session branch changed before dispatch.");
         const thread = options.sessionId;
         if (!thread) throw new Error("AIR needs a Pi session identity");
+        const run = mainRequest && toolRunAvailable ? captureToolRun(thread, options.signal) : undefined;
         // A child can inherit this callback from its parent without loading the extension.
         const threadTitle = sameSession ? ctx.sessionManager.getSessionName?.() : undefined;
         const captured = mainRequest ? turnSelection : undefined;
@@ -752,6 +804,8 @@ export default async function air(pi) {
                 }
                 const headers = new Headers(init.headers);
                 headers.set("X-Inference-Thread", thread);
+                headers.delete(toolRunHeader);
+                headers.delete(toolRunEndHeader);
                 for (const [key, value] of [["X-Inference-Thread-Title", threadTitle], ["X-Inference-Tmux-Session", await tmuxSession]]) {
                     const label = String(value ?? "").toWellFormed().replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").trim().slice(0, 128).toWellFormed();
                     if (label) headers.set(key, encodeURIComponent(label));
@@ -773,7 +827,15 @@ export default async function air(pi) {
                 const {response, receipt} = await sendScoped(input, {...init, headers, redirect: "error"}, underlying, () => {
                     if (historyRequest) throw new Error("AIR session routing changed before dispatch. Retry the request.");
                     protectedTicket = true;
-                });
+                }, run && (async signal => {
+                    signal.throwIfAborted();
+                    if (run.ended) throw new Error("The Pi run ended before AIR inference.");
+                    run.opening ??= toolRunControl("POST", run.thread);
+                    const capability = await run.opening;
+                    signal.throwIfAborted();
+                    if (run.ended || run.branch !== branch) throw new Error("The Pi run ended before AIR inference.");
+                    headers.set(toolRunHeader, capability ?? "unavailable");
+                }));
                 const ticket = response.headers.get("X-Inference-Ticket");
                 scopedCost = receipt;
                 protectedTicket ||= headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
@@ -895,6 +957,7 @@ export default async function air(pi) {
     }
 
     async function bind(context) {
+        void retireToolRun("superseded");
         branch?.abort();
         for (const req of currentRequests()) { req.abort.abort(); req.watch.abort(); }
         branch = new AbortController();
@@ -974,7 +1037,8 @@ export default async function air(pi) {
     pi.events.on(sensitivityRefreshEvent, () => {
         if (branch && loadingCatalog !== branch) void refresh(branch.signal).catch(() => {});
     });
-    pi.on("session_shutdown", () => {
+    pi.on("session_shutdown", async () => {
+        const ended = retireToolRun("superseded");
         lifetime?.abort();
         for (const req of active) { req.abort.abort(); req.watch.abort(); }
         branch?.abort();
@@ -983,12 +1047,15 @@ export default async function air(pi) {
         runningTools.clear();
         workingLabel = undefined;
         ctx = lifetime = branch = latest = speedRequest = turnSelection = pendingEffort = undefined;
+        await ended;
     });
-    pi.on("message_start", (event, context) => {
+    pi.on("message_start", async (event, context) => {
         if (event.message.role === "user" || event.message.role === "custom") pendingEffort = undefined;
         if (event.message.role !== "user") return;
+        const ended = retireToolRun("superseded");
         const model = context.model;
         turnSelection = model?.provider === "air" ? resolveSelection(model, selected(model.id, true)) : undefined;
+        await ended;
     });
     pi.on("tool_execution_start", event => {
         if (turnSelection && branch && !branch.signal.aborted) {
@@ -999,12 +1066,14 @@ export default async function air(pi) {
     pi.on("tool_execution_end", event => {
         if (runningTools.delete(event.toolCallId)) updateTicketUI();
     });
-    pi.on("agent_settled", async () => {
+    pi.on("agent_settled", async event => {
+        const ended = retireToolRun(event.aborted ? "user_cancelled" : "settled");
         if (runningTools.size) {
             runningTools.clear();
             updateTicketUI();
         }
         turnSelection = pendingEffort = undefined;
+        await ended;
         if (ctx) await publish();
     });
     pi.on("context_with_system", event => { preparedMessages = new WeakSet(event.messages); });

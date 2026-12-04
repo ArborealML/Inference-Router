@@ -13,11 +13,12 @@ public sealed partial class RouterCore
     internal Action<TimeSpan>? ToolIdleMeasuredForTests;
     internal Func<double>? ToolRollForTests;
 
-    internal sealed class ToolContinuationAttempt(ConfigurationGeneration generation, long lineage, bool serial)
+    internal sealed class ToolContinuationAttempt(ConfigurationGeneration generation, long lineage, bool serial, PiToolRun? run)
     {
         internal readonly ConfigurationGeneration Generation = generation;
         internal readonly long Lineage = lineage;
         internal readonly bool Serial = serial;
+        internal readonly PiToolRun? Run = run;
         internal EngineCapability? Resident;
         internal bool PhysicalReleased;
         internal bool CapacityReleased;
@@ -42,6 +43,7 @@ public sealed partial class RouterCore
         internal readonly ThreadPriority? ParentPriority = parent.Request.Options?.Priority;
         internal readonly ConfigurationGeneration Generation = attempt.Generation;
         internal readonly long Lineage = attempt.Lineage;
+        internal readonly PiToolRun? Run = attempt.Run;
         internal readonly string Model = model;
         internal readonly TimeSpan Interval = interval;
         internal readonly ToolContinuationTranscript.Candidate Evidence = evidence;
@@ -56,6 +58,7 @@ public sealed partial class RouterCore
     private static class ToolContinuationMetrics
     {
         private static readonly Meter s_meter = new("Arboreal.InferenceRouter.ToolContinuations");
+        private static long s_piCancelled, s_piSettled, s_piSuperseded;
         internal static long Claims;
         internal static long Expiries;
         internal static long FairnessYields;
@@ -68,6 +71,19 @@ public sealed partial class RouterCore
             s_meter.CreateObservableCounter("tool_continuation.fairness_yields", static () => Interlocked.Read(ref FairnessYields));
             s_meter.CreateObservableCounter("tool_continuation.idle_slot_time",
                 static () => Interlocked.Read(ref IdleTicks) / (double)TimeSpan.TicksPerSecond, "s");
+            s_meter.CreateObservableCounter("tool_continuation.pi_runs_cancelled", static () => Interlocked.Read(ref s_piCancelled));
+            s_meter.CreateObservableCounter("tool_continuation.pi_runs_settled", static () => Interlocked.Read(ref s_piSettled));
+            s_meter.CreateObservableCounter("tool_continuation.pi_runs_superseded", static () => Interlocked.Read(ref s_piSuperseded));
+        }
+
+        internal static void RecordPiRunEnd(PiToolRunEndReason reason)
+        {
+            switch (reason)
+            {
+                case PiToolRunEndReason.UserCancelled: Interlocked.Increment(ref s_piCancelled); break;
+                case PiToolRunEndReason.Settled: Interlocked.Increment(ref s_piSettled); break;
+                case PiToolRunEndReason.Superseded: Interlocked.Increment(ref s_piSuperseded); break;
+            }
         }
     }
 
@@ -84,14 +100,21 @@ public sealed partial class RouterCore
     {
         if (candidate.Ticket.IsStateless || candidate.Ticket.OwnedPolicy is not null) return;
         var thread = candidate.Thread;
-        // All admissions advance the named thread's lineage, including dispatch to another route.
+        var run = candidate.PiToolRun;
+        if (candidate.PiToolRunRequested)
+        {
+            if (run is null || run.Sequence < thread.LatestPiToolRun || !IsPiToolRunCurrent(run, _clock.GetTimestamp())) return;
+            thread.LatestPiToolRun = run.Sequence;
+        }
+        // Real overlapping admissions invalidate transcript lineage even across routes and client modes.
+        // A stale tagged request runs ordinarily without disturbing a successor's lineage.
         long lineage = ++thread.ToolContinuationLineage;
         if (!CanContinueTools(candidate) || _scheduler is not PrefixAwareScheduler || UsesExactAdmission(engine) || !IsToolContinuationRoute(engine) ||
             generation.Settings.Engines[engine.Name].ToolContinuationGraceMs <= 0) return;
 
         bool serial = thread.Inflight == 0 && thread.ToolContinuationUses == 0;
         thread.ToolContinuationUses++;
-        candidate.ToolContinuationAttempt = new(generation, lineage, serial);
+        candidate.ToolContinuationAttempt = new(generation, lineage, serial, run);
     }
 
     private static void StartToolContinuationForward(QueuedRequest candidate, EngineRuntime engine, string suffix)
@@ -140,7 +163,7 @@ public sealed partial class RouterCore
                 var released = _clock.GetTimestamp();
                 if (attempt.CapacityReleased || _closing || _shutdownToken.IsCancellationRequested ||
                     request.Ticket.State != TicketState.Completed || !attempt.SuccessfullySettled ||
-                    request.Thread.ToolContinuationLineage != attempt.Lineage ||
+                    !IsCurrentToolLineage(request.Thread, attempt.Run, attempt.Lineage, released) ||
                     !ReferenceEquals(attempt.Generation, CurrentGeneration) || attempt.Evidence is not { } evidence ||
                     attempt.Resident is not { Healthy: true, SwitchingToward: null } resident ||
                     !ReferenceEquals(resident, engine.Capability)) return;
@@ -218,7 +241,7 @@ public sealed partial class RouterCore
     private bool CheckToolOffer(ToolContinuationOffer offer, ToolContinuationDomain domain, long now)
     {
         if (ReferenceEquals(CurrentGeneration, offer.Generation) &&
-            offer.Thread.ToolContinuationLineage == offer.Lineage && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
+            IsCurrentToolLineage(offer.Thread, offer.Run, offer.Lineage, now) && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
             (offer.Domain is not LocalLifecycleGroup group || group.ReadDrainInterest().Owner is null &&
                 group.IsResident(offer.Engine.Name, offer.Model))) return true;
         EndToolOffer(domain, offer, now);
@@ -305,13 +328,15 @@ public sealed partial class RouterCore
         _toolContinuationTimer?.Dispose();
         _toolContinuationTimer = null;
         _toolContinuationDomains?.Clear();
+        _piToolRuns?.Clear();
     }
 
     private static bool MatchesToolOffer(ToolContinuationOffer offer, QueuedRequest candidate, EngineRuntime engine,
         string model, bool requiresSwitch)
     {
         if (requiresSwitch || !ReferenceEquals(offer.Engine, engine) || offer.Model != model ||
-            !ReferenceEquals(offer.Thread, candidate.Thread) || !CanContinueTools(candidate)) return false;
+            !ReferenceEquals(offer.Thread, candidate.Thread) || !CanContinueTools(candidate) ||
+            candidate.PiToolRunRequested && candidate.PiToolRun is null || !ReferenceEquals(offer.Run, candidate.PiToolRun)) return false;
         if (!candidate.ToolContinuationParsed)
         {
             candidate.ToolContinuationInput = ToolContinuationTranscript.Continuation(candidate.Request.Body);

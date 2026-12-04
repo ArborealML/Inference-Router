@@ -95,7 +95,8 @@ opportunity to reuse the resident. While competing work waits for the last lane,
 500 ms by default. The first draw keeps the lane with 80% probability. Later draws increasingly
 weigh priority and queue age. An eligible tool result can claim immediately. Accepted drains and
 overdue requests take precedence, and spare slots stay available. Set `tool_continuation_grace_ms = 0`
-on the engine to restore ordinary ordering. Paired live client qualification is pending.
+on the engine to restore ordinary ordering. Pi releases its run's preference when the run ends,
+including when the user cancels during a tool. Paired live client qualification is pending.
 [Queue semantics](SPEC.md#55-queue-semantics)
 
 On an enrolled warm Maya DeepSeek text route, the v2 API supports automatic context fit and explicit token floors. The router measures the queued request before dispatch. Cold counting and installed Pi v2 support are pending. [Context fit](SPEC.md#numeric-context-fit-for-enrolled-maya)

@@ -186,11 +186,11 @@ public sealed partial class RouterCore
         return EnqueueAsync(threadId, request, httpRequest: false, ct);
     }
 
-    internal ValueTask<RouterTicket> EnqueueHttpAsync(string? threadId, InferenceRequest request, CancellationToken ct) =>
-        EnqueueAsync(threadId, request, httpRequest: true, ct);
+    internal ValueTask<RouterTicket> EnqueueHttpAsync(string? threadId, InferenceRequest request, CancellationToken ct,
+        Guid? piToolRun = null) => EnqueueAsync(threadId, request, httpRequest: true, ct, piToolRun: piToolRun);
 
     private ValueTask<RouterTicket> EnqueueAsync(string? threadId, InferenceRequest request, bool httpRequest, CancellationToken ct,
-        OwnedTicketPolicy? policy = null, OwnedHttpAdmission? admission = null)
+        OwnedTicketPolicy? policy = null, OwnedHttpAdmission? admission = null, Guid? piToolRun = null)
     {
         if (policy is null ? RequiresOwnedPolicy : !OwnedPolicyEnabled)
             throw ScopeRequired();
@@ -322,6 +322,8 @@ public sealed partial class RouterCore
                     OriginalModel = requested,
                     PriorityNode = node,
                     Thread = thread,
+                    PiToolRunRequested = piToolRun.HasValue,
+                    PiToolRun = BindPiToolRun(piToolRun, threadId, thread),
                     EnqueuedSeq = node.Sequence,
                     EnqueuedAtTimestamp = timestamp,
                     QueueTime = queueTime,

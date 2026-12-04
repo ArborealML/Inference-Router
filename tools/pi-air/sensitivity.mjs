@@ -959,7 +959,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         const session = active;
         const ordinary = session?.ordinary;
         const privateOnly = session?.guarded;
-        return async (input, init, ordinaryFetch, markProtectedDispatch) => {
+        return async (input, init, ordinaryFetch, markProtectedDispatch, prepareOrdinaryDispatch) => {
             const current = () => {
                 if (!session || session !== active || session.lifetime.signal.aborted)
                     throw new SensitivityDiagnostic("The Pi session changed before AIR inference.");
@@ -988,8 +988,10 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                     await preflight.body?.cancel();
                     if (!supported) throw new SensitivityDiagnostic("This AIR listener does not confirm trusted-only routing.");
                     signal.throwIfAborted();
+                    if (prepareOrdinaryDispatch) await prepareOrdinaryDispatch(signal);
                     return {response: await fetch(privateUrl, {...init, signal, redirect: "error"})};
                 }
+                if (prepareOrdinaryDispatch) await prepareOrdinaryDispatch(signal);
                 return {response: await ordinaryFetch(input, {...init, signal})};
             }
             if (!authorizedInvocation)

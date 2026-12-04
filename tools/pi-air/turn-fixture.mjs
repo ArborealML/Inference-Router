@@ -8,12 +8,18 @@ function heldTool(onHold) {
             name: "fixture_hold",
             label: "Hold",
             description: "Wait for the fixture to release the result",
-            parameters: {type: "object", properties: {immediate: {type: "boolean"}}},
+            parameters: {type: "object", properties: {immediate: {type: "boolean"}, holdOnAbort: {type: "boolean"}}},
             async execute(_id, args, signal) {
                 signal?.throwIfAborted();
                 if (args.immediate) return {content: [{type: "text", text: "Immediate result"}]};
                 await new Promise((resolve, reject) => {
-                    const abort = () => reject(signal.reason);
+                    const abort = () => {
+                        if (!args.holdOnAbort) return reject(signal.reason);
+                        const fixture = new URL(process.env.PI_AIR_BASE_URL + "/fixture/held-abort");
+                        if (fixture.protocol !== "http:" || fixture.hostname !== "127.0.0.1") return reject(signal.reason);
+                        void fetch(fixture, {signal: AbortSignal.timeout(12_000)}).then(
+                            response => response.body?.cancel(), () => {}).finally(() => reject(signal.reason));
+                    };
                     signal?.addEventListener("abort", abort, {once: true});
                     release = () => {
                         signal?.removeEventListener("abort", abort);
@@ -120,8 +126,9 @@ async function runChild(ctx, mode) {
 async function runRegistryCall(args, ctx) {
     if (!ctx.signal) throw new Error("The parent tool is not held");
     const mode = args.trim();
-    const sessionId = ["same-session", "caller-priority"].includes(mode) ? ctx.sessionManager.getSessionId() : undefined;
-    const headers = mode === "caller-priority" ? {"X-Inference-Priority": "interactive:3"} : undefined;
+    const sessionId = ["same-session", "caller-priority", "tool-run-header"].includes(mode) ? ctx.sessionManager.getSessionId() : undefined;
+    const headers = mode === "caller-priority" ? {"X-Inference-Priority": "interactive:3"} :
+        mode === "tool-run-header" ? {"X-Inference-Tool-Run": "ffffffffffffffffffffffffffffffff", "X-Inference-Tool-Run-End": "settled"} : undefined;
     const model = ctx.modelRegistry.find("air", "child.fixture");
     const result = await ctx.modelRegistry.streamSimple(model, {
         messages: [{role: "user", content: "direct registry call", timestamp: Date.now()}],
@@ -137,7 +144,9 @@ export default function(pi) {
     });
     let payloadChange;
     pi.registerCommand("fixture-change-payload", {handler: mode => { payloadChange = mode; }});
-    pi.on("before_provider_request", ({payload}) => {
+    pi.on("before_provider_request", ({payload}, ctx) => {
+        if (JSON.stringify(payload.messages).includes("interrupt tool registration"))
+            ctx.signal?.addEventListener("abort", () => ctx.ui.notify("Run signal aborted"), {once: true});
         const change = payloadChange;
         payloadChange = undefined;
         if (change === "model") return {...payload, model: "unqualified.fixture"};

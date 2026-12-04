@@ -1,0 +1,232 @@
+using System.Net;
+using System.Text;
+using Arboreal.InferenceRouter.Server;
+
+namespace Arboreal.InferenceRouter.Tests;
+
+public sealed partial class LocalLifecycleGroupTests
+{
+    [Theory(Timeout = 20_000)]
+    [InlineData(0, "UserCancelled")]
+    [InlineData(1, "Superseded")]
+    [InlineData(2, "UserCancelled")]
+    [InlineData(2, "Settled")]
+    public async Task PiToolRunEndReleasesOnlyThePreferenceAtEveryStage(int stage, string ending)
+    {
+        var reason = Enum.Parse<RouterCore.PiToolRunEndReason>(ending);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        int rolls = 0;
+        await using var router = StartContinuationRouter(clock, backend, roll: () => Interlocked.Increment(ref rolls));
+        var feed = new ContinuationFeed(router);
+        var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        if (stage == 0) router.EndPiToolRun("parent", run, reason);
+
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, run);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        if (stage == 1) router.EndPiToolRun("parent", run, reason);
+        Assert.Equal(TicketState.Executing, parent.State);
+        Assert.False(peerAnswer.Entered.Task.IsCompleted);
+
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        if (stage == 2)
+        {
+            await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+            router.EndPiToolRun("unrelated", run, reason);
+            router.EndPiToolRun("parent", Guid.NewGuid(), reason);
+            Assert.False(peerAnswer.Entered.Task.IsCompleted);
+            router.EndPiToolRun("parent", run, reason);
+        }
+
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(TicketState.Completed, parent.State);
+        Assert.Equal([parent.Id, peer.Id], feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
+        Assert.Equal(0, Volatile.Read(ref rolls));
+        peerAnswer.Release();
+        await peer.CompletionTask.WaitAsync(ct);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task PiToolRunMatchesTheExactCapabilityAndTranscriptAfterAStaleEndOrPost()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var childAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+        var older = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.Superseded);
+        var current = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        var other = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, current);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+        router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.UserCancelled);
+
+        var stale = await QueuePiToolRun(router, "parent", ChildMessages(), ct, older);
+        await feed.WaitAsync(stale, "tool_continuation_grace", ct);
+        var differentRun = await QueuePiToolRun(router, "parent", ChildMessages(), ct, other);
+        await feed.WaitAsync(differentRun, "tool_continuation_grace", ct);
+        var wrongTranscript = await QueuePiToolRun(router, "parent", ChildMessages() + "," + ParentMessage, ct, current);
+        await feed.WaitAsync(wrongTranscript, "tool_continuation_grace", ct);
+        var child = await QueuePiToolRun(router, "parent", ChildMessages(), ct, current);
+        await childAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id], feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
+        childAnswer.Release();
+        await Task.WhenAll(stale.CompletionTask, differentRun.CompletionTask, wrongTranscript.CompletionTask,
+            child.CompletionTask, peer.CompletionTask).WaitAsync(ct);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, "tagged", false)]
+    [InlineData(true, "legacy", false)]
+    [InlineData(true, "older", true)]
+    [InlineData(true, "ended", true)]
+    public async Task PiToolRunRequiresSerialThreadAcrossRoutesButStalePostsCannotInvalidateTheCurrentRun(
+        bool parentTagged, string other, bool qualifies)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        using var independent = new ContinuationBackend(1, "independent");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, independent: independent);
+        router.RegisterThread("parent", ThreadPriority.Normal(), new() { Weight = 2 });
+        var feed = new ContinuationFeed(router);
+        var older = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        if (other == "ended") router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.Superseded);
+        var current = parentTagged ? router.OpenPiToolRun("parent") : null;
+
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, current);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var overlap = await QueuePiToolRun(router, "parent", ParentMessage, ct, other == "legacy" ? null : older, "independent");
+        await overlap.CompletionTask.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        if (qualifies)
+        {
+            await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+            router.EndPiToolRun("parent", current!.Value, RouterCore.PiToolRunEndReason.Settled);
+        }
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, overlap.Id, peer.Id], feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
+        peerAnswer.Release();
+        await peer.CompletionTask.WaitAsync(ct);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task PiToolRunExpiryLeavesInferenceOnOrdinaryAdmission()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend);
+        var feed = new ContinuationFeed(router);
+        var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, run);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        clock.AdvanceTo(3_600_000);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, peer.Id], feed.Selections());
+        peerAnswer.Release();
+        await peer.CompletionTask.WaitAsync(ct);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task PiToolRunWireRequiresCapabilityAndFixedReasonAndKeepsThemOffTheUpstream()
+    {
+        const string capabilityHeader = "X-Inference-Tool-Run";
+        const string reasonHeader = "X-Inference-Tool-Run-End";
+        const string path = "/v1/air/tool-run";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        using var backend = new PiToolRunHeaderBackend { LoadedModels = ["model"] };
+        var config = RouterConfigLoader.Load("""
+            default_model = "model"
+            [engine.fake]
+            kind = "openai-compatible"
+            endpoint = "http://127.0.0.1:12750/v1"
+            remote = true
+            [engine.fake.catalog.model]
+            """);
+        await using var app = ServerApp.Build(["--urls", "http://127.0.0.1:0"], null, config,
+            TimeProvider.System, httpHandlerFactoryForTests: _ => backend);
+        await app.StartAsync(ct);
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+        using var catalog = await http.GetAsync("/admin/catalog", ct);
+        Assert.Equal("tool-run-v1", Assert.Single(catalog.Headers.GetValues("X-Air-Tool-Run-Protocol")));
+        using var open = Request(HttpMethod.Post, path);
+        using var opened = await http.SendAsync(open, ct);
+        Assert.Equal(HttpStatusCode.NoContent, opened.StatusCode);
+        var capability = Assert.Single(opened.Headers.GetValues(capabilityHeader));
+        Assert.True(Guid.TryParseExact(capability, "N", out _));
+
+        using var missing = Request(HttpMethod.Delete, path, reason: "settled");
+        using var refused = await http.SendAsync(missing, ct);
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        using var unknown = Request(HttpMethod.Delete, path, capability, "unchecked");
+        using var invalid = await http.SendAsync(unknown, ct);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        using var inference = Request(HttpMethod.Post, "/v1/chat/completions", capability, "superseded");
+        inference.Content = new ByteArrayContent(RequestBytes(ParentMessage));
+        using var response = await http.SendAsync(inference, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(await backend.HasToolHeaders.Task.WaitAsync(ct));
+        for (int i = 0; i < 2; i++)
+        {
+            using var end = Request(HttpMethod.Delete, path, capability, "settled");
+            using var ended = await http.SendAsync(end, ct);
+            Assert.Equal(HttpStatusCode.NoContent, ended.StatusCode);
+        }
+
+        static HttpRequestMessage Request(HttpMethod method, string path, string? capability = null, string? reason = null)
+        {
+            var request = new HttpRequestMessage(method, path);
+            request.Headers.Add("X-Inference-Thread", "parent");
+            if (capability is not null) request.Headers.Add(capabilityHeader, capability);
+            if (reason is not null) request.Headers.Add(reasonHeader, reason);
+            return request;
+        }
+    }
+
+    private static ValueTask<RouterTicket> QueuePiToolRun(RouterCore router, string thread, string messages, CancellationToken ct,
+        Guid? run, string model = "model") => router.EnqueueHttpAsync(thread,
+            new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Options = new() }, ct, run);
+
+    private sealed class PiToolRunHeaderBackend : FakeEngineHandler
+    {
+        internal TaskCompletionSource<bool> HasToolHeaders { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Method != HttpMethod.Post) return base.SendAsync(request, ct);
+            HasToolHeaders.TrySetResult(request.Headers.Contains("X-Inference-Tool-Run") || request.Headers.Contains("X-Inference-Tool-Run-End"));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(OrdinaryFinish, Encoding.UTF8, "application/json") });
+        }
+    }
+}

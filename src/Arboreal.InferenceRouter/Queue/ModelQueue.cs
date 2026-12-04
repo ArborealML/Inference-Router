@@ -11,6 +11,8 @@ public sealed class QueuedRequest
     internal CommercialCapacity.Attempt? CommercialAttempt { get; set; }
     internal bool ReservedSwitch { get; set; }
     internal RouterCore.ToolContinuationAttempt? ToolContinuationAttempt { get; set; }
+    internal bool PiToolRunRequested { get; init; }
+    internal RouterCore.PiToolRun? PiToolRun { get; init; }
     internal bool ToolContinuationParsed { get; set; }
     internal ToolContinuationTranscript.Candidate? ToolContinuationInput { get; set; }
     internal bool UsesPreferredProfile { get; set; }
