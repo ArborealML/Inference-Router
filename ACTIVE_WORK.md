@@ -8,7 +8,7 @@ If an item must wait, record what will unblock it on the board and take the next
 
 1. After the baseline establishes compatible hardware measurements and the owner approves a paired trial, compare actual completion times for the same reviewers under baseline and measured ordering. [Work item](<backlog/tasks/task-72 - Drain-the-waiting-queue-by-age-weighted-value-before-switching-without-ping-pong.md>).
 
-The [first physical measurement](<backlog/tasks/task-275 - Measure-one-drained-physical-switch-and-return-through-ordinary-streaming-requests.md>) waits for the owner to choose a drained window. Keep measured ordering disabled during this baseline.
+The [first physical measurement](<backlog/tasks/task-275 - Measure-one-drained-physical-switch-and-return-through-ordinary-streaming-requests.md>) requires a separately approved drained window. The owner is exercising measured ordering with their own workflows. Keep automated live requests on hold and use only catalog, configuration, service identity and numeric timing metadata for verification. Inference contents are private.
 
 Pi run settlement, cancellation and supersession now retire the matching scheduling preference. Seven Pi RPC cases, six HTTP/SSE checks and 88 focused scheduler cases passed. [Merged change](https://github.com/ArborealML/Inference-Router/pull/221).
 

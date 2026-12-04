@@ -1,11 +1,11 @@
 ---
 id: TASK-276
 title: Show available models and per-engine serving profiles in air top
-status: Testing
+status: Done
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-12-04T07:07:00Z'
-updated_date: '2026-12-04T07:21:00Z'
+updated_date: '2026-12-04T07:38:00Z'
 labels: []
 milestone: m-5
 dependencies: []
@@ -34,9 +34,9 @@ Operators need a read-only table of configured model placements and their advert
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Ordinary Models shows each catalog model on each offering engine, with all advertised context windows and lane counts.
-- [ ] #2 Existing tab numbers and scoped views remain intact. Empty, unavailable and changed catalogs are handled and stable selection is preserved.
-- [ ] #3 Focused monitor and terminal checks pass on synthetic catalog data. Opening the tab sends no inference or lifecycle requests.
+- [x] #1 Ordinary Models shows each catalog model on each offering engine, with all advertised context windows and lane counts.
+- [x] #2 Existing tab numbers and scoped views remain intact. Empty, unavailable and changed catalogs are handled and stable selection is preserved.
+- [x] #3 Focused monitor and terminal checks pass on synthetic catalog data. Opening the tab sends no inference or lifecycle requests.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -48,5 +48,5 @@ Append ordinary tab 6. Read the existing admin catalog while visible using bound
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The isolated Release CLI terminal passed navigation, resize, model placement and profile readback. Release assembly 51f8c5d0 is in native packaging. The subsequent fixture-only adjustment qualifies narrow terminals. The [pull request](https://github.com/ArborealML/Inference-Router/pull/224) is in external review and hosted qualification.
+The [merged Models tab](https://github.com/ArborealML/Inference-Router/pull/224) lists each model and engine with its advertised context windows and lane counts. All 15 focused checks and native terminal navigation passed. The installed CLI displayed all 14 catalog placements. [Hosted Linux CI](https://github.com/ArborealML/Inference-Router/actions/runs/47288541784) passed the full Release suite, native publish and executable checks. Verification used catalog metadata and synthetic fixtures.
 <!-- SECTION:NOTES:END -->
