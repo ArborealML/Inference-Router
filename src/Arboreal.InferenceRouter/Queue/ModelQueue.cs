@@ -14,6 +14,7 @@ public sealed class QueuedRequest
     internal bool PiToolRunRequested { get; init; }
     internal RouterCore.PiToolRun? PiToolRun { get; init; }
     internal bool ToolContinuationParsed { get; set; }
+    internal string? MeasurementCompatibility { get; set; }
     internal ToolContinuationTranscript.Candidate? ToolContinuationInput { get; set; }
     internal bool UsesPreferredProfile { get; set; }
     internal bool ReservedProfileUse { get; set; }

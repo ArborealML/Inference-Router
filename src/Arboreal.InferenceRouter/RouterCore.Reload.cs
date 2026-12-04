@@ -261,6 +261,8 @@ public sealed partial class RouterCore
                     }
                     foreach (var engine in removed) engine.FenceExternalRetirement();
                     _reloadHousekeeping = housekeeping;
+                    if (settings.Scheduler.MeasurementCompatibility is { } compatible)
+                        _physicalTiming?.ChangeCompatibility(compatible);
                     Volatile.Write(ref _generation, next);
                     MaintainToolContinuations(next);
                     published = true;

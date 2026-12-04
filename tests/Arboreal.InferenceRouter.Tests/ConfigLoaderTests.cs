@@ -226,6 +226,20 @@ public partial class ConfigLoaderTests
     }
 
     [Fact]
+    public void PhysicalTimingConfigurationFingerprintIgnoresCommentsAndDetectsLaneChanges()
+    {
+        var optedIn = TomlConfig.Replace("[scheduler]", "[scheduler]\nmeasurement_history_path = \"measurements.json\"", StringComparison.Ordinal);
+        var first = RouterConfigLoader.Load(optedIn, "test.toml").Scheduler;
+        var same = RouterConfigLoader.Load("# a comment\n" + optedIn, "test.toml").Scheduler;
+        var changed = RouterConfigLoader.Load(optedIn.Replace("[scheduler]", "[scheduler]\nmax_inflight_per_engine = 3",
+            StringComparison.Ordinal), "test.toml").Scheduler;
+        Assert.Equal("measurements.json", first.MeasurementHistoryPath);
+        Assert.NotNull(first.MeasurementCompatibility);
+        Assert.Equal(first.MeasurementCompatibility, same.MeasurementCompatibility);
+        Assert.NotEqual(first.MeasurementCompatibility, changed.MeasurementCompatibility);
+    }
+
+    [Fact]
     public void FairnessWaitConfiguresBothFormatsAndRejectsNegativeValues()
     {
         const int WaitMs = 500;

@@ -58,7 +58,8 @@ internal readonly record struct ExactLengthStreamEvidence(
 /// <summary>Observes fully framed SSE data on the upstream producer. Parsing is synchronous and commits
 /// only scalars. The ticket's terminal owner can take a consistent snapshot while the producer unwinds.</summary>
 internal sealed class SemanticStreamObserver(TimeProvider clock, string expectedModel, ulong expectedChoices,
-    bool requireExactLength = false, long? startedTimestamp = null, bool observeToolContinuation = false)
+    bool requireExactLength = false, long? startedTimestamp = null, bool observeToolContinuation = false,
+    bool observeUsefulWork = false)
 {
     internal const int MaxModelUtf8Bytes = 512;
     private const int MaxChoices = sizeof(ulong) * 8;
@@ -70,6 +71,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
     private readonly ExactLengthEvidence? _exact = requireExactLength ? new() : null;
     private TimeSpan? _firstRawByte;
     private TimeSpan? _firstSemanticOutput;
+    private readonly UsefulWorkObservation? _useful = observeUsefulWork ? new() : null;
     private string? _model;
     private StreamModelIdentity _identity;
     private bool _invalidModel;
@@ -99,7 +101,11 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
 
     internal void End(StreamInputEnd end)
     {
-        lock (_gate) _end = end;
+        lock (_gate)
+        {
+            _end = end;
+            if (_useful is { } observation) observation.EndedAt = clock.GetTimestamp();
+        }
     }
 
     internal bool ObserveData(ReadOnlySpan<byte> payload)
@@ -149,9 +155,13 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             _sawError |= chunk.Error;
             _invalidPayload |= chunk.InvalidPayload;
             if (chunk.Error || chunk.InvalidPayload) return false;
+            if (_useful is { FirstPrefillAt: null, FirstSemanticAt: null } prefill && chunk.PromptProgress)
+                prefill.FirstPrefillAt = clock.GetTimestamp();
             if (chunk.SemanticOutput && (_firstSemanticOutput is null || _exact is not null))
             {
-                var at = clock.GetElapsedTime(_started);
+                var stamp = clock.GetTimestamp();
+                var at = clock.GetElapsedTime(_started, stamp);
+                if (_useful is { } measurement) measurement.FirstSemanticAt ??= stamp;
                 _firstSemanticOutput ??= at;
                 if (_exact is { } exact) exact.LastSemanticOutput = at;
             }
@@ -161,6 +171,13 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             _unverifiedChoice |= chunk.UnverifiedChoice;
             RecordModel(chunk.Model, chunk.InvalidModel);
             RecordUsage(chunk);
+            if (_useful is { } useful)
+            {
+                if (chunk.Usage == StreamUsageAvailability.Available)
+                    useful.Counters.RecordUsage(chunk.PromptTokens, chunk.CompletionTokens, chunk.CachedPromptTokens);
+                if (_finishedChoices != 0 || chunk.Usage == StreamUsageAvailability.Available)
+                    useful.Counters.RecordNative(chunk.Prefill, chunk.ProcessedPromptTokens, chunk.NativeCachedTokens);
+            }
             return chunk.SemanticOutput;
         }
     }
@@ -199,6 +216,32 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
                 Outcome = outcome,
                 EndReason = reason,
             };
+        }
+    }
+
+    internal (InferenceWorkEvidence Evidence, PhysicalTimingOutcome Outcome) ReadUsefulWork()
+    {
+        lock (_gate)
+        {
+            var outcome = Classify().Item1 switch
+            {
+                SemanticStreamOutcome.Complete => PhysicalTimingOutcome.Complete,
+                SemanticStreamOutcome.Incomplete => PhysicalTimingOutcome.Incomplete,
+                SemanticStreamOutcome.Failed => PhysicalTimingOutcome.Failed,
+                _ => PhysicalTimingOutcome.Unknown,
+            };
+            if (_invalidModel || _invalidPayload || _identity is StreamModelIdentity.Mismatch or StreamModelIdentity.Conflicting)
+                return (default, PhysicalTimingOutcome.Unknown);
+            var evidence = _useful is { } useful
+                ? useful.Counters.Snapshot(useful.FirstSemanticAt is not null, useful.FirstSemanticAt, useful.FirstPrefillAt, useful.EndedAt)
+                : default;
+            if (_usage == StreamUsageAvailability.Invalid) evidence = evidence with
+            {
+                ProcessedPromptTokens = null,
+                ReusedPromptTokens = null,
+                OutputTokens = null,
+            };
+            return (evidence, outcome);
         }
     }
 
@@ -263,6 +306,8 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         var sawChoices = false;
         var sawModel = false;
         var sawUsage = false;
+        var sawProgress = false;
+        var sawTimings = false;
         Span<ulong> toolProperties = _toolContinuation is null ? [] : stackalloc ulong[ToolContinuationStream.MaxProperties];
         int toolPropertyCount = 0;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -300,9 +345,24 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             {
                 reader.Read();
                 if (sawUsage) chunk.Usage = StreamUsageAvailability.Invalid;
-                else if (reader.TokenType != JsonTokenType.Null) ReadUsage(ref reader, ref chunk);
+                else if (reader.TokenType != JsonTokenType.Null) ReadUsage(ref reader, ref chunk, _useful is not null);
                 reader.Skip();
                 sawUsage = true;
+            }
+            else if (_useful is not null && reader.ValueTextEquals("timings"u8))
+            {
+                reader.Read();
+                if (!sawTimings) ReadNativeTimings(ref reader, ref chunk);
+                else (chunk.Prefill, chunk.ProcessedPromptTokens, chunk.NativeCachedTokens) = (null, null, null);
+                reader.Skip();
+                sawTimings = true;
+            }
+            else if (_useful is not null && reader.ValueTextEquals("prompt_progress"u8))
+            {
+                reader.Read();
+                chunk.PromptProgress = !sawProgress && ReadPromptProgress(ref reader);
+                reader.Skip();
+                sawProgress = true;
             }
             else
             {
@@ -468,7 +528,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         return output;
     }
 
-    private static void ReadUsage(ref Utf8JsonReader reader, ref Chunk chunk)
+    private static void ReadUsage(ref Utf8JsonReader reader, ref Chunk chunk, bool observeUsefulWork)
     {
         chunk.Usage = StreamUsageAvailability.Invalid;
         if (reader.TokenType != JsonTokenType.StartObject) return;
@@ -486,6 +546,11 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
                 invalid |= !ReadCounter(ref reader, ref total);
                 sawTotal = true;
             }
+            else if (_useful is not null && reader.ValueTextEquals("prompt_tokens_details"u8))
+            {
+                reader.Read();
+                chunk.CachedPromptTokens = ReadCachedTokens(ref reader);
+            }
             else reader.Read();
             reader.Skip();
         }
@@ -495,6 +560,71 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         chunk.Usage = StreamUsageAvailability.Available;
         chunk.PromptTokens = prompt;
         chunk.CompletionTokens = completion;
+    }
+
+    private static long? ReadCachedTokens(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject) return null;
+        long cached = -1;
+        var invalid = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("cached_tokens"u8)) invalid |= !ReadCounter(ref reader, ref cached);
+            else reader.Read();
+            reader.Skip();
+        }
+        return invalid || cached < 0 ? null : cached;
+    }
+
+    private static bool ReadPromptProgress(ref Utf8JsonReader reader)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject) return false;
+        long cached = -1, processed = -1, total = -1;
+        var invalid = false;
+        var sawTime = false;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("cache"u8)) invalid |= !ReadCounter(ref reader, ref cached);
+            else if (reader.ValueTextEquals("processed"u8)) invalid |= !ReadCounter(ref reader, ref processed);
+            else if (reader.ValueTextEquals("total"u8)) invalid |= !ReadCounter(ref reader, ref total);
+            else if (reader.ValueTextEquals("time_ms"u8))
+            {
+                reader.Read();
+                invalid |= sawTime || reader.TokenType != JsonTokenType.Number || !reader.TryGetDouble(out var ms) ||
+                    InferenceWorkEvidence.FromMilliseconds(ms) is null;
+                sawTime = true;
+            }
+            else reader.Read();
+            reader.Skip();
+        }
+        return !invalid && sawTime && cached >= 0 && processed > cached && processed <= total;
+    }
+
+    private static void ReadNativeTimings(ref Utf8JsonReader reader, ref Chunk chunk)
+    {
+        if (reader.TokenType != JsonTokenType.StartObject) return;
+        long processed = -1, cached = -1;
+        var invalid = false;
+        var invalidCached = false;
+        var sawPrefill = false;
+        TimeSpan? prefill = null;
+        while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+        {
+            if (reader.ValueTextEquals("prompt_n"u8)) invalid |= !ReadCounter(ref reader, ref processed);
+            else if (reader.ValueTextEquals("cache_n"u8)) invalidCached |= !ReadCounter(ref reader, ref cached);
+            else if (reader.ValueTextEquals("prompt_ms"u8))
+            {
+                reader.Read();
+                prefill = !sawPrefill && reader.TokenType == JsonTokenType.Number && reader.TryGetDouble(out var ms)
+                    ? InferenceWorkEvidence.FromMilliseconds(ms) : null;
+                sawPrefill = true;
+            }
+            else reader.Read();
+            reader.Skip();
+        }
+        chunk.Prefill = prefill;
+        chunk.ProcessedPromptTokens = invalid || processed < 0 ? null : processed;
+        chunk.NativeCachedTokens = invalidCached || cached < 0 ? null : cached;
     }
 
     private static bool ReadCounter(ref Utf8JsonReader reader, ref long counter)
@@ -525,6 +655,19 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         internal StreamUsageAvailability Usage;
         internal long PromptTokens;
         internal long CompletionTokens;
+        internal bool PromptProgress;
+        internal long? CachedPromptTokens;
+        internal long? NativeCachedTokens;
+        internal long? ProcessedPromptTokens;
+        internal TimeSpan? Prefill;
+    }
+
+    private sealed class UsefulWorkObservation
+    {
+        internal long? FirstSemanticAt;
+        internal long? FirstPrefillAt;
+        internal long? EndedAt;
+        internal InferenceWorkCounters Counters;
     }
 
     private sealed class ExactLengthEvidence

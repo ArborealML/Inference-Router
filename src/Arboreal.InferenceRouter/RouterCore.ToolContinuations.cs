@@ -23,6 +23,7 @@ public sealed partial class RouterCore
         internal bool PhysicalReleased;
         internal bool CapacityReleased;
         internal bool SuccessfullySettled;
+        internal long? SettledAt;
         internal ToolContinuationTranscript.Candidate? Evidence;
     }
 
@@ -110,7 +111,7 @@ public sealed partial class RouterCore
         // A stale tagged request runs ordinarily without disturbing a successor's lineage.
         long lineage = ++thread.ToolContinuationLineage;
         if (!CanContinueTools(candidate) || _scheduler is not PrefixAwareScheduler || UsesExactAdmission(engine) || !IsToolContinuationRoute(engine) ||
-            generation.Settings.Engines[engine.Name].ToolContinuationGraceMs <= 0) return;
+            _physicalTiming is null && generation.Settings.Engines[engine.Name].ToolContinuationGraceMs <= 0) return;
 
         bool serial = thread.Inflight == 0 && thread.ToolContinuationUses == 0;
         thread.ToolContinuationUses++;
@@ -142,7 +143,9 @@ public sealed partial class RouterCore
 
         // Successful settlement precedes the caller wake. The subsequent tool request can
         // arrive on a different connection after the original caller has closed its own.
+        attempt.SettledAt = _clock.GetTimestamp();
         attempt.SuccessfullySettled = true;
+        RegisterToolReturnSample(request, attempt);
     }
 
     private void ReleaseToolContinuationPhysical(QueuedRequest request, EngineRuntime engine)
@@ -166,7 +169,8 @@ public sealed partial class RouterCore
                     !IsCurrentToolLineage(request.Thread, attempt.Run, attempt.Lineage, released) ||
                     !ReferenceEquals(attempt.Generation, CurrentGeneration) || attempt.Evidence is not { } evidence ||
                     attempt.Resident is not { Healthy: true, SwitchingToward: null } resident ||
-                    !ReferenceEquals(resident, engine.Capability)) return;
+                    !ReferenceEquals(resident, engine.Capability) ||
+                    attempt.Generation.Settings.Engines[engine.Name].ToolContinuationGraceMs <= 0) return;
 
                 var group = LocalGroup(engine.Name);
                 var model = request.Ticket.DispatchModel;

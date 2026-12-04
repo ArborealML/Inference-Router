@@ -94,6 +94,17 @@ internal sealed class SwitchAttemptHistory(TimeProvider clock, Guid runtimeEpoch
         return TimeSpan.FromTicks(median);
     }
 
+    internal static PhysicalTimingPhase? ObserveLaunchReady(SwitchAttemptRecord? attempt, TimeProvider clock)
+    {
+        if (attempt?.GetStage(SwitchStage.Launch) is not { } launch) return null;
+        var readiness = attempt.GetStage(SwitchStage.Readiness);
+        var until = readiness?.ObservedUntil ?? launch.ObservedUntil;
+        var outcome = launch.Outcome == SwitchStageOutcome.Failed || readiness is { Outcome: SwitchStageOutcome.Failed }
+            ? PhysicalTimingOutcome.Failed : readiness is { Outcome: SwitchStageOutcome.Completed } &&
+                attempt.Outcome == SwitchAttemptOutcome.Ready ? PhysicalTimingOutcome.Complete : PhysicalTimingOutcome.Incomplete;
+        return new(clock.GetElapsedTime(launch.StartedAt, until), outcome);
+    }
+
     private TimeSpan? ObservedDuration(SwitchAttemptRecord record, SwitchSampleKey key, SwitchStage phase)
     {
         if (record.GetStage(phase) is not { Outcome: SwitchStageOutcome.Completed } stage) return null;
