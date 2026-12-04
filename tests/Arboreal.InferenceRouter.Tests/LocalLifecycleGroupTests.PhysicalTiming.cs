@@ -30,7 +30,14 @@ public sealed partial class LocalLifecycleGroupTests
                         [new(peer, NativeStopDisposition.Stopped, NativeRemovalDisposition.Removed)]));
                 },
             };
-            var target = new Provider { OnLaunch = _ => clock.AdvanceTo(60) };
+            var target = new Provider
+            {
+                OnPreflight = () =>
+                {
+                    if (clock.GetTimestamp() < TimeSpan.FromMilliseconds(27).Ticks) clock.AdvanceTo(27);
+                },
+                OnLaunch = _ => clock.AdvanceTo(60),
+            };
             var path = Path.Combine(directory.FullName, "measurements.json");
             await using (var router = StartMeasuredRouter(path, clock, first, source, second, target))
             {
@@ -57,7 +64,7 @@ public sealed partial class LocalLifecycleGroupTests
                 Assert.Equal(1, transition.Target.PhysicalLanes);
                 Assert.Equal(1, transition.Target.AdmissionLanes);
                 Assert.Equal(new(TimeSpan.FromMilliseconds(20), PhysicalTimingOutcome.Complete), transition.Drain);
-                Assert.Equal(new(TimeSpan.FromMilliseconds(15), PhysicalTimingOutcome.Complete), transition.SiblingTeardown);
+                Assert.Equal(new(TimeSpan.FromMilliseconds(8), PhysicalTimingOutcome.Complete), transition.SiblingTeardown);
                 Assert.Equal(new(TimeSpan.FromMilliseconds(25), PhysicalTimingOutcome.Complete), transition.TargetLaunchReady);
                 Assert.Equal(new(TimeSpan.FromMilliseconds(60), PhysicalTimingOutcome.Complete), transition.GroupToReady);
                 Assert.Equal(new(TimeSpan.FromMilliseconds(40), PhysicalTimingOutcome.Complete), transition.ActivationToReady);

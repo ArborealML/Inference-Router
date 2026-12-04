@@ -25,7 +25,7 @@ public sealed partial class LocalLifecycleGroupTests
             await using var router = StartMeasuredRouter(path, clock, backend, new Provider());
             var run = scenario is "invalid-legacy" or "legacy-intervening" ? (Guid?)null : Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
             var other = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
-            var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, run);
+            var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct);
             await reply.Entered.Task.WaitAsync(ct);
             var settledAt = scenario == "expiry" ? 3_599_900 : 50;
             clock.AdvanceTo(settledAt);
@@ -49,19 +49,19 @@ public sealed partial class LocalLifecycleGroupTests
                 _ => run,
             };
             var child = await QueuePiToolRun(router, "parent",
-                scenario == "legacy-intervening" ? ParentMessage : ChildMessages(), ct, childRun);
+                scenario == "legacy-intervening" ? ParentMessage : ChildMessages(), childRun, "model", ct);
             await child.CompletionTask.WaitAsync(ct);
             if (scenario == "legacy-intervening")
             {
                 clock.AdvanceTo(settledAt + 200);
-                var replayed = await QueuePiToolRun(router, "parent", ChildMessages(), ct, run);
+                var replayed = await QueuePiToolRun(router, "parent", ChildMessages(), run, "model", ct);
                 await replayed.CompletionTask.WaitAsync(ct);
             }
             if (scenario is "invalid" or "invalid-legacy")
             {
                 Assert.Empty(router.ReadPhysicalTimingPrediction().ToolReturns);
                 clock.AdvanceTo(settledAt + 200);
-                var matched = await QueuePiToolRun(router, "parent", ChildMessages(), ct, run);
+                var matched = await QueuePiToolRun(router, "parent", ChildMessages(), run, "model", ct);
                 await matched.CompletionTask.WaitAsync(ct);
             }
 
