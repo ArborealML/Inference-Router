@@ -280,8 +280,11 @@ public sealed record ThreadDefinition
     public string? ModelAffinity { get; init; }
 }
 
+public enum GroupSchedulingMode { Off, Shadow, Measured }
+
 public sealed class SchedulerConfig
 {
+    public GroupSchedulingMode GroupScheduling { get; set; }
     public string? MeasurementHistoryPath { get; set; }
     internal string? MeasurementCompatibility { get; set; }
     public int PrefixAffinityThresholdChars { get; set; } = PrefixAwareScheduler.AffinityThresholdChars;

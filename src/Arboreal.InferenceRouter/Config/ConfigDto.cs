@@ -56,6 +56,8 @@ public sealed class PriorityDto
 
 public sealed class SchedulerDto
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonPropertyName("group_scheduling")][TomlPropertyName("group_scheduling")] public string? GroupScheduling { get; set; }
     [JsonPropertyName("measurement_history_path")][TomlPropertyName("measurement_history_path")] public string? MeasurementHistoryPath { get; set; }
     [JsonPropertyName("prefix_affinity_threshold_chars")][TomlPropertyName("prefix_affinity_threshold_chars")] public int? PrefixAffinityThresholdChars { get; set; }
     [JsonPropertyName("affinity_weight")][TomlPropertyName("affinity_weight")] public double? AffinityWeight { get; set; }

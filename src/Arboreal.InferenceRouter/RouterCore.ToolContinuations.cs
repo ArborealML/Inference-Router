@@ -48,6 +48,11 @@ public sealed partial class RouterCore
         internal readonly string Model = model;
         internal readonly TimeSpan Interval = interval;
         internal readonly ToolContinuationTranscript.Candidate Evidence = evidence;
+        internal readonly long SettledAt = attempt.SettledAt!.Value;
+        internal readonly long AdmissionClaims = engine.AdmissionClaims;
+        internal readonly long ParentPromptTokens = EstimateContextTokens(parent.PromptChars,
+            attempt.Generation.Settings.Scheduler.CharsPerTokenEstimate);
+        internal readonly UsefulWorkMode Mode = parent.Ticket.IsStreamingRequest ? UsefulWorkMode.Streaming : UsefulWorkMode.Buffered;
         internal bool Deferred;
         internal bool ReturnReady;
         internal long? ContendedSince;
@@ -292,14 +297,15 @@ public sealed partial class RouterCore
         SignalDispatch();
     }
 
-    private void MaintainToolContinuations(ConfigurationGeneration generation, QueueRound[]? round = null)
+    private void MaintainToolContinuations(ConfigurationGeneration generation, QueueRound[]? round = null,
+        GroupComparisonRound? comparisons = null)
     {
         if (_toolContinuationDomains is not { Count: > 0 } domains) return;
         var now = _clock.GetTimestamp();
         foreach (var (key, domain) in domains)
         {
             if (domain.Offer is { } offer && CheckToolOffer(offer, domain, now) && round is not null)
-                RollForToolContinuation(offer, domain, now, round);
+                RollForToolContinuation(offer, domain, now, round, comparisons);
             if (domain.Offer is null && !HasProtectedToolContender(key, domain.ProtectedThrough, generation))
                 domains.Remove(key);
         }
@@ -333,6 +339,8 @@ public sealed partial class RouterCore
         _toolContinuationTimer?.Dispose();
         _toolContinuationTimer = null;
         _toolContinuationDomains?.Clear();
+        _activeMeasuredBatches?.Clear();
+        _lastQueuedGroupDiagnostic?.Clear();
         _piToolRuns?.Clear();
     }
 
@@ -391,7 +399,8 @@ public sealed partial class RouterCore
         return 0.8 + (weightedShare - 0.8) * Math.Min(1, completedRolls / 4d);
     }
 
-    private void RollForToolContinuation(ToolContinuationOffer offer, ToolContinuationDomain domain, long now, QueueRound[] round)
+    private void RollForToolContinuation(ToolContinuationOffer offer, ToolContinuationDomain domain, long now, QueueRound[] round,
+        GroupComparisonRound? comparisons)
     {
         if (!offer.Engine.ReadDispatchObservation().HasCapacity)
         {
@@ -433,9 +442,53 @@ public sealed partial class RouterCore
         // A late wake observes one decision with current contenders. It cannot reconstruct intervening ticks.
         offer.NextRollTime = elapsed + offer.Interval;
         var toolWeight = ToolWeight(offer.ParentPriority ?? offer.Thread.Priority, TimeSpan.Zero);
-        var keep = ToolKeepProbability(offer.CompletedRolls++, toolWeight, contenderWeight);
-        if ((ToolRollForTests?.Invoke() ?? Random.Shared.NextDouble()) >= keep)
+        var completedRolls = offer.CompletedRolls++;
+        var keep = ToolKeepProbability(completedRolls, toolWeight, contenderWeight);
+        var measuredKeep = keep;
+        var group = offer.Domain as LocalLifecycleGroup;
+        GroupSchedulingObservation? advice = null;
+        if (completedRolls > 0 && group is not null && comparisons is not null)
+        {
+            comparisons.ToolGroups.Add(group);
+            advice = CompareGroup(offer.Generation, round, comparisons, group, offer);
+            if (advice is { Estimates.Length: > 1 })
+            {
+                var incumbent = advice.Estimates[0];
+                var challenger = advice.Estimates[MeasuredGroupScheduling.BestIndex(advice, start: 1)];
+                var gap = challenger.LastSeconds - incumbent.LastSeconds;
+                var scale = Math.Max(challenger.LastSeconds, incumbent.LastSeconds);
+                if (Math.Abs(gap) <= 0.000001)
+                {
+                    gap = challenger.MeanSeconds - incumbent.MeanSeconds;
+                    scale = Math.Max(challenger.MeanSeconds, incumbent.MeanSeconds);
+                }
+                if (scale > 0) measuredKeep = Math.Clamp(keep + Math.Clamp(gap / scale, -0.25, 0.25), 0, 1);
+            }
+        }
+        var draw = ToolRollForTests?.Invoke() ?? Random.Shared.NextDouble();
+        if (advice is not null)
+        {
+            var diagnostic = comparisons!.Diagnostics[^1];
+            comparisons.Diagnostics[^1] = diagnostic with
+            {
+                GroupScheduling = diagnostic.GroupScheduling! with
+                {
+                    BaselineKeepProbability = keep,
+                    MeasuredKeepProbability = measuredKeep,
+                    BaselineWouldKeep = draw < keep,
+                    MeasuredWouldKeep = draw < measuredKeep,
+                },
+            };
+        }
+        if (draw >= (comparisons?.Mode == GroupSchedulingMode.Measured ? measuredKeep : keep))
+        {
+            if (group is not null && comparisons?.Orders.GetValueOrDefault(group) is { } order &&
+                (order.First.Engine == offer.Engine.Name && order.First.Model == offer.Model))
+                comparisons.Orders.Remove(group);
             EndToolOffer(domain, offer, now, expired: true);
+        }
+        else if (group is not null)
+            comparisons?.Orders.Remove(group);
     }
 
     // Probe only live routes that baseline admission could take or accept as a drain. Unrelated

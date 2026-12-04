@@ -21,6 +21,8 @@ public sealed record RouterEvent
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public QueueDispatchObservation? QueueDispatch { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GroupSchedulingObservation? GroupScheduling { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? UpstreamOutcome { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? UpstreamEndReason { get; init; }

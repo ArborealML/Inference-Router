@@ -4,7 +4,7 @@ using Arboreal.InferenceRouter.Lifecycle;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class SwitchCostDispatchTests
+public sealed partial class SwitchCostDispatchTests
 {
     [Theory(Timeout = 20_000)]
     [InlineData(20, 80, "a")]
@@ -493,11 +493,15 @@ public sealed class SwitchCostDispatchTests
         internal bool RefusePreflight { get; set; }
         internal Func<string, string?>? MutatePeerProfile { get; set; }
 
-        internal SwitchRig(int aLoadMs, int bLoadMs, bool servingLadder = true, ExactTicketAdmission? admission = null)
+        internal void ReplyWith(Func<HttpResponseMessage> reply) => _http.OverrideCompletion = reply;
+        internal string[] NativeLaunches() => [.. _launches.Select(static row => row.Model)];
+
+        internal SwitchRig(int aLoadMs, int bLoadMs, bool servingLadder = true, ExactTicketAdmission? admission = null,
+            SchedulerConfig? groupScheduler = null, int grace = 500, int cLoadMs = 10)
         {
             _activationMs = new Dictionary<string, int>(StringComparer.Ordinal)
             {
-                ["a"] = aLoadMs, ["b"] = bLoadMs, ["c"] = 10,
+                ["a"] = aLoadMs, ["b"] = bLoadMs, ["c"] = cLoadMs,
             };
             _daemon.Responder = Respond;
             var docker = new DockerLifecycleConfig
@@ -512,6 +516,8 @@ public sealed class SwitchCostDispatchTests
                 Name = "fixture",
                 Endpoint = new Uri("http://127.0.0.1:18031/v1"),
                 Lifecycle = EngineLifecycleKind.Docker,
+                LifecycleGroup = groupScheduler is null ? null : "device",
+                ToolContinuationGraceMs = grace,
                 Docker = docker,
                 ResponseTimeoutMs = 0,
                 Catalog = new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal)
@@ -525,7 +531,9 @@ public sealed class SwitchCostDispatchTests
             {
                 Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal) { ["fixture"] = engine },
                 HttpHandlerFactory = _ => _http,
+                Scheduler = groupScheduler ?? new(),
             };
+            if (groupScheduler is not null) _http.TotalSlots = 1;
             _provider = new DockerLifecycleProvider(docker, engine.Name, _daemon);
             _router = new RouterCore(config, scheduler: null, events: null, clock: Clock,
                                      lifecycleFactory: _ => _provider, admission: admission);
@@ -826,6 +834,7 @@ public sealed class SwitchCostDispatchTests
     private sealed class CompletionEntryHandler : FakeEngineHandler
     {
         internal Action? BeforeCompletion { get; set; }
+        internal Func<HttpResponseMessage>? OverrideCompletion { get; set; }
         internal Func<HttpRequestMessage, CancellationToken, Task>? RecordCompletionAsync { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -833,6 +842,7 @@ public sealed class SwitchCostDispatchTests
             if (request.Method == HttpMethod.Post)
             {
                 BeforeCompletion?.Invoke();
+                if (OverrideCompletion is { } reply) return Task.FromResult(reply());
                 if (RecordCompletionAsync is { } record)
                     return RecordAndSendAsync(record, request, ct);
             }

@@ -244,6 +244,22 @@ public partial class ConfigLoaderTests
     }
 
     [Fact]
+    public void GroupSchedulingModesUseTheSameTimingCompatibility()
+    {
+        var toml = TomlConfig.Replace("[scheduler]", "[scheduler]\nmeasurement_history_path = \"measurements.json\"", StringComparison.Ordinal);
+        var shadow = toml.Replace("[scheduler]", "[scheduler]\ngroup_scheduling = \"shadow\"", StringComparison.Ordinal);
+        var measured = JsonConfig.Replace("\"scheduler\": {", "\"scheduler\": { \"group_scheduling\": \"measured\",", StringComparison.Ordinal);
+        var offConfig = RouterConfigLoader.Load(toml, "test.toml").Scheduler;
+        Assert.Equal(GroupSchedulingMode.Off, offConfig.GroupScheduling);
+        var shadowConfig = RouterConfigLoader.Load(shadow, "test.toml").Scheduler;
+        Assert.Equal(GroupSchedulingMode.Shadow, shadowConfig.GroupScheduling);
+        Assert.Equal(offConfig.MeasurementCompatibility, shadowConfig.MeasurementCompatibility);
+        Assert.Equal(GroupSchedulingMode.Measured, RouterConfigLoader.Load(measured, "test.json", isJson: true).Scheduler.GroupScheduling);
+        Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(shadow.Replace("\"shadow\"", "\"invalid\"", StringComparison.Ordinal),
+            "test.toml"));
+    }
+
+    [Fact]
     public void FairnessWaitConfiguresBothFormatsAndRejectsNegativeValues()
     {
         const int WaitMs = 500;
