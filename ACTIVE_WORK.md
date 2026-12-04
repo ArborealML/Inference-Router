@@ -6,12 +6,13 @@ If an item must wait, record what will unblock it on the board and take the next
 
 ## Execution order
 
-1. Trace and retain the physical switch through first useful output. [Work item](<backlog/tasks/task-273 - Retain-comparable-physical-switch-and-first-useful-work-timings.md>).
-2. Compare both scheduling orders in shadow and in paired reviewer workloads. [Work item](<backlog/tasks/task-72 - Drain-the-waiting-queue-by-age-weighted-value-before-switching-without-ping-pong.md>).
+1. Compare both scheduling orders in shadow and in paired reviewer workloads. [Work item](<backlog/tasks/task-72 - Drain-the-waiting-queue-by-age-weighted-value-before-switching-without-ping-pong.md>).
 
-Live inference qualification requires separate owner approval.
+The [first physical measurement](<backlog/tasks/task-275 - Measure-one-drained-physical-switch-and-return-through-ordinary-streaming-requests.md>) waits for the owner to choose a drained window. Keep measured ordering disabled during this baseline.
 
 Pi run settlement, cancellation and supersession now retire the matching scheduling preference. Seven Pi RPC cases, six HTTP/SSE checks and 88 focused scheduler cases passed. [Merged change](https://github.com/ArborealML/Inference-Router/pull/221).
+
+Physical switch and first-useful-output timing passed 379 focused Release checks and Linux native qualification. [Merged measurements](https://github.com/ArborealML/Inference-Router/pull/222).
 
 ## Morning handoff
 

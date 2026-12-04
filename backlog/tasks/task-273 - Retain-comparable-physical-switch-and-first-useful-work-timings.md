@@ -1,11 +1,11 @@
 ---
 id: TASK-273
 title: Retain comparable physical switch and first useful work timings
-status: Testing
+status: Done
 assignee:
-  - '@gpt-6.2-sol-lifecycle'
+  - '@gpt-6.2-astra'
 created_date: '2026-12-04T02:45:00Z'
-updated_date: '2026-12-04T03:35:00Z'
+updated_date: '2026-12-04T03:51:00Z'
 labels: []
 milestone: m-5
 dependencies: []
@@ -50,9 +50,9 @@ Correlate the physical group drain and target startup with observed useful work,
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An outgoing sibling stop and incoming verified startup appear exactly once in one correlated transition.
-- [ ] #2 First forward, observed prefill, first semantic output and completion preserve unknown or failed outcomes.
-- [ ] #3 Bounded numeric history survives restart with compatible configuration and discards incompatible samples. Tool return and observed reused tokens are attributable.
+- [x] #1 An outgoing sibling stop and incoming verified startup appear exactly once in one correlated transition.
+- [x] #2 First forward, observed prefill, first semantic output and completion preserve unknown or failed outcomes.
+- [x] #3 Bounded numeric history survives restart with compatible configuration and discards incompatible samples. Tool return and observed reused tokens are attributable.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -64,9 +64,5 @@ Extend existing measurement hooks, retain bounded off-path summaries and exercis
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Design review requires correlation to the first invocation, detection of semantic output and numerical durations across restarts. Store censored tool intervals separately from observed returns.
-
-Physical measurement is integrated for focused tests. Review added group intent-to-ready time, relay backpressure, legacy lineage and Pi-run censoring. The [CI build](https://github.com/ArborealML/Inference-Router/actions/runs/47259187641) at 8679c327 found CS8604 in the tool sample removal path. The lifecycle implementer added an explicit dictionary check. Verify the focused measurement cases and corrected build.
-
-The subsequent [CI build](https://github.com/ArborealML/Inference-Router/actions/runs/47259677877) at 10ead777 exposed CS7036 in four Pi timing fixture calls after the helper signature changed. The lifecycle implementer corrected all four. Qualify the combined run and timing suite on the updated branch.
+Merged in [physical switch and useful-work measurements](https://github.com/ArborealML/Inference-Router/pull/222). All 379 focused Release checks passed, including the full interval from group intent through preflight, sibling stop and verified readiness, stream backpressure, missing measurements, compatible restart, bounded eviction and Pi run attribution. [Hosted CI](https://github.com/ArborealML/Inference-Router/actions/runs/47260453371) passed the full suite, native build and stock executable checks. The earlier nullable lookup and fixture call-signature build failures were corrected. Measurements used fake backends. Hardware results require an approved window.
 <!-- SECTION:NOTES:END -->
