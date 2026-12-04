@@ -330,7 +330,7 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10):
+def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10, extra_env=None):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
             "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": retry_delay_ms, "provider": {"maxRetries": 0}},
@@ -347,6 +347,7 @@ def pi_session(router, compaction=None, numeric_preview=False, session=None, cap
         env.pop("PI_AIR_NUMERIC_CONTEXT_PREVIEW", None)
         if numeric_preview:
             env["PI_AIR_NUMERIC_CONTEXT_PREVIEW"] = "1"
+        env.update(extra_env or {})
         args = ["pi", "--no-extensions", "-e", entry, "-e", str(ROOT / "turn-fixture.mjs"),
                 "--mode", "rpc", "--tools", "fixture_hold", "--provider", "air", "--model", MODELS[0]]
         args.extend(["--no-session"] if session is None else ["--session", str(session)])

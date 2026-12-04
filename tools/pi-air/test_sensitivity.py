@@ -17,7 +17,7 @@ from unittest.mock import ANY
 import uuid
 
 from install import extension_source
-from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS, context_records
+from test_turn_selection import FakeRouter, MODELS, Pi, RouterHandler, WINDOWS, context_records, pi_session
 
 
 ROOT = Path(__file__).parent.resolve()
@@ -351,6 +351,39 @@ def sensitivity_footer(pi):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_binding_change_during_tool_run_registration_blocks_both_ordinary_routes(self):
+        for guarded in (False, True):
+            with self.subTest(guarded=guarded), tempfile.TemporaryDirectory(prefix="air-run-binding-") as scratch:
+                directory = Path(scratch)
+                bindings = directory / "bindings.json"
+                session = directory / "session.jsonl"
+                protected_write(bindings, json.dumps({"version": 1, "bindings": []}))
+                protected_write(directory / "read-proof", PROOF)
+                protected_write(directory / "infer-proof", INFER)
+                with ScopedStatus(directory).running() as scoped, FakeRouter(tool_runs=True).running() as router:
+                    router.private_catalog = True
+                    router.private_protocol = "private-only-v1"
+                    env = {"PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings), "AIR_API_KEY": "ordinary-fixture"}
+                    with pi_session(router, session=session, extra_env=env) as pi:
+                        if guarded:
+                            pi.prompt("/sensitive on")
+                        router.release_run_open.clear()
+                        pi.prompt("Change the binding before this payload leaves")
+                        try:
+                            thread, capability = router.opened_runs.get(timeout=8)
+                            row = {"sessionId": thread, "sessionFile": str(session), "group": GROUP,
+                                   "origin": f"https://127.0.0.1:{scoped.server_port}", "caFile": str(scoped.certificate),
+                                   "readProofFile": str(directory / "read-proof"),
+                                   "inferenceProofFile": str(directory / "infer-proof")}
+                            protected_write(bindings, json.dumps({"version": 1, "bindings": [row]}))
+                        finally:
+                            router.release_run_open.set()
+                        pi.settled()
+                        self.assertEqual((thread, capability, "settled"), router.ended_runs.get(timeout=3))
+                        self.assertEqual([], router.snapshot())
+                        self.assertEqual([], scoped.chats)
+                        self.assertEqual(int(guarded), len(router.private_preflights))
+
     def test_ordinary_sensitive_chat_and_compaction_negotiate_trusted_route(self):
         with tempfile.TemporaryDirectory(prefix="air-sensitive-routing-") as scratch, FakeRouter(numeric=True).running() as router:
             directory = Path(scratch)

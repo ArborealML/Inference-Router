@@ -988,11 +988,22 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                     await preflight.body?.cancel();
                     if (!supported) throw new SensitivityDiagnostic("This AIR listener does not confirm trusted-only routing.");
                     signal.throwIfAborted();
-                    if (prepareOrdinaryDispatch) await prepareOrdinaryDispatch(signal);
+                    if (prepareOrdinaryDispatch) await prepareLocalDispatch();
                     return {response: await fetch(privateUrl, {...init, signal, redirect: "error"})};
                 }
-                if (prepareOrdinaryDispatch) await prepareOrdinaryDispatch(signal);
+                if (prepareOrdinaryDispatch) await prepareLocalDispatch();
                 return {response: await ordinaryFetch(input, {...init, signal})};
+
+                async function prepareLocalDispatch() {
+                    await prepareOrdinaryDispatch(signal);
+                    let currentBinding;
+                    try { currentBinding = await resolveBinding(session); }
+                    catch { throw new SensitivityDiagnostic("Could not verify the Pi session binding. AIR inference was blocked."); }
+                    current();
+                    signal.throwIfAborted();
+                    if (!isOrdinary(session, currentBinding) || session.confirmation?.sensitive || session.guarded !== privateOnly)
+                        throw new SensitivityDiagnostic(blockedInference);
+                }
             }
             if (!authorizedInvocation)
                 throw new SensitivityDiagnostic("This auxiliary Pi session needs its own protected AIR binding.");

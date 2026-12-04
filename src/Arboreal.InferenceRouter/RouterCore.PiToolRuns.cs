@@ -51,11 +51,11 @@ public sealed partial class RouterCore
             if (_piToolRuns?.GetValueOrDefault(capability) is not { } run ||
                 !string.Equals(run.ThreadId, threadId, StringComparison.Ordinal)) return;
 
-            _piToolRuns.Remove(capability);
-            run.Ended = true;
-            ToolContinuationMetrics.RecordPiRunEnd(reason);
-            if (_toolContinuationDomains is not { } domains) return;
             var now = _clock.GetTimestamp();
+            _piToolRuns.Remove(capability);
+            if (IsPiToolRunCurrent(run, now)) ToolContinuationMetrics.RecordPiRunEnd(reason);
+            run.Ended = true;
+            if (_toolContinuationDomains is not { } domains) return;
             foreach (var domain in domains.Values)
                 if (domain.Offer is { } offer && ReferenceEquals(offer.Run, run))
                     EndToolOffer(domain, offer, now);
