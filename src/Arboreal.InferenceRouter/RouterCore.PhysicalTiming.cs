@@ -147,7 +147,7 @@ public sealed partial class RouterCore
 
     private void CensorToolReturnOnNewLineage(RouterThread thread)
     {
-        if (_toolReturnSamples?.Remove(thread, out var sample) != true) return;
+        if (_toolReturnSamples is not { } samples || !samples.Remove(thread, out var sample)) return;
         var now = _clock.GetTimestamp();
         RecordToolReturn(sample, now, ToolReturnOutcome.Censored);
         ArmToolReturnSampleTimer(now);
