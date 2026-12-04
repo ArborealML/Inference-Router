@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from uuid import uuid4
 
 
 ROOT = Path(__file__).resolve().parent
@@ -32,7 +33,7 @@ CAP_PROMPT = "Start capped turn"
 CAP_FIT_PROMPT = "Near window with cap " + "x" * 26000
 THRESHOLD_PROMPT = "Cross only the pending threshold " + "x" * 16000
 HELD_PROMPTS = {"start Hy4", "interrupt Hy4", "independent child", "start Hy4 compact",
-                "mixed default turn", LARGE_PROMPT, CAP_PROMPT, THRESHOLD_PROMPT}
+                "mixed default turn", LARGE_PROMPT, CAP_PROMPT, THRESHOLD_PROMPT, "hold through abort"}
 
 
 def message_text(content):
@@ -47,13 +48,23 @@ def context_records(session):
 
 
 class FakeRouter(ThreadingHTTPServer):
-    def __init__(self, retry_summaries=False, numeric=False, parallel_tiers=False):
+    def __init__(self, retry_summaries=False, numeric=False, parallel_tiers=False, tool_runs=False):
         super().__init__(("127.0.0.1", 0), RouterHandler)
         self.posts = []
         self.lock = threading.Lock()
         self.stop_feed = threading.Event()
         self.held_response_started = threading.Event()
         self.release_held_response = threading.Event()
+        self.held_abort_started = threading.Event()
+        self.release_held_abort = threading.Event()
+        self.tool_runs = tool_runs
+        self.reject_next_run_open = False
+        self.reject_next_run_end = False
+        self.opened_runs = Queue()
+        self.ended_runs = Queue()
+        self.run_end_attempts = Queue()
+        self.release_run_open = threading.Event()
+        self.release_run_open.set()
         self.retry_summaries = retry_summaries
         self.numeric = numeric
         self.parallel_tiers = parallel_tiers
@@ -61,6 +72,7 @@ class FakeRouter(ThreadingHTTPServer):
         self.catalog_status = 200
         self.status_engines = []
         self.private_catalog = False
+        self.private_catalog_read = threading.Event()
         self.private_protocol = None
         self.private_preflights = []
 
@@ -74,6 +86,8 @@ class FakeRouter(ThreadingHTTPServer):
             finally:
                 self.stop_feed.set()
                 self.release_held_response.set()
+                self.release_held_abort.set()
+                self.release_run_open.set()
                 self.shutdown()
                 worker.join()
 
@@ -103,6 +117,12 @@ class RouterHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
+        if self.path == "/v1/fixture/held-abort":
+            self.server.held_abort_started.set()
+            self.server.release_held_abort.wait(10)
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.path.startswith("/admin/events?"):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -113,6 +133,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             self.write_response(404, "application/json", b"")
             return
         if self.path in {"/admin/catalog", "/admin/catalog/private"}:
+            if self.path.endswith("/private"):
+                self.server.private_catalog_read.set()
             if self.server.catalog_status != 200:
                 self.write_response(self.server.catalog_status, "application/json", b"")
                 return
@@ -130,6 +152,11 @@ class RouterHandler(BaseHTTPRequestHandler):
                     {"Name": "256k-4", "MaxContext": 262144, "MaxSlots": 4},
                     {"Name": "1m-1", "MaxContext": 1048576, "MaxSlots": 1},
                 ]
+            headers = {}
+            if self.server.numeric:
+                headers["X-Air-Context-Protocol"] = "numeric-floor-v1"
+            if self.server.tool_runs:
+                headers["X-Air-Tool-Run-Protocol"] = "tool-run-v1"
             self.write_response(200, "application/json", json.dumps({
                 "Instance": "fixture", "Generation": 1, "DefaultModel": MODELS[0],
                 "Engines": self.server.engines_override if self.server.engines_override is not None else [
@@ -138,7 +165,7 @@ class RouterHandler(BaseHTTPRequestHandler):
                         {"Id": "mixed.fixture", "DefaultProfile": "wide", "Aliases": [], "Profiles": profiles},
                     ]},
                 ],
-            }).encode(), headers={"X-Air-Context-Protocol": "numeric-floor-v1"} if self.server.numeric else None)
+            }).encode(), headers=headers)
         elif self.path in {"/admin/tickets/cancel-test", "/admin/tickets/fail-test"}:
             cancelled = self.path.endswith("cancel-test")
             state = {"Id": self.path.split("/")[-1], "ThreadId": self.server.snapshot()[-1]["thread"],
@@ -151,6 +178,21 @@ class RouterHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        if self.path == "/v1/air/tool-run":
+            if not self.server.tool_runs:
+                self.send_error(404)
+                return
+            if self.server.reject_next_run_open:
+                self.server.reject_next_run_open = False
+                self.send_error(503)
+                return
+            capability = uuid4().hex
+            self.server.opened_runs.put((self.headers["X-Inference-Thread"], capability))
+            self.server.release_run_open.wait(10)
+            self.send_response(204)
+            self.send_header("X-Inference-Tool-Run", capability)
+            self.end_headers()
+            return
         raw_body = self.rfile.read(int(self.headers["Content-Length"]))
         body = json.loads(raw_body)
         messages = body.get("messages", [])
@@ -167,6 +209,8 @@ class RouterHandler(BaseHTTPRequestHandler):
             "context": self.headers["X-Inference-Required-Context"], "output_limit": body.get("max_tokens"),
             "floor": self.headers["X-Inference-Context"], "priority": self.headers["X-Inference-Priority"],
             "preferred": self.headers["X-Inference-Preferred-Profile"],
+            "tool_run": self.headers["X-Inference-Tool-Run"],
+            "tool_run_end": self.headers["X-Inference-Tool-Run-End"],
             "has_tool_result": any(message["role"] == "tool" for message in messages), "summary": summary,
         })
         if self.path != "/v1/chat/completions" and not (
@@ -186,7 +230,8 @@ class RouterHandler(BaseHTTPRequestHandler):
         elif last_user in HELD_PROMPTS and count == 1:
             delta = {"role": "assistant", "tool_calls": [{
                 "index": 0, "id": "call_fixture", "type": "function",
-                "function": {"name": "fixture_hold", "arguments": "{}"},
+                "function": {"name": "fixture_hold", "arguments": json.dumps({"holdOnAbort": True})
+                             if last_user == "hold through abort" else "{}"},
             }]}
             finish = "tool_calls"
         else:
@@ -200,6 +245,20 @@ class RouterHandler(BaseHTTPRequestHandler):
         tickets = {"held speed": "speed-ticket", "inherited child": "inherited-ticket", "direct registry call": "registry-ticket"}
         self.write_response(200, "text/event-stream", b"data: " + chunk + b"\n\ndata: [DONE]\n\n",
                             ticket={**tickets, "cancel status": "cancel-test", "fail status": "fail-test"}.get(last_user))
+
+    def do_DELETE(self):
+        if self.path != "/v1/air/tool-run" or not self.server.tool_runs:
+            self.send_error(404)
+            return
+        end = (self.headers["X-Inference-Thread"], self.headers["X-Inference-Tool-Run"], self.headers["X-Inference-Tool-Run-End"])
+        self.server.run_end_attempts.put(end)
+        if self.server.reject_next_run_end:
+            self.server.reject_next_run_end = False
+            self.send_error(503)
+            return
+        self.server.ended_runs.put(end)
+        self.send_response(204)
+        self.end_headers()
 
     def write_response(self, status, mime, body, ticket=None, headers=None):
         self.send_response(status)
@@ -286,7 +345,7 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10):
+def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10, extra_env=None):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
             "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": retry_delay_ms, "provider": {"maxRetries": 0}},
@@ -303,6 +362,7 @@ def pi_session(router, compaction=None, numeric_preview=False, session=None, cap
         env.pop("PI_AIR_NUMERIC_CONTEXT_PREVIEW", None)
         if numeric_preview:
             env["PI_AIR_NUMERIC_CONTEXT_PREVIEW"] = "1"
+        env.update(extra_env or {})
         args = ["pi", "--no-extensions", "-e", entry, "-e", str(ROOT / "turn-fixture.mjs"),
                 "--mode", "rpc", "--tools", "fixture_hold", "--provider", "air", "--model", MODELS[0]]
         args.extend(["--no-session"] if session is None else ["--session", str(session)])
@@ -313,6 +373,100 @@ def pi_session(router, compaction=None, numeric_preview=False, session=None, cap
                 yield pi
             finally:
                 pi.close()
+
+
+class ToolRunTest(unittest.TestCase):
+    def test_held_tool_abort_ends_the_run_before_the_tool_can_finish(self):
+        with FakeRouter(tool_runs=True).running() as router, pi_session(router) as pi:
+            pi.hold("hold through abort")
+            thread, capability = router.opened_runs.get(timeout=3)
+            self.assertEqual(capability, router.snapshot()[0]["tool_run"])
+            abort = pi.request("abort")
+            try:
+                self.assertTrue(router.held_abort_started.wait(3))
+                self.assertEqual((thread, capability, "user_cancelled"), router.ended_runs.get(timeout=3))
+                self.assertFalse(any(event["type"] == "agent_settled" for event in pi.seen))
+            finally:
+                router.release_held_abort.set()
+            self.assertTrue(pi.settled()["aborted"])
+            pi.response(abort)
+            self.assertTrue(router.ended_runs.empty())
+            self.assertEqual(1, len(router.snapshot()))
+
+    def test_retries_and_tool_returns_reuse_a_run_while_children_and_fresh_prompts_are_isolated(self):
+        with FakeRouter(tool_runs=True).running() as router, pi_session(router) as pi:
+            pi.hold("start Hy4")
+            thread, parent = router.opened_runs.get(timeout=3)
+            router.release_held_response.set()
+            pi.prompt("/fixture-registry tool-run-header")
+            self.assertEqual(thread, router.snapshot()[-1]["thread"])
+            self.assertIsNone(router.snapshot()[-1]["tool_run"])
+            self.assertIsNone(router.snapshot()[-1]["tool_run_end"])
+            self.assertTrue(router.opened_runs.empty())
+            pi.prompt("/fixture-child independent")
+            child_thread, child = router.opened_runs.get(timeout=3)
+            self.assertNotEqual(thread, child_thread)
+            self.assertNotEqual(parent, child)
+            self.assertEqual((child_thread, child, "settled"), router.ended_runs.get(timeout=3))
+            pi.prompt("/fixture-release")
+            self.assertFalse(pi.settled()["aborted"])
+            self.assertEqual((thread, parent, "settled"), router.ended_runs.get(timeout=3))
+            self.assertEqual([parent, None, child, child, parent, parent], [post["tool_run"] for post in router.snapshot()])
+
+            pi.prompt("fresh run")
+            pi.settled()
+            fresh_thread, fresh = router.opened_runs.get(timeout=3)
+            self.assertEqual(thread, fresh_thread)
+            self.assertNotEqual(parent, fresh)
+            self.assertEqual((thread, fresh, "settled"), router.ended_runs.get(timeout=3))
+
+    def test_abort_during_registration_ends_the_handle_without_posting_inference(self):
+        with FakeRouter(tool_runs=True).running() as router, pi_session(router) as pi:
+            router.release_run_open.clear()
+            pi.prompt("interrupt tool registration")
+            thread, capability = router.opened_runs.get(timeout=3)
+            abort = pi.request("abort")
+            try:
+                pi.wait(lambda event: event.get("message") == "Run signal aborted")
+            finally:
+                router.release_run_open.set()
+            self.assertTrue(pi.settled()["aborted"])
+            pi.response(abort)
+            self.assertEqual((thread, capability, "user_cancelled"), router.ended_runs.get(timeout=3))
+            self.assertEqual([], router.snapshot())
+
+    def test_dequeued_same_model_user_message_retires_the_previous_tool_run(self):
+        with FakeRouter(tool_runs=True).running() as router, pi_session(router) as pi:
+            pi.hold("interrupt Hy4")
+            thread, first = router.opened_runs.get(timeout=3)
+            self.assertEqual("queued", pi.send("follow_up", message="queued user message")["disposition"])
+            pi.prompt("/fixture-release")
+            self.assertFalse(pi.settled()["aborted"])
+            fresh_thread, fresh = router.opened_runs.get(timeout=3)
+            self.assertEqual(thread, fresh_thread)
+            self.assertNotEqual(first, fresh)
+            self.assertEqual((thread, first, "superseded"), router.ended_runs.get(timeout=3))
+            self.assertEqual((thread, fresh, "settled"), router.ended_runs.get(timeout=3))
+            posts = router.snapshot()
+            self.assertEqual([first, first, fresh], [post["tool_run"] for post in posts])
+            self.assertEqual(["hy4.fixture"] * 3, [post["model"] for post in posts])
+
+    def test_lost_end_retries_the_same_proof_and_failed_open_uses_a_legacy_request(self):
+        with FakeRouter(tool_runs=True).running() as router, pi_session(router) as pi:
+            pi.hold("interrupt Hy4")
+            thread, capability = router.opened_runs.get(timeout=3)
+            router.reject_next_run_end = True
+            router.reject_next_run_open = True
+            self.assertEqual("queued", pi.send("follow_up", message="fallback user message")["disposition"])
+            pi.prompt("/fixture-release")
+            self.assertFalse(pi.settled()["aborted"])
+            expected = (thread, capability, "superseded")
+            self.assertEqual(expected, router.run_end_attempts.get(timeout=3))
+            self.assertEqual(expected, router.run_end_attempts.get(timeout=3))
+            self.assertEqual(expected, router.ended_runs.get(timeout=3))
+            self.assertTrue(router.run_end_attempts.empty())
+            self.assertTrue(router.opened_runs.empty())
+            self.assertEqual([capability, capability, None], [post["tool_run"] for post in router.snapshot()])
 
 
 class EffortHistoryTest(unittest.TestCase):

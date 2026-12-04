@@ -6,7 +6,11 @@ If an item must wait, record what will unblock it on the board and take the next
 
 ## Execution order
 
-All listed outcomes are verified.
+1. End the qualifying preference on Pi settlement, user abort and supersession. [Work item](<backlog/tasks/task-272 - End-the-resident-tool-preference-when-its-Pi-run-finishes-or-is-cancelled.md>).
+2. Trace and retain the physical switch through first useful output. [Work item](<backlog/tasks/task-273 - Retain-comparable-physical-switch-and-first-useful-work-timings.md>).
+3. Compare both scheduling orders in shadow and in paired reviewer workloads. [Work item](<backlog/tasks/task-72 - Drain-the-waiting-queue-by-age-weighted-value-before-switching-without-ping-pong.md>).
+
+Live inference qualification requires separate owner approval.
 
 ## Morning handoff
 

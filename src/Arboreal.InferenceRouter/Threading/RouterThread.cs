@@ -65,6 +65,7 @@ public sealed class RouterThread
     }
     // Router gate protects serial tool-continuation lineage across all routes.
     internal long ToolContinuationLineage;
+    internal long LatestPiToolRun;
     internal int ToolContinuationUses;
     internal long Enqueued, Completed;
     internal long Rejected;

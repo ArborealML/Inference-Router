@@ -161,6 +161,8 @@ public static partial class ServerApp
         app.MapMethods(PrivateChatPath, [HttpMethods.Options], (HttpContext ctx, RouterCore r) => HandlePrivateRouteCapability(ctx, r));
         app.MapPost(PrivateChatPath, (HttpContext ctx, RouterCore r, TimeProvider clock) => HandleInference(ctx, r, clock,
             trackServiceResponse: background is not null, privateOnly: true));
+        app.MapPost(PiToolRunPath, (HttpContext ctx, RouterCore r) => HandlePiToolRun(ctx, r));
+        app.MapDelete(PiToolRunPath, (HttpContext ctx, RouterCore r) => HandlePiToolRun(ctx, r));
         app.MapGet("/v1/models", (HttpContext ctx, RouterCore r) => HandleModels(ctx, r));
 
         // Admin / control surface.
@@ -351,7 +353,8 @@ public static partial class ServerApp
                     AutomaticContextFit = automaticContext,
                 },
             };
-            if (owned is null) ticket = await router.EnqueueHttpAsync(threadId, request, ct).ConfigureAwait(false);
+            if (owned is null) ticket = await router.EnqueueHttpAsync(threadId, request, ct,
+                tuning is null && !request.IsLegacyCompletionHttp ? ReadPiToolRunHeader(ctx) : null).ConfigureAwait(false);
             else
             {
                 var group = owned.Group ?? await router.ResolveOwnedPolicyAsync(owned.Scope, owned.RequestedGroup,
@@ -840,6 +843,7 @@ public static partial class ServerApp
             ctx.Response.Headers[ProtectedIngressProtocol.ContextProtocol] = ProtectedIngressProtocol.ContextVersion;
         if (owned is null)
         {
+            if (IsLocalOrdinaryPiToolRun(ctx, router)) ctx.Response.Headers[PiToolRunProtocol] = PiToolRunVersion;
             ctx.Response.Headers.ETag = tag;
             ctx.Response.Headers.CacheControl = "no-cache";
             if (ctx.Request.GetTypedHeaders().IfNoneMatch?.Any(item => item.Tag.Value == tag || item.Tag.Value == "*") == true)
