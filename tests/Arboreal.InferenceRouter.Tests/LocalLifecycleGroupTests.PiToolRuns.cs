@@ -134,8 +134,10 @@ public sealed partial class LocalLifecycleGroupTests
         await peer.CompletionTask.WaitAsync(ct);
     }
 
-    [Fact(Timeout = 20_000)]
-    public async Task PiToolRunExpiryLeavesInferenceOnOrdinaryAdmission()
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, 30_000)]
+    [InlineData(true, 3_600_000)]
+    public async Task PiToolRunExpiryLeavesInferenceOnOrdinaryAdmission(bool bound, int expiryMs)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -146,9 +148,10 @@ public sealed partial class LocalLifecycleGroupTests
         await using var router = StartContinuationRouter(clock, backend);
         var feed = new ContinuationFeed(router);
         var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        if (!bound) clock.AdvanceTo(expiryMs);
         var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        clock.AdvanceTo(3_600_000);
+        if (bound) clock.AdvanceTo(expiryMs);
         var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
@@ -181,7 +184,7 @@ public sealed partial class LocalLifecycleGroupTests
         var baseline = cancelled;
         var beforeReap = Assert.IsType<Guid>(router.OpenPiToolRun("expired-before-reap"));
         var afterReap = Assert.IsType<Guid>(router.OpenPiToolRun("expired-after-reap"));
-        clock.AdvanceTo(3_600_000);
+        clock.AdvanceTo(30_000);
         router.EndPiToolRun("expired-before-reap", beforeReap, reason);
         var current = Assert.IsType<Guid>(router.OpenPiToolRun("current"));
         router.EndPiToolRun("expired-after-reap", afterReap, reason);
@@ -191,6 +194,41 @@ public sealed partial class LocalLifecycleGroupTests
         router.EndPiToolRun("current", current, reason);
         meter.RecordObservableInstruments();
         Assert.Equal(baseline + 1, cancelled);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PiToolRunMissingEndKeepsBoundedOrdinaryAdmissionAndLegacyLineage(bool legacy)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        using var independent = new ContinuationBackend(1, "independent");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, independent: independent);
+        var feed = new ContinuationFeed(router);
+        var older = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, older, "model", ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+        var newer = legacy ? null : router.OpenPiToolRun("parent");
+        var fresh = await QueuePiToolRun(router, "parent", ParentMessage, newer, legacy ? "independent" : "model", ct);
+        if (!legacy)
+        {
+            await feed.WaitAsync(fresh, "tool_continuation_grace", ct);
+            clock.AdvanceTo(500);
+        }
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(legacy ? [parent.Id, fresh.Id, peer.Id] : new[] { parent.Id, peer.Id }, feed.Selections());
+        Assert.Equal(legacy ? 0 : TimeSpan.FromMilliseconds(500).Ticks, clock.GetTimestamp());
+        peerAnswer.Release();
+        await Task.WhenAll(fresh.CompletionTask, peer.CompletionTask).WaitAsync(ct);
     }
 
     [Fact(Timeout = 20_000)]

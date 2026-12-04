@@ -367,6 +367,11 @@ class SessionSensitivityTest(unittest.TestCase):
                     with pi_session(router, session=session, extra_env=env) as pi:
                         if guarded:
                             pi.prompt("/sensitive on")
+                            self.assertTrue(router.private_catalog_read.wait(8))
+                            deadline = time.monotonic() + 8
+                            while MODELS[0] not in {model["id"] for model in pi.send("get_available_models")["models"]}:
+                                self.assertLess(time.monotonic(), deadline)
+                                time.sleep(0.01)
                         router.release_run_open.clear()
                         pi.prompt("Change the binding before this payload leaves")
                         try:
@@ -380,8 +385,8 @@ class SessionSensitivityTest(unittest.TestCase):
                             router.release_run_open.set()
                         pi.settled()
                         self.assertEqual((thread, capability, "settled"), router.ended_runs.get(timeout=3))
-                        self.assertEqual([], router.snapshot())
-                        self.assertEqual([], scoped.chats)
+                        self.assertEqual(0, len(router.snapshot()))
+                        self.assertEqual(0, len(scoped.chats))
                         self.assertEqual(int(guarded), len(router.private_preflights))
 
     def test_ordinary_sensitive_chat_and_compaction_negotiate_trusted_route(self):
