@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.271)
+Status: draft, continuously revised (v0.12.272)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.272 — apply an explicit ordinary Pi context increase at the next fresh tool continuation for the active model (§§13.2, 14).
 - v0.12.271 — show configured model placements and serving profiles on the ordinary terminal monitor (§§11, 14).
 - v0.12.270 — add optional measured local group scheduling and shadow estimates (§§5.5, 7, 10, 14).
 - v0.12.269 — retain physical group switch, useful work and matching tool return timings in optional local history (§§5.5, 7, 14).
@@ -6885,15 +6886,20 @@ earlier request.
   `X-Inference-Request`, and `X-Inference-Ticket` once ready.
 - **AIR selection within a Pi turn**: Pi dispatches the initial prompt and each delivered
   queued user message through `message_start` with role `user`. The extension captures the
-  selected AIR model, context budget, optional context requirement and default output limit at
-  that event. Every assistant request for that turn, including tool continuations and Pi retries,
-  uses that capture. An explicit smaller request output cap applies to both the fit check and the
-  provider request. Selecting a different AIR model or context window and queueing a message
-  update local Pi state. While Pi is busy, context changes defer the transcript fit check to the
-  next turn's actual request. The queued message takes the selection in effect when Pi delivers
-  it. Pi clears the capture on settlement or session or branch change. Pi validates an ordinary minimum against configured windows and each
-  healthy catalog-visible resident for that model. If none fits, Pi refuses before sending.
-  The ticket snapshot identifies the assigned engine.
+  selected AIR model, context window, optional context requirement and default output limit at
+  that event. An explicit ordinary `/context <tokens>` increase for that model applies to the
+  next main inference after a new batch of tool results. Pi uses the increased minimum and
+  recalculates the output allowance. The active model and priority stay fixed. An already issued
+  request and its retries use the capture for their original request. An explicit smaller output
+  cap still applies to the fit check and the provider request.
+
+  A decrease, reset to default, or model change takes effect at the next user message. The latest
+  ordinary context selection for the active model replaces or clears a pending increase. While Pi
+  is busy, `/context` distinguishes the selected and active ceilings and the observed serving window.
+  Pi checks transcript fit when it builds the request that uses the selection. It validates the
+  ordinary minimum against configured windows and healthy catalog-visible residents for that
+  model. Pi refuses before sending if none fits. The ticket snapshot identifies the assigned engine.
+  Settlement and session or branch changes clear the active capture and pending increase.
 - **Pi run cancellation.** When the ordinary loopback listener advertises run control, Pi opens
   one registration before the verified main request. The same registration covers tool results
   and retries. When Pi delivers a new user message, it ends the previous registration and starts
@@ -7144,6 +7150,11 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   an in-flight cleanup race, expiry, duplicate or stale signals, and the exact run and transcript.
   With Pi RPC, hold a tool past the abort signal and observe the run end before the tool can finish.
   Check that retries reuse the run and that a child or fresh prompt uses a separate registration.
+
+- **Pi context increase during a tool** (`tools/pi-air/test_turn_selection.py`): use Pi RPC with a
+  held tool and a completed sibling. Observe the new minimum and output budget on the first tool
+  return. Change the selection during the retry delay and check that the retry reuses the original
+  request, thread and run. Cover an undo, a reset, a decrease and a queued model change.
 
 - **Ordinary sensitive routing** (`DirectChatTransportTests.PrivateRouting`,
   `tools/pi-air/test_sensitivity.py`): use a shared selector with trusted and

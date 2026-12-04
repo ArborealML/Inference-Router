@@ -268,6 +268,7 @@ export default async function air(pi) {
             {timeout: 500, maxBuffer: 4096}, (error, stdout) => resolve(error ? undefined : stdout.trim()));
     }) : undefined;
     let catalog, etag, scopedCatalog, ctx, lifetime, branch, latest, turnSelection;
+    let pendingContextIncrease, toolResultSinceRequest = false;
     let privateCatalog = false;
     let scopedDiscovery = false, catalogRead = 0, catalogFeed, loadingCatalog;
     let engines = [];
@@ -396,6 +397,12 @@ export default async function air(pi) {
         const floor = choice?.floor;
         const contextMode = floor != null ? (numericPreview ? "floor" : "preview-disabled") : "ordinary";
         return {model, capacity, maxTokens: capacity && outputBudget(capacity, row.wire.maxOutputTokens), minimum, floor, contextMode, priority};
+    }
+
+    function setTurnSelection(selection) {
+        turnSelection = selection;
+        pendingContextIncrease = undefined;
+        toolResultSinceRequest = false;
     }
 
     async function refresh(signal) {
@@ -655,7 +662,17 @@ export default async function air(pi) {
         // Direct registry calls merge their own headers, even when reusing loop options.
         const mainRequest = sameSession && options.signal && options.signal === ctx.signal &&
             agentRequestHeaders.delete(options.headers) && preparedMessages && transcript.messages.some(message => preparedMessages.has(message));
-        if (mainRequest) preparedMessages = undefined;
+        if (mainRequest) {
+            preparedMessages = undefined;
+            // Pi emits tool result messages for new work, while retries reuse the prepared history.
+            if (toolResultSinceRequest) {
+                toolResultSinceRequest = false;
+                if (pendingContextIncrease) {
+                    turnSelection = pendingContextIncrease;
+                    pendingContextIncrease = undefined;
+                }
+            }
+        }
         const summary = summaries.get(options.signal);
         const requestBranch = mainRequest ? branch : summary?.branch;
         const sendScoped = captureSensitivityGuard(sameSession || Boolean(summary && summary.branch === branch));
@@ -977,7 +994,8 @@ export default async function air(pi) {
         ctx = context;
         updateTicketUI();
         budgetRefused = false;
-        turnSelection = pendingEffort = undefined;
+        setTurnSelection(undefined);
+        pendingEffort = undefined;
         choices = new Map();
         restoredChoices = new Map();
         priority = undefined;
@@ -1057,15 +1075,17 @@ export default async function air(pi) {
         if (workingLabel) ctx?.ui.setWorkingMessage(undefined);
         runningTools.clear();
         workingLabel = undefined;
-        ctx = lifetime = branch = latest = speedRequest = turnSelection = pendingEffort = undefined;
+        ctx = lifetime = branch = latest = speedRequest = pendingEffort = undefined;
+        setTurnSelection(undefined);
         await ended;
     });
     pi.on("message_start", async (event, context) => {
+        if (event.message.role === "toolResult" && turnSelection) toolResultSinceRequest = true;
         if (event.message.role === "user" || event.message.role === "custom") pendingEffort = undefined;
         if (event.message.role !== "user") return;
         const ended = retireToolRun("superseded");
         const model = context.model;
-        turnSelection = model?.provider === "air" ? resolveSelection(model, selected(model.id, true)) : undefined;
+        setTurnSelection(model?.provider === "air" ? resolveSelection(model, selected(model.id, true)) : undefined);
         await ended;
     });
     pi.on("tool_execution_start", event => {
@@ -1083,7 +1103,8 @@ export default async function air(pi) {
             runningTools.clear();
             updateTicketUI();
         }
-        turnSelection = pendingEffort = undefined;
+        setTurnSelection(undefined);
+        pendingEffort = undefined;
         await ended;
         if (ctx) await publish();
     });
@@ -1134,9 +1155,21 @@ export default async function air(pi) {
         if (context.model?.provider === "air" && branch)
             summaries.set(event.signal, {branch, selection: resolveSelection(context.model, selected(context.model.id))});
     });
+    function describeOrdinaryContext(model, {capacity, minimum}) {
+        const ceiling = capacity || "unknown";
+        const active = turnSelection;
+        if (!active || active.model.id === model.id && active.capacity === capacity && active.minimum === minimum && active.floor == null)
+            return model.id + " · Pi ceiling " + ceiling + " · AIR minimum " + (minimum ?? "none");
+        const applies = pendingContextIncrease?.model.id === model.id ? "next tool continuation or user turn" : "next user turn";
+        const activeRequirement = active.floor == null ? "minimum " + (active.minimum ?? "none") : "floor " + active.floor;
+        return model.id + " · selected Pi ceiling " + ceiling + " · selected AIR minimum " + (minimum ?? "none") +
+            " · active Pi ceiling " + (active.capacity || "unknown") + " (" + active.model.id + ") · active AIR " + activeRequirement +
+            " · applies at the " + applies;
+    }
+
     async function ordinaryContext(input, context, model, row, originBranch) {
         const known = contextWindows(row, engines);
-        const status = row.id + " · Pi ceiling " + (resolveSelection(model, selected(row.id)).capacity || "unknown") +
+        const status = describeOrdinaryContext(model, resolveSelection(model, selected(row.id))) +
             " · observed window " + (observedWindow(row, engines) || "unknown");
         if (!input) {
             if (context.mode !== "tui") return notify(status + " · configured windows " + known.join(", "));
@@ -1150,13 +1183,17 @@ export default async function air(pi) {
         if (window === undefined || window !== null && !known.includes(window))
             return notify("Choose a configured window in tokens or use /context default.", "warning");
         const choice = {window};
-        const {capacity, minimum} = resolveSelection(model, choice);
+        const selection = resolveSelection(model, choice);
+        const {capacity, minimum, maxTokens} = selection;
         if (!capacity || (context.isIdle() && !contextFits(context, capacity, ctx.model.contextWindow, () => projectedTokens(context), row.wire.maxOutputTokens)))
             return notify("The transcript and output reserve do not fit this context. Use /compact first.", "warning");
         choices.set(row.id, choice);
         pi.appendEntry(entryType, {model: row.id, kind: "window-v1", window});
+        if (turnSelection?.model.id === row.id && turnSelection.contextMode === "ordinary")
+            pendingContextIncrease = window !== null && capacity > turnSelection.capacity
+                ? {...turnSelection, capacity, minimum, maxTokens} : undefined;
         await publish();
-        notify(row.id + " · Pi ceiling " + capacity + " · AIR minimum " + (minimum ?? "none"));
+        notify(describeOrdinaryContext(model, selection));
     }
     pi.registerCommand("context", {description: numericPreview
         ? "Preview a numeric context ceiling and explicit AIR floor" : "Show or select the AIR model’s context window",

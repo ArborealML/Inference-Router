@@ -1396,11 +1396,11 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.check_requests(requests, thread, [
                 ("hy4.fixture", 8192, "start Hy4", False),
-                ("hy4.fixture", 8192, "start Hy4", True),
-                ("hy4.fixture", 8192, "start Hy4", True),
+                ("hy4.fixture", 131072, "start Hy4", True),
+                ("hy4.fixture", 131072, "start Hy4", True),
                 ("qwen.fixture", 131072, "next user", True),
             ])
-            self.assertEqual([2048, 2048, 2048, 32768], [post["output_limit"] for post in requests])
+            self.assertEqual([2048, 32768, 32768, 32768], [post["output_limit"] for post in requests])
             self.assertEqual(["start Hy4", "next user"], requests[-1]["users"])
             self.assertEqual(1, sum(event["type"] == "auto_retry_start" for event in pi.seen))
 
@@ -1428,7 +1428,7 @@ class TurnSelectionTest(unittest.TestCase):
                 ("qwen.fixture", 131072, "Run a custom turn", True),
             ])
 
-    def test_same_model_keeps_window_and_output_limit_until_identical_follow_up(self):
+    def test_same_model_increase_reaches_tool_return_and_identical_follow_up(self):
         with FakeRouter().running() as router, pi_session(router) as pi:
             thread = pi.send("get_state")["sessionId"]
             prompt = "start Hy4 compact"
@@ -1442,11 +1442,59 @@ class TurnSelectionTest(unittest.TestCase):
             requests = router.snapshot()
             self.check_requests(requests, thread, [
                 ("hy4.fixture", 8192, prompt, False),
-                ("hy4.fixture", 8192, prompt, True),
+                ("hy4.fixture", 131072, prompt, True),
                 ("hy4.fixture", 131072, prompt, True),
             ])
-            self.assertEqual([2048, 2048, 32768], [post["output_limit"] for post in requests])
+            self.assertEqual([2048, 32768, 32768], [post["output_limit"] for post in requests])
             self.assertEqual([prompt, prompt], requests[-1]["users"])
+
+    def test_increase_after_two_tools_is_captured_before_retry_and_preserves_run(self):
+        for continuation_window in (32768, 8192):
+            with self.subTest(window=continuation_window), FakeRouter(tool_runs=True).running() as router, \
+                    pi_session(router, retry_delay_ms=1500) as pi:
+                thread = pi.send("get_state")["sessionId"]
+                pi.prompt("/context 8k")
+                pi.hold(EFFORT_TOOLS)
+                if continuation_window > 8192:
+                    pi.prompt("/context 128k")
+                    pi.prompt("/context 32k")
+                    self.assertTrue(any("selected Pi ceiling 32768" in event.get("message", "") and
+                                        "active Pi ceiling 8192" in event["message"] and
+                                        "next tool continuation" in event["message"] for event in pi.seen))
+                pi.prompt("/fixture-release")
+                pi.wait(lambda event: event["type"] == "auto_retry_start")
+                pi.prompt("/context 128k")
+                pi.settled()
+                requests = router.snapshot()
+                self.check_requests(requests, thread, [
+                    ("hy4.fixture", 8192, EFFORT_TOOLS, False),
+                    ("hy4.fixture", continuation_window, EFFORT_TOOLS, True),
+                    ("hy4.fixture", continuation_window, EFFORT_TOOLS, True),
+                ])
+                self.assertEqual([2048, continuation_window // 4, continuation_window // 4],
+                                 [post["output_limit"] for post in requests])
+                self.assertEqual(2, sum(message["role"] == "tool" for message in requests[1]["body"]["messages"]))
+                self.assertEqual(requests[1]["raw_body"], requests[2]["raw_body"])
+                run = requests[0]["tool_run"]
+                self.assertTrue(run)
+                self.assertEqual([run] * 3, [post["tool_run"] for post in requests])
+
+    def test_selecting_active_window_before_tool_return_clears_pending_increase(self):
+        for command, next_window in (("8k", 8192), ("default", 65536)):
+            with self.subTest(command=command), FakeRouter().running() as router, pi_session(router) as pi:
+                thread = pi.send("get_state")["sessionId"]
+                pi.prompt("/context 8k")
+                pi.hold("interrupt Hy4")
+                pi.prompt("/context 128k")
+                pi.prompt("/context " + command)
+                pi.send("follow_up", message="Next context selection")
+                pi.prompt("/fixture-release")
+                pi.settled()
+                self.check_requests(router.snapshot(), thread, [
+                    ("hy4.fixture", 8192, "interrupt Hy4", False),
+                    ("hy4.fixture", 8192, "interrupt Hy4", True),
+                    ("hy4.fixture", next_window, "Next context selection", True),
+                ])
 
     def test_pending_downgrade_revalidates_at_dispatch(self):
         with FakeRouter().running() as router, pi_session(router) as pi:
@@ -1454,7 +1502,9 @@ class TurnSelectionTest(unittest.TestCase):
             pi.prompt("/context 128k")
             pi.hold(LARGE_PROMPT)
             pi.prompt("/context 8k")
-            self.assertTrue(any(event.get("message") == "hy4.fixture · Pi ceiling 8192 · AIR minimum 8192" for event in pi.seen))
+            self.assertTrue(any("selected Pi ceiling 8192" in event.get("message", "") and
+                                "active Pi ceiling 131072" in event["message"] and
+                                "next user turn" in event["message"] for event in pi.seen))
             pi.send("follow_up", message="Too large for the newly selected window")
             pi.prompt("/fixture-release")
             pi.settled()
@@ -1481,7 +1531,7 @@ class TurnSelectionTest(unittest.TestCase):
             self.assertEqual([thread] * 3, [post["thread"] for post in requests])
             self.assertEqual([None, None, None], [post["profile"] for post in requests])
             self.assertEqual([None, None, None], [post["preferred"] for post in requests])
-            self.assertEqual(["65536", "65536", "131072"], [post["context"] for post in requests])
+            self.assertEqual(["65536", "131072", "131072"], [post["context"] for post in requests])
 
     def test_pending_smaller_window_cannot_trigger_compaction_before_follow_up(self):
         settings = {"enabled": True, "reserveTokens": 7000, "keepRecentTokens": 1}
