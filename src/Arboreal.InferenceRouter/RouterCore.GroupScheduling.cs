@@ -216,7 +216,7 @@ public sealed partial class RouterCore
             relevant = true;
             if (placement is not null || !IsToolContinuationRoute(engine) || UsesExactAdmission(engine) ||
                 request.Ticket.OwnedPolicy is not null || request.Request.Tuning is not null ||
-                request.LogicalIntent is not null || request.AutomaticFit is not null ||
+                request.LogicalIntent is { Candidates.Length: > 1 } || request.AutomaticFit is not null ||
                 request.Request.Options?.NumericContextMinimum is not null) return GroupWorkEligibility.Ambiguous;
 
             if (!target.SwitchRequired && resident.Engine == engine.Name && resident.Model == model)

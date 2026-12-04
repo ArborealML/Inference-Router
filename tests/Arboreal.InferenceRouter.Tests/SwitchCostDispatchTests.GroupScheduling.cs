@@ -1,6 +1,9 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Arboreal.InferenceRouter.Tests;
 
@@ -85,8 +88,9 @@ public sealed partial class SwitchCostDispatchTests
     public async Task GroupSchedulingLastReviewerWinsOverMeanThroughExactAdmission()
     {
         using var directory = new GroupHistoryFixture();
-        var settings = directory.Seed(GroupSchedulingMode.Measured, [("a", 10_000, 0), ("b", 1_000, 0)], static (_, _) => 2_000);
-        await using var rig = new SwitchRig(1_993, 1_993, groupScheduler: settings);
+        var settings = directory.Seed(GroupSchedulingMode.Measured, [("a", 10_000, 0), ("b", 1_000, 0)],
+            static (_, _) => 2_000, withStreamSamples: true);
+        await using var rig = new SwitchRig(1_993, 1_993, groupScheduler: settings, withPiIngress: true);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = deadline.Token;
         await WarmGroupAsync(rig, ct);
@@ -95,12 +99,41 @@ public sealed partial class SwitchCostDispatchTests
         {
             var model = Assert.Single(rig.Engine.Capability.ModelRoster);
             rig.Clock.Advance(TimeSpan.FromSeconds(model == "a" ? 10 : 1));
-            return Reply(GroupReply);
+            return model == "a"
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+                        Encoding.UTF8, "text/event-stream"),
+                }
+                : Reply(GroupReply);
         });
         var b = await EnqueueGroupAsync(rig, "b-first-enqueued", "b");
-        var a = await EnqueueGroupAsync(rig, "a-later-enqueued", "a");
+        await using var scope = rig.PiIngress.Services.CreateAsyncScope();
+        using var body = new MemoryStream(Encoding.UTF8.GetBytes($$"""{"model":"reviewer-a","stream":true,"messages":[{{ToolPrompt}}]}"""));
+        using var response = new MemoryStream();
+        var context = new DefaultHttpContext { RequestAborted = ct, RequestServices = scope.ServiceProvider };
+        context.Request.Path = "/v1/chat/completions";
+        context.Request.Method = HttpMethods.Post;
+        context.Request.ContentType = "application/json";
+        context.Request.ContentLength = body.Length;
+        context.Request.Headers["X-Inference-Thread"] = "pi-reviewer";
+        context.Request.Headers["X-Inference-Required-Context"] = "1024";
+        context.Request.Body = body;
+        context.Response.Body = response;
+        var endpoint = ((IEndpointRouteBuilder)rig.PiIngress).DataSources.SelectMany(static source => source.Endpoints)
+            .OfType<RouteEndpoint>().Single(static route => route.RoutePattern.RawText == "/v1/chat/completions");
+        var http = endpoint.RequestDelegate!(context);
+        await ConfigReloadWireTests.WaitUntilAsync(() => rig.Router.Events.Replay(0).Any(static item =>
+            item.Kind == "request.enqueued" && item.ThreadId == "pi-reviewer"), ct);
         Assert.True(rig.Router.TryDispatchOnce());
-        await CompleteGroupAsync(rig, a, ct);
+        await http.WaitAsync(ct);
+        Assert.Equal(StatusCodes.Status200OK, context.Response.StatusCode);
+        var ticketId = Assert.Single(context.Response.Headers["X-Inference-Ticket"]);
+        var ticket = Assert.IsType<TicketSnapshot>(rig.Router.TryGetTicket(ticketId!));
+        Assert.Equal("a", ticket.ModelVariant);
+        Assert.Equal(1024, ticket.RequiredContext);
+        Assert.Contains("data: [DONE]", Encoding.UTF8.GetString(response.ToArray()), StringComparison.Ordinal);
+        await ConfigReloadWireTests.WaitUntilAsync(() => rig.Router.LocalGroup("fixture")!.TryReadIdleResident(out _, out _), ct);
         var comparison = Assert.Single(rig.Router.Events.Replay(0), static row => row.Kind == "scheduler.group_comparison");
         var plans = comparison.GroupScheduling!.Estimates;
         Assert.Equal(new("fixture", "a", 13, 11.5), plans[0]);
@@ -304,7 +337,8 @@ public sealed partial class SwitchCostDispatchTests
         private readonly DirectoryInfo _directory = Directory.CreateTempSubdirectory("air-group-scheduling-");
 
         internal SchedulerConfig Seed(GroupSchedulingMode mode, (string Model, int ServiceMs, int PrefillMs)[] lengths,
-            Func<string, string, int> switchMs, int gapMs = 0, int transitionSamples = 5, bool censoredSample = false)
+            Func<string, string, int> switchMs, int gapMs = 0, int transitionSamples = 5, bool censoredSample = false,
+            bool withStreamSamples = false)
         {
             const string compatibility = "group-policy-fixture";
             var path = Path.Combine(_directory.FullName, "measurements.json");
@@ -322,9 +356,14 @@ public sealed partial class SwitchCostDispatchTests
                                 null, null, 0, Phase(switchMs(model, target) - 7), true,
                                 ActivationToReady: Phase(switchMs(model, target))));
                 for (var i = 0; i < 5; i++)
-                    work.Add(new(null, route, now, UsefulWorkMode.Buffered, PhysicalTimingOutcome.Complete, null,
+                {
+                    var row = new UsefulWorkTiming(null, route, now, UsefulWorkMode.Buffered, PhysicalTimingOutcome.Complete, null,
                         null, null, TimeSpan.FromMilliseconds(service + prefill), TimeSpan.FromMilliseconds(prefill),
-                        10, model == "a" ? 10 : 0, 20, true, true));
+                        10, model == "a" ? 10 : 0, 20, true, true);
+                    work.Add(row);
+                    if (withStreamSamples)
+                        work.Add(row with { Mode = UsefulWorkMode.Streaming, BufferedSemanticOutput = false, RelayBackpressure = false });
+                }
             }
             if (gapMs > 0)
                 for (var i = 0; i < 5; i++)

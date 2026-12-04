@@ -1,6 +1,10 @@
+using System.Collections.Frozen;
 using System.Net;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
+using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Arboreal.InferenceRouter.Tests;
 
@@ -477,6 +481,7 @@ public sealed partial class SwitchCostDispatchTests
         private readonly FakeDockerDaemonHandler _daemon = new();
         private readonly DockerLifecycleProvider _provider;
         private readonly RouterCore _router;
+        private readonly WebApplication? _app;
         private readonly Dictionary<string, int> _activationMs;
         private readonly List<(string Model, string Profile)> _launches = [];
         private (string Id, string Model, string Profile)? _container;
@@ -485,6 +490,7 @@ public sealed partial class SwitchCostDispatchTests
         internal TestClock Clock { get; } = new();
         internal EngineRuntime Engine => _router.Engines["fixture"];
         internal RouterCore Router => _router;
+        internal WebApplication PiIngress => _app ?? throw new InvalidOperationException("The fixture has no chat endpoint.");
         internal IReadOnlyList<string> DaemonRequests => _daemon.Requests;
         internal IReadOnlyList<string> ApplicationRoutes => _http.SeenRoutes;
         internal HttpStatusCode StopStatus { get; set; } = HttpStatusCode.NoContent;
@@ -497,7 +503,7 @@ public sealed partial class SwitchCostDispatchTests
         internal string[] NativeLaunches() => [.. _launches.Select(static row => row.Model)];
 
         internal SwitchRig(int aLoadMs, int bLoadMs, bool servingLadder = true, ExactTicketAdmission? admission = null,
-            SchedulerConfig? groupScheduler = null, int grace = 500, int cLoadMs = 10)
+            SchedulerConfig? groupScheduler = null, int grace = 500, int cLoadMs = 10, bool withPiIngress = false)
         {
             _activationMs = new Dictionary<string, int>(StringComparer.Ordinal)
             {
@@ -535,8 +541,17 @@ public sealed partial class SwitchCostDispatchTests
             };
             if (groupScheduler is not null) _http.TotalSlots = 1;
             _provider = new DockerLifecycleProvider(docker, engine.Name, _daemon);
-            _router = new RouterCore(config, scheduler: null, events: null, clock: Clock,
-                                     lifecycleFactory: _ => _provider, admission: admission);
+            if (withPiIngress)
+            {
+                config.LogicalModels = new[] { new LogicalModel("reviewer-a", [new("fixture", "a")]) }
+                    .ToFrozenDictionary(static item => item.Name, StringComparer.Ordinal);
+                _app = ServerApp.Build([], configPath: null, configOverride: config, streamClock: Clock,
+                    lifecycleFactory: _ => _provider, routerClock: Clock, startDispatcher: false);
+                _router = _app.Services.GetRequiredService<RouterCore>();
+            }
+            else
+                _router = new RouterCore(config, scheduler: null, events: null, clock: Clock,
+                                         lifecycleFactory: _ => _provider, admission: admission);
         }
 
         private static EngineModelDefinition MeasuredModel(string name, bool servingLadder) => new()
@@ -823,7 +838,8 @@ public sealed partial class SwitchCostDispatchTests
 
         public async ValueTask DisposeAsync()
         {
-            await _router.DisposeAsync();
+            if (_app is null) await _router.DisposeAsync();
+            else await _app.DisposeAsync();
             _provider.Dispose();
             _daemon.Dispose();
             _http.Dispose();

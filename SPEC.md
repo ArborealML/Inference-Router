@@ -2733,8 +2733,9 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   combines the observed service interval with measured prompt processing scaled to the current
   payload's token estimate. Relay samples need evidence that the output buffer stayed available. It uses zero known reuse for ordinary queued payloads. An exact tool opportunity
   on one physical lane with no intervening admission can use observed compatible reuse.
-  Protected, prepared, ambiguously placed, overdue, and otherwise incomparable cohorts
-  retain ordinary admission. The calculation is bounded to 64 ready requests per physical group.
+  A concrete model or a single-placement selector can use an ordinary requested context
+  minimum. Protected, prepared, multiply placed, overdue, and otherwise incomparable work
+  retains ordinary admission. The calculation is bounded to 64 ready requests per physical group.
 
   A tool preference keeps its initial 80% draw. On later contended ticks with cross-model
   demand, compatible returned and censored intervals estimate the remaining return time
@@ -7091,7 +7092,8 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   Observe actual admissions, switches, prefill, each peer's queued wait and completion, and
   deliberate idle time. Compare off, shadow and sparse history under the same workload.
   Cover three target models, first-tick parity, exact matching returns, same-model and overdue
-  peers, and the last completion taking precedence over the mean.
+  peers, and the last completion taking precedence over the mean. Submit the resident request
+  through the ordinary chat endpoint with a Pi-style thread, streaming response and context minimum.
 - **Physical timing history** (`PhysicalTimingHistoryTests`, `LocalLifecycleGroupTests.PhysicalTiming*`):
   controlled clocks measure drain, sibling stop, readiness, first forward and useful output.
   The fixtures distinguish missing progress, failed first forwards, natural tool returns and censored
