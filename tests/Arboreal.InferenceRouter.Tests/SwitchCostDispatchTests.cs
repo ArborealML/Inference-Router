@@ -758,7 +758,7 @@ public sealed partial class SwitchCostDispatchTests
             Assert.True(await dispatch.WaitAsync(TimeSpan.FromSeconds(5)));
         }
 
-        private static void Pause(TaskCompletionSource entered, Task release)
+        internal static void Pause(TaskCompletionSource entered, Task release)
         {
             entered.TrySetResult();
             release.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
@@ -781,7 +781,7 @@ public sealed partial class SwitchCostDispatchTests
                 var profileLabel = profile is null ? "" : $",\"arboreal.profile\":\"{profile}\"";
                 var labels = $$"""{"arboreal.router":"fixture","arboreal.engine":"fixture","arboreal.model":"{{peer.Model}}"{{profileLabel}}"""
                     + "}";
-                var entry = $$"""{"Id":"{{peer.Id}}","ImageID":"{{ImageId}}","Labels":{{labels}}""" + "}";
+                var entry = $$"""{"Id":"{{peer.Id}}","ImageID":"{{ImageId}}","State":"running","Labels":{{labels}}""" + "}";
                 var extra = MultiplePeers
                     ? """,{"Id":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","Labels":{"arboreal.router":"fixture","arboreal.engine":"fixture"}}"""
                     : "";
@@ -792,7 +792,8 @@ public sealed partial class SwitchCostDispatchTests
                 Clock.Advance(TimeSpan.FromMilliseconds(5));
                 return (StopStatus, "");
             }
-            if (path.Contains("?force=true", StringComparison.Ordinal))
+            if (path.Contains("?force=true", StringComparison.Ordinal) ||
+                _container is { } retiring && path.EndsWith($"/containers/{retiring.Id}", StringComparison.Ordinal))
             {
                 Clock.Advance(TimeSpan.FromMilliseconds(2));
                 if (RemovalStatus == HttpStatusCode.NoContent) _container = null;

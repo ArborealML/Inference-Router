@@ -135,8 +135,7 @@ public sealed partial class SwitchCostDispatchTests
         rig.Router.BeforeSelectedExecutionForTests = ticket =>
         {
             if (!ReferenceEquals(ticket, c1)) return;
-            awaitingLaunch.TrySetResult();
-            releaseLaunch.Task.WaitAsync(ct).GetAwaiter().GetResult();
+            SwitchRig.Pause(awaitingLaunch, releaseLaunch.Task);
         };
         var first = Task.Run(rig.Router.TryDispatchOnce, ct);
         try
