@@ -1479,8 +1479,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 observed, generation, baseline, out _, out var superseded).Drain) return null;
             var revision = group.Revision;
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
-            bool Competes(QueuedRequest earlier) => selection.GroupOrder?.DefersPredecessor(candidate, earlier) != true &&
-                CanCompeteFor(earlier, candidate, engine, selection.Model, generation, ref predecessorRoutes, includeDrain: true);
+            bool Competes(QueuedRequest earlier) => CanCompeteFor(earlier, candidate, engine, selection.Model, generation,
+                ref predecessorRoutes, includeDrain: true);
             var now = _clock.GetTimestamp();
             if (HasFairnessPredecessor(candidate, engine, selection.Model, generation, FairnessCommit.Drain,
                 now, ref predecessorRoutes, out var fairness)) return null;
@@ -1491,7 +1491,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (queue.FindExactTakeIndexUnderGate(candidate, overdue ? null : Competes) >= 0 &&
                     ProbeRoute(candidate, engine, selection.Decision, engine.ReadDispatchObservation(), generation).Drain &&
                     PredecessorRoutesAreCurrent(predecessorRoutes) && FairnessFenceIsCurrent(fairness, candidate.Ticket) &&
-                    GroupOrderIsCurrent(selection.GroupOrder) && group.TryStartDrain(candidate, engine, probe.Profile, selection.Decision.SwitchRequired, revision, selection.Model))
+                    group.TryStartDrain(candidate, engine, probe.Profile, selection.Decision.SwitchRequired, revision, selection.Model))
                 {
                     if (superseded is { } offer && _toolContinuationDomains?.GetValueOrDefault(offer.Domain) is { } domain &&
                         ReferenceEquals(domain.Offer, offer)) EndToolOffer(domain, offer, _clock.GetTimestamp());

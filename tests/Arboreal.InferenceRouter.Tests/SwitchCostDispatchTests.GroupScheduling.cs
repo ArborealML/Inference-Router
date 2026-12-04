@@ -317,6 +317,37 @@ public sealed partial class SwitchCostDispatchTests
     }
 
     [Fact(Timeout = 20_000)]
+    public async Task GroupSchedulingRechecksPriorityAtTheWarmExactTake()
+    {
+        using var directory = new GroupHistoryFixture();
+        var settings = directory.Seed(GroupSchedulingMode.Measured, [("a", 40, 0), ("b", 40, 0)], static (_, _) => 90);
+        await using var rig = new SwitchRig(83, 83, groupScheduler: settings);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        await WarmGroupAsync(rig, ct);
+        var earlier = await EnqueueGroupAsync(rig, "earlier", "b");
+        var winner = await EnqueueGroupAsync(rig, "predicted-winner", "a");
+        var reachedCommit = false;
+        rig.Router.BeforeAdmissionCommitForTests = ticket =>
+        {
+            if (!ReferenceEquals(ticket, winner)) return;
+            reachedCommit = true;
+            rig.Router.SetThreadPriority("earlier", ThreadPriority.High());
+        };
+        try
+        {
+            Assert.True(rig.Router.TryDispatchOnce());
+            Assert.True(reachedCommit);
+            Assert.Equal(TicketState.Queued, winner.State);
+            Assert.Equal(TicketState.Queued, earlier.State);
+        }
+        finally { rig.Router.BeforeAdmissionCommitForTests = null; }
+        Assert.True(rig.Router.TryDispatchOnce());
+        await CompleteGroupAsync(rig, earlier, ct);
+        Assert.Equal(TicketState.Queued, winner.State);
+    }
+
+    [Fact(Timeout = 20_000)]
     public async Task GroupSchedulingLetsResidentThroughWhenThePreferredColdPlacementLosesEligibility()
     {
         using var directory = new GroupHistoryFixture();
