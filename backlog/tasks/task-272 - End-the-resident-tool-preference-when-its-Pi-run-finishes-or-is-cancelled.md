@@ -1,14 +1,30 @@
 ---
 id: TASK-272
 title: End the resident tool preference when its Pi run finishes or is cancelled
-status: In Progress
+status: Testing
 assignee:
   - '@gpt-6.2-sol-scheduling'
 created_date: '2026-12-04T02:45:00Z'
-updated_date: '2026-12-04T02:51:00Z'
+updated_date: '2026-12-04T03:04:00Z'
 labels: []
 milestone: m-5
 dependencies: []
+modified_files:
+  - README.md
+  - SPEC.md
+  - src/Arboreal.InferenceRouter.Server/ServerApp.PiToolRuns.cs
+  - src/Arboreal.InferenceRouter.Server/ServerApp.cs
+  - src/Arboreal.InferenceRouter/Queue/ModelQueue.cs
+  - src/Arboreal.InferenceRouter/RouterCore.Admission.cs
+  - src/Arboreal.InferenceRouter/RouterCore.PiToolRuns.cs
+  - src/Arboreal.InferenceRouter/RouterCore.ToolContinuations.cs
+  - src/Arboreal.InferenceRouter/Threading/RouterThread.cs
+  - tests/Arboreal.InferenceRouter.Tests/LocalLifecycleGroupTests.PiToolRuns.cs
+  - tools/pi-air/README.md
+  - tools/pi-air/index.mjs
+  - tools/pi-air/sensitivity.mjs
+  - tools/pi-air/test_turn_selection.py
+  - tools/pi-air/turn-fixture.mjs
 priority: high
 ordinal: 271000
 ---
@@ -36,4 +52,6 @@ Pin the optional wire contract and actual Pi abort boundary. Bind the signal to 
 
 <!-- SECTION:NOTES:BEGIN -->
 Independent design review found an end-before-bind race. Register a bounded opaque handle before first dispatch. Ending a handle clears a matching offer and prevents a later cleanup or stale request from restoring it. Retain thread, transcript and lineage checks.
+
+Pinned run-ended candidate passed the independent real Pi RPC fixture for tool cancellation, registration races, retry reuse, child isolation and queued same-model supersession. Kestrel and physical-dispatch checks are running. The candidate is in independent code review.
 <!-- SECTION:NOTES:END -->
