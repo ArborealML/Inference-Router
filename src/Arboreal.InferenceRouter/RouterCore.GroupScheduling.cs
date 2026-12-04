@@ -198,23 +198,24 @@ public sealed partial class RouterCore
         var independentRoute = false;
         foreach (var (engine, model) in ReadModelRoutes(generation, request))
         {
-            if (!AllowsOwnedRoute(request.Ticket, engine, model) || !OwnedPreparedFor(request.Ticket, engine, model) ||
-                !ReadTuningAdvice(request, engine).Allowed) continue;
+            if (!engine.CanServeModel(model) || !AllowsOwnedRoute(request.Ticket, engine, model) ||
+                !OwnedPreparedFor(request.Ticket, engine, model)) continue;
+            if (!ReferenceEquals(LocalGroup(engine.Name), group))
+            {
+                // A possible alternate placement makes this cohort ambiguous. Probing an
+                // independent resource can arm its own wake or acquire its admission gate.
+                independentRoute = true;
+                continue;
+            }
+            if (UsesExactAdmission(engine) || !GroupTuningAllows(request, engine)) return GroupWorkEligibility.Ambiguous;
             var observed = engine.ReadDispatchObservation();
             var fit = ReadRouteFit(request, engine, observed, model);
             if (PrefixAwareScheduler.DescribeTarget(request, fit, generation.Settings) is not { } target ||
                 target.SwitchRequired && !HasLifecycleRoute(engine, model)) continue;
-            if (!ReferenceEquals(LocalGroup(engine.Name), group))
-            {
-                // A possible alternate placement makes this cohort ambiguous. Do not probe
-                // another resource here because some ordinary probes arm their own wake.
-                independentRoute = true;
-                continue;
-            }
             var probe = ProbeRoute(request, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !probe.Drain) continue;
             relevant = true;
-            if (placement is not null || !IsToolContinuationRoute(engine) || UsesExactAdmission(engine) ||
+            if (placement is not null || !IsToolContinuationRoute(engine) ||
                 request.Ticket.OwnedPolicy is not null || request.Request.Tuning is not null ||
                 request.LogicalIntent is { Candidates.Length: > 1 } || request.AutomaticFit is not null ||
                 request.Request.Options?.NumericContextMinimum is not null) return GroupWorkEligibility.Ambiguous;
@@ -268,13 +269,23 @@ public sealed partial class RouterCore
         return baseline;
     }
 
+    private bool GroupTuningAllows(QueuedRequest request, EngineRuntime engine)
+    {
+        if (_admission is not { } admission) return request.Request.Tuning is null;
+        // Exact admission normally takes its gate before the router gate. In a comparison
+        // already holding the router gate, leave the decision to baseline if that gate is busy.
+        if (!Monitor.TryEnter(admission.Gate)) return false;
+        try { return admission.ReadTuningAdvice(engine.Name, request.Request.Tuning).Allowed; }
+        finally { Monitor.Exit(admission.Gate); }
+    }
+
     private bool GroupWinnerCanProgress(GroupOrder order, QueuedRequest request, PhysicalTimingRoute route,
         EngineRuntime engine, EngineRuntime.DispatchObservation observed, bool completingBatch)
     {
         if (request.PriorityNode.Priority != order.Priority || !IsPendingAndThreadAdmissible(request) || IsFairnessOverdue(request) ||
             !_queues.TryGetValue(request.Ticket.Model, out var queue) || !queue.Contains(request) ||
             !AllowsOwnedRoute(request.Ticket, engine, route.Model) || !OwnedPreparedFor(request.Ticket, engine, route.Model) ||
-            !ReadTuningAdvice(request, engine).Allowed) return false;
+            !GroupTuningAllows(request, engine)) return false;
         var generation = order.Generation;
         var fit = ReadRouteFit(request, engine, observed, route.Model);
         if (PrefixAwareScheduler.DescribeTarget(request, fit, generation.Settings) is not { } target) return false;
