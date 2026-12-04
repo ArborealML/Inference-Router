@@ -141,8 +141,12 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
                 _drainTiming = null;
                 _draining = null;
             }
-            if (cold) lease.Timing ??= StartTiming(request, engine, model ?? request.Ticket.DispatchModel, profile);
-            if (cold) _waiting = request;
+            if (cold)
+            {
+                lease.Timing ??= StartTiming(request, engine, model ?? request.Ticket.DispatchModel, profile);
+                lease.Timing?.BeginActivation();
+                _waiting = request;
+            }
             Interlocked.Increment(ref _revision);
             return lease;
         }

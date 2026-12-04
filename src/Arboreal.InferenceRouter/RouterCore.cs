@@ -83,6 +83,8 @@ public sealed partial class RouterCore : IInferenceRouter
                         Func<WriterRequestJournal?>? openWriterJournal = null, bool combinedCommercial = false,
                         WorkstationLocalRoute? workstationRoute = null, AdmissionConcurrency? concurrency = null)
     {
+        var measurementPath = config.Scheduler.MeasurementHistoryPath is { } historyPath
+            ? PhysicalTimingHistory.ValidatePath(historyPath) : null;
         if (workstationRoute is null && config.OwnedPrivatePolicy != (ownedPolicy is not null))
             throw new RouterConfigException("Owned private policy requires a verified external composition.");
         var fixedRemote = protectedFixedPlacement && hostManager?.IsRemoteOnly == true;
@@ -191,9 +193,9 @@ public sealed partial class RouterCore : IInferenceRouter
             _ = DisposeUnstartedEnginesAsync(engines.Values);
             throw;
         }
-        if (ownedPolicy is null && config.Scheduler is { MeasurementHistoryPath: { } timingPath, MeasurementCompatibility: { } compatible })
+        if (ownedPolicy is null && measurementPath is not null && config.Scheduler.MeasurementCompatibility is { } compatible)
         {
-            _physicalTiming = new(timingPath, compatible, _clock);
+            _physicalTiming = new(measurementPath, compatible, _clock);
             foreach (var group in _localGroups.Values) group.AttachTimingHistory(_physicalTiming);
         }
     }

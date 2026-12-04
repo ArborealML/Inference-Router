@@ -14,6 +14,9 @@ internal sealed class HttpStreamDelivery(int limit, CancellationToken caller = d
     private TaskCompletionSource? _space;
     private int _reserved;
     private bool _stopped;
+    private bool _backpressureObserved;
+
+    internal bool BackpressureObserved => Volatile.Read(ref _backpressureObserved);
 
     internal Task Sealed => _sealed.Task;
     internal Task<HttpStreamOutcome> Outcome => _outcome.Task;
@@ -56,6 +59,7 @@ internal sealed class HttpStreamDelivery(int limit, CancellationToken caller = d
             {
                 ThrowIfStopped();
                 if (limit - _reserved >= minimum) return;
+                Volatile.Write(ref _backpressureObserved, true);
                 wait = (_space ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
             await wait.WaitAsync(cancellationToken).ConfigureAwait(false);

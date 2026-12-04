@@ -27,8 +27,10 @@ internal sealed partial class LocalLifecycleGroup
         PhysicalTimingRoute? source, PhysicalTimingRoute target)
     {
         private readonly Guid _id = Guid.NewGuid();
+        private readonly long _startedAt = clock.GetTimestamp();
         private readonly string _compatibility = history.Compatibility;
         private long? _drainStart;
+        private long? _activatedAt;
         private PhysicalTimingPhase? _drain;
         private long? _teardownStart;
         private PhysicalTimingPhase? _teardown;
@@ -38,7 +40,8 @@ internal sealed partial class LocalLifecycleGroup
         private SwitchAttemptRecord? _attempt;
         private int _finished;
 
-        internal void StartDrain() => _drainStart = clock.GetTimestamp();
+        internal void StartDrain() => _drainStart = _startedAt;
+        internal void BeginActivation() => _activatedAt ??= _drainStart is null ? _startedAt : clock.GetTimestamp();
         internal void ObserveDrainRelease(bool probe, bool last)
         {
             if (probe) _releasedProbeUses++;
@@ -75,8 +78,13 @@ internal sealed partial class LocalLifecycleGroup
             var route = attempt is null ? target : target with { Profile = attempt.Target.EffectiveProfile };
             var launch = SwitchAttemptHistory.ObserveLaunchReady(attempt, clock);
             if (observation is { } serving && ReferenceEquals(serving.Capability.SwitchProof, proof)) route = route.WithCapacity(serving);
+            var endedAt = outcome == PhysicalTimingOutcome.Complete && attempt is { Outcome: SwitchAttemptOutcome.Ready }
+                ? attempt.EndedAt : clock.GetTimestamp();
+            var total = new PhysicalTimingPhase(clock.GetElapsedTime(_startedAt, endedAt), outcome);
+            PhysicalTimingPhase? activation = _activatedAt is { } activate
+                ? new(clock.GetElapsedTime(activate, endedAt), outcome) : null;
             history.AddTransition(new(_id, source, route, clock.GetUtcNow(), outcome, _drain, _teardown,
-                _siblingStops, launch, verifiedFresh, _releasedUses, _releasedProbeUses, proof?.Version), proof?.Attempt, outcome == PhysicalTimingOutcome.Complete ? attempt?.EndedAt : null,
+                _siblingStops, launch, verifiedFresh, _releasedUses, _releasedProbeUses, proof?.Version, total, activation), proof?.Attempt, outcome == PhysicalTimingOutcome.Complete ? attempt?.EndedAt : null,
                 _compatibility);
         }
     }

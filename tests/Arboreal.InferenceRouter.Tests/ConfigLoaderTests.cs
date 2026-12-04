@@ -237,6 +237,10 @@ public partial class ConfigLoaderTests
         Assert.NotNull(first.MeasurementCompatibility);
         Assert.Equal(first.MeasurementCompatibility, same.MeasurementCompatibility);
         Assert.NotEqual(first.MeasurementCompatibility, changed.MeasurementCompatibility);
+        var invalidPath = JsonConfig.Replace("\"scheduler\": {", "\"scheduler\": { \"measurement_history_path\": \"bad\\u0000file\",",
+            StringComparison.Ordinal);
+        var invalid = Assert.Throws<RouterConfigException>(() => RouterConfigLoader.Load(invalidPath, "test.json", isJson: true));
+        Assert.Contains("scheduler.measurement_history_path", invalid.Message, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -61,6 +61,39 @@ public sealed class PhysicalTimingHistoryTests
     }
 
     [Fact]
+    public async Task DelayForStreamCreditMarksBackpressure()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var delivery = new HttpStreamDelivery(1);
+        var frames = System.Threading.Channels.Channel.CreateUnbounded<ReadOnlyMemory<byte>>();
+        await delivery.PublishAsync(frames.Writer, "a"u8.ToArray(), timeout.Token);
+        Assert.False(delivery.BackpressureObserved);
+        var waiting = delivery.PublishAsync(frames.Writer, "b"u8.ToArray(), timeout.Token);
+        Assert.False(waiting.IsCompleted);
+        Assert.True(delivery.BackpressureObserved);
+        delivery.Release(1);
+        await waiting;
+    }
+
+    [Fact]
+    public void InvalidMeasurementPathFailsBeforeConstructingEngines()
+    {
+        var constructed = false;
+        var config = new RouterConfig
+        {
+            Scheduler = new() { MeasurementHistoryPath = "invalid\0name" },
+            Engines = new Dictionary<string, EngineDefinition>
+            {
+                ["fixture"] = new() { Name = "fixture", Endpoint = new Uri("http://fixture.invalid/v1") },
+            },
+            HttpHandlerFactory = _ => { constructed = true; return new FakeEngineHandler(); },
+        };
+        var exception = Assert.Throws<RouterConfigException>(() => new RouterCore(config));
+        Assert.Contains("scheduler.measurement_history_path", exception.Message, StringComparison.Ordinal);
+        Assert.False(constructed);
+    }
+
+    [Fact]
     public async Task BoundedDurationsReloadWithOnlyCompatibleFreshEvidence()
     {
         var directory = Directory.CreateTempSubdirectory("air-measurements-");

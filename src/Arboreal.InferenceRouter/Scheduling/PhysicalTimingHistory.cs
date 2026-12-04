@@ -28,12 +28,13 @@ internal readonly record struct PhysicalTimingPhase(TimeSpan Elapsed, PhysicalTi
 internal sealed record GroupTransitionTiming(Guid Id, PhysicalTimingRoute? Source, PhysicalTimingRoute Target,
     DateTimeOffset ObservedAt, PhysicalTimingOutcome Outcome, PhysicalTimingPhase? Drain,
     PhysicalTimingPhase? SiblingTeardown, int SiblingStops, PhysicalTimingPhase? TargetLaunchReady, bool VerifiedFresh,
-    int ReleasedUses = 0, int ReleasedProbeUses = 0, long? ReadinessVersion = null);
+    int ReleasedUses = 0, int ReleasedProbeUses = 0, long? ReadinessVersion = null, PhysicalTimingPhase? GroupToReady = null,
+    PhysicalTimingPhase? ActivationToReady = null);
 
 internal sealed record UsefulWorkTiming(Guid? Transition, PhysicalTimingRoute Route, DateTimeOffset ObservedAt,
     UsefulWorkMode Mode, PhysicalTimingOutcome Outcome, TimeSpan? ReadyToForward, TimeSpan? FirstPrefillProgress, TimeSpan? FirstSemanticOutput,
     TimeSpan? ForwardToEnd, TimeSpan? Prefill, long? ProcessedPromptTokens, long? ReusedPromptTokens, long? OutputTokens,
-    bool BufferedSemanticOutput, bool VerifiedResident, long? ReadinessVersion = null);
+    bool BufferedSemanticOutput, bool VerifiedResident, long? ReadinessVersion = null, bool? RelayBackpressure = null);
 
 internal sealed record ToolReturnTiming(PhysicalTimingRoute Route, DateTimeOffset ObservedAt,
     ToolReturnOutcome Outcome, TimeSpan Elapsed);
@@ -79,11 +80,29 @@ internal sealed class PhysicalTimingHistory
 
     internal PhysicalTimingHistory(string path, string compatibility, TimeProvider clock)
     {
-        _path = Path.GetFullPath(path);
+        _path = ValidatePath(path);
         _compatibility = compatibility;
         _clock = clock;
         Read();
         _writer = Task.Run(WriteLoopAsync);
+    }
+
+    internal static string ValidatePath(string path)
+    {
+        const string error = "scheduler.measurement_history_path requires a valid file path";
+        if (string.IsNullOrWhiteSpace(path)) throw new RouterConfigException(error);
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var name = Path.GetFileName(full);
+            if (name.Length == 0 || name.AsSpan().IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new RouterConfigException(error);
+            return full;
+        }
+        catch (Exception invalid) when (invalid is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            throw new RouterConfigException(error);
+        }
     }
 
     internal string Compatibility => Volatile.Read(ref _compatibility);
@@ -182,7 +201,7 @@ internal sealed class PhysicalTimingHistory
                 if (row is not null && Fresh(row.ObservedAt, now) && Valid(row.Target) &&
                     (row.Source is not { } source || Valid(source)) && Enum.IsDefined(row.Outcome) &&
                     Valid(row.Drain) && Valid(row.SiblingTeardown) && row.SiblingStops >= 0 && Valid(row.TargetLaunchReady) &&
-                    row.ReleasedUses >= 0 && row.ReleasedProbeUses >= 0 && row.ReadinessVersion is not <= 0) _transitions.Add(row);
+                    row.ReleasedUses >= 0 && row.ReleasedProbeUses >= 0 && row.ReadinessVersion is not <= 0 && Valid(row.GroupToReady) && Valid(row.ActivationToReady)) _transitions.Add(row);
             foreach (var row in saved.Snapshot.UsefulWork.TakeLast(Limit))
                 if (row is not null && Fresh(row.ObservedAt, now) && Valid(row.Route) &&
                     Enum.IsDefined(row.Mode) && Enum.IsDefined(row.Outcome) &&

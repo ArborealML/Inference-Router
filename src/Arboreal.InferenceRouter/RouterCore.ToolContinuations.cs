@@ -110,6 +110,7 @@ public sealed partial class RouterCore
         // Real overlapping admissions invalidate transcript lineage even across routes and client modes.
         // A stale tagged request runs ordinarily without disturbing a successor's lineage.
         long lineage = ++thread.ToolContinuationLineage;
+        CensorToolReturnOnNewLineage(thread);
         if (!CanContinueTools(candidate) || _scheduler is not PrefixAwareScheduler || UsesExactAdmission(engine) || !IsToolContinuationRoute(engine) ||
             _physicalTiming is null && generation.Settings.Engines[engine.Name].ToolContinuationGraceMs <= 0) return;
 

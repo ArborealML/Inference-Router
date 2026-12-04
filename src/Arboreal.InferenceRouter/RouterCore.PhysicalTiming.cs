@@ -7,7 +7,7 @@ public sealed partial class RouterCore
     private ITimer? _toolReturnSampleTimer;
 
     private sealed record PendingToolReturn(PhysicalTimingRoute Route, string RequestedModel, long SettledAt,
-        string Compatibility, ToolContinuationTranscript.Candidate Evidence);
+        string Compatibility, ToolContinuationTranscript.Candidate Evidence, PiToolRun? Run, long Lineage);
 
     internal PhysicalTimingSnapshot ReadPhysicalTimingPrediction() =>
         _physicalTiming?.Snapshot() ?? new([], [], []);
@@ -64,7 +64,7 @@ public sealed partial class RouterCore
                 ? _clock.GetElapsedTime(work.ForwardedAt, first) : null,
             _clock.GetElapsedTime(work.ForwardedAt, endedAt), evidence.Prefill, evidence.ProcessedPromptTokens,
             evidence.ReusedPromptTokens, evidence.OutputTokens, !ticket.IsStreamingRequest && evidence.SeenSemantic,
-            work.VerifiedResident, work.ReadinessVersion), work.Compatibility);
+            work.VerifiedResident, work.ReadinessVersion, ticket.HttpDelivery?.BackpressureObserved == true), work.Compatibility);
     }
 
     private void RegisterToolReturnSample(QueuedRequest parent, ToolContinuationAttempt attempt)
@@ -79,7 +79,7 @@ public sealed partial class RouterCore
             resident.SwitchProof?.Target.EffectiveProfile ?? engine.ActiveProfile).WithCapacity(engine.ReadDispatchObservation());
         lock (_gate)
         {
-            if (_closing || parent.Thread.ToolContinuationLineage != attempt.Lineage ||
+            if (_closing || !IsCurrentToolLineage(parent.Thread, attempt.Run, attempt.Lineage, _clock.GetTimestamp()) ||
                 _physicalTiming.Compatibility != compatible) return;
             var samples = _toolReturnSamples ??= [];
             if (samples.Remove(parent.Thread, out var prior)) RecordToolReturn(prior, now, ToolReturnOutcome.Censored);
@@ -91,7 +91,7 @@ public sealed partial class RouterCore
                 samples.Remove(oldest.Key);
                 RecordToolReturn(oldest.Value, now, ToolReturnOutcome.Censored);
             }
-            samples.Add(parent.Thread, new(route, parent.Ticket.Model, now, compatible, evidence));
+            samples.Add(parent.Thread, new(route, parent.Ticket.Model, now, compatible, evidence, attempt.Run, attempt.Lineage));
 
             // An early pipelined child can already be published when the parent settles.
             // It proves a match without establishing a natural elapsed return duration.
@@ -107,6 +107,8 @@ public sealed partial class RouterCore
     {
         if (_toolReturnSamples is not { } samples || !samples.TryGetValue(child.Thread, out var parent) ||
             child.CallerToken.IsCancellationRequested || !CanContinueTools(child) ||
+            child.PiToolRunRequested && child.PiToolRun is null || !ReferenceEquals(parent.Run, child.PiToolRun) ||
+            !IsCurrentToolLineage(child.Thread, parent.Run, parent.Lineage, _clock.GetTimestamp()) ||
             !string.Equals(child.Ticket.Model, parent.RequestedModel, StringComparison.OrdinalIgnoreCase)) return false;
         if (!child.ToolContinuationParsed)
         {
@@ -119,7 +121,7 @@ public sealed partial class RouterCore
         var arrived = child.EnqueuedAtTimestamp;
         var elapsed = arrived >= parent.SettledAt ? _clock.GetElapsedTime(parent.SettledAt, arrived) : TimeSpan.Zero;
         var outcome = arrived < parent.SettledAt ? ToolReturnOutcome.ArrivedBeforeSettlement :
-            elapsed <= PhysicalTimingHistory.ToolReturnWindow ? ToolReturnOutcome.Returned : ToolReturnOutcome.Censored;
+            elapsed <= MaximumToolReturnTime(parent) ? ToolReturnOutcome.Returned : ToolReturnOutcome.Censored;
         RecordToolReturn(parent, arrived, outcome);
         return true;
     }
@@ -127,8 +129,35 @@ public sealed partial class RouterCore
     private void RecordToolReturn(PendingToolReturn sample, long observedAt, ToolReturnOutcome outcome)
     {
         var elapsed = observedAt < sample.SettledAt ? TimeSpan.Zero : _clock.GetElapsedTime(sample.SettledAt, observedAt);
+        var maximum = MaximumToolReturnTime(sample);
         _physicalTiming!.AddToolReturn(new(sample.Route, _clock.GetUtcNow(), outcome,
-            elapsed <= PhysicalTimingHistory.ToolReturnWindow ? elapsed : PhysicalTimingHistory.ToolReturnWindow), sample.Compatibility);
+            elapsed <= maximum ? elapsed : maximum), sample.Compatibility);
+    }
+
+    // Timings measure a valid opportunity, even when the preference is disabled.
+    // Returning on another run, or after the original run ended, cannot complete it.
+    private void CensorPiToolReturnSample(PiToolRun run, long now)
+    {
+        if (run.Binding is not { } binding || _toolReturnSamples is not { } samples ||
+            !samples.TryGetValue(binding.Thread, out var sample) || !ReferenceEquals(sample.Run, run)) return;
+        samples.Remove(binding.Thread);
+        RecordToolReturn(sample, now, ToolReturnOutcome.Censored);
+        ArmToolReturnSampleTimer(now);
+    }
+
+    private void CensorToolReturnOnNewLineage(RouterThread thread)
+    {
+        if (_toolReturnSamples?.Remove(thread, out var sample) != true) return;
+        var now = _clock.GetTimestamp();
+        RecordToolReturn(sample, now, ToolReturnOutcome.Censored);
+        ArmToolReturnSampleTimer(now);
+    }
+
+    private TimeSpan MaximumToolReturnTime(PendingToolReturn sample)
+    {
+        if (sample.Run?.Binding is not { } binding) return PhysicalTimingHistory.ToolReturnWindow;
+        var runRemaining = s_boundPiToolRunLifetime - _clock.GetElapsedTime(binding.At, sample.SettledAt);
+        return runRemaining < PhysicalTimingHistory.ToolReturnWindow ? runRemaining : PhysicalTimingHistory.ToolReturnWindow;
     }
 
     private void ExpireToolReturnSamples()
@@ -139,7 +168,7 @@ public sealed partial class RouterCore
             var now = _clock.GetTimestamp();
             foreach (var (thread, sample) in samples)
             {
-                if (_clock.GetElapsedTime(sample.SettledAt, now) < PhysicalTimingHistory.ToolReturnWindow) continue;
+                if (_clock.GetElapsedTime(sample.SettledAt, now) < MaximumToolReturnTime(sample)) continue;
                 samples.Remove(thread);
                 RecordToolReturn(sample, now, ToolReturnOutcome.Censored);
             }
@@ -152,10 +181,16 @@ public sealed partial class RouterCore
         var earliest = Timeout.InfiniteTimeSpan;
         if (_toolReturnSamples is { Count: > 0 } samples)
         {
-            var first = long.MaxValue;
-            foreach (var sample in samples.Values) first = Math.Min(first, sample.SettledAt);
-            var remaining = PhysicalTimingHistory.ToolReturnWindow - _clock.GetElapsedTime(first, now);
-            earliest = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+            foreach (var sample in samples.Values)
+            {
+                var remaining = MaximumToolReturnTime(sample) - _clock.GetElapsedTime(sample.SettledAt, now);
+                if (remaining <= TimeSpan.Zero)
+                {
+                    earliest = TimeSpan.Zero;
+                    break;
+                }
+                if (earliest == Timeout.InfiniteTimeSpan || remaining < earliest) earliest = remaining;
+            }
         }
         if (_toolReturnSampleTimer is { } timer) timer.Change(earliest, Timeout.InfiniteTimeSpan);
         else if (earliest != Timeout.InfiniteTimeSpan)

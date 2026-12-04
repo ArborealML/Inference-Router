@@ -20,7 +20,7 @@ public sealed partial class LocalLifecycleGroupTests
                 {"model":"alternate","choices":[{"index":0,"message":{"content":"reply"},"finish_reason":"stop"}],
                  "timings":{"prompt_n":9,"cache_n":11,"prompt_ms":6}}
                 """);
-            var peer = new EnginePeer("outgoing-fixture", "model", true) { ContainerState = "running" };
+            var peer = new EnginePeer("outgoing-fixture", "fixture", "model", true) { ContainerState = "running" };
             var source = new Provider
             {
                 OnStop = () =>
@@ -59,6 +59,11 @@ public sealed partial class LocalLifecycleGroupTests
                 Assert.Equal(new(TimeSpan.FromMilliseconds(20), PhysicalTimingOutcome.Complete), transition.Drain);
                 Assert.Equal(new(TimeSpan.FromMilliseconds(15), PhysicalTimingOutcome.Complete), transition.SiblingTeardown);
                 Assert.Equal(new(TimeSpan.FromMilliseconds(25), PhysicalTimingOutcome.Complete), transition.TargetLaunchReady);
+                Assert.Equal(new(TimeSpan.FromMilliseconds(60), PhysicalTimingOutcome.Complete), transition.GroupToReady);
+                Assert.Equal(new(TimeSpan.FromMilliseconds(40), PhysicalTimingOutcome.Complete), transition.ActivationToReady);
+                var initial = Assert.Single(history.Transitions, row => row.Target.Model == "model");
+                Assert.Null(initial.Drain);
+                Assert.Equal(new(TimeSpan.Zero, PhysicalTimingOutcome.Complete), initial.GroupToReady);
                 var work = Assert.Single(history.UsefulWork, row => row.Transition == transition.Id);
                 Assert.Equal(UsefulWorkMode.Buffered, work.Mode);
                 Assert.Equal(transition.ReadinessVersion, work.ReadinessVersion);

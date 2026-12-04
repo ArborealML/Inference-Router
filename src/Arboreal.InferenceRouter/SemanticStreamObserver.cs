@@ -546,7 +546,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
                 invalid |= !ReadCounter(ref reader, ref total);
                 sawTotal = true;
             }
-            else if (_useful is not null && reader.ValueTextEquals("prompt_tokens_details"u8))
+            else if (observeUsefulWork && reader.ValueTextEquals("prompt_tokens_details"u8))
             {
                 reader.Read();
                 chunk.CachedPromptTokens = ReadCachedTokens(ref reader);

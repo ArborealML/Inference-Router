@@ -318,8 +318,7 @@ public static class RouterConfigLoader
             var sc = new SchedulerConfig();
             if (sched.MeasurementHistoryPath is { } historyPath)
             {
-                if (string.IsNullOrWhiteSpace(historyPath))
-                    throw new RouterConfigException("scheduler.measurement_history_path requires a file path");
+                _ = PhysicalTimingHistory.ValidatePath(historyPath);
                 sc.MeasurementHistoryPath = historyPath;
                 sc.MeasurementCompatibility = Convert.ToHexString(SHA256.HashData(
                     JsonSerializer.SerializeToUtf8Bytes(dto, ConfigJsonContext.Default.ConfigDto)));

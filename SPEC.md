@@ -2698,12 +2698,17 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
 - **Physical timing history.** AIR can retain measurements for ordinary requests that switch a
   router-owned local group. It measures drain from intent to the last physical release. It records
   sibling teardown, released uses and the number of acknowledged sibling stops. It records target launch through
-  readiness from the same switch attempt. The transition keeps available observations on failure.
+  readiness from the same switch attempt. Total group time starts at drain intent or activation ownership.
+  Activation time starts when the request owns the group after any drain. Both measures include inventory
+  checks, preflight, and recovery before readiness. The transition keeps available
+  observations on failure.
   Confirmed fresh native starts are marked separately from other startup outcomes.
 
   The first forward attaches to the current serving proof once. AIR keeps its outcome even if a
   later request succeeds. A stream records the first observed prompt processing progress and the
-  first semantic output. A buffered reply can establish useful output when the body finishes.
+  first semantic output. These stream times are observations at the relay. A slow client can delay
+  them when the relay must wait for output buffer space. AIR marks samples that had to wait.
+  A buffered reply can establish useful output when the body finishes.
   Provider-reported prompt processing duration, processed tokens, and reused tokens remain absent
   when the invocation supplies no consistent evidence. AIR uses response fields for that request.
   It does not infer prompt processing start from response duration. [llama.cpp server fields](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
@@ -2712,6 +2717,7 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   enqueue. AIR measures returns even when the lane hold is disabled. A ten-minute observation window
   limits pending matches. If no matching request arrives, AIR keeps the elapsed lower bound.
   If the matching request arrived before settlement, AIR records that outcome separately.
+  An explicit Pi run scopes the matching request. Ending the run closes its observation window.
 - **Fairness**: within a class, `SubPriority` then FIFO; a `Weight` limits
   how many in-flight requests a thread may hold concurrently
   (`maxInflight = ceil(Weight)`), so heavy threads can't monopolize slots.
