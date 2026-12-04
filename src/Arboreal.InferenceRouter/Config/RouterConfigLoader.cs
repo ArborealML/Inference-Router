@@ -315,13 +315,26 @@ public static class RouterConfigLoader
 
         if (dto.Scheduler is { } sched)
         {
-            var sc = new SchedulerConfig();
+            var sc = new SchedulerConfig
+            {
+                GroupScheduling = sched.GroupScheduling switch
+                {
+                    null or "off" => GroupSchedulingMode.Off,
+                    "shadow" => GroupSchedulingMode.Shadow,
+                    "measured" => GroupSchedulingMode.Measured,
+                    _ => throw new RouterConfigException("scheduler.group_scheduling requires off, shadow, or measured"),
+                },
+            };
             if (sched.MeasurementHistoryPath is { } historyPath)
             {
                 _ = PhysicalTimingHistory.ValidatePath(historyPath);
                 sc.MeasurementHistoryPath = historyPath;
+                // The experimental scheduling mode can change while using the same measured hardware.
+                var mode = sched.GroupScheduling;
+                sched.GroupScheduling = null;
                 sc.MeasurementCompatibility = Convert.ToHexString(SHA256.HashData(
                     JsonSerializer.SerializeToUtf8Bytes(dto, ConfigJsonContext.Default.ConfigDto)));
+                sched.GroupScheduling = mode;
             }
             if (sched.PrefixAffinityThresholdChars is { } v1) sc.PrefixAffinityThresholdChars = v1;
             if (sched.AffinityWeight is { } v2) sc.AffinityWeight = v2;

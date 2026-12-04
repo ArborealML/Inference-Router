@@ -56,6 +56,22 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
         return true;
     }
 
+    internal bool TryReadIdleResident(out (string Engine, string Model) identity, out long revision)
+    {
+        lock (_gate)
+        {
+            revision = _revision;
+            identity = _resident.GetValueOrDefault();
+            return _resident.HasValue && _uses.Count == 0 && !_concurrencyDraining &&
+                _waiting is null && _draining is null && _switch is not { IsCompleted: false };
+        }
+    }
+
+    internal bool OwnsPendingSwitch(QueuedRequest request)
+    {
+        lock (_gate) return ReferenceEquals(_waiting, request);
+    }
+
     internal bool IsResident(string engine, string model)
     {
         lock (_gate) return _resident is { } resident && resident.Engine == engine && resident.Model == model;

@@ -1,10 +1,14 @@
+using System.Collections.Frozen;
 using System.Net;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
+using Arboreal.InferenceRouter.Server;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class SwitchCostDispatchTests
+public sealed partial class SwitchCostDispatchTests
 {
     [Theory(Timeout = 20_000)]
     [InlineData(20, 80, "a")]
@@ -477,6 +481,8 @@ public sealed class SwitchCostDispatchTests
         private readonly FakeDockerDaemonHandler _daemon = new();
         private readonly DockerLifecycleProvider _provider;
         private readonly RouterCore _router;
+        private readonly WebApplication? _app;
+        private readonly InProcessHostManager? _hostManager;
         private readonly Dictionary<string, int> _activationMs;
         private readonly List<(string Model, string Profile)> _launches = [];
         private (string Id, string Model, string Profile)? _container;
@@ -485,6 +491,9 @@ public sealed class SwitchCostDispatchTests
         internal TestClock Clock { get; } = new();
         internal EngineRuntime Engine => _router.Engines["fixture"];
         internal RouterCore Router => _router;
+        internal WebApplication PiIngress => _app ?? throw new InvalidOperationException("The fixture has no chat endpoint.");
+        internal object ExactAdmissionGate => _hostManager?.Admission.Gate ??
+            throw new InvalidOperationException("The fixture has no exact admission.");
         internal IReadOnlyList<string> DaemonRequests => _daemon.Requests;
         internal IReadOnlyList<string> ApplicationRoutes => _http.SeenRoutes;
         internal HttpStatusCode StopStatus { get; set; } = HttpStatusCode.NoContent;
@@ -493,11 +502,16 @@ public sealed class SwitchCostDispatchTests
         internal bool RefusePreflight { get; set; }
         internal Func<string, string?>? MutatePeerProfile { get; set; }
 
-        internal SwitchRig(int aLoadMs, int bLoadMs, bool servingLadder = true, ExactTicketAdmission? admission = null)
+        internal void ReplyWith(Func<HttpResponseMessage> reply) => _http.OverrideCompletion = reply;
+        internal string[] NativeLaunches() => [.. _launches.Select(static row => row.Model)];
+
+        internal SwitchRig(int aLoadMs, int bLoadMs, bool servingLadder = true, ExactTicketAdmission? admission = null,
+            SchedulerConfig? groupScheduler = null, int grace = 500, int cLoadMs = 10, bool withPiIngress = false,
+            bool mixedExactAdmission = false)
         {
             _activationMs = new Dictionary<string, int>(StringComparer.Ordinal)
             {
-                ["a"] = aLoadMs, ["b"] = bLoadMs, ["c"] = 10,
+                ["a"] = aLoadMs, ["b"] = bLoadMs, ["c"] = cLoadMs,
             };
             _daemon.Responder = Respond;
             var docker = new DockerLifecycleConfig
@@ -512,6 +526,8 @@ public sealed class SwitchCostDispatchTests
                 Name = "fixture",
                 Endpoint = new Uri("http://127.0.0.1:18031/v1"),
                 Lifecycle = EngineLifecycleKind.Docker,
+                LifecycleGroup = groupScheduler is null ? null : "device",
+                ToolContinuationGraceMs = grace,
                 Docker = docker,
                 ResponseTimeoutMs = 0,
                 Catalog = new Dictionary<string, EngineModelDefinition>(StringComparer.Ordinal)
@@ -525,10 +541,28 @@ public sealed class SwitchCostDispatchTests
             {
                 Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal) { ["fixture"] = engine },
                 HttpHandlerFactory = _ => _http,
+                Scheduler = groupScheduler ?? new(),
             };
+            if (groupScheduler is not null || mixedExactAdmission) _http.TotalSlots = 1;
+            if (mixedExactAdmission)
+            {
+                var remote = RemoteHostAdmissionTests.DormantEnrollmentForTests();
+                config.Engines = config.Engines.Append(KeyValuePair.Create(remote.Definition.Name, remote.Definition))
+                    .ToDictionary(StringComparer.Ordinal);
+                _hostManager = new InProcessHostManager([], remotes: [remote.Enrollment]);
+            }
             _provider = new DockerLifecycleProvider(docker, engine.Name, _daemon);
-            _router = new RouterCore(config, scheduler: null, events: null, clock: Clock,
-                                     lifecycleFactory: _ => _provider, admission: admission);
+            if (withPiIngress)
+            {
+                config.LogicalModels = new[] { new LogicalModel("reviewer-a", [new("fixture", "a")]) }
+                    .ToFrozenDictionary(static item => item.Name, StringComparer.Ordinal);
+                _app = ServerApp.Build([], configPath: null, configOverride: config, streamClock: Clock,
+                    lifecycleFactory: _ => _provider, routerClock: Clock, startDispatcher: false);
+                _router = _app.Services.GetRequiredService<RouterCore>();
+            }
+            else
+                _router = new RouterCore(config, scheduler: null, events: null, clock: Clock,
+                                         lifecycleFactory: _ => _provider, admission: admission, hostManager: _hostManager);
         }
 
         private static EngineModelDefinition MeasuredModel(string name, bool servingLadder) => new()
@@ -750,7 +784,7 @@ public sealed class SwitchCostDispatchTests
             Assert.True(await dispatch.WaitAsync(TimeSpan.FromSeconds(5)));
         }
 
-        private static void Pause(TaskCompletionSource entered, Task release)
+        internal static void Pause(TaskCompletionSource entered, Task release)
         {
             entered.TrySetResult();
             release.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
@@ -773,7 +807,7 @@ public sealed class SwitchCostDispatchTests
                 var profileLabel = profile is null ? "" : $",\"arboreal.profile\":\"{profile}\"";
                 var labels = $$"""{"arboreal.router":"fixture","arboreal.engine":"fixture","arboreal.model":"{{peer.Model}}"{{profileLabel}}"""
                     + "}";
-                var entry = $$"""{"Id":"{{peer.Id}}","ImageID":"{{ImageId}}","Labels":{{labels}}""" + "}";
+                var entry = $$"""{"Id":"{{peer.Id}}","ImageID":"{{ImageId}}","State":"running","Labels":{{labels}}""" + "}";
                 var extra = MultiplePeers
                     ? """,{"Id":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","Labels":{"arboreal.router":"fixture","arboreal.engine":"fixture"}}"""
                     : "";
@@ -784,7 +818,8 @@ public sealed class SwitchCostDispatchTests
                 Clock.Advance(TimeSpan.FromMilliseconds(5));
                 return (StopStatus, "");
             }
-            if (path.Contains("?force=true", StringComparison.Ordinal))
+            if (path.Contains("?force=true", StringComparison.Ordinal) ||
+                _container is { } retiring && path.EndsWith($"/containers/{retiring.Id}", StringComparison.Ordinal))
             {
                 Clock.Advance(TimeSpan.FromMilliseconds(2));
                 if (RemovalStatus == HttpStatusCode.NoContent) _container = null;
@@ -814,7 +849,8 @@ public sealed class SwitchCostDispatchTests
 
         public async ValueTask DisposeAsync()
         {
-            await _router.DisposeAsync();
+            if (_app is null) await _router.DisposeAsync();
+            else await _app.DisposeAsync();
             _provider.Dispose();
             _daemon.Dispose();
             _http.Dispose();
@@ -826,6 +862,7 @@ public sealed class SwitchCostDispatchTests
     private sealed class CompletionEntryHandler : FakeEngineHandler
     {
         internal Action? BeforeCompletion { get; set; }
+        internal Func<HttpResponseMessage>? OverrideCompletion { get; set; }
         internal Func<HttpRequestMessage, CancellationToken, Task>? RecordCompletionAsync { get; set; }
 
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
@@ -833,6 +870,7 @@ public sealed class SwitchCostDispatchTests
             if (request.Method == HttpMethod.Post)
             {
                 BeforeCompletion?.Invoke();
+                if (OverrideCompletion is { } reply) return Task.FromResult(reply());
                 if (RecordCompletionAsync is { } record)
                     return RecordAndSendAsync(record, request, ct);
             }
@@ -850,8 +888,21 @@ public sealed class SwitchCostDispatchTests
     private sealed class TestClock : TimeProvider
     {
         private long _timestamp;
+        private int _observerThread;
+        private Action? _observeNextTimestamp;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+        public override long GetTimestamp()
+        {
+            if (Environment.CurrentManagedThreadId == Volatile.Read(ref _observerThread))
+                Interlocked.Exchange(ref _observeNextTimestamp, null)?.Invoke();
+            return Interlocked.Read(ref _timestamp);
+        }
+
+        internal void ObserveNextTimestamp(Action observe)
+        {
+            _observeNextTimestamp = observe;
+            Volatile.Write(ref _observerThread, Environment.CurrentManagedThreadId);
+        }
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(GetTimestamp());
         internal void Advance(TimeSpan elapsed) => Interlocked.Add(ref _timestamp, elapsed.Ticks);
         internal void Set(TimeSpan elapsed) => Interlocked.Exchange(ref _timestamp, elapsed.Ticks);

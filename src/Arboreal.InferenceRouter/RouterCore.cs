@@ -568,7 +568,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private readonly record struct QueueRound(ModelQueue Queue, ModelQueueRound Snapshot);
     private readonly record struct Selection(int QueueIndex, QueuedRequest Request, SchedulerDecision Decision,
-                                             long? PendingPriorityRevision = null)
+                                             long? PendingPriorityRevision = null, GroupOrder? GroupOrder = null)
     {
         internal string Model => Decision.ConcreteModel ?? Request.Ticket.Model;
     }
@@ -600,6 +600,7 @@ public sealed partial class RouterCore : IInferenceRouter
         long pendingPriorityRevision;
         long capturedAt;
         List<OverdueCandidate>? overdue;
+        GroupComparisonRound? groupComparisons;
         lock (_gate)
         {
             if (_closing) return DispatchResult.Parked;
@@ -608,11 +609,16 @@ public sealed partial class RouterCore : IInferenceRouter
                 .Select(static queue => new QueueRound(queue, queue.CaptureRound()))
                 .OrderBy(static entry => entry.Snapshot.Depth)
                 .ThenBy(static entry => entry.Queue.CreationOrdinal)];
-            MaintainToolContinuations(generation, round);
+            groupComparisons = OpenGroupComparisons(generation);
+            MaintainToolContinuations(generation, round, groupComparisons);
+            if (groupComparisons is not null) CaptureQueuedGroupComparisons(generation, round, groupComparisons);
             pendingPriorityRevision = _pendingPriorityRevision;
             capturedAt = _clock.GetTimestamp();
             overdue = CaptureOverdue(round, generation, capturedAt);
         }
+
+        if (groupComparisons is not null)
+            foreach (var diagnostic in groupComparisons.Diagnostics) _events.Append(diagnostic);
 
         var result = DispatchResult.Parked;
         if (overdue is not null)
@@ -636,11 +642,15 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 if (_shutdownToken.IsCancellationRequested) return result;
                 if (overdue is not null && _clock.GetElapsedTime(request.EnqueuedAtTimestamp, capturedAt) >= threshold) continue;
-                if (DispatchQueueRequest(round, index, request, generation, comparison, ref through) is not { } transition) continue;
+                if (DispatchQueueRequest(round, index, request, generation, comparison, ref through, groupComparisons) is not { } transition)
+                    continue;
                 if (transition == DispatchResult.Dispatched)
                 {
                     result = transition;
                     comparison = null;
+                    // A group reservation advances its revision. Start a fresh round before any
+                    // competing route can claim a drain against the batch just admitted.
+                    if (groupComparisons?.PlanCommitted == true) return result;
                 }
                 if (stopAfterTransition && transition != DispatchResult.Parked) return transition;
                 if (_scheduler is not PrefixAwareScheduler) break;
@@ -653,7 +663,7 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private DispatchResult? DispatchQueueRequest(QueueRound[] round, int index, QueuedRequest request,
-        ConfigurationGeneration generation, SwitchComparison? comparison, ref int through)
+        ConfigurationGeneration generation, SwitchComparison? comparison, ref int through, GroupComparisonRound? groupComparisons = null)
     {
         if (request.Ticket.IsTerminal || _combinedCommercial && request.Ticket.PendingEnqueuePublication) return null;
         if (request.Ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
@@ -720,11 +730,12 @@ public sealed partial class RouterCore : IInferenceRouter
         }
 
         if (!PrepareAutomaticFit(request, round[index].Queue, generation)) return null;
-        return DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through);
+        return DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through, groupComparisons);
     }
 
     private DispatchResult DispatchCandidate(QueueRound[] round, int index, QueuedRequest request,
-                                             ConfigurationGeneration generation, SwitchComparison? comparison, DispatchEvaluation evaluation, ref int through)
+                                             ConfigurationGeneration generation, SwitchComparison? comparison, DispatchEvaluation evaluation, ref int through,
+                                             GroupComparisonRound? groupComparisons)
     {
         var infos = BuildEngineInfos(request, generation, comparison, evaluation);
         evaluation.Routes = infos;
@@ -785,7 +796,10 @@ public sealed partial class RouterCore : IInferenceRouter
         {
             var decision = routes is null ? custom! : routes[routeIndex].Decision;
             var selection = new Selection(index, request, decision);
-            var compared = comparison is not null && decision.SwitchRequired && !IsFairnessOverdue(request);
+            var measuredGroup = groupComparisons is { Orders.Count: > 0 } && decision.Engine is { } selectedEngine &&
+                LocalGroup(selectedEngine) is { } selectedGroup && groupComparisons.Orders.GetValueOrDefault(selectedGroup) is { } order &&
+                GroupOrderIsCurrent(order);
+            var compared = comparison is not null && !measuredGroup && decision.SwitchRequired && !IsFairnessOverdue(request);
             if (comparison is { } cost && compared)
                 selection = OrderEligibleSwitches(round, ref through, selection, cost, generation) with
                 {
@@ -814,6 +828,11 @@ public sealed partial class RouterCore : IInferenceRouter
             lock (_gate)
             {
                 probe = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
+                if (groupComparisons is { Orders.Count: > 0 } && !compared && ReferenceEquals(generation, CurrentGeneration))
+                {
+                    probe = ApplyGroupOrdering(selection, engine, probe, groupComparisons, out var groupOrder);
+                    selection = selection with { GroupOrder = groupOrder };
+                }
                 if (_toolContinuationDomains is { Count: > 0 } && ReferenceEquals(generation, CurrentGeneration) &&
                     IsPendingAndThreadAdmissible(candidate))
                     probe = ApplyToolContinuation(candidate, engine, model, selection.Decision.SwitchRequired,
@@ -856,6 +875,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 ref preparations, ref blockedPreparation);
             if (take.Result == TakeResult.Taken)
             {
+                if (selection.GroupOrder is not null) groupComparisons!.PlanCommitted = true;
                 var proof = selection.Decision.SwitchRequired ? null : observed.Capability.SwitchProof;
                 StartSelected(candidate, engine, generation.Settings, selection.Decision.SwitchRequired, take.Profile, proof,
                     take.Invocation, blocker is { } skipped ? FormatBlocker(skipped) : null);
@@ -1118,6 +1138,14 @@ public sealed partial class RouterCore : IInferenceRouter
                 return new(TakeResult.QueueChanged);
             if (!AllowsOwnedRoute(candidate.Ticket, engine, model) || !OwnedPreparedFor(candidate.Ticket, engine, model))
                 return new(TakeResult.Ineligible);
+            if (selection.GroupOrder is { } order && (!order.Cohort.TryGetValue(candidate, out var item) ||
+                !GroupWinnerCanProgress(order, candidate, item.Route, engine, engine.ReadDispatchObservation(),
+                    completingBatch: order.BatchOwner is not null)))
+            {
+                // An earlier competitor may already have deferred to this placement.
+                SignalDispatch();
+                return new(TakeResult.RouteChanged);
+            }
             var now = _clock.GetTimestamp();
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             FairnessFence fairness = default;
@@ -1141,6 +1169,7 @@ public sealed partial class RouterCore : IInferenceRouter
             QueuedRequest? predecessor = null;
             bool Competes(QueuedRequest earlier)
             {
+                if (selection.GroupOrder?.DefersPredecessor(candidate, earlier) == true) return false;
                 var competes = _scheduler is not PrefixAwareScheduler
                     ? IsPendingAndThreadAdmissible(earlier) && (earlier.AutomaticFit is null ||
                         ReadAutomaticFit(earlier, engine, engine.Capability, generation) is not null)
@@ -1195,7 +1224,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 // Its own named reservation starts with the physical forward so it cannot wait on itself.
                 var reserveProfile = exact || preferred is not null && (!selection.Decision.SwitchRequired || preferredCold is not null);
                 var takenAt = _clock.GetTimestamp();
-                if (!FairnessFenceIsCurrent(fairness, takenAt)) return new(TakeResult.RouteChanged);
+                if (!FairnessFenceIsCurrent(fairness, takenAt) || !GroupOrderIsCurrent(selection.GroupOrder))
+                    return new(TakeResult.RouteChanged);
                 if (reserveProfile && (expected is not { } current || !engine.TryReserveNamedUse(current)))
                     return new(TakeResult.RouteChanged);
 
@@ -1272,6 +1302,7 @@ public sealed partial class RouterCore : IInferenceRouter
                     var uses = _profileUsers.GetValueOrDefault(engine);
                     _profileUsers[engine] = (uses.Named + (named ? 1 : 0), uses.Switching + (candidate.ReservedSwitch ? 1 : 0));
                 }
+                KeepMeasuredBatch(selection.GroupOrder, candidate);
                 TrackToolContinuationDispatch(candidate, engine, generation);
                 candidate.Thread.IncrementInflight();
                 engine.BeginRequest(candidate.PromptChars);
@@ -1305,7 +1336,8 @@ public sealed partial class RouterCore : IInferenceRouter
     // Ordinary takes read the current queue order. The measured cohort can overtake earlier
     // queues, so its captured priority membership needs its own validation.
     private bool IsCurrentPriorityComparison(Selection selection) =>
-        selection.PendingPriorityRevision is not { } revision || revision == _pendingPriorityRevision;
+        (selection.PendingPriorityRevision is not { } revision || revision == _pendingPriorityRevision) &&
+        GroupOrderIsCurrent(selection.GroupOrder);
 
     private bool HasEarlierQueueCompetitor(QueueRound[] round, int prefix, Predicate<QueuedRequest> competes)
     {

@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.269)
+Status: draft, continuously revised (v0.12.270)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.270 — add optional measured local group scheduling and shadow estimates (§§5.5, 7, 10, 14).
 - v0.12.269 — retain physical group switch, useful work and matching tool return timings in optional local history (§§5.5, 7, 14).
 - v0.12.268 — give an ordinary Pi run its own tool preference and release it on abort, settlement, or supersession (§§5.5, 6, 13.2, 14).
 - v0.12.267 — roll for a verified local tool return while eligible work waits for the same lane, with a priority- and age-weighted handoff and no parent service cutoff (§§5.5, 7, 14).
@@ -2595,8 +2596,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   requires other eligible work that can dispatch or register a drain and needs the reserved lane.
   Pause the clock when no work contends and resume it when contention returns. Wakes and changes in
   which requests contend preserve the clock. A late wake makes one decision using current contenders
-  and starts the next interval from that decision. A matching return can finish its admission check
-  before a due draw, while the clock continues to account for peers waiting until it takes the lane.
+  and starts the next interval from that decision. When an independent exact-admission reader holds
+  its gate, AIR retries the demand check without consuming a draw or treating contention as absent.
+  A matching return can finish its admission check before a due draw, while the clock continues to
+  account for peers waiting until it takes the lane.
 
   The first draw keeps the lane with probability 80%. Each of the next four draws advances one quarter
   of the way from 80% to the offer's share of the combined weight of the offer and the strongest current
@@ -2718,6 +2721,41 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   limits pending matches. If no matching request arrives, AIR keeps the elapsed lower bound.
   If the matching request arrived before settlement, AIR records that outcome separately.
   An explicit Pi run scopes the matching request. Ending the run closes its observation window.
+- **Measured local group scheduling.** On a router-owned local Docker group, AIR can compare
+  resident-first with each eligible challenger-first order. Each prediction uses the same
+  queued requests and the same remaining batch order. Batches follow the current queue scan
+  order after the chosen first target. A batch uses the observed or configured admission lanes
+  for its verified operating point. AIR minimizes the projected time of the last completion.
+  Mean completion breaks ties, then resident-first or the existing scan order breaks further ties.
+
+  AIR requires at least three fresh compatible successful observations of the work and each
+  necessary directed switch. It uses the median of up to five recent observations. The model
+  uses physical ownership through verified readiness for a cold transition. It compares an
+  idle resident and waits for each later batch to finish before switching. The work estimate
+  combines the observed service interval with measured prompt processing scaled to the current
+  payload's token estimate. Relay samples need evidence that the output buffer stayed available. It uses zero known reuse for ordinary queued payloads. An exact tool opportunity
+  on one physical lane can use observed compatible reuse until another request takes the lane
+  in either the live history or the projected batch. A concrete model or a single-placement selector can use an ordinary requested context
+  minimum. Cohorts with differing class or subpriority retain ordinary admission. Protected,
+  prepared, multiply placed, overdue, and otherwise incomparable work retains ordinary admission. The calculation is bounded to 64 ready requests per physical group.
+
+  A tool preference keeps its initial 80% draw. On later contended ticks with cross-model
+  demand, compatible returned and censored intervals estimate the remaining return time
+  from the parent settlement. Each alternative includes the same hypothetical return in
+  each scenario and uses the parent's payload size as its proxy before the result arrives. AIR charges a transition back to the resident model after its tool result
+  arrives. The projection represents the possibility of no observed return and keeps waiting
+  within the remaining queue and fairness bounds. The comparison adjusts the existing keep
+  probability by the relative completion gap, up to 25 percentage points in either direction.
+  AIR still consumes one draw at the existing tick. A tool result that arrives and matches
+  can claim its turn under the ordinary exact checks.
+
+  An estimate can order eligible queued work. The queue, thread, priority, configuration and
+  physical resource checks remain authoritative at exact take. Protected peers and overdue
+  work retain precedence. Before deferring a competitor, AIR checks that the selected
+  batch still has an eligible route at the same priority. A batch carries only still-eligible
+  requests from the selected cohort. It can yield when eligibility changes or an already-accepted drain owns capacity.
+  AIR starts switches only for current eligible queued demand and completes existing work
+  before a switch.
 - **Fairness**: within a class, `SubPriority` then FIFO; a `Weight` limits
   how many in-flight requests a thread may hold concurrently
   (`maxInflight = ceil(Weight)`), so heavy threads can't monopolize slots.
@@ -4726,6 +4764,12 @@ intended image on that daemon. Keep the endpoint port and `host_port` aligned fo
 binding. The [shipped native example](samples/router.native-docker.toml) illustrates these fields.
 Reproducing every legacy selector configuration is tracked in TASK-111.
 
+Set `scheduler.group_scheduling` to `off` (default), `shadow`, or `measured`.
+Shadow logs the same comparisons and keeps ordinary dispatch and its random draws.
+Measured uses a compatible comparison when eligible. Missing or incompatible history
+keeps ordinary admission in both modes. Use the same physical timing history across
+these modes. Changing this scheduler setting requires a restart.
+
 Set `scheduler.measurement_history_path` to opt in to physical timing history. Use a file in an
 existing directory that only the router operator can access. Omit this setting to disable the history.
 For an offline baseline, set the path in an ordinary router configuration that uses fake backends.
@@ -4743,6 +4787,7 @@ auto_switch = true  # allow the router to load a catalog model through its lifec
 max_inflight_per_engine = 4
 fairness_wait_ms = 120000
 # measurement_history_path = "/var/lib/air/measurements.json"
+# group_scheduling = "off"    # off | shadow | measured
 
 [engine.strata]
 kind = "openai-compatible"
@@ -5392,6 +5437,13 @@ Status: **0 warnings / 0 errors with warnings-as-errors, and an AOT publish with
 `[SuppressMessage]` sites are the only suppressions.
 
 ## 10. Observability
+
+The ordinary event feed can emit `scheduler.group_comparison` in shadow and measured mode.
+`GroupScheduling` reports the group, phase, mode, evidence outcome, cohort size and number of
+compatible transition, work, tool and censored samples. It reports the total number of
+compared alternatives and up to sixteen estimates with `LastSeconds` and `MeanSeconds`.
+The reported estimates include the best alternative. A later tool tick also reports baseline and measured keep
+probabilities and the outcome each would produce from the tick's single draw.
 
 An automatic context-fit ticket can wait with `context_fit_pending` while AIR
 measures eligible residents. Once a selected worker's bound proof passes,
@@ -7038,6 +7090,15 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   the existing generation. Cover exact conditional framing, credential precedence, malformed
   replies, and safe error reporting.
 
+- **Measured local group scheduling** (`SwitchCostDispatchTests.GroupScheduling*`):
+  use manual time, fixed tool arrivals and controlled draws with an in-memory Docker daemon.
+  Observe actual admissions, switches, prefill, each peer's queued wait and completion, and
+  deliberate idle time. Compare off, shadow and sparse history under the same workload.
+  Cover three target models, first-tick parity, exact matching returns, same-model and overdue
+  peers, and the last completion taking precedence over the mean. Submit the resident request
+  through the ordinary chat endpoint with a Pi-style thread, streaming response and context minimum.
+  Invalidate a preferred route after comparison. Cover mixed priorities at warm take and cold drain,
+  missing reverse history, a two-lane wave and loss of the tool prefix after another resident admission.
 - **Physical timing history** (`PhysicalTimingHistoryTests`, `LocalLifecycleGroupTests.PhysicalTiming*`):
   controlled clocks measure drain, sibling stop, readiness, first forward and useful output.
   The fixtures distinguish missing progress, failed first forwards, natural tool returns and censored
@@ -7055,8 +7116,10 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   distinct large integers, signed zero, and changed earlier message bytes.
   Advance a manual clock across contended ticks with controlled draws. Verify the initial 80%
   threshold, the later priority and age weights, handoff, and stable draw counts through repeated
-  wakes, late wakes and contender churn. Check that queue age overrides the draw, a verified return
-  can immediately follow a long parent, and other requests use spare lanes during the hold.
+  wakes, late wakes and contender churn. Hold the exact-admission gate while its reader needs the
+  router gate, then verify that the due draw waits for a readable contention scan. Check that queue age
+  overrides the draw, a verified return can immediately follow a long parent, and other requests use
+  spare lanes during the hold.
 
 - **Pi run cancellation** (`LocalLifecycleGroupTests.PiToolRun*`, `tools/pi-air/test_turn_selection.py`):
   freeze the scheduler clock and clear the preference while a peer waits. Cover an end before bind,

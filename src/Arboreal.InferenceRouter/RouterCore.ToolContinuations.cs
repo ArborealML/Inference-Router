@@ -10,6 +10,7 @@ public sealed partial class RouterCore
     private Dictionary<object, ToolContinuationDomain>? _toolContinuationDomains;
     private ITimer? _toolContinuationTimer;
     private long _toolContinuationRevision;
+    private static readonly TimeSpan s_toolDemandRetry = TimeSpan.FromMilliseconds(10);
     internal Action<TimeSpan>? ToolIdleMeasuredForTests;
     internal Func<double>? ToolRollForTests;
 
@@ -48,9 +49,15 @@ public sealed partial class RouterCore
         internal readonly string Model = model;
         internal readonly TimeSpan Interval = interval;
         internal readonly ToolContinuationTranscript.Candidate Evidence = evidence;
+        internal readonly long SettledAt = attempt.SettledAt!.Value;
+        internal readonly long AdmissionClaims = engine.AdmissionClaims;
+        internal readonly long ParentPromptTokens = EstimateContextTokens(parent.PromptChars,
+            attempt.Generation.Settings.Scheduler.CharsPerTokenEstimate);
+        internal readonly UsefulWorkMode Mode = parent.Ticket.IsStreamingRequest ? UsefulWorkMode.Streaming : UsefulWorkMode.Buffered;
         internal bool Deferred;
         internal bool ReturnReady;
         internal long? ContendedSince;
+        internal long? DemandUnobservedSince;
         internal TimeSpan ContendedTime;
         internal long CompletedRolls;
         internal TimeSpan NextRollTime = interval;
@@ -292,14 +299,15 @@ public sealed partial class RouterCore
         SignalDispatch();
     }
 
-    private void MaintainToolContinuations(ConfigurationGeneration generation, QueueRound[]? round = null)
+    private void MaintainToolContinuations(ConfigurationGeneration generation, QueueRound[]? round = null,
+        GroupComparisonRound? comparisons = null)
     {
         if (_toolContinuationDomains is not { Count: > 0 } domains) return;
         var now = _clock.GetTimestamp();
         foreach (var (key, domain) in domains)
         {
             if (domain.Offer is { } offer && CheckToolOffer(offer, domain, now) && round is not null)
-                RollForToolContinuation(offer, domain, now, round);
+                RollForToolContinuation(offer, domain, now, round, comparisons);
             if (domain.Offer is null && !HasProtectedToolContender(key, domain.ProtectedThrough, generation))
                 domains.Remove(key);
         }
@@ -311,15 +319,23 @@ public sealed partial class RouterCore
         var earliest = Timeout.InfiniteTimeSpan;
         if (_toolContinuationDomains is { } domains)
             foreach (var domain in domains.Values)
-                if (domain.Offer is { ContendedSince: not null } offer)
+                if (domain.Offer is { } offer)
                 {
-                    var remaining = offer.NextRollTime - ToolContentionElapsed(offer, now);
-                    if (remaining <= TimeSpan.Zero)
+                    TimeSpan remaining;
+                    if (offer.DemandUnobservedSince is { } retry)
                     {
-                        // Once the draw is due, the pending take or its eligibility change wakes dispatch.
-                        if (offer.ReturnReady) continue;
-                        remaining = TimeSpan.Zero;
+                        var interval = offer.Interval < s_toolDemandRetry ? offer.Interval : s_toolDemandRetry;
+                        remaining = interval - _clock.GetElapsedTime(retry, now);
                     }
+                    else if (offer.ContendedSince is not null)
+                    {
+                        remaining = offer.NextRollTime - ToolContentionElapsed(offer, now);
+                        // A pending exact return or its eligibility change wakes dispatch.
+                        if (remaining <= TimeSpan.Zero && offer.ReturnReady) continue;
+                    }
+                    else continue;
+
+                    if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
                     if (earliest == Timeout.InfiniteTimeSpan || remaining < earliest) earliest = remaining;
                 }
         if (_toolContinuationTimer is { } timer) timer.Change(earliest, Timeout.InfiniteTimeSpan);
@@ -333,6 +349,8 @@ public sealed partial class RouterCore
         _toolContinuationTimer?.Dispose();
         _toolContinuationTimer = null;
         _toolContinuationDomains?.Clear();
+        _activeMeasuredBatches?.Clear();
+        _lastQueuedGroupDiagnostic?.Clear();
         _piToolRuns?.Clear();
     }
 
@@ -391,32 +409,52 @@ public sealed partial class RouterCore
         return 0.8 + (weightedShare - 0.8) * Math.Min(1, completedRolls / 4d);
     }
 
-    private void RollForToolContinuation(ToolContinuationOffer offer, ToolContinuationDomain domain, long now, QueueRound[] round)
+    private void RollForToolContinuation(ToolContinuationOffer offer, ToolContinuationDomain domain, long now, QueueRound[] round,
+        GroupComparisonRound? comparisons)
     {
-        if (!offer.Engine.ReadDispatchObservation().HasCapacity)
+        if (round.Length == 0 || !offer.Engine.ReadDispatchObservation().HasCapacity)
         {
+            offer.DemandUnobservedSince = null;
+            offer.ReturnReady = false;
             StopToolIdleMeasurement(offer, now);
             return;
         }
 
+        // The router gate is already held. Exact admission can take its gate first
+        // and then need this one. A busy admission gate leaves demand unknown.
+        var admissionGate = _admission?.Gate;
+        if (admissionGate is not null && !Monitor.TryEnter(admissionGate))
+        {
+            offer.DemandUnobservedSince = now;
+            return;
+        }
+        offer.DemandUnobservedSince = null;
+
         double contenderWeight = 0;
         bool returnReady = false;
-        foreach (var queue in round)
-            foreach (var request in queue.Snapshot.Requests)
-            {
-                var demand = ReadToolDemand(request, offer);
-                if (demand == ToolDemand.None) continue;
-                if (IsFairnessOverdue(request))
+        try
+        {
+            foreach (var queue in round)
+                foreach (var request in queue.Snapshot.Requests)
                 {
-                    offer.Deferred = true;
-                    Interlocked.Increment(ref ToolContinuationMetrics.FairnessYields);
-                    EndToolOffer(domain, offer, now);
-                    return;
+                    var demand = ReadToolDemand(request, offer);
+                    if (demand == ToolDemand.None) continue;
+                    if (IsFairnessOverdue(request))
+                    {
+                        offer.Deferred = true;
+                        Interlocked.Increment(ref ToolContinuationMetrics.FairnessYields);
+                        EndToolOffer(domain, offer, now);
+                        return;
+                    }
+                    if (demand == ToolDemand.MatchingReturn) returnReady = true;
+                    else contenderWeight = Math.Max(contenderWeight,
+                        ToolWeight(request.PriorityNode.Priority, _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now)));
                 }
-                if (demand == ToolDemand.MatchingReturn) returnReady = true;
-                else contenderWeight = Math.Max(contenderWeight,
-                    ToolWeight(request.PriorityNode.Priority, _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now)));
-            }
+        }
+        finally
+        {
+            if (admissionGate is not null) Monitor.Exit(admissionGate);
+        }
 
         offer.ReturnReady = returnReady;
         if (contenderWeight == 0)
@@ -433,9 +471,53 @@ public sealed partial class RouterCore
         // A late wake observes one decision with current contenders. It cannot reconstruct intervening ticks.
         offer.NextRollTime = elapsed + offer.Interval;
         var toolWeight = ToolWeight(offer.ParentPriority ?? offer.Thread.Priority, TimeSpan.Zero);
-        var keep = ToolKeepProbability(offer.CompletedRolls++, toolWeight, contenderWeight);
-        if ((ToolRollForTests?.Invoke() ?? Random.Shared.NextDouble()) >= keep)
+        var completedRolls = offer.CompletedRolls++;
+        var keep = ToolKeepProbability(completedRolls, toolWeight, contenderWeight);
+        var measuredKeep = keep;
+        var group = offer.Domain as LocalLifecycleGroup;
+        GroupSchedulingObservation? advice = null;
+        if (completedRolls > 0 && group is not null && comparisons is not null)
+        {
+            comparisons.ToolGroups.Add(group);
+            advice = CompareGroup(offer.Generation, round, comparisons, group, offer);
+            if (advice is { Estimates.Length: > 1 })
+            {
+                var incumbent = advice.Estimates[0];
+                var challenger = advice.Estimates[MeasuredGroupScheduling.BestIndex(advice, start: 1)];
+                var gap = challenger.LastSeconds - incumbent.LastSeconds;
+                var scale = Math.Max(challenger.LastSeconds, incumbent.LastSeconds);
+                if (Math.Abs(gap) <= 0.000001)
+                {
+                    gap = challenger.MeanSeconds - incumbent.MeanSeconds;
+                    scale = Math.Max(challenger.MeanSeconds, incumbent.MeanSeconds);
+                }
+                if (scale > 0) measuredKeep = Math.Clamp(keep + Math.Clamp(gap / scale, -0.25, 0.25), 0, 1);
+            }
+        }
+        var draw = ToolRollForTests?.Invoke() ?? Random.Shared.NextDouble();
+        if (advice is not null)
+        {
+            var diagnostic = comparisons!.Diagnostics[^1];
+            comparisons.Diagnostics[^1] = diagnostic with
+            {
+                GroupScheduling = diagnostic.GroupScheduling! with
+                {
+                    BaselineKeepProbability = keep,
+                    MeasuredKeepProbability = measuredKeep,
+                    BaselineWouldKeep = draw < keep,
+                    MeasuredWouldKeep = draw < measuredKeep,
+                },
+            };
+        }
+        if (draw >= (comparisons?.Mode == GroupSchedulingMode.Measured ? measuredKeep : keep))
+        {
+            if (group is not null && comparisons?.Orders.GetValueOrDefault(group) is { } order &&
+                (order.First.Engine == offer.Engine.Name && order.First.Model == offer.Model))
+                comparisons.Orders.Remove(group);
             EndToolOffer(domain, offer, now, expired: true);
+        }
+        else if (group is not null)
+            comparisons?.Orders.Remove(group);
     }
 
     // Probe only live routes that baseline admission could take or accept as a drain. Unrelated

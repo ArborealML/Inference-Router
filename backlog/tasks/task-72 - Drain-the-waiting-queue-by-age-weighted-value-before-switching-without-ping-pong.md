@@ -7,7 +7,7 @@ status: In Progress
 assignee:
   - '@gpt-6.2-sol-scheduling'
 created_date: '2026-11-18T01:22:00Z'
-updated_date: '2026-12-04T03:31:00Z'
+updated_date: '2026-12-04T03:45:00Z'
 labels: []
 milestone: m-5
 dependencies:
@@ -25,7 +25,7 @@ ordinal: 72000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Implementing group scheduling against the measured transition and prompt-work history. The selected order minimizes the final reviewer completion time while retaining the original queue, authorization and overdue precedence.
+The scheduling implementer is correcting precedence and cache-reuse predictions in the measured group scheduler. The live comparison awaits a separate owner-approved window.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -48,5 +48,9 @@ Compare the same eligible cohort in resident-first and alternate-first order wit
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The earlier exact-ticket fixture verified separate session identities, expiry and alternate admission after physical release at e13ba1f. Its live host prefill and sustained switch rate remain unmeasured. Keep independent sessions, both starting residences, stable cohorts, actual prompt counters and matched queue deadlines in qualification. Measure the last completion with mean completion as a tiebreak. Retain every failure, overdue bypass and wait. Compare baseline and measured on the same build with identical arrivals, lane count and starting cache. Shadow diagnostics cannot establish the unchosen outcome. Structural fairness still applies. The cost-aware policy defaults off until separately approved live comparison.
+The baseline scheduler preserves distinct session identities, retires a completed physical HTTP use before admitting an alternate and passed the three offline deadline cases at e13ba1f. Sustained switch-rate proof and live host timings remain open.
+
+The opt-in policy compares the last completion and uses mean as a tie-breaker. Keep legacy batch-order controls, counterbalance workloads, preserve per-peer waits and count overdue bypass. Ordinary Pi reviewers must qualify through the actual streaming request handler. Sparse evidence keeps the baseline policy.
+
+Independent review of the initial candidate identified priority inversion across models, warm prefix credit after an intervening admission and incomplete eligibility rechecks before deferral. Fix and exercise all three before permitting measured-mode trials. The [hosted build](https://github.com/ArborealML/Inference-Router/actions/runs/47261088132) at 69ca362a also failed CA1861 on two constant arrays in the scheduling fixture. The scheduling implementer owns correction and the normal Release analyzer build. For paired trials keep initial cache, lanes and arrivals matched. Retain failures and overdue bypasses. The real capture window awaits owner approval.
 <!-- SECTION:NOTES:END -->
