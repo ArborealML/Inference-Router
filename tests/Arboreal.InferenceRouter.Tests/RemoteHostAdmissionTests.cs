@@ -296,6 +296,13 @@ public sealed class RemoteHostAdmissionTests
 
     private static EngineDefinition Engine(VerifiedDispatchTarget recipe) => InventoryEngine(recipe, null);
 
+    internal static (EngineDefinition Definition, RemoteHostEnrollment Enrollment) DormantEnrollmentForTests()
+    {
+        var recipe = Recipe("exact", "exact.model", 29129, 'A');
+        var manager = new ControlledManager("exact-domain", recipe, Guid.NewGuid(), initiallyReady: false);
+        return (Engine(recipe), manager.Enrollment);
+    }
+
     private static EngineDefinition InventoryEngine(VerifiedDispatchTarget recipe, HostInventoryHint? hint) => new()
     {
         Name = recipe.Engine, Endpoint = recipe.Endpoint, LifecycleOwner = EngineLifecycleOwner.External,

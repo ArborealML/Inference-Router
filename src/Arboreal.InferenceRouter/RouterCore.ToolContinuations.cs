@@ -10,6 +10,7 @@ public sealed partial class RouterCore
     private Dictionary<object, ToolContinuationDomain>? _toolContinuationDomains;
     private ITimer? _toolContinuationTimer;
     private long _toolContinuationRevision;
+    private static readonly TimeSpan s_toolDemandRetry = TimeSpan.FromMilliseconds(10);
     internal Action<TimeSpan>? ToolIdleMeasuredForTests;
     internal Func<double>? ToolRollForTests;
 
@@ -56,6 +57,7 @@ public sealed partial class RouterCore
         internal bool Deferred;
         internal bool ReturnReady;
         internal long? ContendedSince;
+        internal long? DemandUnobservedSince;
         internal TimeSpan ContendedTime;
         internal long CompletedRolls;
         internal TimeSpan NextRollTime = interval;
@@ -317,15 +319,23 @@ public sealed partial class RouterCore
         var earliest = Timeout.InfiniteTimeSpan;
         if (_toolContinuationDomains is { } domains)
             foreach (var domain in domains.Values)
-                if (domain.Offer is { ContendedSince: not null } offer)
+                if (domain.Offer is { } offer)
                 {
-                    var remaining = offer.NextRollTime - ToolContentionElapsed(offer, now);
-                    if (remaining <= TimeSpan.Zero)
+                    TimeSpan remaining;
+                    if (offer.DemandUnobservedSince is { } retry)
                     {
-                        // Once the draw is due, the pending take or its eligibility change wakes dispatch.
-                        if (offer.ReturnReady) continue;
-                        remaining = TimeSpan.Zero;
+                        var interval = offer.Interval < s_toolDemandRetry ? offer.Interval : s_toolDemandRetry;
+                        remaining = interval - _clock.GetElapsedTime(retry, now);
                     }
+                    else if (offer.ContendedSince is not null)
+                    {
+                        remaining = offer.NextRollTime - ToolContentionElapsed(offer, now);
+                        // A pending exact return or its eligibility change wakes dispatch.
+                        if (remaining <= TimeSpan.Zero && offer.ReturnReady) continue;
+                    }
+                    else continue;
+
+                    if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
                     if (earliest == Timeout.InfiniteTimeSpan || remaining < earliest) earliest = remaining;
                 }
         if (_toolContinuationTimer is { } timer) timer.Change(earliest, Timeout.InfiniteTimeSpan);
@@ -402,30 +412,49 @@ public sealed partial class RouterCore
     private void RollForToolContinuation(ToolContinuationOffer offer, ToolContinuationDomain domain, long now, QueueRound[] round,
         GroupComparisonRound? comparisons)
     {
-        if (!offer.Engine.ReadDispatchObservation().HasCapacity)
+        if (round.Length == 0 || !offer.Engine.ReadDispatchObservation().HasCapacity)
         {
+            offer.DemandUnobservedSince = null;
+            offer.ReturnReady = false;
             StopToolIdleMeasurement(offer, now);
             return;
         }
 
+        // The router gate is already held. Exact admission can take its gate first
+        // and then need this one. A busy admission gate leaves demand unknown.
+        var admissionGate = _admission?.Gate;
+        if (admissionGate is not null && !Monitor.TryEnter(admissionGate))
+        {
+            offer.DemandUnobservedSince = now;
+            return;
+        }
+        offer.DemandUnobservedSince = null;
+
         double contenderWeight = 0;
         bool returnReady = false;
-        foreach (var queue in round)
-            foreach (var request in queue.Snapshot.Requests)
-            {
-                var demand = ReadToolDemand(request, offer);
-                if (demand == ToolDemand.None) continue;
-                if (IsFairnessOverdue(request))
+        try
+        {
+            foreach (var queue in round)
+                foreach (var request in queue.Snapshot.Requests)
                 {
-                    offer.Deferred = true;
-                    Interlocked.Increment(ref ToolContinuationMetrics.FairnessYields);
-                    EndToolOffer(domain, offer, now);
-                    return;
+                    var demand = ReadToolDemand(request, offer);
+                    if (demand == ToolDemand.None) continue;
+                    if (IsFairnessOverdue(request))
+                    {
+                        offer.Deferred = true;
+                        Interlocked.Increment(ref ToolContinuationMetrics.FairnessYields);
+                        EndToolOffer(domain, offer, now);
+                        return;
+                    }
+                    if (demand == ToolDemand.MatchingReturn) returnReady = true;
+                    else contenderWeight = Math.Max(contenderWeight,
+                        ToolWeight(request.PriorityNode.Priority, _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now)));
                 }
-                if (demand == ToolDemand.MatchingReturn) returnReady = true;
-                else contenderWeight = Math.Max(contenderWeight,
-                    ToolWeight(request.PriorityNode.Priority, _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now)));
-            }
+        }
+        finally
+        {
+            if (admissionGate is not null) Monitor.Exit(admissionGate);
+        }
 
         offer.ReturnReady = returnReady;
         if (contenderWeight == 0)

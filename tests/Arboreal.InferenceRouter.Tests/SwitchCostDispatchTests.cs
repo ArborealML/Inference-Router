@@ -482,6 +482,7 @@ public sealed partial class SwitchCostDispatchTests
         private readonly DockerLifecycleProvider _provider;
         private readonly RouterCore _router;
         private readonly WebApplication? _app;
+        private readonly InProcessHostManager? _hostManager;
         private readonly Dictionary<string, int> _activationMs;
         private readonly List<(string Model, string Profile)> _launches = [];
         private (string Id, string Model, string Profile)? _container;
@@ -491,6 +492,8 @@ public sealed partial class SwitchCostDispatchTests
         internal EngineRuntime Engine => _router.Engines["fixture"];
         internal RouterCore Router => _router;
         internal WebApplication PiIngress => _app ?? throw new InvalidOperationException("The fixture has no chat endpoint.");
+        internal object ExactAdmissionGate => _hostManager?.Admission.Gate ??
+            throw new InvalidOperationException("The fixture has no exact admission.");
         internal IReadOnlyList<string> DaemonRequests => _daemon.Requests;
         internal IReadOnlyList<string> ApplicationRoutes => _http.SeenRoutes;
         internal HttpStatusCode StopStatus { get; set; } = HttpStatusCode.NoContent;
@@ -503,7 +506,8 @@ public sealed partial class SwitchCostDispatchTests
         internal string[] NativeLaunches() => [.. _launches.Select(static row => row.Model)];
 
         internal SwitchRig(int aLoadMs, int bLoadMs, bool servingLadder = true, ExactTicketAdmission? admission = null,
-            SchedulerConfig? groupScheduler = null, int grace = 500, int cLoadMs = 10, bool withPiIngress = false)
+            SchedulerConfig? groupScheduler = null, int grace = 500, int cLoadMs = 10, bool withPiIngress = false,
+            bool mixedExactAdmission = false)
         {
             _activationMs = new Dictionary<string, int>(StringComparer.Ordinal)
             {
@@ -539,7 +543,14 @@ public sealed partial class SwitchCostDispatchTests
                 HttpHandlerFactory = _ => _http,
                 Scheduler = groupScheduler ?? new(),
             };
-            if (groupScheduler is not null) _http.TotalSlots = 1;
+            if (groupScheduler is not null || mixedExactAdmission) _http.TotalSlots = 1;
+            if (mixedExactAdmission)
+            {
+                var remote = RemoteHostAdmissionTests.DormantEnrollmentForTests();
+                config.Engines = config.Engines.Append(KeyValuePair.Create(remote.Definition.Name, remote.Definition))
+                    .ToDictionary(StringComparer.Ordinal);
+                _hostManager = new InProcessHostManager([], remotes: [remote.Enrollment]);
+            }
             _provider = new DockerLifecycleProvider(docker, engine.Name, _daemon);
             if (withPiIngress)
             {
@@ -551,7 +562,7 @@ public sealed partial class SwitchCostDispatchTests
             }
             else
                 _router = new RouterCore(config, scheduler: null, events: null, clock: Clock,
-                                         lifecycleFactory: _ => _provider, admission: admission);
+                                         lifecycleFactory: _ => _provider, admission: admission, hostManager: _hostManager);
         }
 
         private static EngineModelDefinition MeasuredModel(string name, bool servingLadder) => new()
@@ -877,8 +888,21 @@ public sealed partial class SwitchCostDispatchTests
     private sealed class TestClock : TimeProvider
     {
         private long _timestamp;
+        private int _observerThread;
+        private Action? _observeNextTimestamp;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-        public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
+        public override long GetTimestamp()
+        {
+            if (Environment.CurrentManagedThreadId == Volatile.Read(ref _observerThread))
+                Interlocked.Exchange(ref _observeNextTimestamp, null)?.Invoke();
+            return Interlocked.Read(ref _timestamp);
+        }
+
+        internal void ObserveNextTimestamp(Action observe)
+        {
+            _observeNextTimestamp = observe;
+            Volatile.Write(ref _observerThread, Environment.CurrentManagedThreadId);
+        }
         public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(GetTimestamp());
         internal void Advance(TimeSpan elapsed) => Interlocked.Add(ref _timestamp, elapsed.Ticks);
         internal void Set(TimeSpan elapsed) => Interlocked.Exchange(ref _timestamp, elapsed.Ticks);

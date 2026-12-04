@@ -410,6 +410,66 @@ public sealed partial class SwitchCostDispatchTests
         Assert.DoesNotContain(rig.Router.Events.Replay(0), static row => row.Kind == "scheduler.group_comparison");
     }
 
+    [Fact(Timeout = 20_000)]
+    public async Task GroupSchedulingToolDemandDefersTheDueDrawWhileExactAdmissionNeedsTheRouterGate()
+    {
+        await using var rig = new SwitchRig(83, 83, grace: 20, mixedExactAdmission: true);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        Assert.Null(rig.Router.LocalGroup("fixture"));
+        await rig.LoadProfileAsync("a");
+        rig.ReplyWith(() => Reply($$"""{"model":"a","choices":[{"index":0,"message":{{ToolCall}},"finish_reason":"tool_calls"}]}"""));
+        var parent = await EnqueueGroupAsync(rig, "unscoped-tool", "a");
+        Assert.True(rig.Router.TryDispatchOnce());
+        await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => rig.Engine.Inflight == 0, ct);
+
+        rig.ReplyWith(() => Reply(GroupReply));
+        var peer = await EnqueueGroupAsync(rig, "contending-peer", "a");
+        Assert.False(rig.Router.TryDispatchOnce());
+        var rolls = 0;
+        rig.Router.ToolRollForTests = () =>
+        {
+            rolls++;
+            return 0.99;
+        };
+        rig.Clock.Advance(TimeSpan.FromMilliseconds(20));
+
+        var routerGateHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var exactGateHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var dispatch = Task.Run(() =>
+        {
+            rig.Clock.ObserveNextTimestamp(() => SwitchRig.Pause(routerGateHeld, exactGateHeld.Task));
+            return rig.Router.TryDispatchOnce();
+        }, ct);
+        await routerGateHeld.Task.WaitAsync(ct);
+        var holder = Task.Run(() => HoldExactGateThroughRouterPriorityChange(rig, exactGateHeld, ct), ct);
+        Assert.True(await holder.WaitAsync(ct), "The contending tool scan must release the router gate.");
+        Assert.False(await dispatch.WaitAsync(ct));
+        Assert.Equal(0, rolls);
+        Assert.Equal(TicketState.Queued, peer.State);
+
+        Assert.True(rig.Router.TryDispatchOnce());
+        await peer.CompletionTask.WaitAsync(ct);
+        Assert.Equal(1, rolls);
+    }
+
+    private static bool HoldExactGateThroughRouterPriorityChange(SwitchRig rig, TaskCompletionSource entered,
+        CancellationToken ct)
+    {
+        lock (rig.ExactAdmissionGate)
+        {
+            var routerChange = Task.Run(() => rig.Router.SetThreadPriority("contending-peer", ThreadPriority.Normal()), ct);
+            entered.TrySetResult();
+            try
+            {
+                routerChange.WaitAsync(TimeSpan.FromSeconds(2), ct).GetAwaiter().GetResult();
+                return true;
+            }
+            catch (TimeoutException) { return false; }
+        }
+    }
+
     private sealed record GroupPeer(string Name, int WaitMilliseconds, int FinishMilliseconds);
     private sealed record GroupWorkload(GroupPeer[] Peers, string[] Switches, int Draws,
         int PrefillMilliseconds, int IdleMilliseconds, GroupSchedulingObservation? Comparison);

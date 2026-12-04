@@ -2596,8 +2596,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   requires other eligible work that can dispatch or register a drain and needs the reserved lane.
   Pause the clock when no work contends and resume it when contention returns. Wakes and changes in
   which requests contend preserve the clock. A late wake makes one decision using current contenders
-  and starts the next interval from that decision. A matching return can finish its admission check
-  before a due draw, while the clock continues to account for peers waiting until it takes the lane.
+  and starts the next interval from that decision. When an independent exact-admission reader holds
+  its gate, AIR retries the demand check without consuming a draw or treating contention as absent.
+  A matching return can finish its admission check before a due draw, while the clock continues to
+  account for peers waiting until it takes the lane.
 
   The first draw keeps the lane with probability 80%. Each of the next four draws advances one quarter
   of the way from 80% to the offer's share of the combined weight of the offer and the strongest current
@@ -7114,8 +7116,10 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   distinct large integers, signed zero, and changed earlier message bytes.
   Advance a manual clock across contended ticks with controlled draws. Verify the initial 80%
   threshold, the later priority and age weights, handoff, and stable draw counts through repeated
-  wakes, late wakes and contender churn. Check that queue age overrides the draw, a verified return
-  can immediately follow a long parent, and other requests use spare lanes during the hold.
+  wakes, late wakes and contender churn. Hold the exact-admission gate while its reader needs the
+  router gate, then verify that the due draw waits for a readable contention scan. Check that queue age
+  overrides the draw, a verified return can immediately follow a long parent, and other requests use
+  spare lanes during the hold.
 
 - **Pi run cancellation** (`LocalLifecycleGroupTests.PiToolRun*`, `tools/pi-air/test_turn_selection.py`):
   freeze the scheduler clock and clear the preference while a peer waits. Cover an end before bind,
