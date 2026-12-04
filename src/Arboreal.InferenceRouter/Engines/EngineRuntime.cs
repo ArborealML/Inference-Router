@@ -1247,19 +1247,26 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             ? _switchHistory.EstimateTransition(incumbent, CostKey(target!), now)
             : null;
 
-    internal void ObserveFirstForward(SwitchServingProof? proof, string model, CancellationToken ct)
+    internal void ObserveFirstForward(SwitchServingProof? proof, string model, CancellationToken ct) =>
+        ObserveVerifiedForward(proof, model, forwardedAt: null, out _, ct);
+
+    internal bool ObserveVerifiedForward(SwitchServingProof? proof, string model, long? forwardedAt,
+        out bool first, CancellationToken ct)
     {
-        if (proof is null || proof.ForwardObserved || ct.IsCancellationRequested ||
-            !string.Equals(proof.Target.CanonicalModel, model, StringComparison.OrdinalIgnoreCase))
-            return;
+        first = false;
+        if (proof is null || proof.ForwardObserved && forwardedAt is null || ct.IsCancellationRequested ||
+            !string.Equals(proof.Target.CanonicalModel, model, StringComparison.OrdinalIgnoreCase)) return false;
         lock (_transitionGate)
         {
             var cap = Capability;
             if (_stopped || ct.IsCancellationRequested || !cap.Healthy || cap.SwitchingToward is not null ||
-                !ReferenceEquals(cap.SwitchProof, proof) || proof.ForwardObserved)
-                return;
-            _switchHistory.TryAttachFirstForward(proof.Attempt, _clock.GetTimestamp());
-            proof.MarkForwardObserved();
+                !ReferenceEquals(cap.SwitchProof, proof)) return false;
+            if (!proof.ForwardObserved)
+            {
+                first = _switchHistory.TryAttachFirstForward(proof.Attempt, forwardedAt ?? _clock.GetTimestamp());
+                proof.MarkForwardObserved();
+            }
+            return true;
         }
     }
 
@@ -1832,7 +1839,11 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
             SwitchEnd.RouterStopped => SwitchAttemptOutcome.Cancelled,
             _ => SwitchAttemptOutcome.Failed,
         };
-        if (state.Timing?.TrySeal(outcome) is { } record) _switchHistory.Add(record);
+        if (state.Timing?.TrySeal(outcome) is { } record)
+        {
+            _switchHistory.Add(record);
+            state.LocalOwner?.Timing?.ObserveAttempt(record);
+        }
     }
 
     /// <summary>Why the prove-health loop ended without readiness, as its last poll saw it: the category the

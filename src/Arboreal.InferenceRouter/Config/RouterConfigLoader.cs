@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Arboreal.InferenceRouter.Lifecycle;
 using Tomlyn;
@@ -315,6 +316,13 @@ public static class RouterConfigLoader
         if (dto.Scheduler is { } sched)
         {
             var sc = new SchedulerConfig();
+            if (sched.MeasurementHistoryPath is { } historyPath)
+            {
+                _ = PhysicalTimingHistory.ValidatePath(historyPath);
+                sc.MeasurementHistoryPath = historyPath;
+                sc.MeasurementCompatibility = Convert.ToHexString(SHA256.HashData(
+                    JsonSerializer.SerializeToUtf8Bytes(dto, ConfigJsonContext.Default.ConfigDto)));
+            }
             if (sched.PrefixAffinityThresholdChars is { } v1) sc.PrefixAffinityThresholdChars = v1;
             if (sched.AffinityWeight is { } v2) sc.AffinityWeight = v2;
             if (sched.PrefillCostAlpha is { } v3) sc.PrefillCostAlpha = v3;

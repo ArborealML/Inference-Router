@@ -504,6 +504,7 @@ public sealed partial class RouterCore
             if (end is null && ticket.WriterDurable && ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
                 end = "policy_group_unavailable";
             ticket.DeferredQueueEnd = end;
+            if (end is null && MatchToolReturnSample(queued)) ArmToolReturnSampleTimer(_clock.GetTimestamp());
             // The router gate excludes exact take, queue cancellation and shutdown across the cut.
             if (_queues.TryGetValue(ticket.Model, out var queue))
             {

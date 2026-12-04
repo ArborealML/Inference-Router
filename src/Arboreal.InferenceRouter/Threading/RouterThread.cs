@@ -222,6 +222,46 @@ public sealed class RouterTicket
     private readonly object _hooks = new();
     private bool _queueWaitEnded;
     private SemanticStreamObserver? _streamObserver;
+    private RouterCore.PhysicalUsefulWork? _usefulWork;
+
+    internal bool HasUsefulWorkFor(HttpResponseMessage response) =>
+        Volatile.Read(ref _usefulWork) is { } work && ReferenceEquals(Volatile.Read(ref work.Response), response);
+
+    internal bool AttachUsefulWork(RouterCore.PhysicalUsefulWork work)
+    {
+        lock (_hooks)
+        {
+            if (IsTerminal || _usefulWork is not null) return false;
+            Volatile.Write(ref _usefulWork, work);
+            return true;
+        }
+    }
+
+    internal void BindUsefulWorkResponse(RouterCore.PhysicalUsefulWork expected, HttpResponseMessage response)
+    {
+        lock (_hooks)
+            if (!IsTerminal && ReferenceEquals(_usefulWork, expected)) Volatile.Write(ref expected.Response, response);
+    }
+
+    internal void AddBufferedUsefulWork(InferenceWorkEvidence evidence)
+    {
+        lock (_hooks)
+            if (!IsTerminal && _usefulWork is { } work) work.Evidence = evidence;
+    }
+
+    internal (RouterCore.PhysicalUsefulWork Work, InferenceWorkEvidence Evidence, PhysicalTimingOutcome StreamOutcome)?
+        TakeUsefulWork(RouterCore.PhysicalUsefulWork? expected)
+    {
+        if (Volatile.Read(ref _usefulWork) is null) return null;
+        lock (_hooks)
+        {
+            if (_usefulWork is not { } work || (expected is not null && !ReferenceEquals(work, expected))) return null;
+            Volatile.Write(ref _usefulWork, null);
+            Volatile.Write(ref work.Response, null);
+            return (work, work.Evidence, work.StreamOutcome);
+        }
+    }
+
     private bool _streamRefused;
     internal bool PendingEnqueuePublication;
     internal string? DeferredQueueEnd;
@@ -247,6 +287,8 @@ public sealed class RouterTicket
             {
                 StreamObservation = _streamObserver?.Snapshot() ??
                     (_streamRefused ? SemanticStreamObservation.Failed : SemanticStreamObservation.Unknown);
+                if (_usefulWork is { } work && _streamObserver is { } observer)
+                    (work.Evidence, work.StreamOutcome) = observer.ReadUsefulWork();
                 _streamObserver = null;
             }
         }

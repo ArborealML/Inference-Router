@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.268)
+Status: draft, continuously revised (v0.12.269)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.269 — retain physical group switch, useful work and matching tool return timings in optional local history (§§5.5, 7, 14).
 - v0.12.268 — give an ordinary Pi run its own tool preference and release it on abort, settlement, or supersession (§§5.5, 6, 13.2, 14).
 - v0.12.267 — roll for a verified local tool return while eligible work waits for the same lane, with a priority- and age-weighted handoff and no parent service cutoff (§§5.5, 7, 14).
 - v0.12.266 — give the oldest eligible overdue ticket its next competing admission or legal drain across model queues and priority classes (§§5.5, 7, 14).
@@ -2694,6 +2695,29 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   before reaching the engine. The timestamp supplies diagnostic timing only. Host drain, switch-rate
   bounds, verified responder identity and batching have their own work (§5.3.1 and §13.3). History
   expires on router restart.
+- **Physical timing history.** AIR can retain measurements for ordinary requests that switch a
+  router-owned local group. It measures drain from intent to the last physical release. It records
+  sibling teardown, released uses and the number of acknowledged sibling stops. It records target launch through
+  readiness from the same switch attempt. Total group time starts at drain intent or activation ownership.
+  Activation time starts when the request owns the group after any drain. Both measures include inventory
+  checks, preflight, and recovery before readiness. The transition keeps available
+  observations on failure.
+  Confirmed fresh native starts are marked separately from other startup outcomes.
+
+  The first forward attaches to the current serving proof once. AIR keeps its outcome even if a
+  later request succeeds. A stream records the first observed prompt processing progress and the
+  first semantic output. These stream times are observations at the relay. A slow client can delay
+  them when the relay must wait for output buffer space. AIR marks samples that had to wait.
+  A buffered reply can establish useful output when the body finishes.
+  Provider-reported prompt processing duration, processed tokens, and reused tokens remain absent
+  when the invocation supplies no consistent evidence. AIR uses response fields for that request.
+  It does not infer prompt processing start from response duration. [llama.cpp server fields](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+
+  A named tool turn can supply a separate measurement from parent settlement to a matching child
+  enqueue. AIR measures returns even when the lane hold is disabled. A ten-minute observation window
+  limits pending matches. If no matching request arrives, AIR keeps the elapsed lower bound.
+  If the matching request arrived before settlement, AIR records that outcome separately.
+  An explicit Pi run scopes the matching request. Ending the run closes its observation window.
 - **Fairness**: within a class, `SubPriority` then FIFO; a `Weight` limits
   how many in-flight requests a thread may hold concurrently
   (`maxInflight = ceil(Weight)`), so heavy threads can't monopolize slots.
@@ -4702,6 +4726,14 @@ intended image on that daemon. Keep the endpoint port and `host_port` aligned fo
 binding. The [shipped native example](samples/router.native-docker.toml) illustrates these fields.
 Reproducing every legacy selector configuration is tracked in TASK-111.
 
+Set `scheduler.measurement_history_path` to opt in to physical timing history. Use a file in an
+existing directory that only the router operator can access. Omit this setting to disable the history.
+For an offline baseline, set the path in an ordinary router configuration that uses fake backends.
+AIR writes up to 128 rows per type, records evictions at that limit, and retains observations for 24 hours. Writes run outside the request
+path and replace the file after serialization. A restart loads only compatible measurements.
+The file contains route identifiers, durations, counts and outcomes. AIR keeps prompts, response text,
+thread identifiers and raw monotonic clock values out of the file.
+
 ```toml
 listen = "http://127.0.0.1:8321"
 default_model = "example.chat-v1"
@@ -4710,6 +4742,7 @@ auto_switch = true  # allow the router to load a catalog model through its lifec
 [scheduler]
 max_inflight_per_engine = 4
 fairness_wait_ms = 120000
+# measurement_history_path = "/var/lib/air/measurements.json"
 
 [engine.strata]
 kind = "openai-compatible"
@@ -7005,6 +7038,10 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   the existing generation. Cover exact conditional framing, credential precedence, malformed
   replies, and safe error reporting.
 
+- **Physical timing history** (`PhysicalTimingHistoryTests`, `LocalLifecycleGroupTests.PhysicalTiming*`):
+  controlled clocks measure drain, sibling stop, readiness, first forward and useful output.
+  The fixtures distinguish missing progress, failed first forwards, natural tool returns and censored
+  returns. A saved history retains bounded compatible durations across restart.
 - **Overdue admission** (`IndependentProgressTests.Fairness*`): a manual clock pins
   the threshold at exact take and the next age wake without polling. Competing models and
   priority classes use original enqueue order. A legal cold drain protects its oldest
