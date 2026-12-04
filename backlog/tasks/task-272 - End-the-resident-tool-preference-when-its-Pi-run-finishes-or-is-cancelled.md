@@ -1,11 +1,11 @@
 ---
 id: TASK-272
 title: End the resident tool preference when its Pi run finishes or is cancelled
-status: Testing
+status: Done
 assignee:
-  - '@gpt-6.2-sol-scheduling'
+  - '@gpt-6.2-astra'
 created_date: '2026-12-04T02:45:00Z'
-updated_date: '2026-12-04T03:04:00Z'
+updated_date: '2026-12-04T03:49:00Z'
 labels: []
 milestone: m-5
 dependencies: []
@@ -37,9 +37,9 @@ A finished agent run releases its scheduling preference on the same wake while t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Retries and tool returns retain the run ID while fresh prompts and child runs are isolated.
-- [ ] #2 Cancellation during a held tool and normal settlement clear only the matching run before the next scheduling tick.
-- [ ] #3 Duplicate, stale, unauthorized and cleanup-racing end signals preserve correct ownership. Clients without a run ID retain existing behavior.
+- [x] #1 Retries and tool returns retain the run ID while fresh prompts and child runs are isolated.
+- [x] #2 Cancellation during a held tool and normal settlement clear only the matching run before the next scheduling tick.
+- [x] #3 Duplicate, stale, unauthorized and cleanup-racing end signals preserve correct ownership. Clients without a run ID retain existing behavior.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -51,7 +51,5 @@ Pin the optional wire contract and actual Pi abort boundary. Bind the signal to 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Independent design review found an end-before-bind race. Register a bounded opaque handle before first dispatch. Ending a handle clears a matching offer and prevents a later cleanup or stale request from restoring it. Retain thread, transcript and lineage checks.
-
-Pinned run-ended candidate passed the independent real Pi RPC fixture for tool cancellation, registration races, retry reuse, child isolation and queued same-model supersession. Kestrel and physical-dispatch checks are running. The candidate is in independent code review.
+Merged in [the Pi run-end change](https://github.com/ArborealML/Inference-Router/pull/221). The independent loopback HTTP/SSE check passed all six cases. Seven Pi RPC tests covered tool cancellation, retry identity, fresh user turns and isolated children. The final 88 Release checks passed, including stale and duplicate ends, cleanup races, scoping, fallback and physical release. The [Linux CI run](https://github.com/ArborealML/Inference-Router/actions/runs/47260124920) passed the full suite, native build and isolated executable checks. The fixture waits for physical release before simulating new contention. The live measurement window is a separate owner decision.
 <!-- SECTION:NOTES:END -->

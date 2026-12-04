@@ -566,6 +566,9 @@ public sealed partial class LocalLifecycleGroupTests
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
 
+        // Ticket settlement precedes physical release, which publishes the tool offer.
+        var group = router.LocalGroup("model")!;
+        await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle && router.Engines["model"].Inflight == 0, ct);
         var spare = await QueueContinuation(router, "spare", ParentMessage, ct);
         await spareAnswer.Entered.Task.WaitAsync(ct);
         var cold = await QueueContinuation(router, "switch", ParentMessage, ct, model: "alternate");
