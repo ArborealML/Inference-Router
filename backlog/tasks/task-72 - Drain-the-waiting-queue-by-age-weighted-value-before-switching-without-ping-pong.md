@@ -3,11 +3,11 @@ id: TASK-72
 title: >-
   Drain the waiting queue by age-weighted value before switching, without
   ping-pong
-status: Waiting
+status: In Progress
 assignee:
   - '@gpt-6.2-sol-scheduling'
 created_date: '2026-11-18T01:22:00Z'
-updated_date: '2026-12-04T03:02:00Z'
+updated_date: '2026-12-04T03:45:00Z'
 labels: []
 milestone: m-5
 dependencies:
@@ -25,7 +25,7 @@ ordinal: 72000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-The measurement implementation supplies the compatible timing samples for cost-aware admission. Qualify the existing cohort and sustained-arrival criteria against the measured group scheduler, retaining all safety and fairness guards.
+The scheduling implementer is correcting precedence and cache-reuse predictions in the measured group scheduler. The live comparison awaits a separate owner-approved window.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -48,9 +48,9 @@ Compare the same eligible cohort in resident-first and alternate-first order wit
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Review the built-in decision through real queue admission, exact take, readiness and send on one simulated native engine with four lanes. Cover both initial residences, stable per-session identities, a held stream, an inclusive age boundary and a separate expired request. Changing only measured switch history must change the observed launch. Prompt-character and prefix estimates do not establish measured prefill speed or cache reuse. Review requires trained and unknown switch costs, fixed batch membership, and incumbent recovery after mutation-free refusal. Live drain, enrollment, default expiry and sustained switch-rate proof remain open.
+The baseline scheduler preserves distinct session identities, retires a completed physical HTTP use before admitting an alternate and passed the three offline deadline cases at e13ba1f. Sustained switch-rate proof and live host timings remain open.
 
-The staged launcher preserved distinct session identities through ordinary AIR. In the fixed distinct-thread scheduling fixture, retiring the last physical HTTP use wakes the waiting alternate. All three offline deadline cases passed at e13ba1f. The corrected fixture observes disposal of the claimed timer while its callback is held and bounds caller cancellation. After release the handler runs once, with one terminal outcome and no second wake or rearm. Independent review closed both findings. Actual host prefill and sustained switch rate remain unmeasured.
+The opt-in policy compares the last completion and uses mean as a tie-breaker. Keep legacy batch-order controls, counterbalance workloads, preserve per-peer waits and count overdue bypass. Ordinary Pi reviewers must qualify through the actual streaming request handler. Sparse evidence keeps the baseline policy.
 
-For the measured policy freeze the eligible cohort, include all required return transitions and minimize time to the last completion. Use mean completion only on ties. Preserve the separately specified legacy batch-order controls. Compare against the same lifecycle and measurement build with baseline admission. Counterbalance workload order, initial cache and lane state. Preserve each peer wait, failure and censored run. Default activation requires repeatable makespan improvement, no additional overdue bypass and owner-approved live qualification.
+Independent review of the initial candidate identified priority inversion across models, warm prefix credit after an intervening admission and incomplete eligibility rechecks before deferral. Fix and exercise all three before permitting measured-mode trials. The [hosted build](https://github.com/ArborealML/Inference-Router/actions/runs/47261088132) at 69ca362a also failed CA1861 on two constant arrays in the scheduling fixture. The scheduling implementer owns correction and the normal Release analyzer build. Real trials require separate owner approval.
 <!-- SECTION:NOTES:END -->
