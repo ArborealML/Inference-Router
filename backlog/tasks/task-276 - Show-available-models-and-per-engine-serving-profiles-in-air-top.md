@@ -1,16 +1,27 @@
 ---
 id: TASK-276
 title: Show available models and per-engine serving profiles in air top
-status: In Progress
+status: Testing
 assignee:
   - '@gpt-6.2-sol-scheduling'
 created_date: '2026-12-04T07:07:00Z'
-updated_date: '2026-12-04T07:10:00Z'
+updated_date: '2026-12-04T07:21:00Z'
 labels: []
 milestone: m-5
 dependencies: []
 references:
   - src/Arboreal.InferenceRouter.Cli/TopScreen.cs
+modified_files:
+  - README.md
+  - SPEC.md
+  - src/Arboreal.InferenceRouter.Cli/AirTop.cs
+  - src/Arboreal.InferenceRouter.Cli/TopScreen.cs
+  - src/Arboreal.InferenceRouter.Cli/AirTop.Models.cs
+  - src/Arboreal.InferenceRouter/Monitoring/RouterMonitor.cs
+  - src/Arboreal.InferenceRouter/Monitoring/RouterMonitor.Catalog.cs
+  - tests/Arboreal.InferenceRouter.Tests/RouterMonitorTests.cs
+  - tests/Arboreal.InferenceRouter.Tests/RouterMonitorTests.Catalog.cs
+  - tools/air-top/check-navigation.py
 priority: high
 ordinal: 275000
 ---
@@ -37,5 +48,5 @@ Append ordinary tab 6. Read the existing admin catalog while visible using bound
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The existing admin catalog reports configured placements even when cold. Plan review confirmed placement keys and exact profile pairs, separate visible-only refresh, and clearing data on authorization denial. Retain tab numbers 1–5 in ordinary mode and existing scoped views.
+The isolated Release CLI terminal passed navigation, resize, model placement and profile readback. Release assembly 51f8c5d0 is in native packaging. The subsequent fixture-only adjustment qualifies narrow terminals. The [pull request](https://github.com/ArborealML/Inference-Router/pull/224) is in external review and hosted qualification.
 <!-- SECTION:NOTES:END -->
