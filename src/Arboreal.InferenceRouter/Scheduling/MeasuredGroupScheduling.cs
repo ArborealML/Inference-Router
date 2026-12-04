@@ -114,20 +114,22 @@ internal sealed class MeasuredGroupScheduling(PhysicalTimingSnapshot snapshot)
             var laneCount = Math.Min(route.AdmissionLanes!.Value, CohortLimit);
             var batchLanes = lanes[..laneCount];
             batchLanes.Fill(time);
-            // The incumbent cache can only survive the initial resident batch.
+            // A return can use the incumbent cache only before another resident job takes that lane.
+            var toolCanReuse = offerFirst;
             for (var i = 0; i < batch.Count; i++)
             {
                 if (arrivalInBatch && arrival <= Earliest(batchLanes))
                 {
-                    total += FinishWork(batchLanes, arrival!.Value, offerFirst ? tool!.Value.WarmSeconds : tool!.Value.ColdSeconds);
+                    total += FinishWork(batchLanes, arrival!.Value, toolCanReuse ? tool!.Value.WarmSeconds : tool!.Value.ColdSeconds);
                     arrivalInBatch = false;
                     toolPending = false;
                 }
                 total += FinishWork(batchLanes, time, batch[i].ColdSeconds);
+                toolCanReuse = false;
             }
             if (arrivalInBatch || toolPending && route == resident && arrival <= Latest(batchLanes))
             {
-                total += FinishWork(batchLanes, arrival!.Value, offerFirst ? tool!.Value.WarmSeconds : tool!.Value.ColdSeconds);
+                total += FinishWork(batchLanes, arrival!.Value, toolCanReuse ? tool!.Value.WarmSeconds : tool!.Value.ColdSeconds);
                 toolPending = false;
             }
             count += batch.Count;

@@ -14,6 +14,16 @@ public sealed partial class SwitchCostDispatchTests
         {"role":"assistant","content":null,"tool_calls":[{"id":"tool_0","type":"function","function":{"name":"read","arguments":"{}"}}]}
         """;
     private const string ToolReply = """{"role":"tool","tool_call_id":"tool_0","content":""}""";
+    private static readonly (string Model, int ServiceMs, int PrefillMs)[] s_threeTargetWork =
+        [("a", 40, 0), ("b", 40, 0), ("c", 40, 0)];
+
+    private static int ThirdTargetCosts(string source, string target) => (source, target) switch
+    {
+        ("a", "c") or ("c", "a") => 10,
+        ("a", "b") => 100,
+        _ => 200,
+    };
+
     private const string GroupReply = """{"choices":[{"index":0,"message":{"content":"done"},"finish_reason":"stop"}]}""";
 
     [Theory(Timeout = 20_000)]
@@ -24,8 +34,10 @@ public sealed partial class SwitchCostDispatchTests
         int gapMs, int switchMs, double secondDraw, bool challengerFirst, int makespan)
     {
         var result = await ObserveMeasuredToolWorkload(GroupSchedulingMode.Measured, gapMs, switchMs, secondDraw);
-        Assert.Equal(challengerFirst ? new[] { "challenger", "tool" } : ["tool", "challenger"], result.Peers.Select(peer => peer.Name));
-        Assert.Equal(challengerFirst ? new[] { "b", "a" } : ["b"], result.Switches);
+        string[] expectedOrder = challengerFirst ? ["challenger", "tool"] : ["tool", "challenger"];
+        string[] expectedSwitches = challengerFirst ? ["b", "a"] : ["b"];
+        Assert.Equal(expectedOrder, result.Peers.Select(peer => peer.Name));
+        Assert.Equal(expectedSwitches, result.Switches);
         Assert.Equal(challengerFirst ? 30 : 0, result.PrefillMilliseconds);
         Assert.Equal(challengerFirst ? 40 : gapMs, result.IdleMilliseconds);
         Assert.Equal(makespan, result.Peers[^1].FinishMilliseconds);
@@ -82,6 +94,65 @@ public sealed partial class SwitchCostDispatchTests
         Assert.Equal(0.454, comparison.Estimates[0].LastSeconds, precision: 6);
         Assert.Equal(0.442, comparison.Estimates[1].LastSeconds, precision: 6);
         Assert.Equal([new("challenger", 40, 170), new("tool", 0, 560)], result.Peers);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task GroupSchedulingResidentPeerInvalidatesTheDelayedToolsWarmPrefix()
+    {
+        var result = await ObserveMeasuredToolWorkload(GroupSchedulingMode.Measured, 400, 90, 0.715, withResidentPeer: true);
+        var comparison = Assert.IsType<GroupSchedulingObservation>(result.Comparison);
+        Assert.Equal(3, comparison.CohortSize);
+        Assert.Equal(0.56, comparison.Estimates[0].LastSeconds, precision: 6);
+        Assert.Equal(0.43, comparison.Estimates[1].LastSeconds, precision: 6);
+        Assert.Equal([new("challenger", 40, 170), new("resident-peer", 170, 330), new("tool", 0, 470)], result.Peers);
+        Assert.Equal(["b", "a"], result.Switches);
+        Assert.Equal(60, result.PrefillMilliseconds);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task GroupSchedulingUsesBaselineWhenOnlyTheReverseTransitionIsMissing()
+    {
+        var result = await ObserveMeasuredToolWorkload(GroupSchedulingMode.Measured, 400, 90, 0.715, missingReverse: true);
+        Assert.Equal("insufficient_evidence", result.Comparison?.Outcome);
+        Assert.Equal([new("tool", 0, 440), new("challenger", 440, 570)], result.Peers);
+    }
+
+    [Fact]
+    public void GroupSchedulingPredictsAFullTwoLaneWaveBeforeSwitching()
+    {
+        using var directory = new GroupHistoryFixture();
+        var settings = directory.Seed(GroupSchedulingMode.Shadow, [("a", 40, 0), ("b", 40, 0)], static (_, _) => 90,
+            lanes: 2);
+        using var file = File.OpenRead(settings.MeasurementHistoryPath!);
+        var data = JsonSerializer.Deserialize(file, PhysicalTimingJson.Default.PhysicalTimingFile)!;
+        var a = data.Snapshot.UsefulWork.First(row => row.Route.Model == "a").Route;
+        var b = data.Snapshot.UsefulWork.First(row => row.Route.Model == "b").Route;
+        var comparison = new MeasuredGroupScheduling(data.Snapshot).Compare(a,
+            [new(a, UsefulWorkMode.Buffered, 10), new(a, UsefulWorkMode.Buffered, 10), new(b, UsefulWorkMode.Buffered, 10)],
+            opportunity: null, "shadow");
+        Assert.Equal(0.17, comparison.Estimates[0].LastSeconds, precision: 6);
+        Assert.Equal(0.26, comparison.Estimates[1].LastSeconds, precision: 6);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(null)]
+    public void GroupSchedulingRequiresConfirmedUnblockedRelayForStreamService(bool? backpressure)
+    {
+        using var directory = new GroupHistoryFixture();
+        var settings = directory.Seed(GroupSchedulingMode.Shadow, [("a", 40, 0), ("b", 40, 0)], static (_, _) => 90,
+            withStreamSamples: true);
+        using var file = File.OpenRead(settings.MeasurementHistoryPath!);
+        var data = JsonSerializer.Deserialize(file, PhysicalTimingJson.Default.PhysicalTimingFile)!;
+        var a = data.Snapshot.UsefulWork.First(row => row.Route.Model == "a").Route;
+        var b = data.Snapshot.UsefulWork.First(row => row.Route.Model == "b").Route;
+        var samples = data.Snapshot.UsefulWork.Select(row => row.Mode == UsefulWorkMode.Streaming
+            ? row with { RelayBackpressure = backpressure }
+            : row).ToArray();
+        var comparison = new MeasuredGroupScheduling(data.Snapshot with { UsefulWork = samples }).Compare(a,
+            [new(a, UsefulWorkMode.Streaming, 10), new(b, UsefulWorkMode.Buffered, 10)], opportunity: null, "shadow");
+        Assert.Equal("insufficient_evidence", comparison.Outcome);
+        Assert.Empty(comparison.Estimates);
     }
 
     [Fact(Timeout = 20_000)]
@@ -148,13 +219,7 @@ public sealed partial class SwitchCostDispatchTests
     public async Task GroupSchedulingUsesOneFixedCohortAcrossThreeTargetsAndFinishesTheWinningBatch()
     {
         using var directory = new GroupHistoryFixture();
-        var settings = directory.Seed(GroupSchedulingMode.Measured, [("a", 40, 0), ("b", 40, 0), ("c", 40, 0)],
-            static (source, target) => (source, target) switch
-            {
-                ("a", "c") or ("c", "a") => 10,
-                ("a", "b") => 100,
-                _ => 200,
-            });
+        var settings = directory.Seed(GroupSchedulingMode.Measured, s_threeTargetWork, ThirdTargetCosts);
         await using var rig = new SwitchRig(3, 3, groupScheduler: settings, cLoadMs: 3);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = deadline.Token;
@@ -203,6 +268,88 @@ public sealed partial class SwitchCostDispatchTests
     }
 
     [Theory(Timeout = 20_000)]
+    [InlineData("a", false)]
+    [InlineData("b", false)]
+    [InlineData("b", true)]
+    public async Task GroupSchedulingMixedPriorityKeepsTheEarlierHighRankedWarmOrColdPeer(string firstModel, bool holdResident)
+    {
+        using var directory = new GroupHistoryFixture();
+        var settings = directory.Seed(GroupSchedulingMode.Measured, s_threeTargetWork, ThirdTargetCosts);
+        await using var rig = new SwitchRig(3, 3, groupScheduler: settings, cLoadMs: 3);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        await WarmGroupAsync(rig, ct);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        RouterTicket? busy = null;
+        if (holdResident)
+        {
+            rig.ReplyWith(() =>
+            {
+                SwitchRig.Pause(entered, release.Task);
+                return Reply(GroupReply);
+            });
+            busy = await EnqueueGroupAsync(rig, "busy", "a");
+            Assert.True(rig.Router.TryDispatchOnce());
+            await entered.Task.WaitAsync(ct);
+        }
+
+        try
+        {
+            var preferred = await EnqueueGroupAsync(rig, "earlier", firstModel, priority: ThreadPriority.Normal(10));
+            var other = await EnqueueGroupAsync(rig, "later", firstModel == "b" ? "a" : "b");
+            await EnqueueGroupAsync(rig, "measured-cheapest", "c");
+            _ = rig.Router.TryDispatchOnce();
+            Assert.DoesNotContain(rig.Router.Events.Replay(0), static row => row.Kind == "scheduler.group_comparison");
+            if (busy is not null)
+            {
+                Assert.Same(preferred, rig.Router.LocalGroup("fixture")!.ReadDrainInterest().Owner);
+                release.TrySetResult();
+                await busy.CompletionTask.WaitAsync(ct);
+                await ConfigReloadWireTests.WaitUntilAsync(() => rig.Router.LocalGroup("fixture")!.IsIdle, ct);
+                Assert.True(rig.Router.TryDispatchOnce());
+            }
+            await CompleteGroupAsync(rig, preferred, ct);
+            Assert.Equal(TicketState.Queued, other.State);
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task GroupSchedulingLetsResidentThroughWhenThePreferredColdPlacementLosesEligibility()
+    {
+        using var directory = new GroupHistoryFixture();
+        var settings = directory.Seed(GroupSchedulingMode.Measured, s_threeTargetWork, ThirdTargetCosts);
+        await using var rig = new SwitchRig(3, 3, groupScheduler: settings, cLoadMs: 3);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        await WarmGroupAsync(rig, ct);
+        var resident = await EnqueueGroupAsync(rig, "resident", "a");
+        var alternate = await EnqueueGroupAsync(rig, "second", "b");
+        var intended = await EnqueueGroupAsync(rig, "predicted-first", "c");
+        bool namedUse = false;
+        rig.Router.Events.Subscribe(row =>
+        {
+            if (row is { Kind: "scheduler.group_comparison", Reason: "challenger_first" })
+                namedUse = rig.Engine.TryReserveNamedUse(rig.Engine.ReadDispatchObservation());
+        });
+        try
+        {
+            Assert.True(rig.Router.TryDispatchOnce());
+            Assert.True(namedUse);
+            await CompleteGroupAsync(rig, resident, ct);
+            Assert.Equal(TicketState.Queued, alternate.State);
+            Assert.Equal(TicketState.Queued, intended.State);
+            Assert.Equal(["a"], rig.NativeLaunches());
+        }
+        finally
+        {
+            if (namedUse) rig.Engine.ReleaseNamedUse();
+        }
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData("a", 40, 0.74, 2)]
     [InlineData("b", 120_000, 0, 0)]
     public async Task GroupSchedulingKeepsSameModelAndOverdueAdmissionOnExistingRules(
@@ -237,10 +384,12 @@ public sealed partial class SwitchCostDispatchTests
         int PrefillMilliseconds, int IdleMilliseconds, GroupSchedulingObservation? Comparison);
 
     private static async Task<GroupWorkload> ObserveMeasuredToolWorkload(GroupSchedulingMode mode, int gapMs, int switchMs,
-        double secondDraw, int transitionSamples = 5, bool censoredSample = false)
+        double secondDraw, int transitionSamples = 5, bool censoredSample = false, bool withResidentPeer = false,
+        bool missingReverse = false)
     {
         using var directory = new GroupHistoryFixture();
-        var settings = directory.Seed(mode, [("a", 40, 30), ("b", 40, 0)], (_, _) => switchMs, gapMs, transitionSamples, censoredSample);
+        var settings = directory.Seed(mode, [("a", 40, 30), ("b", 40, 0)], (_, _) => switchMs, gapMs, transitionSamples, censoredSample,
+            missingReverse: missingReverse);
         await using var rig = new SwitchRig(switchMs - 7, switchMs - 7, groupScheduler: settings, grace: 20);
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = deadline.Token;
@@ -251,7 +400,7 @@ public sealed partial class SwitchCostDispatchTests
         var admitted = new Dictionary<string, int>(StringComparer.Ordinal);
         rig.Router.Events.Subscribe(value =>
         {
-            if (value.ThreadId is not ("challenger" or "tool")) return;
+            if (value.ThreadId is not ("challenger" or "resident-peer" or "tool")) return;
             if (value.Kind == "request.selected") admitted.Add(value.ThreadId, Now());
             if (value.Kind == "request.completed")
                 peers.Add(new(value.ThreadId, admitted[value.ThreadId] - (value.ThreadId == "tool" ? gapMs : 0), Now()));
@@ -269,6 +418,7 @@ public sealed partial class SwitchCostDispatchTests
             return Reply(GroupReply);
         });
         var challenger = await EnqueueGroupAsync(rig, "challenger", "b");
+        var resident = withResidentPeer ? await EnqueueGroupAsync(rig, "resident-peer", "a") : null;
         Assert.False(rig.Router.TryDispatchOnce());
         var draws = 0;
         rig.Router.ToolRollForTests = () => ++draws == 1 ? 0 : secondDraw;
@@ -279,9 +429,18 @@ public sealed partial class SwitchCostDispatchTests
         if (changed)
         {
             await CompleteGroupAsync(rig, challenger, ct);
-            Assert.False(rig.Router.TryDispatchOnce());
-            Assert.Equal(["b"], rig.NativeLaunches()[launchCount..]);
-            Assert.True(Now() < gapMs, "The fixture must check idle B before A exists.");
+            if (resident is null)
+            {
+                Assert.False(rig.Router.TryDispatchOnce());
+                Assert.Equal(["b"], rig.NativeLaunches()[launchCount..]);
+            }
+            else
+            {
+                Assert.True(rig.Router.TryDispatchOnce());
+                await CompleteGroupAsync(rig, resident, ct);
+                Assert.Equal(["b", "a"], rig.NativeLaunches()[launchCount..]);
+            }
+            Assert.True(Now() < gapMs, "The fixture must finish any known work before the tool arrives.");
         }
         rig.Clock.Set(start + TimeSpan.FromMilliseconds(gapMs));
         var child = await EnqueueGroupAsync(rig, "tool", "a", ToolPrompt + "," + ToolCall + "," + ToolReply);
@@ -324,10 +483,12 @@ public sealed partial class SwitchCostDispatchTests
         await ConfigReloadWireTests.WaitUntilAsync(() => group.TryReadIdleResident(out _, out _), ct);
     }
 
-    private static ValueTask<RouterTicket> EnqueueGroupAsync(SwitchRig rig, string thread, string model, string messages = ToolPrompt) =>
+    private static ValueTask<RouterTicket> EnqueueGroupAsync(SwitchRig rig, string thread, string model,
+        string messages = ToolPrompt, ThreadPriority? priority = null) =>
         rig.Router.EnqueueHttpAsync(thread, new InferenceRequest
         {
-            Model = model, Body = Encoding.UTF8.GetBytes($$"""{"model":"{{model}}","messages":[{{messages}}]}"""), Options = new(),
+            Model = model, Body = Encoding.UTF8.GetBytes($$"""{"model":"{{model}}","messages":[{{messages}}]}"""),
+            Options = new() { Priority = priority },
         }, CancellationToken.None);
 
     private static HttpResponseMessage Reply(string json) => new(HttpStatusCode.OK) { Content = new StringContent(json) };
@@ -338,7 +499,7 @@ public sealed partial class SwitchCostDispatchTests
 
         internal SchedulerConfig Seed(GroupSchedulingMode mode, (string Model, int ServiceMs, int PrefillMs)[] lengths,
             Func<string, string, int> switchMs, int gapMs = 0, int transitionSamples = 5, bool censoredSample = false,
-            bool withStreamSamples = false)
+            bool withStreamSamples = false, bool missingReverse = false, int lanes = 1)
         {
             const string compatibility = "group-policy-fixture";
             var path = Path.Combine(_directory.FullName, "measurements.json");
@@ -348,11 +509,11 @@ public sealed partial class SwitchCostDispatchTests
             var tools = new List<ToolReturnTiming>();
             foreach (var (model, service, prefill) in lengths)
             {
-                var route = Route(model);
+                var route = Route(model, lanes);
                 foreach (var (target, _, _) in lengths)
-                    if (target != model)
+                    if (target != model && !(missingReverse && model == "b" && target == "a"))
                         for (var i = 0; i < transitionSamples; i++)
-                            transitions.Add(new(Guid.NewGuid(), route, Route(target), now, PhysicalTimingOutcome.Complete,
+                            transitions.Add(new(Guid.NewGuid(), route, Route(target, lanes), now, PhysicalTimingOutcome.Complete,
                                 null, null, 0, Phase(switchMs(model, target) - 7), true,
                                 ActivationToReady: Phase(switchMs(model, target))));
                 for (var i = 0; i < 5; i++)
@@ -368,18 +529,18 @@ public sealed partial class SwitchCostDispatchTests
             if (gapMs > 0)
                 for (var i = 0; i < 5; i++)
                     tools.Add(censoredSample && i == 4
-                        ? new(Route("a"), now, ToolReturnOutcome.Censored, PhysicalTimingHistory.ToolReturnWindow)
-                        : new(Route("a"), now, ToolReturnOutcome.Returned, TimeSpan.FromMilliseconds(gapMs)));
+                        ? new(Route("a", lanes), now, ToolReturnOutcome.Censored, PhysicalTimingHistory.ToolReturnWindow)
+                        : new(Route("a", lanes), now, ToolReturnOutcome.Returned, TimeSpan.FromMilliseconds(gapMs)));
             using var file = File.Create(path);
             JsonSerializer.Serialize(file, new PhysicalTimingFile(1, compatibility,
                 new(transitions.ToArray(), work.ToArray(), tools.ToArray())), PhysicalTimingJson.Default.PhysicalTimingFile);
             return new() { MeasurementHistoryPath = path, MeasurementCompatibility = compatibility, GroupScheduling = mode,
-                MaxInflightPerEngine = 1, CharsPerTokenEstimate = 1 };
+                MaxInflightPerEngine = lanes, CharsPerTokenEstimate = 1 };
         }
 
         private static PhysicalTimingPhase Phase(int duration) => new(TimeSpan.FromMilliseconds(duration), PhysicalTimingOutcome.Complete);
 
-        private static PhysicalTimingRoute Route(string model) => new("device", "fixture", model, "p", 1_024, 1, 1);
+        private static PhysicalTimingRoute Route(string model, int lanes) => new("device", "fixture", model, "p", 1_024, lanes, lanes);
 
         public void Dispose() => _directory.Delete(recursive: true);
     }

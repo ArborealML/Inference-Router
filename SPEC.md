@@ -2732,10 +2732,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   idle resident and waits for each later batch to finish before switching. The work estimate
   combines the observed service interval with measured prompt processing scaled to the current
   payload's token estimate. Relay samples need evidence that the output buffer stayed available. It uses zero known reuse for ordinary queued payloads. An exact tool opportunity
-  on one physical lane with no intervening admission can use observed compatible reuse.
-  A concrete model or a single-placement selector can use an ordinary requested context
-  minimum. Protected, prepared, multiply placed, overdue, and otherwise incomparable work
-  retains ordinary admission. The calculation is bounded to 64 ready requests per physical group.
+  on one physical lane can use observed compatible reuse until another request takes the lane
+  in either the live history or the projected batch. A concrete model or a single-placement selector can use an ordinary requested context
+  minimum. Cohorts with differing class or subpriority retain ordinary admission. Protected,
+  prepared, multiply placed, overdue, and otherwise incomparable work retains ordinary admission. The calculation is bounded to 64 ready requests per physical group.
 
   A tool preference keeps its initial 80% draw. On later contended ticks with cross-model
   demand, compatible returned and censored intervals estimate the remaining return time
@@ -2749,8 +2749,9 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
 
   An estimate can order eligible queued work. The queue, thread, priority, configuration and
   physical resource checks remain authoritative at exact take. Protected peers and overdue
-  work retain precedence. A batch carries only still-eligible requests from the selected
-  cohort. It can yield when eligibility changes or an already-accepted drain owns capacity.
+  work retain precedence. Before deferring a competitor, AIR checks that the selected
+  batch still has an eligible route at the same priority. A batch carries only still-eligible
+  requests from the selected cohort. It can yield when eligibility changes or an already-accepted drain owns capacity.
   AIR starts switches only for current eligible queued demand and completes existing work
   before a switch.
 - **Fairness**: within a class, `SubPriority` then FIFO; a `Weight` limits
@@ -7094,6 +7095,8 @@ and cohort/residency hysteresis in the scheduler (§12.3 hook).
   Cover three target models, first-tick parity, exact matching returns, same-model and overdue
   peers, and the last completion taking precedence over the mean. Submit the resident request
   through the ordinary chat endpoint with a Pi-style thread, streaming response and context minimum.
+  Invalidate a preferred route after comparison. Cover mixed priorities at warm take and cold drain,
+  missing reverse history, a two-lane wave and loss of the tool prefix after another resident admission.
 - **Physical timing history** (`PhysicalTimingHistoryTests`, `LocalLifecycleGroupTests.PhysicalTiming*`):
   controlled clocks measure drain, sibling stop, readiness, first forward and useful output.
   The fixtures distinguish missing progress, failed first forwards, natural tool returns and censored

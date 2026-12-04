@@ -1138,6 +1138,14 @@ public sealed partial class RouterCore : IInferenceRouter
                 return new(TakeResult.QueueChanged);
             if (!AllowsOwnedRoute(candidate.Ticket, engine, model) || !OwnedPreparedFor(candidate.Ticket, engine, model))
                 return new(TakeResult.Ineligible);
+            if (selection.GroupOrder is { } order && (!order.Cohort.TryGetValue(candidate, out var item) ||
+                !GroupWinnerCanProgress(order, candidate, item.Route, engine, engine.ReadDispatchObservation(),
+                    completingBatch: order.BatchOwner is not null)))
+            {
+                // An earlier competitor may already have deferred to this placement.
+                SignalDispatch();
+                return new(TakeResult.RouteChanged);
+            }
             var now = _clock.GetTimestamp();
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             FairnessFence fairness = default;

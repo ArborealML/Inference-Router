@@ -17,13 +17,15 @@ public sealed partial class RouterCore
     }
 
     private sealed record GroupOrder(LocalLifecycleGroup Group, ConfigurationGeneration Generation,
-        long GroupRevision, long EnqueueSequence, long PriorityRevision,
+        long GroupRevision, long EnqueueSequence, long PriorityRevision, ThreadPriority Priority,
         Dictionary<EngineRuntime, EngineRuntime.DispatchObservation> Observations,
         Dictionary<QueuedRequest, GroupWorkItem> Cohort, GroupSchedulingEstimate First, QueuedRequest? BatchOwner = null)
     {
         internal bool Prefers(PhysicalTimingRoute route) => First.Engine == route.Engine && First.Model == route.Model;
         internal bool DefersPredecessor(QueuedRequest request, QueuedRequest earlier) =>
-            !ReferenceEquals(request.Thread, earlier.Thread) && Cohort.TryGetValue(earlier, out var item) && !Prefers(item.Route);
+            !ReferenceEquals(request.Thread, earlier.Thread) &&
+            earlier.PriorityNode.Priority == Priority && request.PriorityNode.Priority == Priority &&
+            Cohort.TryGetValue(earlier, out var item) && !Prefers(item.Route);
     }
 
     private GroupComparisonRound? OpenGroupComparisons(ConfigurationGeneration generation)
@@ -74,13 +76,8 @@ public sealed partial class RouterCore
 
         foreach (var (request, item) in prior.Cohort)
         {
-            if (!prior.Prefers(item.Route) || !IsPendingAndThreadAdmissible(request) ||
-                !_queues.TryGetValue(request.Ticket.Model, out var queue) || !queue.Contains(request) ||
-                !ReadTuningAdvice(request, engine).Allowed) continue;
-            var fit = ReadRouteFit(request, engine, observed, item.Route.Model);
-            if (PrefixAwareScheduler.DescribeTarget(request, fit, generation.Settings) is not { SwitchRequired: false } target) continue;
-            var probe = ProbeRoute(request, engine, target, observed, generation, item.Route.Model);
-            if (probe.Blocker is null or { Reason: "engine_concurrency_limit" })
+            if (prior.Prefers(item.Route) && GroupWinnerCanProgress(prior, request, item.Route, engine, observed,
+                completingBatch: true))
                 return prior with { GroupRevision = revision, Observations = new() { [engine] = observed } };
         }
         return null;
@@ -116,6 +113,7 @@ public sealed partial class RouterCore
         if (offer is not null) threads.Add(offer.Thread);
         var now = _clock.GetTimestamp();
         var holdLimit = TimeSpan.MaxValue;
+        ThreadPriority? priority = null;
         var hasResidentWork = false;
         var hasChallenger = false;
         foreach (var queue in round)
@@ -127,7 +125,9 @@ public sealed partial class RouterCore
                 // Measuring and changing an ordinary cross-model order must leave ordinary intra-model and
                 // independent routing intact. Ambiguous placement, policy or a shared thread falls back.
                 if (relevant != GroupWorkEligibility.Fixed || items.Count == MeasuredGroupScheduling.CohortLimit ||
-                    !threads.Add(request.Thread) || IsFairnessOverdue(request)) return null;
+                    !threads.Add(request.Thread) || IsFairnessOverdue(request) ||
+                    priority is { } existing && request.PriorityNode.Priority != existing) return null;
+                priority ??= request.PriorityNode.Priority;
                 if (item.Route == resident) hasResidentWork = true;
                 else hasChallenger = true;
                 items.Add(item);
@@ -159,7 +159,7 @@ public sealed partial class RouterCore
         var advice = new MeasuredGroupScheduling(snapshot).Compare(resident, items, pending, comparisons.ModeName);
         var best = MeasuredGroupScheduling.BestIndex(advice);
         var order = best < 0 ? null : new GroupOrder(group, generation, revision, _seq, _pendingPriorityRevision,
-            observations, cohort, advice.Estimates[best]);
+            priority!.Value, observations, cohort, advice.Estimates[best]);
         if (!GroupOrderIsCurrent(order)) return null;
         var stamp = (revision, _seq, _pendingPriorityRevision, advice.Outcome);
         if (offer is not null || _lastQueuedGroupDiagnostic?.GetValueOrDefault(group) != stamp)
@@ -250,16 +250,41 @@ public sealed partial class RouterCore
         if (baseline.Group is not { } group || (baseline.Blocker is not null && !baseline.Drain) ||
             comparisons?.Orders.GetValueOrDefault(group) is not { } proposed || !GroupOrderIsCurrent(proposed) ||
             !proposed.Cohort.TryGetValue(selection.Request, out var item) || item.Route.Engine != engine.Name ||
-            item.Route.Model != selection.Model || IsFairnessOverdue(selection.Request)) return baseline;
+            item.Route.Model != selection.Model || selection.Request.PriorityNode.Priority != proposed.Priority ||
+            IsFairnessOverdue(selection.Request)) return baseline;
         if (proposed.Prefers(item.Route))
         {
-            order = proposed;
+            if (GroupWinnerCanProgress(proposed, selection.Request, item.Route, engine, engine.ReadDispatchObservation(),
+                completingBatch: proposed.BatchOwner is not null))
+                order = proposed;
             return baseline;
         }
+        if (!proposed.Generation.Engines.TryGetValue(proposed.First.Engine, out var winner)) return baseline;
+        var observed = winner.ReadDispatchObservation();
         foreach (var (candidate, pending) in proposed.Cohort)
-            if (proposed.Prefers(pending.Route) && IsPendingAndThreadAdmissible(candidate) &&
-                _queues.TryGetValue(candidate.Ticket.Model, out var queue) && queue.Contains(candidate))
+            if (proposed.Prefers(pending.Route) && GroupWinnerCanProgress(proposed, candidate, pending.Route, winner, observed,
+                completingBatch: proposed.BatchOwner is not null))
                 return new(baseline.Profile, group, new("group_scheduling_batch", group.Name));
         return baseline;
+    }
+
+    private bool GroupWinnerCanProgress(GroupOrder order, QueuedRequest request, PhysicalTimingRoute route,
+        EngineRuntime engine, EngineRuntime.DispatchObservation observed, bool completingBatch)
+    {
+        if (request.PriorityNode.Priority != order.Priority || !IsPendingAndThreadAdmissible(request) || IsFairnessOverdue(request) ||
+            !_queues.TryGetValue(request.Ticket.Model, out var queue) || !queue.Contains(request) ||
+            !AllowsOwnedRoute(request.Ticket, engine, route.Model) || !OwnedPreparedFor(request.Ticket, engine, route.Model) ||
+            !ReadTuningAdvice(request, engine).Allowed) return false;
+        var generation = order.Generation;
+        var fit = ReadRouteFit(request, engine, observed, route.Model);
+        if (PrefixAwareScheduler.DescribeTarget(request, fit, generation.Settings) is not { } target) return false;
+        var probe = ProbeRoute(request, engine, target, observed, generation, route.Model);
+        if (!ReferenceEquals(probe.Group, order.Group)) return false;
+        if (!target.SwitchRequired)
+            return order.Group.IsResident(route.Engine, route.Model) &&
+                (probe.Blocker is null || completingBatch && probe.Blocker is { Reason: "engine_concurrency_limit" });
+        if (completingBatch || !HasLifecycleRoute(engine, route.Model)) return false;
+        var profile = probe.Profile ?? engine.GetProfile(route.Model, engine.DefaultServingTier(route.Model));
+        return profile?.Name == route.Profile && (probe.Blocker is null || probe.Drain);
     }
 }
