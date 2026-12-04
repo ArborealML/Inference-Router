@@ -7,7 +7,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-sol-scheduling'
 created_date: '2026-11-18T01:22:00Z'
-updated_date: '2026-11-21T04:13:00Z'
+updated_date: '2026-12-04T02:52:00Z'
 labels: []
 milestone: m-5
 dependencies:
@@ -15,6 +15,9 @@ dependencies:
   - TASK-25
   - TASK-51
   - TASK-71
+  - TASK-273
+references:
+  - src/Arboreal.InferenceRouter/RouterCore.ToolContinuations.cs
 priority: high
 ordinal: 72000
 ---
@@ -22,7 +25,7 @@ ordinal: 72000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Wake after the first physical queue-driven model switch. The continuing-arrivals experiment has an approved plan. Its timing values are experimental inputs. Implementation and measurements are parked.
+The measurement implementation supplies the compatible timing samples for cost-aware admission. Qualify the existing cohort and sustained-arrival criteria against the measured group scheduler, retaining all safety and fairness guards.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -39,7 +42,7 @@ Wake after the first physical queue-driven model switch. The continuing-arrivals
 ## Implementation Plan
 
 <!-- SECTION:PLAN:BEGIN -->
-Exercise two independent sessions on the same warm model, then different models with overlapping submissions. Retain session affinity where possible. Compare switch counts, queue waits and time to first output for the same arrivals. Use measured swap and prefill costs to choose eligible batches while preserving bounded wait. Separate router timing and backend observations from estimates. Reuse the first primary-host swap and Pi launcher work.
+Compare the same eligible cohort in resident-first and alternate-first order within its physical group. Include measured transitions, re-prefill and bounded estimates of service and tool return, with a sparse-data fallback. Preserve first draw, protected and overdue peers, authorization and exact-take rechecks. Observe shadow decisions without taking a draw. Compare both policies under fixed arrivals and repeated paired runs before activation. Live inference requires separate approval.
 <!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
