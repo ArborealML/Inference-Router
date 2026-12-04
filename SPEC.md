@@ -4113,10 +4113,10 @@ optional normalized-prefix hash. Server-side prefix normalization is authoritati
 **Pi run control.** An ordinary loopback catalog response, including a 304, advertises
 `X-Air-Tool-Run-Protocol: tool-run-v1`. Send `POST /v1/air/tool-run` with `X-Inference-Thread` to
 open a registration. A 204 response returns a secret 32-digit hexadecimal capability in
-`X-Inference-Tool-Run`. AIR accepts up to 4,096 outstanding registrations. A registration lasts
-for one hour from opening, measured by a monotonic clock. The same case-sensitive thread name is
-required throughout and is limited to 256 characters on the control endpoint. At the first bind,
-AIR records the exact thread instance.
+`X-Inference-Tool-Run`. AIR accepts up to 4,096 outstanding registrations. An unused registration
+expires 30 seconds after opening. At the first bind, AIR records the exact thread instance and
+starts a one-hour lifetime. Both limits use the monotonic clock. The same case-sensitive thread
+name is required throughout and is limited to 256 characters on the control endpoint.
 
 Include `X-Inference-Tool-Run` on each chat request for that run. Unknown, malformed, expired,
 ended and mismatched capabilities receive ordinary admission without a tool preference. AIR
@@ -6828,7 +6828,10 @@ earlier request.
   and retries. When Pi delivers a new user message, it ends the previous registration and starts
   a fresh one for the next request. Pi listens to the active agent signal while tools run.
   Abort sends the end request on a separate connection. Pi also ends the registration on settlement,
-  branch change, or shutdown. Auxiliary calls cannot reuse a parent registration.
+  branch change, or shutdown. Pi retries a failed end once with the same capability and reason.
+  If registration fails, Pi uses ordinary admission without the run header. A binding change during
+  registration blocks the run and its retries until Pi delivers a fresh user message. Auxiliary calls
+  cannot reuse a parent registration.
 - The Pi extension associates the known canonical model IDs with distinct named efforts. Qwen and Swift offer off/low/medium/xhigh, DeepSeek and GLM off/low/high/max, MiniMax off/low/medium/high/xhigh/max, and Hy4 off/high. Other IDs use Pi defaults.
 - The AIR footer shows request state and the foreground inference stream’s backend-reported prompt and generation speeds in tokens per second. The AIR footer places speed statistics before phase and model. Pi labels observed prompt reading, reasoning output, answer output, tool-call preparation and local tool execution. For a model with mixed backend families Pi omits family-specific instrumentation flags. Late prefill counters cannot return the display to Reading Context after output begins. Local request abort suppresses a fallback failure notification. Only the Reading Context phase displays completion, to one decimal place. Prompt completion uses processed tokens including cache divided by total prompt tokens. Prefill speed excludes cached tokens and uses the engine prompt clock. Decode uses engine timings or streamed token-count deltas. When a stream supplies text alone, Pi estimates decode speed from output arriving after the first delta (four characters per token), marked with a tilde. A missing measurement displays a dash. Measurements reset on the next foreground request or branch change. The ticket ID remains available through `/air-status`.
 - The Qwen 27B model (`qwen-3.8-27b`) offers `off`, `low`, `medium` and `xhigh` in Pi. Pi maps an unavailable `minimal` to `low` and `high` to `xhigh`. Switching back to a model whose highest level is `high` maps `xhigh` to `high` under Pi’s normal model-selection rules.

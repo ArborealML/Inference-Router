@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Text;
 using Arboreal.InferenceRouter.Server;
@@ -26,7 +27,7 @@ public sealed partial class LocalLifecycleGroupTests
         var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
         if (stage == 0) router.EndPiToolRun("parent", run, reason);
 
-        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, run);
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
         var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         if (stage == 1) router.EndPiToolRun("parent", run, reason);
@@ -69,7 +70,7 @@ public sealed partial class LocalLifecycleGroupTests
         var current = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
         var other = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
 
-        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, current);
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, current, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
         var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
@@ -77,13 +78,13 @@ public sealed partial class LocalLifecycleGroupTests
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
         router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.UserCancelled);
 
-        var stale = await QueuePiToolRun(router, "parent", ChildMessages(), ct, older);
+        var stale = await QueuePiToolRun(router, "parent", ChildMessages(), older, "model", ct);
         await feed.WaitAsync(stale, "tool_continuation_grace", ct);
-        var differentRun = await QueuePiToolRun(router, "parent", ChildMessages(), ct, other);
+        var differentRun = await QueuePiToolRun(router, "parent", ChildMessages(), other, "model", ct);
         await feed.WaitAsync(differentRun, "tool_continuation_grace", ct);
-        var wrongTranscript = await QueuePiToolRun(router, "parent", ChildMessages() + "," + ParentMessage, ct, current);
+        var wrongTranscript = await QueuePiToolRun(router, "parent", ChildMessages() + "," + ParentMessage, current, "model", ct);
         await feed.WaitAsync(wrongTranscript, "tool_continuation_grace", ct);
-        var child = await QueuePiToolRun(router, "parent", ChildMessages(), ct, current);
+        var child = await QueuePiToolRun(router, "parent", ChildMessages(), current, "model", ct);
         await childAnswer.Entered.Task.WaitAsync(ct);
         Assert.Equal([parent.Id, child.Id], feed.Selections());
         Assert.Equal(0, clock.GetTimestamp());
@@ -114,9 +115,9 @@ public sealed partial class LocalLifecycleGroupTests
         if (other == "ended") router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.Superseded);
         var current = parentTagged ? router.OpenPiToolRun("parent") : null;
 
-        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, current);
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, current, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var overlap = await QueuePiToolRun(router, "parent", ParentMessage, ct, other == "legacy" ? null : older, "independent");
+        var overlap = await QueuePiToolRun(router, "parent", ParentMessage, other == "legacy" ? null : older, "independent", ct);
         await overlap.CompletionTask.WaitAsync(ct);
         var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
@@ -133,8 +134,10 @@ public sealed partial class LocalLifecycleGroupTests
         await peer.CompletionTask.WaitAsync(ct);
     }
 
-    [Fact(Timeout = 20_000)]
-    public async Task PiToolRunExpiryLeavesInferenceOnOrdinaryAdmission()
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, 30_000)]
+    [InlineData(true, 3_600_000)]
+    public async Task PiToolRunExpiryLeavesInferenceOnOrdinaryAdmission(bool bound, int expiryMs)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -145,9 +148,10 @@ public sealed partial class LocalLifecycleGroupTests
         await using var router = StartContinuationRouter(clock, backend);
         var feed = new ContinuationFeed(router);
         var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
-        var parent = await QueuePiToolRun(router, "parent", ParentMessage, ct, run);
+        if (!bound) clock.AdvanceTo(expiryMs);
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        clock.AdvanceTo(3_600_000);
+        if (bound) clock.AdvanceTo(expiryMs);
         var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
@@ -155,6 +159,76 @@ public sealed partial class LocalLifecycleGroupTests
         Assert.Equal([parent.Id, peer.Id], feed.Selections());
         peerAnswer.Release();
         await peer.CompletionTask.WaitAsync(ct);
+    }
+
+    [Fact]
+    public async Task PiToolRunExpiredEndsDoNotCountBeforeOrAfterAnUnrelatedReap()
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        await using var router = StartContinuationRouter(clock, backend);
+        using var meter = new MeterListener();
+        long cancelled = 0;
+        meter.InstrumentPublished = static (instrument, listener) =>
+        {
+            if (instrument.Meter.Name == "Arboreal.InferenceRouter.ToolContinuations" &&
+                instrument.Name == "tool_continuation.pi_runs_cancelled") listener.EnableMeasurementEvents(instrument);
+        };
+        meter.SetMeasurementEventCallback<long>((_, count, _, _) => cancelled = count);
+        meter.Start();
+        const RouterCore.PiToolRunEndReason reason = RouterCore.PiToolRunEndReason.UserCancelled;
+
+        var initial = Assert.IsType<Guid>(router.OpenPiToolRun("initial"));
+        router.EndPiToolRun("initial", initial, reason);
+        meter.RecordObservableInstruments();
+        var baseline = cancelled;
+        var beforeReap = Assert.IsType<Guid>(router.OpenPiToolRun("expired-before-reap"));
+        var afterReap = Assert.IsType<Guid>(router.OpenPiToolRun("expired-after-reap"));
+        clock.AdvanceTo(30_000);
+        router.EndPiToolRun("expired-before-reap", beforeReap, reason);
+        var current = Assert.IsType<Guid>(router.OpenPiToolRun("current"));
+        router.EndPiToolRun("expired-after-reap", afterReap, reason);
+        meter.RecordObservableInstruments();
+        Assert.Equal(baseline, cancelled);
+        router.EndPiToolRun("current", current, reason);
+        router.EndPiToolRun("current", current, reason);
+        meter.RecordObservableInstruments();
+        Assert.Equal(baseline + 1, cancelled);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PiToolRunMissingEndKeepsBoundedOrdinaryAdmissionAndLegacyLineage(bool legacy)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        using var independent = new ContinuationBackend(1, "independent");
+        var parentAnswer = backend.Plan(BufferedToolFinish);
+        var peerAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, independent: independent);
+        var feed = new ContinuationFeed(router);
+        var older = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, older, "model", ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+        var newer = legacy ? null : router.OpenPiToolRun("parent");
+        var fresh = await QueuePiToolRun(router, "parent", ParentMessage, newer, legacy ? "independent" : "model", ct);
+        if (!legacy)
+        {
+            await feed.WaitAsync(fresh, "tool_continuation_grace", ct);
+            clock.AdvanceTo(500);
+        }
+        await peerAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(legacy ? [parent.Id, fresh.Id, peer.Id] : new[] { parent.Id, peer.Id }, feed.Selections());
+        Assert.Equal(legacy ? 0 : TimeSpan.FromMilliseconds(500).Ticks, clock.GetTimestamp());
+        peerAnswer.Release();
+        await Task.WhenAll(fresh.CompletionTask, peer.CompletionTask).WaitAsync(ct);
     }
 
     [Fact(Timeout = 20_000)]
@@ -214,8 +288,8 @@ public sealed partial class LocalLifecycleGroupTests
         }
     }
 
-    private static ValueTask<RouterTicket> QueuePiToolRun(RouterCore router, string thread, string messages, CancellationToken ct,
-        Guid? run, string model = "model") => router.EnqueueHttpAsync(thread,
+    private static ValueTask<RouterTicket> QueuePiToolRun(RouterCore router, string thread, string messages, Guid? run, string model,
+        CancellationToken ct) => router.EnqueueHttpAsync(thread,
             new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Options = new() }, ct, run);
 
     private sealed class PiToolRunHeaderBackend : FakeEngineHandler

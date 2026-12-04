@@ -959,7 +959,7 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         const session = active;
         const ordinary = session?.ordinary;
         const privateOnly = session?.guarded;
-        return async (input, init, ordinaryFetch, markProtectedDispatch, prepareOrdinaryDispatch) => {
+        return async (input, init, ordinaryFetch, markProtectedDispatch, ordinaryDispatch) => {
             const current = () => {
                 if (!session || session !== active || session.lifetime.signal.aborted)
                     throw new SensitivityDiagnostic("The Pi session changed before AIR inference.");
@@ -988,11 +988,27 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                     await preflight.body?.cancel();
                     if (!supported) throw new SensitivityDiagnostic("This AIR listener does not confirm trusted-only routing.");
                     signal.throwIfAborted();
-                    if (prepareOrdinaryDispatch) await prepareOrdinaryDispatch(signal);
+                    if (ordinaryDispatch) await prepareLocalDispatch();
                     return {response: await fetch(privateUrl, {...init, signal, redirect: "error"})};
                 }
-                if (prepareOrdinaryDispatch) await prepareOrdinaryDispatch(signal);
+                if (ordinaryDispatch) await prepareLocalDispatch();
                 return {response: await ordinaryFetch(input, {...init, signal})};
+
+                async function prepareLocalDispatch() {
+                    await ordinaryDispatch.prepare(signal);
+                    let currentBinding;
+                    try { currentBinding = await resolveBinding(session); }
+                    catch {
+                        ordinaryDispatch.invalidate();
+                        throw new SensitivityDiagnostic("Could not verify the Pi session binding. AIR inference was blocked.");
+                    }
+                    current();
+                    if (!isOrdinary(session, currentBinding) || session.confirmation?.sensitive || session.guarded !== privateOnly) {
+                        ordinaryDispatch.invalidate();
+                        throw new SensitivityDiagnostic(blockedInference);
+                    }
+                    signal.throwIfAborted();
+                }
             }
             if (!authorizedInvocation)
                 throw new SensitivityDiagnostic("This auxiliary Pi session needs its own protected AIR binding.");

@@ -3,7 +3,8 @@ namespace Arboreal.InferenceRouter;
 public sealed partial class RouterCore
 {
     private const int MaxPiToolRuns = 4096;
-    private static readonly TimeSpan s_piToolRunLifetime = TimeSpan.FromHours(1);
+    private static readonly TimeSpan s_unboundPiToolRunLifetime = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan s_boundPiToolRunLifetime = TimeSpan.FromHours(1);
     private Dictionary<Guid, PiToolRun>? _piToolRuns;
     private long _nextPiToolRun;
     internal enum PiToolRunEndReason { UserCancelled, Settled, Superseded }
@@ -14,7 +15,7 @@ public sealed partial class RouterCore
         internal readonly string ThreadId = threadId;
         internal readonly long OpenedAt = openedAt;
         internal readonly long Sequence = sequence;
-        internal RouterThread? Thread;
+        internal (RouterThread Thread, long At)? Binding;
         internal bool Ended;
     }
 
@@ -38,10 +39,12 @@ public sealed partial class RouterCore
     private PiToolRun? BindPiToolRun(Guid? capability, string? threadId, RouterThread thread)
     {
         if (capability is not { } id || threadId is null || _piToolRuns?.GetValueOrDefault(id) is not { } run ||
-            !string.Equals(run.ThreadId, threadId, StringComparison.Ordinal) || !IsPiToolRunCurrent(run, _clock.GetTimestamp())) return null;
-
-        run.Thread ??= thread;
-        return ReferenceEquals(run.Thread, thread) ? run : null;
+            !string.Equals(run.ThreadId, threadId, StringComparison.Ordinal)) return null;
+        var now = _clock.GetTimestamp();
+        if (!IsPiToolRunCurrent(run, now)) return null;
+        if (run.Binding is { } bound) return ReferenceEquals(bound.Thread, thread) ? run : null;
+        run.Binding = (thread, now);
+        return run;
     }
 
     internal void EndPiToolRun(string threadId, Guid capability, PiToolRunEndReason reason)
@@ -51,19 +54,20 @@ public sealed partial class RouterCore
             if (_piToolRuns?.GetValueOrDefault(capability) is not { } run ||
                 !string.Equals(run.ThreadId, threadId, StringComparison.Ordinal)) return;
 
-            _piToolRuns.Remove(capability);
-            run.Ended = true;
-            ToolContinuationMetrics.RecordPiRunEnd(reason);
-            if (_toolContinuationDomains is not { } domains) return;
             var now = _clock.GetTimestamp();
+            _piToolRuns.Remove(capability);
+            if (IsPiToolRunCurrent(run, now)) ToolContinuationMetrics.RecordPiRunEnd(reason);
+            run.Ended = true;
+            if (_toolContinuationDomains is not { } domains) return;
             foreach (var domain in domains.Values)
                 if (domain.Offer is { } offer && ReferenceEquals(offer.Run, run))
                     EndToolOffer(domain, offer, now);
         }
     }
 
-    private bool IsPiToolRunCurrent(PiToolRun run, long now) => !run.Ended &&
-        _clock.GetElapsedTime(run.OpenedAt, now) < s_piToolRunLifetime;
+    private bool IsPiToolRunCurrent(PiToolRun run, long now) => !run.Ended && (run.Binding is { } bound
+        ? _clock.GetElapsedTime(bound.At, now) < s_boundPiToolRunLifetime
+        : _clock.GetElapsedTime(run.OpenedAt, now) < s_unboundPiToolRunLifetime);
 
     private bool IsCurrentToolLineage(RouterThread thread, PiToolRun? run, long lineage, long now) =>
         thread.ToolContinuationLineage == lineage && (run is null || IsPiToolRunCurrent(run, now));

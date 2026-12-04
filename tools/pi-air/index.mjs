@@ -320,15 +320,21 @@ export default async function air(pi) {
             });
             const issued = response.headers.get(toolRunHeader);
             await response.body?.cancel();
-            if (response.status === 204 && issued && /^[0-9a-f]{32}$/.test(issued)) return issued;
-        } catch { /* Failed registration falls back to admission without a tool hold. */ }
+            if (response.status === 204) {
+                if (method === "DELETE") return true;
+                if (issued && /^[0-9a-f]{32}$/.test(issued)) return issued;
+            }
+        } catch { /* The local listener can be unavailable during a run. */ }
     }
 
     function finishToolRun(run, reason) {
         if (!run || run.ended) return run?.ending;
         run.ended = true;
         run.signal.removeEventListener("abort", run.abort);
-        run.ending = run.opening?.then(capability => capability && toolRunControl("DELETE", run.thread, capability, reason));
+        run.ending = run.opening?.then(async capability => {
+            if (capability && !await toolRunControl("DELETE", run.thread, capability, reason))
+                await toolRunControl("DELETE", run.thread, capability, reason);
+        });
         return run.ending;
     }
 
@@ -656,7 +662,9 @@ export default async function air(pi) {
         if (requestBranch && requestBranch !== branch) throw new Error("AIR session branch changed before dispatch.");
         const thread = options.sessionId;
         if (!thread) throw new Error("AIR needs a Pi session identity");
-        const run = mainRequest && toolRunAvailable ? captureToolRun(thread, options.signal) : undefined;
+        const sameRun = toolRun?.thread === thread && toolRun.branch === branch;
+        const run = mainRequest && (toolRunAvailable || sameRun) ? captureToolRun(thread, options.signal) : undefined;
+        if (run?.bindingChanged) throw new Error("The Pi session binding changed. Submit a fresh prompt.");
         // A child can inherit this callback from its parent without loading the extension.
         const threadTitle = sameSession ? ctx.sessionManager.getSessionName?.() : undefined;
         const captured = mainRequest ? turnSelection : undefined;
@@ -827,15 +835,18 @@ export default async function air(pi) {
                 const {response, receipt} = await sendScoped(input, {...init, headers, redirect: "error"}, underlying, () => {
                     if (historyRequest) throw new Error("AIR session routing changed before dispatch. Retry the request.");
                     protectedTicket = true;
-                }, run && (async signal => {
-                    signal.throwIfAborted();
-                    if (run.ended) throw new Error("The Pi run ended before AIR inference.");
-                    run.opening ??= toolRunControl("POST", run.thread);
-                    const capability = await run.opening;
-                    signal.throwIfAborted();
-                    if (run.ended || run.branch !== branch) throw new Error("The Pi run ended before AIR inference.");
-                    headers.set(toolRunHeader, capability ?? "unavailable");
-                }));
+                }, run && {
+                    prepare: async signal => {
+                        signal.throwIfAborted();
+                        if (run.ended) throw new Error("The Pi run ended before AIR inference.");
+                        run.opening ??= toolRunControl("POST", run.thread);
+                        const capability = await run.opening;
+                        signal.throwIfAborted();
+                        if (run.ended || run.branch !== branch) throw new Error("The Pi run ended before AIR inference.");
+                        if (capability) headers.set(toolRunHeader, capability);
+                    },
+                    invalidate: () => { run.bindingChanged = true; },
+                });
                 const ticket = response.headers.get("X-Inference-Ticket");
                 scopedCost = receipt;
                 protectedTicket ||= headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
