@@ -39,17 +39,20 @@ public sealed record MonitorSnapshot(long Revision, MonitorGauges? Gauges, DateT
 {
     public ThreadPreviewSnapshot? Previews { get; init; }
     public string? PreviewError { get; init; }
+    internal MonitorCatalog? Catalog { get; init; }
+    internal string? CatalogError { get; init; }
 }
 
 [JsonSerializable(typeof(ThreadPreviewSnapshot))]
 [JsonSerializable(typeof(MonitorGauges))]
+[JsonSerializable(typeof(MonitorCatalog))]
 [JsonSerializable(typeof(HostInventoryRow))]
 [JsonSerializable(typeof(RouterEvent))]
 [JsonSerializable(typeof(TicketSnapshot))]
 internal sealed partial class MonitorJson : JsonSerializerContext;
 
 /// <summary>One read-only client: serial gauge polls, one global feed, and the exact ticket the caller selected.</summary>
-public sealed class RouterMonitor(HttpClient http, bool includeRequests = false) : IDisposable
+public sealed partial class RouterMonitor(HttpClient http, bool includeRequests = false) : IDisposable
 {
     internal const int HistoryCapacity = 256;
     private readonly Lock _gate = new();
@@ -73,7 +76,10 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
     public MonitorSnapshot Snapshot()
     {
         lock (_gate) return new(_revision, _gauges, _snapshotTime, _statusError, _feed, _history.ToArray(),
-            _evicted, _ticketId, _ticket, _ticketError) { Previews = _previews, PreviewError = _previewError };
+            _evicted, _ticketId, _ticket, _ticketError)
+        {
+            Previews = _previews, PreviewError = _previewError, Catalog = _catalog, CatalogError = _catalogError,
+        };
     }
 
     public void Follow(string? id)
@@ -107,7 +113,8 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
         }
     }
 
-    public Task RunAsync(CancellationToken ct) => Task.WhenAll(PollAsync(ct), ReadFeedAsync(ct), PollPreviewsAsync(ct));
+    public Task RunAsync(CancellationToken ct) =>
+        Task.WhenAll(PollAsync(ct), ReadFeedAsync(ct), PollPreviewsAsync(ct), PollCatalogAsync(ct));
 
     private async Task PollPreviewsAsync(CancellationToken ct)
     {
@@ -249,8 +256,13 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
         using var response = await http.GetAsync(new Uri(path, UriKind.Relative), HttpCompletionOption.ResponseHeadersRead,
             deadline.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        await response.Content.LoadIntoBufferAsync(limit, deadline.Token).ConfigureAwait(false);
-        var bytes = await response.Content.ReadAsByteArrayAsync(deadline.Token).ConfigureAwait(false);
+        return await ReadBodyAsync(response, type, limit, deadline.Token).ConfigureAwait(false);
+    }
+
+    private static async Task<T> ReadBodyAsync<T>(HttpResponseMessage response, JsonTypeInfo<T> type, int limit, CancellationToken ct)
+    {
+        await response.Content.LoadIntoBufferAsync(limit, ct).ConfigureAwait(false);
+        var bytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         return JsonSerializer.Deserialize(bytes, type) ?? throw new JsonException("Empty monitor response.");
     }
 
@@ -292,6 +304,7 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
                     {
                         Add(null, "Reconnected; history continuity uncertain");
                         WakePoll();
+                        if (_catalogVisible) WakeCatalog();
                     }
                     _revision++;
                 }
@@ -342,6 +355,7 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
             }
             _cursor = item.Seq;
             Add(item, null);
+            if (_catalogVisible && item.Kind == "catalog.changed") WakeCatalog();
             if (_ticketId is not null && item.TicketId == _ticketId &&
                 item.Kind is "request.waiting" or "request.selected" or "request.completed" or "request.failed" or "request.cancelled")
                 WakePoll();
@@ -359,5 +373,6 @@ public sealed class RouterMonitor(HttpClient http, bool includeRequests = false)
     {
         _refresh.Dispose();
         _previewWake.Dispose();
+        _catalogWake.Dispose();
     }
 }

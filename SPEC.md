@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.270)
+Status: draft, continuously revised (v0.12.271)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.271 — show configured model placements and serving profiles on the ordinary terminal monitor (§§11, 14).
 - v0.12.270 — add optional measured local group scheduling and shadow estimates (§§5.5, 7, 10, 14).
 - v0.12.269 — retain physical group switch, useful work and matching tool return timings in optional local history (§§5.5, 7, 14).
 - v0.12.268 — give an ordinary Pi run its own tool preference and release it on abort, settlement, or supersession (§§5.5, 6, 13.2, 14).
@@ -5802,7 +5803,7 @@ private destination and model, and separate protected listener. The authority's
 writer manifest pins the exact enrollment bytes. The writer, authority and
 HTTPS ingress use distinct certificate identities.
 
-The terminal monitor numbers its five tables 1 Hosts, 2 Engines, 3 Queues, 4 Events and 5 Threads. A bare digit, the left and right arrows, or a mouse click selects a tab. `air top` opens on Hosts. `air top --ticket ID` opens on Events, and Escape returns to Hosts after clearing the ticket. The tables share a detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host or leaving Hosts starts at the top of the new detail, with Threads following its selected preview. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
+The ordinary terminal monitor numbers its tables 1 Hosts, 2 Engines, 3 Queues, 4 Events, 5 Threads and 6 Models. A bare digit, the left and right arrows, or a mouse click selects a tab. `air top` opens on Hosts. `air top --ticket ID` opens on Events, and Escape returns to Hosts after clearing the ticket. The tables share a detail pane. The table keeps the selected identity through row reordering and terminal resizing. Hosts keys include the kind, identity provenance and ID. Refreshes of the same host preserve its detail line and scroll position within the available lines. Selecting a different host starts at the top of its details. Models preserves the selected model and engine through refreshes and resizes. Selecting a different placement starts at the top of its details. Threads follows its selected preview. When a row disappears or is reassigned, the selection falls back to the nearest remaining row. All widgets update on the terminal event loop.
 
 The read-only monitor client polls status every two seconds, excluding the response time. Global queue depths and engine gauges come from status. It retains up to 256 global events and continuity markers combined. A followed ticket is fetched by its exact ID, which remains selected when the ticket is unknown or expired. Status and ticket reads are capped at 1 MiB and 64 KiB respectively. SSE lines are capped at 16 KiB.
 
@@ -5819,6 +5820,18 @@ the scrollable details, including the individual Unassigned engines and their ma
 Failed ordinary polls retain the last permitted snapshot marked stale. A successful status
 without usable inventory replaces the previous inventory, and authorization rejection clears
 it. Thread previews are requested only while the Threads tab is visible.
+
+Models reads `GET /admin/catalog` only while the tab is visible. It caps the response at 2 MiB and
+four seconds, uses the catalog ETag when available, and refreshes after a catalog change or feed
+reconnect. Each configured model and engine combination has its own row, including cold engines.
+The table groups advertised lane counts by their exact context window. Details show each profile
+name, exact context tokens and lane count, along with available aliases and the configured default
+profile. When the catalog supplies a context window without a lane count, Models shows the count
+as unknown. Catalog limits describe configured options. Current capacity appears under Engines.
+
+A transient catalog failure marks the last successful catalog stale. A denial clears it and its
+validator. Leaving Models cancels the current read and clears its catalog data. An empty catalog
+clears the rows. Status and event reads continue independently.
 
 `air top` requires an interactive terminal. Enter on a queue filters the observed model history. Enter on an event follows its full ticket ID. Escape leaves the ticket or queue view, Tab moves to the scrollable details, and q exits. Engine rows show reported loaded models separately from the switch target. Zero context and slots mean unreported. The selected thread shows the latest user prompt, provider reasoning, emitted tool names and argument text, and assistant output as they arrive. Tool-call previews show the provider's requested calls. Control characters and Unicode formatting controls in displayed server text are replaced with spaces.
 
@@ -5840,7 +5853,7 @@ Engines, Queues and Threads use the group-scoped status. Funding shows the group
 retains the latest 128 events observed through the scoped feed. Enter follows the selected event's
 exact ticket when present. The verified ticket appears in the title and its receipt precedes the
 group ledger in the detail pane. Sequence numbers can skip across groups. Activity is a bounded observation
-window. Host inventory and thread previews are unavailable in this mode.
+window. Host inventory, the Models tab and thread previews are unavailable in this mode.
 
 Group limits, provisional reservations, unresolved exposure and settled amounts are distinct journal
 values in microdollars. Funding also shows whether the writer is current, how many attempts are held
@@ -7083,6 +7096,11 @@ enriched with `air:{engine,profile,availability,loaded}`; the stable `air_error`
 and cohort/residency hysteresis in the scheduler (§12.3 hook).
 
 ## 14. Testing & acceptance
+
+- **Terminal model catalog** (`RouterMonitorTests`, `tools/air-top/check-navigation.py`):
+  cover cold placements, one model on multiple engines, every context and lane pairing, exact
+  details, conditional polling, and stale or denied reads. The synthetic terminal fixture checks
+  tab 6, selection across refresh and resize, and read-only activity only while Models is visible.
 
 - **CLI configuration reload** (`CliReloadProcessTests`, `ConfigReloadWireTests`):
   hold a stream across a CLI default-model change. Verify the new default reaches the next

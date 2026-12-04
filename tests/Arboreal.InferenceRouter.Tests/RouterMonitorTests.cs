@@ -4,7 +4,7 @@ using Arboreal.InferenceRouter.Monitoring;
 
 namespace Arboreal.InferenceRouter.Tests;
 
-public sealed class RouterMonitorTests
+public sealed partial class RouterMonitorTests
 {
     [Fact]
     public async Task RefreshReplacesGaugesAndKeepsAnUnknownExactTicket()

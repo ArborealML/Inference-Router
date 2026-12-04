@@ -10,7 +10,8 @@ internal sealed record TopRow(string Id, string Kind, string Summary, string Det
     string? Queue = null, string? PreviewTicket = null, string[]? Cells = null);
 // Each frame owns its rows. The producer never mutates them after publication.
 internal sealed record TopFrame(string Caption, TopRows Rows, TopTable Engines, TopTable Queues, TopTable Events,
-    string Scope, string? TicketDetail, bool Filtered, TopTable Threads, string? PreviewError, TopTable Hosts, string HostsMessage);
+    string Scope, string? TicketDetail, bool Filtered, TopTable Threads, string? PreviewError, TopTable Hosts, string HostsMessage,
+    TopTable? Models = null, string? ModelsError = null, string? ModelsMessage = null);
 
 // TableView asks for visible cells by index. A feed event only replaces the small history
 // suffix. Every engine and queue remains reachable without rebuilding the gauge rows.
@@ -81,17 +82,17 @@ internal sealed class TopTable(string[] headers, TopRow[] items) : ITableSource
 
 internal static class TopScreen
 {
-    private enum Page { Hosts, Engines, Queues, Events, Threads }
+    private enum Page { Hosts, Engines, Queues, Events, Threads, Models }
 
     private static readonly (Page View, string Title, Key Shortcut)[] OrdinaryTabs =
         [(Page.Hosts, "1 Hosts", Key.D1), (Page.Engines, "2 Engines", Key.D2), (Page.Queues, "3 Queues", Key.D3),
-         (Page.Events, "4 Events", Key.D4), (Page.Threads, "5 Threads", Key.D5)];
+         (Page.Events, "4 Events", Key.D4), (Page.Threads, "5 Threads", Key.D5), (Page.Models, "6 Models", Key.D6)];
     private static readonly (Page View, string Title, Key Shortcut)[] ScopedTabs =
         [(Page.Engines, "1 Engines", Key.D1), (Page.Queues, "2 Queues", Key.D2), (Page.Events, "3 Activity", Key.D3),
          (Page.Threads, "4 Threads", Key.D4), (Page.Hosts, "5 Funding", Key.D5)];
 
     internal static void Run(Func<TopFrame> read, Action<TopRow> open, Action back, bool follow, Action<bool, string?> watch,
-        bool scoped = false, Func<bool>? stopped = null)
+        bool scoped = false, Func<bool>? stopped = null, Action<bool>? watchModels = null)
     {
         using var app = Application.Create();
         app.Init();
@@ -100,7 +101,7 @@ internal static class TopScreen
         table.Style.AlwaysShowHeaders = true;
         using var detail = new ListView { Y = Pos.Bottom(table), Width = Dim.Fill(), Height = Dim.Fill(1) };
         using var help = new Label { Y = Pos.AnchorEnd(1), Width = Dim.Fill(),
-            Text = "1–5 or ←/→ tabs  ↑/↓ rows  Enter inspect  Tab details  Esc back  q quit" };
+            Text = (scoped ? "1–5" : "1–6") + " or ←/→ tabs  ↑/↓ rows  Enter inspect  Tab details  Esc back  q quit" };
         window.Add(table, detail, help);
         var tabs = scoped ? ScopedTabs : OrdinaryTabs;
         var labels = new Label[tabs.Length];
@@ -114,8 +115,8 @@ internal static class TopScreen
         string? lastDetail = null;
         int lastWidth = 0;
         string? lastPreviewTicket = null;
-        string? lastHost = null;
-        int lastHostHeight = 0;
+        (Page Page, string Id)? lastDetailRow = null;
+        int lastDetailHeight = 0;
         int Row() => table.Value?.SelectedCell.Y ?? 0;
         TopRow? Selected() => (table.Table as TopTable)?.At(Row());
 
@@ -125,7 +126,7 @@ internal static class TopScreen
             var page = tabs[tabIndex].View;
             var selected = Selected();
             string? ticket = !scoped && page == Page.Threads ? selected?.PreviewTicket : null;
-            string? host = page == Page.Hosts ? selected?.Id : null;
+            (Page Page, string Id)? detailRow = page is Page.Hosts or Page.Models && selected is not null ? (page, selected.Id) : null;
             if (!scoped) watch(page == Page.Threads, ticket);
             string text = selected?.Detail ?? (page switch
             {
@@ -133,36 +134,39 @@ internal static class TopScreen
                 Page.Events => "No observed events.",
                 Page.Threads => scoped ? "No group threads reported. Thread previews are unavailable in this scope." : "No streamed chat requests yet.",
                 Page.Hosts => frame.HostsMessage,
+                Page.Models => frame.ModelsMessage ?? "Reading catalog…",
                 _ => "Waiting for engine status.",
             });
             if (page == Page.Threads && frame.PreviewError is { } error) text = "Preview unavailable (" + error + ")\n" + text;
+            if (page == Page.Models && selected is not null && frame.ModelsError is { } catalogError)
+                text = $"Stale catalog ({catalogError}).\n{text}";
             if (page == Page.Events) text = (frame.TicketDetail is { } ticketDetail ? ticketDetail + "\n" : "") + frame.Scope + "\n" + text;
             int width = Math.Max(1, detail.Viewport.Width - 1);
             int height = Math.Max(1, detail.Viewport.Height);
             if (width == lastWidth && string.Equals(text, lastDetail, StringComparison.Ordinal) &&
-                host == lastHost && (page != Page.Hosts || height == lastHostHeight)) return;
+                detailRow == lastDetailRow && (detailRow is null || height == lastDetailHeight)) return;
             lastWidth = width;
             lastDetail = text;
-            int priorHeight = lastHostHeight;
-            lastHostHeight = height;
+            int priorHeight = lastDetailHeight;
+            lastDetailHeight = height;
             var lines = text.Split('\n').SelectMany(line => TextFormatter.WordWrapText(line, width)).ToArray();
             var priorLine = detail.SelectedItem;
             int priorTop = detail.Viewport.Y;
             bool preservePreview = ticket is not null && ticket == lastPreviewTicket && detail.HasFocus;
-            bool preserveHost = host is not null && host == lastHost;
-            bool leavingHosts = page != Page.Hosts && lastHost is not null;
+            bool preserveDetail = detailRow is not null && detailRow == lastDetailRow;
+            bool leavingDetail = lastDetailRow is { } prior && prior.Page != page;
             lastPreviewTicket = ticket;
-            lastHost = host;
+            lastDetailRow = detailRow;
             updating = true;
             try
             {
                 detail.SetSource<string>(new(lines));
-                if (page == Page.Hosts && lines.Length > 0)
+                if (page is Page.Hosts or Page.Models && lines.Length > 0)
                 {
-                    int line = preserveHost ? Math.Clamp(priorLine ?? 0, 0, lines.Length - 1) : 0;
+                    int line = preserveDetail ? Math.Clamp(priorLine ?? 0, 0, lines.Length - 1) : 0;
                     int maxTop = Math.Max(0, lines.Length - height);
-                    int top = preserveHost ? Math.Clamp(priorTop, 0, maxTop) : 0;
-                    if (preserveHost && priorLine is { } previous && previous >= priorTop && previous - priorTop < priorHeight)
+                    int top = preserveDetail ? Math.Clamp(priorTop, 0, maxTop) : 0;
+                    if (preserveDetail && priorLine is { } previous && previous >= priorTop && previous - priorTop < priorHeight)
                         top = Math.Clamp(top, Math.Max(0, line - height + 1), Math.Min(line, maxTop));
                     detail.SelectedItem = line;
                     detail.ScrollVertical(top - detail.Viewport.Y);
@@ -172,7 +176,7 @@ internal static class TopScreen
                     if (preservePreview) detail.SelectedItem = Math.Clamp(priorLine ?? 0, 0, lines.Length - 1);
                     else detail.MoveEnd(false);
                 }
-                else if (leavingHosts && lines.Length > 0)
+                else if (leavingDetail && lines.Length > 0)
                 {
                     detail.SelectedItem = 0;
                     detail.ScrollVertical(-detail.Viewport.Y);
@@ -180,8 +184,12 @@ internal static class TopScreen
             }
             finally { updating = false; }
         }
-        void RememberPosition() =>
+        void RememberPosition()
+        {
+            // Keep the placement key while a fresh visit is still loading or denied.
+            if (tabs[tabIndex].View == Page.Models && Selected() is null) return;
             positions[tabIndex] = (Selected()?.Id, Row(), table.RowOffset, table.ColumnOffset);
+        }
 
         TopTable CurrentTable() => tabs[tabIndex].View switch
         {
@@ -189,6 +197,7 @@ internal static class TopScreen
             Page.Queues => frame.Queues,
             Page.Events => frame.Events,
             Page.Hosts => frame.Hosts,
+            Page.Models => frame.Models!,
             _ => frame.Threads,
         };
 
@@ -212,7 +221,14 @@ internal static class TopScreen
         void SelectPage(int next)
         {
             RememberPosition();
+            bool wasModels = tabs[tabIndex].View == Page.Models;
             tabIndex = next;
+            bool models = tabs[tabIndex].View == Page.Models;
+            if (!scoped && models != wasModels)
+            {
+                watchModels?.Invoke(models);
+                frame = read();
+            }
             for (int i = 0; i < labels.Length; i++)
                 labels[i].Text = i == tabIndex ? "[" + tabs[i].Title + "]" : tabs[i].Title;
             RenderTable();

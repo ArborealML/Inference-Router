@@ -19,8 +19,53 @@ class Router(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def deny_mutation(self):
+        self.server.mutations.append((self.command, self.path))
+        self.send_error(405)
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = deny_mutation
+
+    def catalog(self):
+        phase = self.server.catalog_phase
+        generation = {"initial": 1, "updated": 2, "empty": 3}.get(phase)
+        tag = f'"fixture-{generation}"'
+        match = self.headers.get("If-None-Match")
+        self.server.catalog_tags.append(match)
+        if phase == "denied":
+            self.send_response(403)
+            self.end_headers()
+            return
+        self.send_response(304 if match == tag else 200)
+        self.send_header("ETag", tag)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        if match == tag:
+            return
+
+        def profile(name, context, slots):
+            return dict(Name=name, MaxContext=context, MaxSlots=slots)
+
+        def model(name, *profiles):
+            return dict(Id=name, Aliases=[], DefaultProfile=None, Profiles=profiles)
+
+        engines = [] if phase == "empty" else [
+            dict(Name="catalog-west", Models=[model("shared-model", profile("west-exact", 524288, 2))]),
+            dict(Name="catalog-east", Models=[model("cold-model"), model("shared-model",
+                profile("quarter-one", 262144, 1), profile("quarter-four", 262144, 4),
+                profile("half", 524288, 2), profile("one-million", 1048576, 1))]),
+        ]
+        if phase == "updated":
+            engines.reverse()
+            engines[0]["Models"].append(model("added-model"))
+        with suppress(BrokenPipeError, ConnectionResetError):
+            self.wfile.write(json.dumps(dict(Instance="fixture", Generation=generation, DefaultModel="shared-model",
+                                             Engines=engines)).encode())
+
     def do_GET(self):
         self.server.paths.append(self.path)
+        if self.path == "/admin/catalog":
+            self.catalog()
+            return
         if self.path.startswith("/admin/status"):
             self.server.status_reads += 1
             if self.server.host_phase == "stale":
@@ -94,6 +139,9 @@ def check(binary):
         server.host_phase = None
         server.queue_ready = False
         server.paths = []
+        server.mutations = []
+        server.catalog_phase = "initial"
+        server.catalog_tags = []
         target = "monitor"
         threading.Thread(target=server.serve_forever, daemon=True).start()
         def tmux(*args):
@@ -159,7 +207,7 @@ def check(binary):
         try:
             tmux("new-session", "-d", "-s", "monitor", "-x", "80", "-y", "24",
                  shlex.join([str(binary.resolve()), "top", "-s", url]))
-            expect("[1 Hosts]", "2 Engines", "3 Queues", "4 Events", "5 Threads", "Host inventory unavailable")
+            expect("[1 Hosts]", "2 Engines", "3 Queues", "4 Events", "5 Threads", "6 Models", "Host inventory unavailable")
             key("2")
             initial = expect("[2 Engines]", "alpha  healthy", "zulu-model")
             key("Up")
@@ -283,6 +331,31 @@ def check(binary):
             key("Escape")
             expect("[3 Queues]", "fixture-model")
 
+            assert not server.catalog_tags, "The hidden Models tab fetched the catalog."
+            key("6")
+            expect("[6 Models]", "cold-model", "No profiles", "256k × 1/4 · 512k × 2 · 1M × 1")
+            key("Down")
+            expect("Engine catalog-east", "one-million", "1,048,576 × 1")
+            key("Down")
+            expect("Engine catalog-west", "west-exact")
+            server.catalog_phase = "updated"
+            expect("added-model", "Engine catalog-west", "west-exact")
+            assert '"fixture-1"' in server.catalog_tags
+            tmux("resize-window", "-t", "monitor", "-x", "64", "-y", "30")
+            expect("[6 Models]", "Engine catalog-west", "west-exact")
+            key("Right")
+            expect("[1 Hosts]")
+            reads = len(server.catalog_tags)
+            time.sleep(2.2)
+            assert len(server.catalog_tags) == reads, "The catalog was fetched outside Models."
+            key("Left")
+            expect("[6 Models]", "Engine catalog-west", "west-exact")
+            server.catalog_phase = "denied"
+            expect("Catalog unavailable (HTTP 403)", absent=("shared-model", "west-exact"))
+            server.catalog_phase = "empty"
+            expect("No configured model placements.")
+            assert not server.mutations, server.mutations
+
             tmux("new-window", "-d", "-t", "monitor:", "-n", "ticket",
                  shlex.join([str(binary.resolve()), "top", "-s", url, "--ticket", "fixture-ticket"]))
             target = "monitor:ticket"
@@ -292,7 +365,7 @@ def check(binary):
             key("q")
             target = "monitor"
             assert all(path.startswith(("/admin/events?", "/admin/status?", "/admin/thread-previews")) or
-                       path == "/admin/tickets/fixture-ticket" for path in server.paths), server.paths
+                       path in ("/admin/catalog", "/admin/tickets/fixture-ticket") for path in server.paths), server.paths
             key("q")
         finally:
             subprocess.run(["tmux", "-S", directory + "/socket", "kill-server"], check=False)

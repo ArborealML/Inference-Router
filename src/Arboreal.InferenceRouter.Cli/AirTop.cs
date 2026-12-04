@@ -49,7 +49,7 @@ internal sealed partial class AirTop(RouterMonitor monitor)
         var work = client.RunAsync(lifetime.Token);
         try
         {
-            TopScreen.Run(top.Read, top.Open, top.Back, ticket is not null, client.WatchPreviews);
+            TopScreen.Run(top.Read, top.Open, top.Back, ticket is not null, client.WatchPreviews, watchModels: client.WatchCatalog);
         }
         finally
         {
@@ -117,6 +117,7 @@ internal sealed partial class AirTop(RouterMonitor monitor)
             _queues = new(QueueHeaders, _gaugeRows.Where(row => row.Queue is not null).ToArray());
         }
         RefreshHosts(state);
+        RefreshModels(state.Catalog);
         var rows = new List<TopRow>();
         var scope = state.TicketId is { } ticket ? "ticket " + Text(ticket) :
             _queue is null ? "all models" : "reported model " + Text(_queue);
@@ -145,7 +146,7 @@ internal sealed partial class AirTop(RouterMonitor monitor)
             new TopTable(EventHeaders, history[1..]),
             FormattableString.Invariant($"History · {scope} · {state.History.Length} retained · {state.Evicted} evicted"),
             followed?.Detail, state.TicketId is not null || _queue is not null, ThreadTable(state.Previews), state.PreviewError,
-            _hosts, _hostsMessage);
+            _hosts, _hostsMessage, _models, state.CatalogError, ModelsMessage(state));
         return _frame;
     }
 
