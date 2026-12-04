@@ -5,7 +5,7 @@ status: Testing
 assignee:
   - '@gpt-6.2-sol-scheduling'
 created_date: '2026-12-04T02:45:00Z'
-updated_date: '2026-12-04T03:04:00Z'
+updated_date: '2026-12-04T03:33:00Z'
 labels: []
 milestone: m-5
 dependencies: []
@@ -54,4 +54,8 @@ Pin the optional wire contract and actual Pi abort boundary. Bind the signal to 
 Independent design review found an end-before-bind race. Register a bounded opaque handle before first dispatch. Ending a handle clears a matching offer and prevents a later cleanup or stale request from restoring it. Retain thread, transcript and lineage checks.
 
 Pinned run-ended candidate passed the independent real Pi RPC fixture for tool cancellation, registration races, retry reuse, child isolation and queued same-model supersession. Kestrel and physical-dispatch checks are running. The candidate is in independent code review.
+
+The first [CI build](https://github.com/ArborealML/Inference-Router/actions/runs/47256455012) at 5c0fe13d failed CA1068 in the run fixture because its cancellation parameter preceded another argument. The correction moves that parameter last. The replacement build and focused run tests verify it.
+
+The corrected product passed [full Linux CI and native AOT](https://github.com/ArborealML/Inference-Router/actions/runs/47257646780). Scope tests verified all 15 run-end cases and seven real Pi loopback cases. One pre-existing handoff fixture raced physical release. It reproduced in isolation. The test-only barrier waits for physical release before contention and preserves its timeout and assertions.
 <!-- SECTION:NOTES:END -->
