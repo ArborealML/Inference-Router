@@ -165,14 +165,17 @@ public sealed partial class IndependentProgressTests
         {
             var low = router.RegisterThread("cold", ThreadPriority.Background());
             var high = router.RegisterThread("warm", ThreadPriority.Interactive());
+            var warm = await router.EnqueueAsync(high.ThreadId, Request("resident", "younger"), ct);
             var oldest = await router.EnqueueAsync(low.ThreadId, Request("cold", "overdue"), ct);
             clock.AdvanceTo(150_000);
-            var warm = await router.EnqueueAsync(high.ThreadId, Request("resident", "younger"), ct);
             var independent = await router.EnqueueAsync("other", Request("other", "independent"), ct);
 
+            // Age gives the swap no precedence: it may hold drain intent, and the resident request
+            // queued before it keeps its lane.
             Assert.True(router.TryDispatchRound());
             Assert.NotEqual(TicketState.Queued, warm.State);
             Assert.Equal(TicketState.Queued, oldest.State);
+            Assert.Equal("lifecycle_group_draining", Assert.IsType<TicketSnapshot>(router.TryGetTicket(oldest.Id)).QueueWaitReason);
             await independent.CompletionTask.WaitAsync(ct);
             Assert.Equal(startupLaunches, provider.Launches);
 

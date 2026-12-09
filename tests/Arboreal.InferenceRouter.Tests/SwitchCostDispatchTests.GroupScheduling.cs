@@ -382,7 +382,6 @@ public sealed partial class SwitchCostDispatchTests
 
     [Theory(Timeout = 20_000)]
     [InlineData("a", 40, 0.74, 2)]
-    [InlineData("b", 120_000, 0, 0)]
     public async Task GroupSchedulingKeepsSameModelAndOverdueAdmissionOnExistingRules(
         string challenger, int dueAtMs, double draw, int expectedDraws)
     {
@@ -408,6 +407,37 @@ public sealed partial class SwitchCostDispatchTests
         await CompleteGroupAsync(rig, peer, ct);
         Assert.Equal(expectedDraws, draws);
         Assert.DoesNotContain(rig.Router.Events.Replay(0), static row => row.Kind == "scheduler.group_comparison");
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task GroupSchedulingKeepsAnOverdueModelSwapBehindTheToolHold()
+    {
+        using var directory = new GroupHistoryFixture();
+        var settings = directory.Seed(GroupSchedulingMode.Measured, [("a", 40, 30), ("b", 40, 0)],
+            static (_, _) => 90, gapMs: 400);
+        await using var rig = new SwitchRig(83, 83, groupScheduler: settings, grace: 20);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        await WarmGroupAsync(rig, ct);
+        var start = await StartGroupToolAsync(rig, ct);
+        var peer = await EnqueueGroupAsync(rig, "peer", "b");
+        Assert.False(rig.Router.TryDispatchOnce());
+        rig.Router.ToolRollForTests = static () => 0d;
+        rig.Clock.Set(start + TimeSpan.FromMilliseconds(120_000));
+        try
+        {
+            // Past the fairness threshold a cold challenger still waits for the open tool chain.
+            Assert.False(rig.Router.TryDispatchOnce());
+            Assert.Equal(TicketState.Queued, peer.State);
+            Assert.Equal("tool_continuation_grace",
+                Assert.IsType<TicketSnapshot>(rig.Router.TryGetTicket(peer.Id)).QueueWaitReason);
+            var child = await EnqueueGroupAsync(rig, "tool", "a", ToolPrompt + "," + ToolCall + "," + ToolReply);
+            Assert.True(rig.Router.TryDispatchRound());
+            Assert.NotEqual(TicketState.Queued, child.State);
+            Assert.Equal(TicketState.Queued, peer.State);
+            Assert.DoesNotContain(rig.Router.Events.Replay(0), static row => row.Kind == "scheduler.group_comparison");
+        }
+        finally { rig.Router.ToolRollForTests = null; }
     }
 
     [Fact(Timeout = 20_000)]

@@ -922,7 +922,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (info.WaitEvidence is not null) advisoryBlocker ??= wait;
             evaluation.Record(info, take.Result == TakeResult.RouteChanged ? "not_evaluated" : "blocked", wait, take.Predecessor);
         }
-        if (routesConsidered == 0) return DispatchResult.Parked;
+        if (routeCount > 0 && routesConsidered == 0) return DispatchResult.Parked;
         evaluation.RecordUnevaluated(infos);
 
         if (routeCount > 0 && spendRefusals == routeCount && blocker is { } denial &&
