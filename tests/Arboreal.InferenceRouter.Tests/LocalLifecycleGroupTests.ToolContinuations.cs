@@ -97,9 +97,10 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     [Theory(Timeout = 20_000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ToolContinuationKeepsAnAlreadyQueuedSwapBehindConsecutiveToolCalls(bool stream)
+    [InlineData(false, 0)]
+    [InlineData(false, 150_000)]
+    [InlineData(true, 0)]
+    public async Task ToolContinuationKeepsAnAlreadyQueuedSwapBehindConsecutiveToolCalls(bool stream, int waitMs)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -116,6 +117,7 @@ public sealed partial class LocalLifecycleGroupTests
         await parentAnswer.Entered.Task.WaitAsync(ct);
         var swap = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(swap, "lifecycle_group_draining", ct, accepted: "shared");
+        if (waitMs > 0) clock.AdvanceTo(waitMs);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
         await feed.WaitAsync(swap, "tool_continuation_grace", ct);
@@ -127,7 +129,7 @@ public sealed partial class LocalLifecycleGroupTests
         var final = await QueueContinuation(router, "parent", ChildMessages(ChildMessages()), ct);
         await finalAnswer.Entered.Task.WaitAsync(ct);
         Assert.Equal([parent.Id, child.Id, final.Id], feed.Selections());
-        Assert.Equal(0, clock.GetTimestamp());
+        Assert.Equal(TimeSpan.FromMilliseconds(waitMs).Ticks, clock.GetTimestamp());
         finalAnswer.Release();
         await Task.WhenAll(final.CompletionTask, swap.CompletionTask).WaitAsync(ct);
         Assert.Equal([parent.Id, child.Id, final.Id, swap.Id], feed.Selections());

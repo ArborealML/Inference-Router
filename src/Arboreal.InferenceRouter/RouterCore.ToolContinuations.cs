@@ -192,7 +192,7 @@ public sealed partial class RouterCore
                 var swap = group?.ReadModelDrain().Swap;
                 if (group?.ReadDrainInterest().Owner is not null &&
                     (swap is null || request.ChainOrigin >= swap.EnqueuedSeq ||
-                        ReferenceEquals(swap.Thread, request.Thread) || IsFairnessOverdue(swap))) return;
+                        ReferenceEquals(swap.Thread, request.Thread))) return;
 
                 object key = ToolContinuationDomainFor(engine);
                 var domains = _toolContinuationDomains ??= [];
@@ -480,13 +480,6 @@ public sealed partial class RouterCore
                 {
                     var demand = ReadToolDemand(request, offer);
                     if (demand == ToolDemand.None) continue;
-                    if (IsFairnessOverdue(request))
-                    {
-                        offer.Deferred = true;
-                        Interlocked.Increment(ref ToolContinuationMetrics.FairnessYields);
-                        EndToolOffer(domain, offer, now);
-                        return;
-                    }
                     if (demand == ToolDemand.MatchingReturn) returnReady = true;
                     else contenderWeight = Math.Max(contenderWeight,
                         ToolWeight(request.PriorityNode.Priority, _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now)));
@@ -574,12 +567,12 @@ public sealed partial class RouterCore
             return baseline;
         if (ReadToolOffer(engine, candidate.Thread) is { } own)
         {
-            if (MatchesToolOffer(own, candidate, engine, model, switchRequired) && !IsFairnessOverdue(candidate))
+            if (MatchesToolOffer(own, candidate, engine, model, switchRequired))
                 preferred = own;
             else
                 superseded = own;
         }
-        if ((!switchRequired && !baseline.Drain) || IsFairnessOverdue(candidate)) return baseline;
+        if (!switchRequired && !baseline.Drain) return baseline;
         var now = _clock.GetTimestamp();
         foreach (var offer in domain.Offers.Values)
         {

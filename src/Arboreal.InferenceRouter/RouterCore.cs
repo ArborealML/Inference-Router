@@ -566,6 +566,8 @@ public sealed partial class RouterCore : IInferenceRouter
         return new SwitchComparison(engine, observation, incumbent, _clock.GetTimestamp(), _clock.GetUtcNow(), pendingPriorityRevision);
     }
 
+    private enum DispatchAgePass { Any, Overdue, SwapOnly }
+
     private readonly record struct QueueRound(ModelQueue Queue, ModelQueueRound Snapshot);
     private readonly record struct Selection(int QueueIndex, QueuedRequest Request, SchedulerDecision Decision,
                                              long? PendingPriorityRevision = null, GroupOrder? GroupOrder = null)
@@ -627,7 +629,7 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 if (_shutdownToken.IsCancellationRequested) return result;
                 var through = index;
-                var transition = DispatchQueueRequest(round, index, request, generation, comparison: null, ref through);
+                var transition = DispatchQueueRequest(round, index, request, generation, comparison: null, ref through, agePass: DispatchAgePass.Overdue);
                 if (transition == DispatchResult.Dispatched) result = DispatchResult.Dispatched;
                 if (stopAfterTransition && transition is { } stopped && stopped != DispatchResult.Parked) return stopped;
             }
@@ -641,8 +643,9 @@ public sealed partial class RouterCore : IInferenceRouter
             foreach (var request in round[index].Snapshot.Requests)
             {
                 if (_shutdownToken.IsCancellationRequested) return result;
-                if (overdue is not null && _clock.GetElapsedTime(request.EnqueuedAtTimestamp, capturedAt) >= threshold) continue;
-                if (DispatchQueueRequest(round, index, request, generation, comparison, ref through, groupComparisons) is not { } transition)
+                var agePass = overdue is not null && _clock.GetElapsedTime(request.EnqueuedAtTimestamp, capturedAt) >= threshold
+                    ? DispatchAgePass.SwapOnly : DispatchAgePass.Any;
+                if (DispatchQueueRequest(round, index, request, generation, comparison, ref through, groupComparisons, agePass) is not { } transition)
                     continue;
                 if (transition == DispatchResult.Dispatched)
                 {
@@ -663,7 +666,8 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private DispatchResult? DispatchQueueRequest(QueueRound[] round, int index, QueuedRequest request,
-        ConfigurationGeneration generation, SwitchComparison? comparison, ref int through, GroupComparisonRound? groupComparisons = null)
+        ConfigurationGeneration generation, SwitchComparison? comparison, ref int through, GroupComparisonRound? groupComparisons = null,
+        DispatchAgePass agePass = DispatchAgePass.Any)
     {
         if (request.Ticket.IsTerminal || _combinedCommercial && request.Ticket.PendingEnqueuePublication) return null;
         if (request.Ticket.OwnedPolicy is { } policy && _ownedPolicy?.IsCurrent(policy) != true)
@@ -730,12 +734,12 @@ public sealed partial class RouterCore : IInferenceRouter
         }
 
         if (!PrepareAutomaticFit(request, round[index].Queue, generation)) return null;
-        return DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through, groupComparisons);
+        return DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through, groupComparisons, agePass);
     }
 
     private DispatchResult DispatchCandidate(QueueRound[] round, int index, QueuedRequest request,
                                              ConfigurationGeneration generation, SwitchComparison? comparison, DispatchEvaluation evaluation, ref int through,
-                                             GroupComparisonRound? groupComparisons)
+                                             GroupComparisonRound? groupComparisons, DispatchAgePass agePass)
     {
         var infos = BuildEngineInfos(request, generation, comparison, evaluation);
         evaluation.Routes = infos;
@@ -791,15 +795,22 @@ public sealed partial class RouterCore : IInferenceRouter
         var numericHasReadyRoute = request.Request.Options?.NumericContextMinimum is not null &&
             routes?.Exists(static route => !route.Target.SwitchRequired) == true;
         var routeCount = routes?.Count ?? 1;
+        var routesConsidered = routeCount;
         var spendRefusals = 0;
         for (var routeIndex = 0; routeIndex < routeCount; routeIndex++)
         {
             var decision = routes is null ? custom! : routes[routeIndex].Decision;
             var selection = new Selection(index, request, decision);
+            var modelSwap = IsLocalModelSwap(generation.Engines[decision.Engine!], selection.Model);
+            if (agePass == DispatchAgePass.Overdue && modelSwap || agePass == DispatchAgePass.SwapOnly && !modelSwap)
+            {
+                routesConsidered--;
+                continue;
+            }
             var measuredGroup = groupComparisons is { Orders.Count: > 0 } && decision.Engine is { } selectedEngine &&
                 LocalGroup(selectedEngine) is { } selectedGroup && groupComparisons.Orders.GetValueOrDefault(selectedGroup) is { } order &&
                 GroupOrderIsCurrent(order);
-            var compared = comparison is not null && !measuredGroup && decision.SwitchRequired && !IsFairnessOverdue(request);
+            var compared = comparison is not null && !measuredGroup && decision.SwitchRequired && (modelSwap || !IsFairnessOverdue(request));
             if (comparison is { } cost && compared)
                 selection = OrderEligibleSwitches(round, ref through, selection, cost, generation) with
                 {
@@ -911,6 +922,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (info.WaitEvidence is not null) advisoryBlocker ??= wait;
             evaluation.Record(info, take.Result == TakeResult.RouteChanged ? "not_evaluated" : "blocked", wait, take.Predecessor);
         }
+        if (routesConsidered == 0) return DispatchResult.Parked;
         evaluation.RecordUnevaluated(infos);
 
         if (routeCount > 0 && spendRefusals == routeCount && blocker is { } denial &&
@@ -920,7 +932,7 @@ public sealed partial class RouterCore : IInferenceRouter
             return DispatchResult.Parked;
         }
 
-        if (ownedPreparationExhausted && !routePreparing && !routeChanged &&
+        if (routesConsidered == routeCount && ownedPreparationExhausted && !routePreparing && !routeChanged &&
             ClaimQueuedEnd(request.Ticket, "policy_route_denied") == QueueEndClaim.Removed)
         {
             SettleQueueEnd(request.Ticket, "policy_route_denied", null);
@@ -1152,7 +1164,7 @@ public sealed partial class RouterCore : IInferenceRouter
             if (IsPendingAndThreadAdmissible(candidate) && HasFairnessPredecessor(candidate, engine, model, generation,
                 FairnessCommit.Admission, now, ref predecessorRoutes, out fairness, claim))
                 return new(TakeResult.Ineligible, FinalBlocker: new("fairness_predecessor", engine.Name));
-            var overdue = IsFairnessOverdue(candidate);
+            var overdue = IsFairnessOverdue(candidate, engine, model);
             var groupRevision = _localGroups.GetValueOrDefault(engine.Name)?.Revision;
             var resourceAware = _scheduler is PrefixAwareScheduler && claim is null;
             ToolContinuationOffer? preferredTurn = null;
@@ -1416,7 +1428,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !(includeDrain && probe.Drain)) continue;
-            if (preferredTurn is { } offer && !IsFairnessOverdue(earlier))
+            if (preferredTurn is { } offer && !IsFairnessOverdue(earlier, engine, model))
             {
                 var matching = MatchesToolOffer(offer, earlier, engine, model, target.SwitchRequired);
                 // A preferred take can bypass ordinary peers. Equally ranked matching children retain queue order.
@@ -1484,7 +1496,7 @@ public sealed partial class RouterCore : IInferenceRouter
             var now = _clock.GetTimestamp();
             if (HasFairnessPredecessor(candidate, engine, selection.Model, generation, FairnessCommit.Drain,
                 now, ref predecessorRoutes, out var fairness)) return null;
-            var overdue = IsFairnessOverdue(candidate);
+            var overdue = IsFairnessOverdue(candidate, engine, selection.Model);
             if (!overdue && HasEarlierQueueCompetitor(round, prefix, Competes)) return null;
             lock (queue.Gate)
             {

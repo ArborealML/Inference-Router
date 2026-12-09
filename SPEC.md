@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.277)
+Status: draft, continuously revised (v0.12.278)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.278 — exclude local model swaps from the overdue fairness override (§5.5).
 - v0.12.277 — use verified Pi run identity for drain continuations and expose safe cutoff diagnostics (§5.5).
 - v0.12.276 — preserve a verified Pi handoff on a successful streamed tool finish (§5.5).
 - v0.12.275 — keep a verified Pi run’s tool continuation eligible after transcript projection (§5.5).
@@ -2577,6 +2578,8 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   reasoning from that assistant message. Changes to the input transcript, unsupported forms and
   overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
   requests, and external or separately commissioned routes cannot create or claim an opportunity.
+  This override excludes routes that would replace the resident model on a local resource group.
+  The same request can still receive ordinary fairness on an eligible resident route.
 
   Ordinary buffered responses and default SSE qualify from successful upstream terminal settlement
   followed by physical cleanup. When the configured HTTP SSE delivery path confirms the writer's
@@ -2589,7 +2592,9 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   The resident engine, capability and configuration must still match. The take consumes the
   opportunity once, including if the selected request later cancels. An eligible matching return can
   take the opportunity immediately. Equally ranked matching children retain their queue order at exact
-  take. An overdue eligible contender or a committed switch takes precedence. A queued local
+  take. An overdue eligible contender for the same resident model or a committed switch takes
+  precedence. A local route that replaces the resident model uses ordinary swap ordering and
+  tool-delay rolls. Its elapsed wait contributes to roll weights without ending a tool hold. A queued local
   model swap keeps its original ticket and enqueue sequence. While it owns drain intent, the
   resident model admits earlier eligible work and verified tool continuations whose chain began
   before that sequence. Every such thread can hold its own opportunity. A final response,

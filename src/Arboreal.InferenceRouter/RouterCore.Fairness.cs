@@ -13,6 +13,12 @@ public sealed partial class RouterCore
     internal bool IsFairnessOverdue(QueuedRequest request) => _scheduler is PrefixAwareScheduler &&
         _clock.GetElapsedTime(request.EnqueuedAtTimestamp) >= FairnessThreshold(CurrentGeneration);
 
+    private bool IsLocalModelSwap(EngineRuntime engine, string model) =>
+        LocalGroup(engine.Name)?.ReadModelDrain().Resident is { } resident && resident.Model != model;
+
+    private bool IsFairnessOverdue(QueuedRequest request, EngineRuntime engine, string model) =>
+        !IsLocalModelSwap(engine, model) && IsFairnessOverdue(request);
+
     private static TimeSpan FairnessThreshold(ConfigurationGeneration generation) =>
         TimeSpan.FromMilliseconds(generation.Settings.Scheduler.FairnessWaitMs);
 
@@ -112,7 +118,7 @@ public sealed partial class RouterCore
         ConfigurationGeneration generation, FairnessCommit commit, long now, TimeSpan threshold,
         ref Dictionary<EngineRuntime, PredecessorRoute>? routes)
     {
-        var overdue = _clock.GetElapsedTime(candidate.EnqueuedAtTimestamp, now) >= threshold;
+        var overdue = !IsLocalModelSwap(selected, model) && _clock.GetElapsedTime(candidate.EnqueuedAtTimestamp, now) >= threshold;
         var observedRoutes = routes;
         foreach (var queue in _queues.Values)
         {
@@ -148,7 +154,8 @@ public sealed partial class RouterCore
         KeyValuePair<EngineRuntime, PredecessorRoute>? readyAlternative = null;
         foreach (var (engine, model) in ReadModelRoutes(generation, earlier))
         {
-            if (!AllowsOwnedRoute(earlier.Ticket, engine, model) || !OwnedPreparedFor(earlier.Ticket, engine, model) ||
+            if (IsLocalModelSwap(engine, model) || !AllowsOwnedRoute(earlier.Ticket, engine, model) ||
+                !OwnedPreparedFor(earlier.Ticket, engine, model) ||
                 !ReadTuningAdvice(earlier, engine).Allowed) continue;
 
             var routeGroup = LocalGroup(engine.Name);

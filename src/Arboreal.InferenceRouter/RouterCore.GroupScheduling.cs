@@ -125,7 +125,7 @@ public sealed partial class RouterCore
                 // Measuring and changing an ordinary cross-model order must leave ordinary intra-model and
                 // independent routing intact. Ambiguous placement, policy or a shared thread falls back.
                 if (relevant != GroupWorkEligibility.Fixed || items.Count == MeasuredGroupScheduling.CohortLimit ||
-                    !threads.Add(request.Thread) || IsFairnessOverdue(request) ||
+                    !threads.Add(request.Thread) || item.Route.Model == resident.Model && IsFairnessOverdue(request) ||
                     priority is { } existing && request.PriorityNode.Priority != existing) return null;
                 priority ??= request.PriorityNode.Priority;
                 if (item.Route == resident) hasResidentWork = true;
@@ -133,8 +133,9 @@ public sealed partial class RouterCore
                 items.Add(item);
                 cohort.Add(request, item);
                 var age = _clock.GetElapsedTime(request.EnqueuedAtTimestamp, now);
-                var remaining = TimeSpan.FromTicks(Math.Min((FairnessThreshold(generation) - age).Ticks,
-                    (request.QueueTime - age).Ticks));
+                var remaining = request.QueueTime - age;
+                if (item.Route.Model == resident.Model && FairnessThreshold(generation) - age < remaining)
+                    remaining = FairnessThreshold(generation) - age;
                 if (remaining < holdLimit) holdLimit = remaining;
             }
 
@@ -252,7 +253,7 @@ public sealed partial class RouterCore
             comparisons?.Orders.GetValueOrDefault(group) is not { } proposed || !GroupOrderIsCurrent(proposed) ||
             !proposed.Cohort.TryGetValue(selection.Request, out var item) || item.Route.Engine != engine.Name ||
             item.Route.Model != selection.Model || selection.Request.PriorityNode.Priority != proposed.Priority ||
-            IsFairnessOverdue(selection.Request)) return baseline;
+            IsFairnessOverdue(selection.Request, engine, selection.Model)) return baseline;
         if (proposed.Prefers(item.Route))
         {
             // An idle comparison can order a take. A retained batch can keep its warm lane.
@@ -284,7 +285,7 @@ public sealed partial class RouterCore
     private bool GroupWinnerCanProgress(GroupOrder order, QueuedRequest request, PhysicalTimingRoute route,
         EngineRuntime engine, EngineRuntime.DispatchObservation observed, bool completingBatch)
     {
-        if (request.PriorityNode.Priority != order.Priority || !IsPendingAndThreadAdmissible(request) || IsFairnessOverdue(request) ||
+        if (request.PriorityNode.Priority != order.Priority || !IsPendingAndThreadAdmissible(request) || IsFairnessOverdue(request, engine, route.Model) ||
             !_queues.TryGetValue(request.Ticket.Model, out var queue) || !queue.Contains(request) ||
             !AllowsOwnedRoute(request.Ticket, engine, route.Model) || !OwnedPreparedFor(request.Ticket, engine, route.Model) ||
             !GroupTuningAllows(request, engine)) return false;
