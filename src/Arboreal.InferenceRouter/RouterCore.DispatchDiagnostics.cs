@@ -13,6 +13,8 @@ public sealed record QueueDispatchObservation
     public string? Scope { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AcceptedDrainScope { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ToolContinuation { get; init; }
     public required IReadOnlyList<DispatchAlternative> Alternatives { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool AlternativesTruncated { get; init; }
@@ -207,6 +209,7 @@ public sealed partial class RouterCore
             Reason = blocker.Reason,
             Scope = ReportScope(blocker.Scope),
             AcceptedDrainScope = ReportScope(drain?.Name),
+            ToolContinuation = blocker.ToolContinuation,
             Alternatives = _alternatives?.AsReadOnly() ?? (IReadOnlyList<DispatchAlternative>)[],
             AlternativesTruncated = _truncated,
         };
@@ -371,7 +374,7 @@ public sealed partial class RouterCore
             var previous = ticket.DispatchWait?.Report;
             var report = evaluation.ToReport(_nextDispatchObservation + 1, blocker, drain);
             var unchanged = previous is not null && previous.Reason == report.Reason && previous.Scope == report.Scope &&
-                previous.AcceptedDrainScope == report.AcceptedDrainScope &&
+                previous.AcceptedDrainScope == report.AcceptedDrainScope && previous.ToolContinuation == report.ToolContinuation &&
                 previous.AlternativesTruncated == report.AlternativesTruncated &&
                 previous.Alternatives.SequenceEqual(report.Alternatives);
             advice = new(unchanged ? previous! : report, queue, request, generation, evidence);

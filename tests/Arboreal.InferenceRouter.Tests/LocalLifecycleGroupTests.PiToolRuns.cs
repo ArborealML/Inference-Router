@@ -59,10 +59,12 @@ public sealed partial class LocalLifecycleGroupTests
     [Theory(Timeout = 20_000)]
     [InlineData("exact", true)]
     [InlineData("projected", true)]
-    [InlineData("different-call", false)]
+    [InlineData("rewritten-tool-tail", true)]
+    [InlineData("missing-run", false)]
+    [InlineData("unrecognized-run", false)]
     [InlineData("different-run", false)]
     [InlineData("legacy", false)]
-    public async Task PiToolRunMatchesTheCompletedToolAcrossTranscriptProjection(string mode, bool matches)
+    public async Task PiToolRunKeepsItsDrainAcrossTranscriptProjection(string mode, bool matches)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -89,12 +91,25 @@ public sealed partial class LocalLifecycleGroupTests
 
         var messages = mode == "exact" ? ChildMessages() : ChildMessages(ParentMessage.Replace("call a tool", "projected"))
             .Replace("\"content\":null", "\"content\":\"restored prose\"");
-        if (mode == "different-call") messages = messages.Replace("lookup", "different");
-        var childRun = mode == "different-run" ? router.OpenPiToolRun("parent") : parentRun;
+        if (mode == "rewritten-tool-tail") messages = ParentMessage;
+        var childRun = mode switch
+        {
+            "different-run" => router.OpenPiToolRun("parent"),
+            "missing-run" => null,
+            "unrecognized-run" => Guid.NewGuid(),
+            _ => parentRun,
+        };
+        var waits = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        router.Events.Subscribe(value =>
+        {
+            if (value is { ThreadId: "parent", Kind: "request.waiting", QueueDispatch.Reason: "lifecycle_group_reserved" })
+                waits.TrySetResult(value.QueueDispatch.ToolContinuation);
+        });
         var child = await QueuePiToolRun(router, "parent", messages, childRun, "model", ct);
         if (!matches)
         {
-            await feed.WaitAsync(child, "lifecycle_group_reserved", ct);
+            var cause = await waits.Task.WaitAsync(ct);
+            Assert.Equal(mode == "legacy" ? "transcript_mismatch" : mode.Replace('-', '_'), cause);
             clock.AdvanceTo(500);
         }
         await childAnswer.Entered.Task.WaitAsync(ct);

@@ -660,8 +660,11 @@ export default async function air(pi) {
         const sameSession = !!branch && options.sessionId === sessionId;
         // Pi's SDK passes the header object from its extension hook to the provider.
         // Direct registry calls merge their own headers, even when reusing loop options.
-        const mainRequest = sameSession && options.signal && options.signal === ctx.signal &&
-            agentRequestHeaders.delete(options.headers) && preparedMessages && transcript.messages.some(message => preparedMessages.has(message));
+        const sameRun = toolRun && !toolRun.ended && toolRun.thread === options.sessionId && toolRun.branch === branch;
+        const fromAgent = sameSession && options.signal && options.signal === ctx.signal &&
+            agentRequestHeaders.delete(options.headers);
+        const mainRequest = fromAgent &&
+            (sameRun || preparedMessages && transcript.messages.some(message => preparedMessages.has(message)));
         if (mainRequest) {
             preparedMessages = undefined;
             // Pi emits tool result messages for new work, while retries reuse the prepared history.
@@ -679,8 +682,7 @@ export default async function air(pi) {
         if (requestBranch && requestBranch !== branch) throw new Error("AIR session branch changed before dispatch.");
         const thread = options.sessionId;
         if (!thread) throw new Error("AIR needs a Pi session identity");
-        const sameRun = toolRun?.thread === thread && toolRun.branch === branch;
-        const run = mainRequest && (toolRunAvailable || sameRun) ? captureToolRun(thread, options.signal) : undefined;
+        const run = fromAgent && (toolRunAvailable || sameRun) ? captureToolRun(thread, options.signal) : undefined;
         if (run?.bindingChanged) throw new Error("The Pi session binding changed. Submit a fresh prompt.");
         // A child can inherit this callback from its parent without loading the extension.
         const threadTitle = sameSession ? ctx.sessionManager.getSessionName?.() : undefined;

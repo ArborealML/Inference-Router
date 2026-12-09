@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.276)
+Status: draft, continuously revised (v0.12.277)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.277 — use verified Pi run identity for drain continuations and expose safe cutoff diagnostics (§5.5).
 - v0.12.276 — preserve a verified Pi handoff on a successful streamed tool finish (§5.5).
 - v0.12.275 — keep a verified Pi run’s tool continuation eligible after transcript projection (§5.5).
 - v0.12.274 — drain resident tool chains and requests admitted before a queued model swap (§5.5).
@@ -2596,15 +2597,13 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   enqueue sequence. Requests can still use eligible routes outside the draining group.
   The swap commits only after eligible pre-cutoff work, tool holds and physical leases drain.
 
-  A client can bind the preference to an ordinary Pi run (§6). The verified return must use the same
-  run and replay the completed tool calls with their canonical arguments and matching result IDs.
-  Earlier messages and assistant prose may change within the bound run. After an explicit successful
-  streamed tool finish, if complete upstream tool evidence is unavailable, the same bound Pi run
-  can return a complete tool-result suffix. Untagged requests require the full transcript proof.
-  A health refresh of the same verified native launch keeps the offer valid. When the run ends, AIR revokes its offer within the admission gate
-  and wakes waiting work. The queued peer fence still applies. If the parent is still
-  running or releasing physical resources, it follows the usual ticket and lease lifecycle without
-  opening a new offer. Requests that omit the run header use the named thread's existing behavior.
+  A client can bind the preference to an ordinary Pi run (§6). Once AIR observes a qualifying tool
+  finish, the same verified run identifies its next request even if Pi projects the transcript or
+  tool results. Untagged requests require the full transcript proof. A health refresh of the same
+  verified native launch keeps the offer valid. When the run ends, AIR revokes its offer within the
+  admission gate and wakes waiting work. The queued peer fence still applies. A blocked post-cutoff
+  request on the resident model may report a bounded `QueueDispatch.ToolContinuation` reason.
+  This field describes the admission check and carries no run capability or inference contents.
 
   Each tool opportunity starts at physical release. The first draw can occur
   one interval after successful tool handoff, with 500 ms as the default interval. A draw requires

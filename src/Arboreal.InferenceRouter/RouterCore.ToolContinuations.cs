@@ -388,16 +388,26 @@ public sealed partial class RouterCore
         if (requiresSwitch || !ReferenceEquals(offer.Engine, engine) || offer.Model != model ||
             !ReferenceEquals(offer.Thread, candidate.Thread) || !CanContinueTools(candidate) ||
             candidate.PiToolRunRequested && candidate.PiToolRun is null || !ReferenceEquals(offer.Run, candidate.PiToolRun)) return false;
+        // Pi ends the bound run at a final reply and opens a new one for a fresh prompt.
+        // Context projections and reasoning placement can change within that same run.
+        if (offer.Run is not null) return true;
         if (!candidate.ToolContinuationParsed)
         {
             candidate.ToolContinuationInput = ToolContinuationTranscript.Continuation(candidate.Request.Body);
             candidate.ToolContinuationParsed = true;
         }
-        // Pi can project earlier messages and assistant prose between tool turns. The live
-        // run binding still requires the completed tool invocation and its complete result set.
-        return offer.Evidence is { } evidence
-            ? ToolContinuationTranscript.Matches(candidate.ToolContinuationInput, evidence, offer.Run is not null)
-            : offer.Run is not null && candidate.ToolContinuationInput is not null;
+        return candidate.ToolContinuationInput == offer.Evidence;
+    }
+
+    private string DescribeToolDrainRejection(QueuedRequest candidate, EngineRuntime engine, string model, bool switching)
+    {
+        if (switching) return "resident_profile_change";
+        if (ReadToolOffer(engine, candidate.Thread) is not { } offer) return "no_current_hold";
+        if (candidate.PiToolRunRequested && candidate.PiToolRun is null) return "unrecognized_run";
+        if (offer.Run is not null && candidate.PiToolRun is null) return "missing_run";
+        if (!ReferenceEquals(offer.Run, candidate.PiToolRun)) return "different_run";
+        if (offer.Model != model || !ReferenceEquals(offer.Engine, engine)) return "different_resident";
+        return offer.Run is null ? "transcript_mismatch" : "ineligible_continuation";
     }
 
     private static bool ConflictsWithToolOffer(ToolContinuationOffer offer, QueuedRequest candidate,

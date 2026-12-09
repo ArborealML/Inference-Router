@@ -572,7 +572,7 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         internal string Model => Decision.ConcreteModel ?? Request.Ticket.Model;
     }
-    private readonly record struct Blocker(string Reason, string? Scope = null);
+    private readonly record struct Blocker(string Reason, string? Scope = null, string? ToolContinuation = null);
     private readonly record struct RouteProbe(ServingProfile? Profile, LocalLifecycleGroup? Group, Blocker? Blocker,
                                               bool Drain = false, bool StartModelDrain = false, bool DrainMember = false);
     private readonly record struct PredecessorRoute(EngineRuntime.DispatchObservation Observation,
@@ -1860,7 +1860,11 @@ public sealed partial class RouterCore : IInferenceRouter
                 case LocalLifecycleGroup.Availability.Draining:
                     return new(profile, group, new("lifecycle_group_draining", group.Name), Drain: true);
                 case LocalLifecycleGroup.Availability.Owned:
-                    return new(profile, group, new("lifecycle_group_reserved", group.Name));
+                    var cause = drain.Swap is { } owner && candidate.EnqueuedSeq >= owner.EnqueuedSeq &&
+                        drain.Resident is { } held && held == (engine.Name, model)
+                        ? DescribeToolDrainRejection(candidate, engine, model, target.SwitchRequired)
+                        : null;
+                    return new(profile, group, new("lifecycle_group_reserved", group.Name, cause));
                 case LocalLifecycleGroup.Availability.Switching:
                     return new(profile, group, new("lifecycle_group_switching", group.Name));
                 case LocalLifecycleGroup.Availability.Cold when !target.SwitchRequired:
