@@ -65,7 +65,8 @@ public sealed partial class RouterCore
             CensorPiToolReturnSample(run, now);
             if (_toolContinuationDomains is not { } domains) return;
             foreach (var domain in domains.Values)
-                if (domain.Offer is { } offer && ReferenceEquals(offer.Run, run))
+                if (run.Binding is { } binding && domain.Offers.GetValueOrDefault(binding.Thread) is { } offer &&
+                    ReferenceEquals(offer.Run, run))
                     EndToolOffer(domain, offer, now);
         }
     }

@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.273)
+Status: draft, continuously revised (v0.12.274)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.274 — drain resident tool chains and requests admitted before a queued model swap (§5.5).
 - v0.12.273 — start tool continuation grace at handoff and apply it only to another thread’s model swap (§§5.5, 7).
 - v0.12.272 — apply an explicit ordinary Pi context increase at the next fresh tool continuation for the active model (§§13.2, 14).
 - v0.12.271 — show configured model placements and serving profiles on the ordinary terminal monitor (§§11, 14).
@@ -2585,11 +2586,13 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   The resident engine, capability and configuration must still match. The take consumes the
   opportunity once, including if the selected request later cancels. An eligible matching return can
   take the opportunity immediately. Equally ranked matching children retain their queue order at exact
-  take. An overdue eligible contender or a committed switch takes precedence. A qualifying tool
-  handoff can return a queued model-swap drain to arbitration before releasing the physical lease.
-  Any thread can use a free
-  slot on the resident model, including the last slot. The originating thread can dispatch its
-  next request or take a drain under ordinary admission and retire its offer at successful admission.
+  take. An overdue eligible contender or a committed switch takes precedence. A queued local
+  model swap keeps its original ticket and enqueue sequence. While it owns drain intent, the
+  resident model admits earlier eligible work and verified tool continuations whose chain began
+  before that sequence. Every such thread can hold its own opportunity. A final response,
+  cancellation or yield closes that opportunity. Later work on the same thread uses its own
+  enqueue sequence. Requests can still use eligible routes outside the draining group.
+  The swap commits only after eligible pre-cutoff work, tool holds and physical leases drain.
 
   A client can bind the preference to an ordinary Pi run (§6). The verified return must use the same
   run and pass the existing transcript check. When that run ends, AIR revokes its offer within the
@@ -2597,7 +2600,7 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   running or releasing physical resources, it follows the usual ticket and lease lifecycle without
   opening a new offer. Requests that omit the run header use the named thread's existing behavior.
 
-  One opportunity per physical resource group starts at physical release. The first draw can occur
+  Each tool opportunity starts at physical release. The first draw can occur
   one interval after successful tool handoff, with 500 ms as the default interval. A draw requires
   eligible work from another thread that would replace the resident model. A contender arriving
   after the interval can trigger one draw immediately. A late wake makes one decision and starts

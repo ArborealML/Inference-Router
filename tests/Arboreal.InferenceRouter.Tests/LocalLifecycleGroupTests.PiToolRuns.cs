@@ -219,9 +219,13 @@ public sealed partial class LocalLifecycleGroupTests
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
         var newer = legacy ? null : router.OpenPiToolRun("parent");
         var fresh = await QueuePiToolRun(router, "parent", ParentMessage, newer, legacy ? "independent" : "model", ct);
+        if (!legacy)
+        {
+            await feed.WaitAsync(fresh, "lifecycle_group_reserved", ct);
+            clock.AdvanceTo(500);
+        }
         await peerAnswer.Entered.Task.WaitAsync(ct);
-        Assert.Equal([parent.Id, fresh.Id, peer.Id], feed.Selections());
-        Assert.Equal(0, clock.GetTimestamp());
+        Assert.Equal(legacy ? [parent.Id, fresh.Id, peer.Id] : new[] { parent.Id, peer.Id }, feed.Selections());
         peerAnswer.Release();
         await Task.WhenAll(fresh.CompletionTask, peer.CompletionTask).WaitAsync(ct);
     }

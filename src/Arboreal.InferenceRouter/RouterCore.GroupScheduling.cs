@@ -57,7 +57,7 @@ public sealed partial class RouterCore
         foreach (var group in _localGroups.Values.Distinct())
         {
             if (comparisons.ToolGroups.Contains(group) || comparisons.Orders.ContainsKey(group) ||
-                _toolContinuationDomains?.GetValueOrDefault(group) is { Offer: not null }) continue;
+                _toolContinuationDomains?.GetValueOrDefault(group) is { Offers.Count: > 0 }) continue;
             _ = CompareGroup(generation, round, comparisons, group, offer: null);
         }
     }
@@ -66,7 +66,7 @@ public sealed partial class RouterCore
     {
         if (!ReferenceEquals(prior.Generation, generation) || _seq != prior.EnqueueSequence ||
             _pendingPriorityRevision != prior.PriorityRevision ||
-            _toolContinuationDomains?.GetValueOrDefault(prior.Group) is { Offer: not null } ||
+            _toolContinuationDomains?.GetValueOrDefault(prior.Group) is { Offers.Count: > 0 } ||
             prior.Group.ReadDrainInterest().Owner is not null ||
             !generation.Engines.TryGetValue(prior.First.Engine, out var engine)) return null;
         var revision = prior.Group.Revision;

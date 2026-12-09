@@ -30,7 +30,7 @@ public sealed partial class RouterCore
 
     private sealed class ToolContinuationDomain
     {
-        internal ToolContinuationOffer? Offer;
+        internal readonly Dictionary<RouterThread, ToolContinuationOffer> Offers = [];
         internal long ProtectedThrough;
     }
 
@@ -50,6 +50,7 @@ public sealed partial class RouterCore
         internal readonly TimeSpan Interval = interval;
         internal readonly ToolContinuationTranscript.Candidate Evidence = evidence;
         internal readonly long SettledAt = attempt.SettledAt!.Value;
+        internal readonly long ChainOrigin = parent.ChainOrigin;
         internal readonly long AdmissionClaims = engine.AdmissionClaims;
         internal readonly long ParentPromptTokens = EstimateContextTokens(parent.PromptChars,
             attempt.Generation.Settings.Scheduler.CharsPerTokenEstimate);
@@ -183,28 +184,28 @@ public sealed partial class RouterCore
                 var model = request.Ticket.DispatchModel;
                 if (!engine.CanServeModel(model, resident) ||
                     group is not null && !group.IsResident(engine.Name, model)) return;
-                var drain = group?.ReadDisplacingDrain(model);
+                var swap = group?.ReadModelDrain().Swap;
                 if (group?.ReadDrainInterest().Owner is not null &&
-                    (drain is null || ReferenceEquals(drain.Thread, request.Thread) || IsFairnessOverdue(drain))) return;
+                    (swap is null || request.ChainOrigin >= swap.EnqueuedSeq ||
+                        ReferenceEquals(swap.Thread, request.Thread) || IsFairnessOverdue(swap))) return;
 
                 object key = ToolContinuationDomainFor(engine);
                 var domains = _toolContinuationDomains ??= [];
                 if (!domains.TryGetValue(key, out var domain)) domains.Add(key, domain = new());
-                if (domain.Offer is { } active) CheckToolOffer(active, domain, released);
-                if (domain.Offer is not null || HasProtectedToolContender(key, domain.ProtectedThrough, attempt.Generation))
+                if (domain.Offers.GetValueOrDefault(request.Thread) is { } active)
+                    CheckToolOffer(active, domain, released);
+                if (domain.Offers.ContainsKey(request.Thread) ||
+                    swap is null && HasProtectedToolContender(key, domain.ProtectedThrough, attempt.Generation))
                 {
                     Interlocked.Increment(ref ToolContinuationMetrics.FairnessYields);
                     return;
                 }
                 domain.ProtectedThrough = 0;
                 var interval = TimeSpan.FromMilliseconds(attempt.Generation.Settings.Engines[engine.Name].ToolContinuationGraceMs);
-                // The drain is still only queue intent. This lease prevents its physical switch
-                // until the offer is published and the original ticket is returned to arbitration.
-                if (drain is not null) RetireLocalDrain(drain.Ticket);
-                domain.Offer = new(key, engine, resident, request, attempt, model, interval, evidence)
+                domain.Offers.Add(request.Thread, new(key, engine, resident, request, attempt, model, interval, evidence)
                 {
-                    Deferred = drain is not null,
-                };
+                    Deferred = swap is not null,
+                });
                 ToolContinuationChanged();
             }
             finally
@@ -251,19 +252,26 @@ public sealed partial class RouterCore
         return false;
     }
 
-    private ToolContinuationOffer? ReadToolOffer(EngineRuntime engine)
+    private ToolContinuationOffer? ReadToolOffer(EngineRuntime engine, RouterThread thread)
     {
-        if (_toolContinuationDomains?.GetValueOrDefault(ToolContinuationDomainFor(engine)) is not { Offer: { } offer } domain)
-            return null;
-        return CheckToolOffer(offer, domain, _clock.GetTimestamp()) ? offer : null;
+        if (_toolContinuationDomains?.GetValueOrDefault(ToolContinuationDomainFor(engine)) is not { } domain ||
+            domain.Offers.GetValueOrDefault(thread) is not { } offer) return null;
+        return IsCurrentToolOffer(offer, _clock.GetTimestamp()) ? offer : null;
     }
+
+    private bool HasToolOffer(EngineRuntime engine) =>
+        _toolContinuationDomains?.GetValueOrDefault(ToolContinuationDomainFor(engine)) is { Offers.Count: > 0 };
+
+    private bool IsCurrentToolOffer(ToolContinuationOffer offer, long now) =>
+        ReferenceEquals(CurrentGeneration, offer.Generation) &&
+        IsCurrentToolLineage(offer.Thread, offer.Run, offer.Lineage, now) && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
+        (offer.Domain is not LocalLifecycleGroup group || group.IsResident(offer.Engine.Name, offer.Model) &&
+            (group.ReadDrainInterest().Owner is null || group.ReadModelDrain().Swap is { } swap &&
+                offer.ChainOrigin < swap.EnqueuedSeq && !ReferenceEquals(offer.Thread, swap.Thread)));
 
     private bool CheckToolOffer(ToolContinuationOffer offer, ToolContinuationDomain domain, long now)
     {
-        if (ReferenceEquals(CurrentGeneration, offer.Generation) &&
-            IsCurrentToolLineage(offer.Thread, offer.Run, offer.Lineage, now) && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
-            (offer.Domain is not LocalLifecycleGroup group || group.ReadDrainInterest().Owner is null &&
-                group.IsResident(offer.Engine.Name, offer.Model))) return true;
+        if (IsCurrentToolOffer(offer, now)) return true;
         EndToolOffer(domain, offer, now);
         return false;
     }
@@ -271,7 +279,7 @@ public sealed partial class RouterCore
     private void EndToolOffer(ToolContinuationDomain domain, ToolContinuationOffer offer, long now,
         bool claimed = false, bool expired = false)
     {
-        domain.Offer = null;
+        domain.Offers.Remove(offer.Thread);
         if (offer.Deferred && !claimed) domain.ProtectedThrough = _seq;
         if (claimed) Interlocked.Increment(ref ToolContinuationMetrics.Claims);
         if (expired) Interlocked.Increment(ref ToolContinuationMetrics.Expiries);
@@ -313,9 +321,10 @@ public sealed partial class RouterCore
         var now = _clock.GetTimestamp();
         foreach (var (key, domain) in domains)
         {
-            if (domain.Offer is { } offer && CheckToolOffer(offer, domain, now) && round is not null)
-                RollForToolContinuation(offer, domain, now, round, comparisons);
-            if (domain.Offer is null && !HasProtectedToolContender(key, domain.ProtectedThrough, generation))
+            foreach (var offer in domain.Offers.Values)
+                if (CheckToolOffer(offer, domain, now) && round is not null)
+                    RollForToolContinuation(offer, domain, now, round, comparisons);
+            if (domain.Offers.Count == 0 && !HasProtectedToolContender(key, domain.ProtectedThrough, generation))
                 domains.Remove(key);
         }
         RearmToolContinuationTimer(_clock.GetTimestamp());
@@ -326,7 +335,7 @@ public sealed partial class RouterCore
         var earliest = Timeout.InfiniteTimeSpan;
         if (_toolContinuationDomains is { } domains)
             foreach (var domain in domains.Values)
-                if (domain.Offer is { } offer)
+                foreach (var offer in domain.Offers.Values)
                 {
                     TimeSpan remaining;
                     if (offer.DemandUnobservedSince is { } retry)
@@ -384,6 +393,8 @@ public sealed partial class RouterCore
     private ToolDemand ReadToolDemand(QueuedRequest request, ToolContinuationOffer offer)
     {
         if (!IsPendingAndThreadAdmissible(request)) return ToolDemand.None;
+        if (offer.Domain is LocalLifecycleGroup group && group.ReadModelDrain().Swap is { } swap &&
+            ReferenceEquals(request, swap)) return ToolDemand.Contender;
         var generation = offer.Generation;
         var demand = ToolDemand.None;
         foreach (var (engine, model) in ReadModelRoutes(generation, request))
@@ -531,22 +542,25 @@ public sealed partial class RouterCore
     {
         preferred = null;
         superseded = null;
-        if (!baseline.Drain && baseline.Blocker is not null || ReadToolOffer(engine) is not { } offer ||
-            !ReferenceEquals(generation, offer.Generation)) return baseline;
-        var matching = MatchesToolOffer(offer, candidate, engine, model, switchRequired);
-        var conflicting = ConflictsWithToolOffer(offer, candidate, model, switchRequired || baseline.Drain);
-        if (!matching && !conflicting && !ReferenceEquals(offer.Thread, candidate.Thread)) return baseline;
-        if (IsFairnessOverdue(candidate) || !matching && !conflicting)
-        {
-            superseded = offer;
+        if (!ReferenceEquals(generation, CurrentGeneration) ||
+            (!baseline.Drain && baseline.Blocker is not null) || baseline.StartModelDrain ||
+            _toolContinuationDomains?.GetValueOrDefault(ToolContinuationDomainFor(engine)) is not { } domain)
             return baseline;
-        }
-        if (matching)
+        if (ReadToolOffer(engine, candidate.Thread) is { } own)
         {
-            preferred = offer;
-            return baseline;
+            if (MatchesToolOffer(own, candidate, engine, model, switchRequired) && !IsFairnessOverdue(candidate))
+                preferred = own;
+            else
+                superseded = own;
         }
-        RecordToolDeferral(offer);
-        return new(baseline.Profile, baseline.Group, new("tool_continuation_grace", offer.Engine.Name));
+        if ((!switchRequired && !baseline.Drain) || IsFairnessOverdue(candidate)) return baseline;
+        var now = _clock.GetTimestamp();
+        foreach (var offer in domain.Offers.Values)
+        {
+            if (!CheckToolOffer(offer, domain, now) || !ConflictsWithToolOffer(offer, candidate, model, true)) continue;
+            RecordToolDeferral(offer);
+            return new(baseline.Profile, baseline.Group, new("tool_continuation_grace", offer.Engine.Name));
+        }
+        return baseline;
     }
 }
