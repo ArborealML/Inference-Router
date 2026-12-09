@@ -836,7 +836,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (_toolContinuationDomains is { Count: > 0 } && ReferenceEquals(generation, CurrentGeneration) &&
                     IsPendingAndThreadAdmissible(candidate))
                     probe = ApplyToolContinuation(candidate, engine, model, selection.Decision.SwitchRequired,
-                        observed, generation, probe, out _, out _);
+                        generation, probe, out _, out _);
             }
             if (probe.Blocker is { } unavailable)
             {
@@ -1162,7 +1162,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 var observed = engine.ReadDispatchObservation();
                 var baseline = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
                 var toolRoute = ApplyToolContinuation(candidate, engine, model, selection.Decision.SwitchRequired,
-                    observed, generation, baseline, out preferredTurn, out supersededTurn);
+                    generation, baseline, out preferredTurn, out supersededTurn);
                 if (baseline.Blocker is null && toolRoute.Blocker is { } held)
                     return new(TakeResult.Ineligible, FinalBlocker: held);
             }
@@ -1419,7 +1419,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 // A preferred take can bypass ordinary peers. Equally ranked matching children retain queue order.
                 if (ReferenceEquals(preferredTurn, offer) && (!matching || earlier.PriorityNode.Priority < candidate.PriorityNode.Priority))
                     continue;
-                if (!matching && IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain))
+                if (!matching && ConflictsWithToolOffer(offer, earlier, model, target.SwitchRequired || probe.Drain))
                 {
                     RecordToolDeferral(offer);
                     continue;
@@ -1476,7 +1476,7 @@ public sealed partial class RouterCore : IInferenceRouter
             var observed = engine.ReadDispatchObservation();
             var baseline = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
             if (!ApplyToolContinuation(candidate, engine, selection.Model, selection.Decision.SwitchRequired,
-                observed, generation, baseline, out _, out var superseded).Drain) return null;
+                generation, baseline, out _, out var superseded).Drain) return null;
             var revision = group.Revision;
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
             bool Competes(QueuedRequest earlier) => CanCompeteFor(earlier, candidate, engine, selection.Model, generation,

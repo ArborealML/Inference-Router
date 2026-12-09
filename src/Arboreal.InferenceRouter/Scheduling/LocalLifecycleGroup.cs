@@ -14,6 +14,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
     private readonly Dictionary<string, EngineRuntime> _engines = new(StringComparer.Ordinal);
     private readonly HashSet<Lease> _uses = [];
     private QueuedRequest? _draining;
+    private string? _drainingModel;
     private QueuedRequest? _waiting;
     private Task<EngineRuntime.ObservedSwitchResult>? _switch;
     private (string Engine, string Model)? _resident;
@@ -25,6 +26,11 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
     internal (RouterTicket? Owner, long Revision) ReadDrainInterest()
     {
         lock (_gate) return (_draining?.Ticket, _revision);
+    }
+
+    internal QueuedRequest? ReadDisplacingDrain(string model)
+    {
+        lock (_gate) return _drainingModel != model ? _draining : null;
     }
 
     internal bool IsIdle
@@ -118,7 +124,8 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
             if (_revision != expectedRevision || ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel) != Availability.Draining)
                 return false;
             _draining = request;
-            _drainTiming = StartTiming(request, engine, model ?? request.Ticket.DispatchModel, profile);
+            _drainingModel = model ?? request.Ticket.DispatchModel;
+            _drainTiming = StartTiming(request, engine, _drainingModel, profile);
             _drainTiming?.StartDrain();
             Interlocked.Increment(ref _revision);
             return true;
@@ -132,6 +139,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
         {
             if (!ReferenceEquals(_draining?.Ticket, ticket)) return;
             _draining = null;
+            _drainingModel = null;
             retired = _drainTiming;
             _drainTiming = null;
             Interlocked.Increment(ref _revision);
@@ -156,6 +164,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
                 lease.Timing = _drainTiming;
                 _drainTiming = null;
                 _draining = null;
+                _drainingModel = null;
             }
             if (cold)
             {

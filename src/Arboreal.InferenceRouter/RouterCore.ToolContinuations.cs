@@ -58,7 +58,6 @@ public sealed partial class RouterCore
         internal bool ReturnReady;
         internal long? ContendedSince;
         internal long? DemandUnobservedSince;
-        internal TimeSpan ContendedTime;
         internal long CompletedRolls;
         internal TimeSpan NextRollTime = interval;
     }
@@ -182,8 +181,11 @@ public sealed partial class RouterCore
 
                 var group = LocalGroup(engine.Name);
                 var model = request.Ticket.DispatchModel;
-                if (!engine.CanServeModel(model, resident) || group is not null &&
-                    (!group.IsResident(engine.Name, model) || group.ReadDrainInterest().Owner is not null)) return;
+                if (!engine.CanServeModel(model, resident) ||
+                    group is not null && !group.IsResident(engine.Name, model)) return;
+                var drain = group?.ReadDisplacingDrain(model);
+                if (group?.ReadDrainInterest().Owner is not null &&
+                    (drain is null || ReferenceEquals(drain.Thread, request.Thread) || IsFairnessOverdue(drain))) return;
 
                 object key = ToolContinuationDomainFor(engine);
                 var domains = _toolContinuationDomains ??= [];
@@ -196,7 +198,13 @@ public sealed partial class RouterCore
                 }
                 domain.ProtectedThrough = 0;
                 var interval = TimeSpan.FromMilliseconds(attempt.Generation.Settings.Engines[engine.Name].ToolContinuationGraceMs);
-                domain.Offer = new(key, engine, resident, request, attempt, model, interval, evidence);
+                // The drain is still only queue intent. This lease prevents its physical switch
+                // until the offer is published and the original ticket is returned to arbitration.
+                if (drain is not null) RetireLocalDrain(drain.Ticket);
+                domain.Offer = new(key, engine, resident, request, attempt, model, interval, evidence)
+                {
+                    Deferred = drain is not null,
+                };
                 ToolContinuationChanged();
             }
             finally
@@ -264,7 +272,7 @@ public sealed partial class RouterCore
         bool claimed = false, bool expired = false)
     {
         domain.Offer = null;
-        if (offer.Deferred || claimed) domain.ProtectedThrough = _seq;
+        if (offer.Deferred && !claimed) domain.ProtectedThrough = _seq;
         if (claimed) Interlocked.Increment(ref ToolContinuationMetrics.Claims);
         if (expired) Interlocked.Increment(ref ToolContinuationMetrics.Expiries);
         StopToolIdleMeasurement(offer, now);
@@ -288,7 +296,6 @@ public sealed partial class RouterCore
         offer.ContendedSince = null;
         var elapsed = _clock.GetElapsedTime(since, now);
         if (elapsed <= TimeSpan.Zero) return;
-        offer.ContendedTime += elapsed;
         Interlocked.Add(ref ToolContinuationMetrics.IdleTicks, elapsed.Ticks);
         ToolIdleMeasuredForTests?.Invoke(elapsed);
     }
@@ -329,7 +336,7 @@ public sealed partial class RouterCore
                     }
                     else if (offer.ContendedSince is not null)
                     {
-                        remaining = offer.NextRollTime - ToolContentionElapsed(offer, now);
+                        remaining = offer.NextRollTime - _clock.GetElapsedTime(offer.SettledAt, now);
                         // A pending exact return or its eligibility change wakes dispatch.
                         if (remaining <= TimeSpan.Zero && offer.ReturnReady) continue;
                     }
@@ -368,9 +375,9 @@ public sealed partial class RouterCore
         return candidate.ToolContinuationInput == offer.Evidence;
     }
 
-    private static bool IsLastToolContinuationLane(ToolContinuationOffer offer, EngineRuntime engine,
-        EngineRuntime.DispatchObservation observation, bool conflicting) =>
-        conflicting || !ReferenceEquals(offer.Engine, engine) || observation.SlotLimit - observation.Inflight <= 1;
+    private static bool ConflictsWithToolOffer(ToolContinuationOffer offer, QueuedRequest candidate,
+        string model, bool changesResidency) =>
+        changesResidency && offer.Model != model && !ReferenceEquals(offer.Thread, candidate.Thread);
 
     private enum ToolDemand { None, Contender, MatchingReturn }
 
@@ -390,14 +397,11 @@ public sealed partial class RouterCore
             var probe = ProbeRoute(request, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !probe.Drain) continue;
             if (MatchesToolOffer(offer, request, engine, model, target.SwitchRequired)) return ToolDemand.MatchingReturn;
-            if (IsLastToolContinuationLane(offer, engine, observed, target.SwitchRequired || probe.Drain))
+            if (ConflictsWithToolOffer(offer, request, model, target.SwitchRequired || probe.Drain))
                 demand = ToolDemand.Contender;
         }
         return demand;
     }
-
-    private TimeSpan ToolContentionElapsed(ToolContinuationOffer offer, long now) => offer.ContendedTime +
-        (offer.ContendedSince is { } since ? _clock.GetElapsedTime(since, now) : TimeSpan.Zero);
 
     // One priority class is one weight unit, as are 30 seconds in the queue.
     private static double ToolWeight(ThreadPriority priority, TimeSpan age) =>
@@ -465,7 +469,7 @@ public sealed partial class RouterCore
 
         offer.Deferred = true;
         offer.ContendedSince ??= now;
-        var elapsed = ToolContentionElapsed(offer, now);
+        var elapsed = _clock.GetElapsedTime(offer.SettledAt, now);
         // A verified return can claim immediately. Until it takes, peers are still waiting for the lane.
         if (returnReady || elapsed < offer.NextRollTime) return;
         // A late wake observes one decision with current contenders. It cannot reconstruct intervening ticks.
@@ -520,20 +524,19 @@ public sealed partial class RouterCore
             comparisons?.Orders.Remove(group);
     }
 
-    // Probe only live routes that baseline admission could take or accept as a drain. Unrelated
-    // capacity, including the protected engine's extra warm slots, is available without a claim.
+    // Only dispatch or a drain that would displace the resident model can be held.
     private RouteProbe ApplyToolContinuation(QueuedRequest candidate, EngineRuntime engine, string model, bool switchRequired,
-        EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation, RouteProbe baseline,
+        ConfigurationGeneration generation, RouteProbe baseline,
         out ToolContinuationOffer? preferred, out ToolContinuationOffer? superseded)
     {
         preferred = null;
         superseded = null;
         if (!baseline.Drain && baseline.Blocker is not null || ReadToolOffer(engine) is not { } offer ||
             !ReferenceEquals(generation, offer.Generation)) return baseline;
-        var lastLane = IsLastToolContinuationLane(offer, engine, observation, switchRequired || baseline.Drain);
         var matching = MatchesToolOffer(offer, candidate, engine, model, switchRequired);
-        if (!lastLane && !matching) return baseline;
-        if (IsFairnessOverdue(candidate))
+        var conflicting = ConflictsWithToolOffer(offer, candidate, model, switchRequired || baseline.Drain);
+        if (!matching && !conflicting && !ReferenceEquals(offer.Thread, candidate.Thread)) return baseline;
+        if (IsFairnessOverdue(candidate) || !matching && !conflicting)
         {
             superseded = offer;
             return baseline;

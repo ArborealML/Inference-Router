@@ -19,23 +19,25 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
-        var peerAnswer = backend.Plan(OrdinaryFinish);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
         int rolls = 0;
-        await using var router = StartContinuationRouter(clock, backend, roll: () => Interlocked.Increment(ref rolls));
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, roll: () => Interlocked.Increment(ref rolls));
         var feed = new ContinuationFeed(router);
         var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
         if (stage == 0) router.EndPiToolRun("parent", run, reason);
 
         var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         if (stage == 1) router.EndPiToolRun("parent", run, reason);
         Assert.Equal(TicketState.Executing, parent.State);
         Assert.False(peerAnswer.Entered.Task.IsCompleted);
 
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         if (stage == 2)
         {
             await feed.WaitAsync(peer, "tool_continuation_grace", ct);
@@ -61,36 +63,30 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
         var childAnswer = backend.Plan(OrdinaryFinish);
-        await using var router = StartContinuationRouter(clock, backend);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
         var feed = new ContinuationFeed(router);
         var older = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
         router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.Superseded);
         var current = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
-        var other = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
 
         var parent = await QueuePiToolRun(router, "parent", ParentMessage, current, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
         router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.UserCancelled);
 
-        var stale = await QueuePiToolRun(router, "parent", ChildMessages(), older, "model", ct);
-        await feed.WaitAsync(stale, "tool_continuation_grace", ct);
-        var differentRun = await QueuePiToolRun(router, "parent", ChildMessages(), other, "model", ct);
-        await feed.WaitAsync(differentRun, "tool_continuation_grace", ct);
-        var wrongTranscript = await QueuePiToolRun(router, "parent", ChildMessages() + "," + ParentMessage, current, "model", ct);
-        await feed.WaitAsync(wrongTranscript, "tool_continuation_grace", ct);
         var child = await QueuePiToolRun(router, "parent", ChildMessages(), current, "model", ct);
         await childAnswer.Entered.Task.WaitAsync(ct);
         Assert.Equal([parent.Id, child.Id], feed.Selections());
         Assert.Equal(0, clock.GetTimestamp());
         childAnswer.Release();
-        await Task.WhenAll(stale.CompletionTask, differentRun.CompletionTask, wrongTranscript.CompletionTask,
-            child.CompletionTask, peer.CompletionTask).WaitAsync(ct);
+        await Task.WhenAll(child.CompletionTask, peer.CompletionTask).WaitAsync(ct);
     }
 
     [Theory(Timeout = 20_000)]
@@ -105,10 +101,11 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         using var independent = new ContinuationBackend(1, "independent");
         var parentAnswer = backend.Plan(BufferedToolFinish);
-        var peerAnswer = backend.Plan(OrdinaryFinish);
-        await using var router = StartContinuationRouter(clock, backend, independent: independent);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, independent: independent);
         router.RegisterThread("parent", ThreadPriority.Normal(), new() { Weight = 2 });
         var feed = new ContinuationFeed(router);
         var older = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
@@ -119,9 +116,10 @@ public sealed partial class LocalLifecycleGroupTests
         await parentAnswer.Entered.Task.WaitAsync(ct);
         var overlap = await QueuePiToolRun(router, "parent", ParentMessage, other == "legacy" ? null : older, "independent", ct);
         await overlap.CompletionTask.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         if (qualifies)
         {
             await feed.WaitAsync(peer, "tool_continuation_grace", ct);
@@ -205,28 +203,25 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         using var independent = new ContinuationBackend(1, "independent");
         var parentAnswer = backend.Plan(BufferedToolFinish);
-        var peerAnswer = backend.Plan(OrdinaryFinish);
-        await using var router = StartContinuationRouter(clock, backend, independent: independent);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, independent: independent);
         var feed = new ContinuationFeed(router);
         var older = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
         var parent = await QueuePiToolRun(router, "parent", ParentMessage, older, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
         var newer = legacy ? null : router.OpenPiToolRun("parent");
         var fresh = await QueuePiToolRun(router, "parent", ParentMessage, newer, legacy ? "independent" : "model", ct);
-        if (!legacy)
-        {
-            await feed.WaitAsync(fresh, "tool_continuation_grace", ct);
-            clock.AdvanceTo(500);
-        }
         await peerAnswer.Entered.Task.WaitAsync(ct);
-        Assert.Equal(legacy ? [parent.Id, fresh.Id, peer.Id] : new[] { parent.Id, peer.Id }, feed.Selections());
-        Assert.Equal(legacy ? 0 : TimeSpan.FromMilliseconds(500).Ticks, clock.GetTimestamp());
+        Assert.Equal([parent.Id, fresh.Id, peer.Id], feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
         peerAnswer.Release();
         await Task.WhenAll(fresh.CompletionTask, peer.CompletionTask).WaitAsync(ct);
     }

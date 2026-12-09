@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.272)
+Status: draft, continuously revised (v0.12.273)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.273 — start tool continuation grace at handoff and apply it only to another thread’s model swap (§§5.5, 7).
 - v0.12.272 — apply an explicit ordinary Pi context increase at the next fresh tool continuation for the active model (§§13.2, 14).
 - v0.12.271 — show configured model placements and serving profiles on the ordinary terminal monitor (§§11, 14).
 - v0.12.270 — add optional measured local group scheduling and shadow estimates (§§5.5, 7, 10, 14).
@@ -2584,8 +2585,11 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   The resident engine, capability and configuration must still match. The take consumes the
   opportunity once, including if the selected request later cancels. An eligible matching return can
   take the opportunity immediately. Equally ranked matching children retain their queue order at exact
-  take. An accepted drain or an overdue eligible contender takes precedence. Other requests can use
-  spare slots and independent routes.
+  take. An overdue eligible contender or a committed switch takes precedence. A qualifying tool
+  handoff can return a queued model-swap drain to arbitration before releasing the physical lease.
+  Any thread can use a free
+  slot on the resident model, including the last slot. The originating thread can dispatch its
+  next request or take a drain under ordinary admission and retire its offer at successful admission.
 
   A client can bind the preference to an ordinary Pi run (§6). The verified return must use the same
   run and pass the existing transcript check. When that run ends, AIR revokes its offer within the
@@ -2593,15 +2597,12 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   running or releasing physical resources, it follows the usual ticket and lease lifecycle without
   opening a new offer. Requests that omit the run header use the named thread's existing behavior.
 
-  One opportunity per physical resource group starts at physical release. AIR waits one interval
-  of contention before drawing to keep the lane, with 500 ms as the default interval. Contention
-  requires other eligible work that can dispatch or register a drain and needs the reserved lane.
-  Pause the clock when no work contends and resume it when contention returns. Wakes and changes in
-  which requests contend preserve the clock. A late wake makes one decision using current contenders
-  and starts the next interval from that decision. When an independent exact-admission reader holds
-  its gate, AIR retries the demand check without consuming a draw or treating contention as absent.
-  A matching return can finish its admission check before a due draw, while the clock continues to
-  account for peers waiting until it takes the lane.
+  One opportunity per physical resource group starts at physical release. The first draw can occur
+  one interval after successful tool handoff, with 500 ms as the default interval. A draw requires
+  eligible work from another thread that would replace the resident model. A contender arriving
+  after the interval can trigger one draw immediately. A late wake makes one decision and starts
+  the next interval from that decision. A matching return can finish admission before a due draw.
+  Same-model profile changes follow ordinary drain rules.
 
   The first draw keeps the lane with probability 80%. Each of the next four draws advances one quarter
   of the way from 80% to the offer's share of the combined weight of the offer and the strongest current
@@ -2613,8 +2614,8 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   owns a conflicting drain when it completes that admission step. Successful long-running parents
   qualify by the same rules.
 
-  Once the opportunity defers a dispatch or drain or grants its preferred take, the group uses
-  ordinary admission for the contenders queued through the end of the opportunity. A still-queued
+  A verified return can open a new opportunity if it ends in another tool call. An offer that
+  defers work and ends without a verified return gives the existing contenders ordinary admission. A still-queued
   contender retains its place through queue reorders, temporary incapacity and resident changes.
   Queue advice may report `tool_continuation_grace`. The
   `Arboreal.InferenceRouter.ToolContinuations` meter aggregates claims, expiries, fairness yields,
@@ -4693,8 +4694,8 @@ leaves the upstream idle limit disabled. Changes to the root byte count or a ret
 engine's idle timeout require restart. A newly added eligible external engine may declare
 its own idle limit.
 An ordinary router-owned local Docker engine accepts `tool_continuation_grace_ms` and
-`tool_continuation_service_budget_ms` in TOML and JSON. Grace is the interval of contended
-time between draws and defaults to 500 ms. Grace is nonnegative and zero restores ordinary
+`tool_continuation_service_budget_ms` in TOML and JSON. Grace defaults to 500 ms. It sets the interval from tool handoff to the first possible draw
+and between later draws. Grace is nonnegative and zero restores ordinary
 ordering. The legacy positive service-budget field remains accepted for configuration compatibility.
 Changes to either field are live and a publication revokes active opportunities.
 
