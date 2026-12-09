@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.275)
+Status: draft, continuously revised (v0.12.276)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.276 — preserve a verified Pi handoff on a successful streamed tool finish (§5.5).
 - v0.12.275 — keep a verified Pi run’s tool continuation eligible after transcript projection (§5.5).
 - v0.12.274 — drain resident tool chains and requests admitted before a queued model swap (§5.5).
 - v0.12.273 — start tool continuation grace at handoff and apply it only to another thread’s model swap (§§5.5, 7).
@@ -2597,8 +2598,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
 
   A client can bind the preference to an ordinary Pi run (§6). The verified return must use the same
   run and replay the completed tool calls with their canonical arguments and matching result IDs.
-  Earlier messages and assistant prose may change within the bound run. Untagged requests require
-  the full transcript proof. When the run ends, AIR revokes its offer within the admission gate
+  Earlier messages and assistant prose may change within the bound run. After an explicit successful
+  streamed tool finish, if complete upstream tool evidence is unavailable, the same bound Pi run
+  can return a complete tool-result suffix. Untagged requests require the full transcript proof.
+  A health refresh of the same verified native launch keeps the offer valid. When the run ends, AIR revokes its offer within the admission gate
   and wakes waiting work. The queued peer fence still applies. If the parent is still
   running or releasing physical resources, it follows the usual ticket and lease lifecycle without
   opening a new offer. Requests that omit the run header use the named thread's existing behavior.

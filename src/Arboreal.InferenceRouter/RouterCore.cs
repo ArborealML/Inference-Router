@@ -2617,7 +2617,7 @@ public sealed partial class RouterCore : IInferenceRouter
             else if (observer.SawError) Fail(ticket, "engine_error", SemanticStreamObserver.ReportedError, suppressTerminalFrame: true);
             else
             {
-                if (!ct.IsCancellationRequested) StageToolContinuation(candidate, observer.GetToolContinuationOutput());
+                if (!ct.IsCancellationRequested) StageToolContinuation(candidate, observer.GetToolContinuationOutput(), observer.ReportedToolFinish);
                 Complete(ticket, continuationParent: candidate);
             }
         }

@@ -24,6 +24,7 @@ public sealed partial class RouterCore
         internal bool PhysicalReleased;
         internal bool CapacityReleased;
         internal bool SuccessfullySettled;
+        internal bool ReportedToolFinish;
         internal long? SettledAt;
         internal ToolContinuationTranscript.Candidate? Evidence;
     }
@@ -36,7 +37,7 @@ public sealed partial class RouterCore
 
     private sealed class ToolContinuationOffer(object domain, EngineRuntime engine, EngineCapability resident,
         QueuedRequest parent, ToolContinuationAttempt attempt, string model, TimeSpan interval,
-        ToolContinuationTranscript.Candidate evidence)
+        ToolContinuationTranscript.Candidate? evidence)
     {
         internal readonly object Domain = domain;
         internal readonly EngineRuntime Engine = engine;
@@ -48,7 +49,7 @@ public sealed partial class RouterCore
         internal readonly PiToolRun? Run = attempt.Run;
         internal readonly string Model = model;
         internal readonly TimeSpan Interval = interval;
-        internal readonly ToolContinuationTranscript.Candidate Evidence = evidence;
+        internal readonly ToolContinuationTranscript.Candidate? Evidence = evidence;
         internal readonly long SettledAt = attempt.SettledAt!.Value;
         internal readonly long ChainOrigin = parent.ChainOrigin;
         internal readonly long AdmissionClaims = engine.AdmissionClaims;
@@ -132,16 +133,20 @@ public sealed partial class RouterCore
         attempt.Resident = engine.Capability;
     }
 
-    private static void StageToolContinuation(QueuedRequest request, ToolContinuationTranscript.Output? output)
+    private static void StageToolContinuation(QueuedRequest request, ToolContinuationTranscript.Output? output,
+        bool reportedToolFinish = false)
     {
-        if (output is { } finished && request.ToolContinuationAttempt is { } attempt &&
-            ToolContinuationTranscript.ParentPrefix(request.Request.Body) is { } prefix)
+        if (request.ToolContinuationAttempt is not { } attempt) return;
+        attempt.ReportedToolFinish = reportedToolFinish;
+        if (output is { } finished && ToolContinuationTranscript.ParentPrefix(request.Request.Body) is { } prefix)
             attempt.Evidence = new(prefix, finished);
     }
 
     private void SettleToolContinuationEvidence(QueuedRequest request)
     {
-        if (request.ToolContinuationAttempt is not { Evidence: not null } attempt || _shutdownToken.IsCancellationRequested) return;
+        if (request.ToolContinuationAttempt is not { } attempt ||
+            attempt.Evidence is null && (attempt.Run is null || !attempt.ReportedToolFinish) ||
+            _shutdownToken.IsCancellationRequested) return;
         var ticket = request.Ticket;
         if (ticket.HttpDelivery is { } delivery)
         {
@@ -175,9 +180,9 @@ public sealed partial class RouterCore
                 if (attempt.CapacityReleased || _closing || _shutdownToken.IsCancellationRequested ||
                     request.Ticket.State != TicketState.Completed || !attempt.SuccessfullySettled ||
                     !IsCurrentToolLineage(request.Thread, attempt.Run, attempt.Lineage, released) ||
-                    !ReferenceEquals(attempt.Generation, CurrentGeneration) || attempt.Evidence is not { } evidence ||
+                    !ReferenceEquals(attempt.Generation, CurrentGeneration) ||
                     attempt.Resident is not { Healthy: true, SwitchingToward: null } resident ||
-                    !ReferenceEquals(resident, engine.Capability) ||
+                    !IsSameToolResident(resident, engine.Capability) ||
                     attempt.Generation.Settings.Engines[engine.Name].ToolContinuationGraceMs <= 0) return;
 
                 var group = LocalGroup(engine.Name);
@@ -202,7 +207,7 @@ public sealed partial class RouterCore
                 }
                 domain.ProtectedThrough = 0;
                 var interval = TimeSpan.FromMilliseconds(attempt.Generation.Settings.Engines[engine.Name].ToolContinuationGraceMs);
-                domain.Offers.Add(request.Thread, new(key, engine, resident, request, attempt, model, interval, evidence)
+                domain.Offers.Add(request.Thread, new(key, engine, resident, request, attempt, model, interval, attempt.Evidence)
                 {
                     Deferred = swap is not null,
                 });
@@ -262,9 +267,16 @@ public sealed partial class RouterCore
     private bool HasToolOffer(EngineRuntime engine) =>
         _toolContinuationDomains?.GetValueOrDefault(ToolContinuationDomainFor(engine)) is { Offers.Count: > 0 };
 
+    private static bool IsSameToolResident(EngineCapability previous, EngineCapability current) =>
+        current is { Healthy: true, SwitchingToward: null } &&
+        (ReferenceEquals(previous, current) ||
+            previous.NativeWatch is { Health: NativeLaunchHealth.Eligible, Baseline: not null } before &&
+            current.NativeWatch is { Health: NativeLaunchHealth.Eligible, Baseline: not null } after &&
+            before == after);
+
     private bool IsCurrentToolOffer(ToolContinuationOffer offer, long now) =>
         ReferenceEquals(CurrentGeneration, offer.Generation) &&
-        IsCurrentToolLineage(offer.Thread, offer.Run, offer.Lineage, now) && ReferenceEquals(offer.Resident, offer.Engine.Capability) &&
+        IsCurrentToolLineage(offer.Thread, offer.Run, offer.Lineage, now) && IsSameToolResident(offer.Resident, offer.Engine.Capability) &&
         (offer.Domain is not LocalLifecycleGroup group || group.IsResident(offer.Engine.Name, offer.Model) &&
             (group.ReadDrainInterest().Owner is null || group.ReadModelDrain().Swap is { } swap &&
                 offer.ChainOrigin < swap.EnqueuedSeq && !ReferenceEquals(offer.Thread, swap.Thread)));
@@ -383,7 +395,9 @@ public sealed partial class RouterCore
         }
         // Pi can project earlier messages and assistant prose between tool turns. The live
         // run binding still requires the completed tool invocation and its complete result set.
-        return ToolContinuationTranscript.Matches(candidate.ToolContinuationInput, offer.Evidence, offer.Run is not null);
+        return offer.Evidence is { } evidence
+            ? ToolContinuationTranscript.Matches(candidate.ToolContinuationInput, evidence, offer.Run is not null)
+            : offer.Run is not null && candidate.ToolContinuationInput is not null;
     }
 
     private static bool ConflictsWithToolOffer(ToolContinuationOffer offer, QueuedRequest candidate,

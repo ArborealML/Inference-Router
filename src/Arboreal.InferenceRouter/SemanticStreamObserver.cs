@@ -183,10 +183,15 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
     }
 
     // The upstream producer calls this after the final framed read.
-    internal ToolContinuationTranscript.Output? GetToolContinuationOutput() =>
+    private bool CompletedSingleChoice =>
         _end == StreamInputEnd.Eof && !_sawError && !_invalidPayload && !_invalidModel && !_unverifiedChoice &&
         _identity is not (StreamModelIdentity.Mismatch or StreamModelIdentity.Conflicting) &&
-        _seenChoices == 1 && _finishedChoices == 1 ? _toolContinuation?.Finish() : null;
+        _seenChoices == 1 && _finishedChoices == 1;
+
+    internal ToolContinuationTranscript.Output? GetToolContinuationOutput() =>
+        CompletedSingleChoice ? _toolContinuation?.Finish() : null;
+
+    internal bool ReportedToolFinish => CompletedSingleChoice && _toolContinuation?.ReportedToolFinish == true;
 
     internal ExactLengthStreamEvidence GetExactLengthEvidence()
     {

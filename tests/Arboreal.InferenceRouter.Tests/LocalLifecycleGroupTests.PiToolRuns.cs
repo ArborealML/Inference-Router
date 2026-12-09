@@ -105,6 +105,49 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     [Theory(Timeout = 20_000)]
+    [InlineData("same-run", true)]
+    [InlineData("different-run", false)]
+    [InlineData("untagged", false)]
+    [InlineData("final", false)]
+    public async Task PiToolRunCanDrainAfterAnExplicitStreamFinishWithoutFullEvidence(string mode, bool matches)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
+        // The same call ID repeated in a later delta invalidates the strict accumulator.
+        var stream = s_streamedToolFinish.Replace("\"id\":null", "\"id\":\"call_0\"", StringComparison.Ordinal);
+        if (mode == "final") stream = stream.Replace("\"finish_reason\":\"tool_calls\"", "\"finish_reason\":\"stop\"", StringComparison.Ordinal);
+        Assert.Null(ReadStreamToolProof(stream));
+        var parentAnswer = backend.Plan(stream, stream: true);
+        var childAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
+        var feed = new ContinuationFeed(router);
+        var run = mode == "untagged" ? null : router.OpenPiToolRun("parent");
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct, stream: true);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var swap = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
+        await feed.WaitAsync(swap, "lifecycle_group_draining", ct, accepted: "shared");
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        if (mode is "same-run" or "different-run") await feed.WaitAsync(swap, "tool_continuation_grace", ct);
+
+        var childRun = mode == "different-run" ? router.OpenPiToolRun("parent") : run;
+        var child = await QueuePiToolRun(router, "parent", ChildMessages(), childRun, "model", ct);
+        if (mode == "different-run")
+        {
+            await feed.WaitAsync(child, "lifecycle_group_reserved", ct);
+            clock.AdvanceTo(500);
+        }
+        await childAnswer.Entered.Task.WaitAsync(ct);
+        var expected = matches ? new[] { parent.Id, child.Id, swap.Id } : [parent.Id, swap.Id, child.Id];
+        childAnswer.Release();
+        await Task.WhenAll(child.CompletionTask, swap.CompletionTask).WaitAsync(ct);
+        Assert.Equal(expected, feed.Selections());
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData(false, "tagged", false)]
     [InlineData(true, "legacy", false)]
     [InlineData(true, "older", true)]
@@ -303,8 +346,8 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     private static ValueTask<RouterTicket> QueuePiToolRun(RouterCore router, string thread, string messages, Guid? run, string model,
-        CancellationToken ct) => router.EnqueueHttpAsync(thread,
-            new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Options = new() }, ct, run);
+        CancellationToken ct, bool stream = false) => router.EnqueueHttpAsync(thread,
+            new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Stream = stream, Options = new() }, ct, run);
 
     private sealed class PiToolRunHeaderBackend : FakeEngineHandler
     {
