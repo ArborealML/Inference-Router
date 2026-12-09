@@ -18,9 +18,12 @@ internal static class ToolContinuationTranscript
     private static readonly JsonReaderOptions s_readerOptions = new() { MaxDepth = 32 };
     private readonly record struct MessageSlice(int Start, int End);
 
-    internal readonly record struct Output(string Assistant, string Ids);
+    internal readonly record struct Output(string Assistant, string Ids, string Calls);
     internal readonly record struct Call(string Id, string Name, string Arguments);
     internal readonly record struct Candidate(string Prefix, Output Output);
+
+    internal static bool Matches(Candidate? input, Candidate expected, bool samePiRun) =>
+        input is { } child && (child == expected || samePiRun && child.Output.Calls == expected.Output.Calls);
 
     internal static string? ParentPrefix(ReadOnlyMemory<byte> body)
     {
@@ -165,6 +168,7 @@ internal static class ToolContinuationTranscript
         using var writer = new Utf8JsonWriter(buffer);
         writer.WriteStartArray();
         writer.WriteStringValue(content);
+        int callOffset = checked((int)writer.BytesCommitted + writer.BytesPending);
         for (int index = 0; index < calls.Length; index++)
         {
             var (id, name, arguments) = calls[index];
@@ -187,7 +191,9 @@ internal static class ToolContinuationTranscript
         }
         writer.WriteEndArray();
         writer.Flush();
-        return IdsFingerprint(ids) is { } idHash ? new Output(Hash(buffer.WrittenSpan), idHash) : null;
+        return IdsFingerprint(ids) is { } idHash
+            ? new Output(Hash(buffer.WrittenSpan), idHash, Hash(buffer.WrittenSpan[callOffset..]))
+            : null;
     }
 
     internal static bool IsText(JsonElement value, ReadOnlySpan<byte> text) => value.ValueKind == JsonValueKind.String &&

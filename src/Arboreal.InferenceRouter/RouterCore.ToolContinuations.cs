@@ -381,7 +381,9 @@ public sealed partial class RouterCore
             candidate.ToolContinuationInput = ToolContinuationTranscript.Continuation(candidate.Request.Body);
             candidate.ToolContinuationParsed = true;
         }
-        return candidate.ToolContinuationInput == offer.Evidence;
+        // Pi can project earlier messages and assistant prose between tool turns. The live
+        // run binding still requires the completed tool invocation and its complete result set.
+        return ToolContinuationTranscript.Matches(candidate.ToolContinuationInput, offer.Evidence, offer.Run is not null);
     }
 
     private static bool ConflictsWithToolOffer(ToolContinuationOffer offer, QueuedRequest candidate,

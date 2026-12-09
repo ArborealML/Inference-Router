@@ -56,8 +56,13 @@ public sealed partial class LocalLifecycleGroupTests
         await peer.CompletionTask.WaitAsync(ct);
     }
 
-    [Fact(Timeout = 20_000)]
-    public async Task PiToolRunMatchesTheExactCapabilityAndTranscriptAfterAStaleEndOrPost()
+    [Theory(Timeout = 20_000)]
+    [InlineData("exact", true)]
+    [InlineData("projected", true)]
+    [InlineData("different-call", false)]
+    [InlineData("different-run", false)]
+    [InlineData("legacy", false)]
+    public async Task PiToolRunMatchesTheCompletedToolAcrossTranscriptProjection(string mode, bool matches)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -72,7 +77,8 @@ public sealed partial class LocalLifecycleGroupTests
         router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.Superseded);
         var current = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
 
-        var parent = await QueuePiToolRun(router, "parent", ParentMessage, current, "model", ct);
+        var parentRun = mode == "legacy" ? (Guid?)null : current;
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, parentRun, "model", ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
@@ -81,12 +87,21 @@ public sealed partial class LocalLifecycleGroupTests
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
         router.EndPiToolRun("parent", older, RouterCore.PiToolRunEndReason.UserCancelled);
 
-        var child = await QueuePiToolRun(router, "parent", ChildMessages(), current, "model", ct);
+        var messages = mode == "exact" ? ChildMessages() : ChildMessages(ParentMessage.Replace("call a tool", "projected"))
+            .Replace("\"content\":null", "\"content\":\"restored prose\"");
+        if (mode == "different-call") messages = messages.Replace("lookup", "different");
+        var childRun = mode == "different-run" ? router.OpenPiToolRun("parent") : parentRun;
+        var child = await QueuePiToolRun(router, "parent", messages, childRun, "model", ct);
+        if (!matches)
+        {
+            await feed.WaitAsync(child, "lifecycle_group_reserved", ct);
+            clock.AdvanceTo(500);
+        }
         await childAnswer.Entered.Task.WaitAsync(ct);
-        Assert.Equal([parent.Id, child.Id], feed.Selections());
-        Assert.Equal(0, clock.GetTimestamp());
+        var expected = matches ? new[] { parent.Id, child.Id, peer.Id } : [parent.Id, peer.Id, child.Id];
         childAnswer.Release();
         await Task.WhenAll(child.CompletionTask, peer.CompletionTask).WaitAsync(ct);
+        Assert.Equal(expected, feed.Selections());
     }
 
     [Theory(Timeout = 20_000)]
