@@ -198,4 +198,68 @@ public class SemanticStreamObservationTests
         Assert.Same(frozen, ticket.StreamObservation);
         Assert.Equal(TicketState.Cancelled, ticket.State);
     }
+
+    [Theory]
+    [InlineData("{\"index\":0,\"finish_reason\":\"tool_calls\"}")]
+    [InlineData("{\"finish_reason\":\"tool_calls\",\"index\":0}")]
+    public void FinishReasonHonorsEitherFieldOrderAndIgnoresIncompletePayloads(string choice)
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var observation = new SemanticStreamObserver(clock, "engine-model", expectedChoices: 1);
+        var payload = "{\"choices\":[" + choice + "]}";
+        observation.ObserveData(Encoding.UTF8.GetBytes(payload));
+        observation.End(StreamInputEnd.Eof);
+        Assert.Equal("tool_calls", observation.Snapshot().FinishReason);
+        Assert.Equal("tool_calls", SemanticStreamObserver.BufferedFinishReason(Encoding.UTF8.GetBytes(payload)));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(Encoding.UTF8.GetBytes(payload[..^1])));
+
+        var missing = new SemanticStreamObserver(clock, "engine-model", expectedChoices: 1);
+        missing.ObserveData("""{"choices":[{"index":0,"delta":{"content":"finished"}}]}"""u8);
+        missing.ObserveData("[DONE]"u8);
+        missing.End(StreamInputEnd.Eof);
+        Assert.Null(missing.Snapshot().FinishReason);
+    }
+
+    [Fact]
+    public void FinishReason_ReportsAnOpenEndingFromAStreamAndFromABufferedBody()
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var observation = new SemanticStreamObserver(clock, "engine-model", expectedChoices: 2);
+        var blocks = new SseBlockBuffer(observer: observation);
+        using var relayed = new MemoryStream();
+
+        Send("""data: {"choices":[{"index":0,"finish_reason":"stop"}]}""" + "\n\n");
+        Send("""data: {"choices":[{"index":1,"finish_reason":"tool_calls"}]}""" + "\n\n");
+        // An open ending (a tool call or a length cut) outranks a closed one, and the stream terminator
+        // is not a choice finish reason, so it reports nothing on its own.
+        Assert.Equal("tool_calls", observation.Snapshot().FinishReason);
+        Send(Done);
+        Assert.Equal("tool_calls", observation.Snapshot().FinishReason);
+
+        Assert.Equal("tool_calls", SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"finish_reason":"tool_calls"}],"model":"engine-model"}""")));
+        Assert.Equal("stop", SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"message":{"content":"done"},"finish_reason":"stop"}]}""")));
+        Assert.Equal("length", SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"finish_reason":"stop"},{"index":1,"finish_reason":"length"}]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"finish_reason":"stop"}]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"finish_reason":"scrambled"}]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(Encoding.UTF8.GetBytes("not json")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(default));
+
+        void Send(string wire)
+        {
+            var bytes = Encoding.UTF8.GetBytes(wire);
+            for (var i = 0; i < bytes.Length; i++)
+            {
+                var (complete, overLimit) = blocks.Append(bytes.AsSpan(i, 1));
+                Assert.False(overLimit);
+                relayed.Write(complete.Span);
+            }
+        }
+    }
 }

@@ -46,6 +46,7 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var originalResponse = stream ? s_streamedToolFinish : BufferedToolFinish;
         var response = stream
             ? originalResponse.Replace(""":1,\"b""", $$""":{{emitted}},\"b""", StringComparison.Ordinal)
@@ -53,39 +54,40 @@ public sealed partial class LocalLifecycleGroupTests
         Assert.NotEqual(originalResponse, response);
         var parentAnswer = backend.Plan(response, stream);
         var nextAnswer = backend.Plan(OrdinaryFinish);
-        await using var router = StartContinuationRouter(clock, backend);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
         var feed = new ContinuationFeed(router);
 
         try
         {
             var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
             await parentAnswer.Entered.Task.WaitAsync(ct);
-            var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
             parentAnswer.Release();
             await parent.CompletionTask.WaitAsync(ct);
+            await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+            var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
             await feed.WaitAsync(peer, "tool_continuation_grace", ct);
 
             var history = changedHistory ? ParentMessage.Replace("\"content\":", "\"content\": ", StringComparison.Ordinal)
                 : ParentMessage;
             var messages = ChildMessages(history).Replace("""\"a\":1""", $$"""\"a\":{{returned}}""", StringComparison.Ordinal);
             var child = await QueueContinuation(router, "parent", messages, ct);
-            using var observe = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var waiting = feed.WaitAsync(child, "tool_continuation_grace", observe.Token);
-            var first = await Task.WhenAny(nextAnswer.Entered.Task, waiting).WaitAsync(ct);
-            await observe.CancelAsync();
-            Assert.Same(qualifies ? nextAnswer.Entered.Task : waiting, first);
+            var output = stream ? ReadStreamToolProof(response) :
+                ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(response), "model");
+            var prefix = ToolContinuationTranscript.ParentPrefix(RequestBytes(ParentMessage));
+            Assert.NotNull(output);
+            Assert.NotNull(prefix);
+            Assert.Equal(qualifies, ToolContinuationTranscript.Continuation(RequestBytes(messages)) ==
+                new ToolContinuationTranscript.Candidate(prefix, output.Value));
             if (!qualifies)
             {
-                Assert.Equal([parent.Id], feed.Selections());
+                await feed.WaitAsync(child, "lifecycle_group_reserved", ct);
                 clock.AdvanceTo(500);
             }
             await nextAnswer.Entered.Task.WaitAsync(ct);
-            var expectedFirst = qualifies ? child : peer;
-            var expectedSecond = qualifies ? peer : child;
-            Assert.Equal([parent.Id, expectedFirst.Id], feed.Selections());
+            var expected = qualifies ? new[] { parent.Id, child.Id, peer.Id } : [parent.Id, peer.Id, child.Id];
             nextAnswer.Release();
             await Task.WhenAll(peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
-            Assert.Equal([parent.Id, expectedFirst.Id, expectedSecond.Id], feed.Selections());
+            Assert.Equal(expected, feed.Selections());
         }
         finally
         {
@@ -95,74 +97,67 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     [Theory(Timeout = 20_000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task ToolContinuationClaimsOnceAndAllWaitingPeersKeepTheirTurns(bool stream)
+    [InlineData(false, 0)]
+    [InlineData(false, 150_000)]
+    [InlineData(true, 0)]
+    public async Task ToolContinuationKeepsAnAlreadyQueuedSwapBehindConsecutiveToolCalls(bool stream, int waitMs)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(stream ? s_streamedToolFinish : BufferedToolFinish, stream);
         var continuationAnswer = backend.Plan(BufferedToolFinish);
-        var firstPeerAnswer = backend.Plan(BufferedToolFinish);
-        await using var router = StartContinuationRouter(clock, backend);
+        var finalAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
         var feed = new ContinuationFeed(router);
-        var parentThread = router.RegisterThread("parent", router.DefaultPriority);
-        var firstPeerWaiting = ConfigReloadWireTests.Gate();
-        var resumeFirstPeer = ConfigReloadWireTests.Gate();
-        var childWaiting = ConfigReloadWireTests.Gate();
-        var resumeChild = ConfigReloadWireTests.Gate();
-        RouterTicket? waitingChild = null;
-        router.BeforeDispatchWaitPublicationForTests = ticket =>
+
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var swap = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
+        await AssertProvisionalResidencyWaitAsync(router, feed, swap, ct, parent);
+        if (waitMs > 0)
         {
-            if (ticket.ThreadId == "first-peer" && firstPeerWaiting.TrySetResult())
-                resumeFirstPeer.Task.WaitAsync(ct).GetAwaiter().GetResult();
-            if (ReferenceEquals(ticket, waitingChild) && childWaiting.TrySetResult())
-                resumeChild.Task.WaitAsync(ct).GetAwaiter().GetResult();
-        };
-
-        try
-        {
-            var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
-            await parentAnswer.Entered.Task.WaitAsync(ct);
-            var firstPeer = await QueueContinuation(router, "first-peer", ParentMessage, ct);
-            await firstPeerWaiting.Task.WaitAsync(ct);
-            var secondPeer = await QueueContinuation(router, "second-peer", ParentMessage, ct);
-            var child = waitingChild = await QueueContinuation(router, "parent", ChildMessages(), ct);
-            var duplicate = await QueueContinuation(router, "parent", ChildMessages(), ct);
-            resumeFirstPeer.TrySetResult();
-
-            // Let the parent retire after this round has passed the first child. The duplicate
-            // sees the newly available opportunity in that same round.
-            await childWaiting.Task.WaitAsync(ct);
-            parentAnswer.Release();
-            await parent.CompletionTask.WaitAsync(ct);
-            var engine = router.Engines["model"];
-            var group = router.LocalGroup("model")!;
-            await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle && engine.Inflight == 0 && parentThread.Inflight == 0, ct);
-            resumeChild.TrySetResult();
-
-            await continuationAnswer.Entered.Task.WaitAsync(ct);
-            Assert.Equal([parent.Id, child.Id], feed.Selections());
-            continuationAnswer.Release();
-            await child.CompletionTask.WaitAsync(ct);
-
-            await firstPeerAnswer.Entered.Task.WaitAsync(ct);
-            Assert.Equal([parent.Id, child.Id, firstPeer.Id], feed.Selections());
-            firstPeerAnswer.Release();
-            await Task.WhenAll(firstPeer.CompletionTask, secondPeer.CompletionTask, duplicate.CompletionTask).WaitAsync(ct);
-            Assert.Equal([parent.Id, child.Id, firstPeer.Id, secondPeer.Id, duplicate.Id], feed.Selections());
+            clock.AdvanceTo(waitMs);
+            await feed.WaitAsync(swap, "lifecycle_group_draining", ct, accepted: "shared");
+            Assert.Equal(TicketState.Executing, parent.State);
         }
-        finally
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await feed.WaitAsync(swap, "tool_continuation_grace", ct);
+        Assert.Contains(router.Events.Replay(0), row => row.TicketId == parent.Id &&
+            row.Kind == "residency.release" && row.Reason == (waitMs == 0 ? "tool_continuation" : "contested_window"));
+
+        var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
+        await continuationAnswer.Entered.Task.WaitAsync(ct);
+        continuationAnswer.Release();
+        await child.CompletionTask.WaitAsync(ct);
+        var final = await QueueContinuation(router, "parent", ChildMessages(ChildMessages()), ct);
+        await finalAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id, final.Id], feed.Selections());
+        Assert.Equal(TimeSpan.FromMilliseconds(waitMs).Ticks, clock.GetTimestamp());
+        finalAnswer.Release();
+        await Task.WhenAll(final.CompletionTask, swap.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id, final.Id, swap.Id], feed.Selections());
+    }
+
+    private static async Task AssertProvisionalResidencyWaitAsync(RouterCore router, ContinuationFeed feed,
+        RouterTicket replacement, CancellationToken ct, params RouterTicket[] parents)
+    {
+        await feed.WaitAsync(replacement, "resident_chain_open", ct);
+        var active = router.Events.Replay(0);
+        Assert.All(parents, parent =>
         {
-            resumeFirstPeer.TrySetResult();
-            resumeChild.TrySetResult();
-            parentAnswer.Release();
-            continuationAnswer.Release();
-            firstPeerAnswer.Release();
-            router.BeforeDispatchWaitPublicationForTests = null;
-        }
+            Assert.Contains(active, row => row.TicketId == parent.Id && row.Kind == "residency.claim" &&
+                row.Engine == "model" && row.Model == "model" && row.Reason == "admitted");
+            Assert.DoesNotContain(active, row => row.TicketId == parent.Id && row.Kind == "residency.release");
+            Assert.Equal(TicketState.Executing, parent.State);
+        });
+        Assert.DoesNotContain(active, row => row.TicketId == replacement.Id &&
+            row.QueueDispatch?.AcceptedDrainScope is not null);
+        Assert.Null(router.LocalGroup("model")!.ReadDrainInterest().Owner);
+        Assert.Equal(parents.Select(static parent => parent.Id).ToArray(), feed.Selections());
     }
 
     [Theory(Timeout = 20_000)]
@@ -175,14 +170,14 @@ public sealed partial class LocalLifecycleGroupTests
         using var parentConnection = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
         var nextAnswer = backend.Plan(OrdinaryFinish);
-        await using var router = StartContinuationRouter(clock, backend);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
         var feed = new ContinuationFeed(router);
 
         var parent = await QueueContinuation(router, "parent", ParentMessage, parentConnection.Token);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         if (!afterPhysicalRelease)
             router.Events.Subscribe(value =>
             {
@@ -192,6 +187,8 @@ public sealed partial class LocalLifecycleGroupTests
 
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         var grace = feed.WaitAsync(peer, "tool_continuation_grace", ct);
         await Task.WhenAny(grace, nextAnswer.Entered.Task).WaitAsync(ct);
         Assert.True(grace.IsCompletedSuccessfully);
@@ -243,35 +240,35 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
-        var peerAnswer = backend.Plan(OrdinaryFinish);
-        await using var router = StartContinuationRouter(clock, backend, grace);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, grace, alternate: alternate);
         var feed = new ContinuationFeed(router);
 
         var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         var pendingBody = scenario switch
         {
             "stale" => ChildMessages(ParentMessage.Replace("call a tool", "old turn", StringComparison.Ordinal)),
             "ordinary" => ChildMessages() + "," + ParentMessage,
             _ => ChildMessages(),
         };
-        var child = await QueueContinuation(router, "parent", pendingBody, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
-        if (grace != 0)
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
+        if (grace > 0) await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+        var child = await QueueContinuation(router, "parent", pendingBody, ct);
+        if (grace > 0)
         {
-            await feed.WaitAsync(peer, "tool_continuation_grace", ct);
-            clock.AdvanceTo(499);
-            Assert.False(peerAnswer.Entered.Task.IsCompleted);
-            clock.AdvanceTo(500);
+            await feed.WaitAsync(child, "lifecycle_group_reserved", ct);
+            clock.AdvanceTo(grace);
         }
         await peerAnswer.Entered.Task.WaitAsync(ct);
         Assert.Equal([parent.Id, peer.Id], feed.Selections());
         peerAnswer.Release();
         await Task.WhenAll(peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
-        Assert.Equal([parent.Id, peer.Id, child.Id], feed.Selections());
     }
 
     [Theory(Timeout = 20_000)]
@@ -283,10 +280,11 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
         var childAnswer = backend.Plan(OrdinaryFinish);
         int rolls = 0;
-        await using var router = StartContinuationRouter(clock, backend, roll: () =>
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, roll: () =>
         {
             Interlocked.Increment(ref rolls);
             return 0.8;
@@ -295,10 +293,11 @@ public sealed partial class LocalLifecycleGroupTests
         var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
         clock.AdvanceTo(60_000);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         router.SetThreadPriority("peer", ThreadPriority.Interactive());
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
 
         if (advanceDuringTake)
@@ -323,10 +322,11 @@ public sealed partial class LocalLifecycleGroupTests
         using var childLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
-        var peerAnswer = backend.Plan(OrdinaryFinish);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
         int rolls = 0;
-        await using var router = StartContinuationRouter(clock, backend, roll: () =>
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, roll: () =>
         {
             Interlocked.Increment(ref rolls);
             return 0.8;
@@ -336,10 +336,11 @@ public sealed partial class LocalLifecycleGroupTests
         var feed = new ContinuationFeed(router);
         var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         router.SetThreadPriority("peer", ThreadPriority.Background());
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
 
         var checkingReturn = ConfigReloadWireTests.Gate();
@@ -382,18 +383,20 @@ public sealed partial class LocalLifecycleGroupTests
         using var firstPeerLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
-        var peerAnswer = backend.Plan(OrdinaryFinish);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
         double[] draws = [0.799_999, 0.7, 0.64, 0.56, 0.5];
         int rolls = 0;
-        await using var router = StartContinuationRouter(clock, backend,
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate,
             roll: () => draws[Interlocked.Increment(ref rolls) - 1]);
         var feed = new ContinuationFeed(router);
         var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var firstPeer = await QueueContinuation(router, "first-peer", ParentMessage, firstPeerLifetime.Token);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var firstPeer = await QueueContinuation(router, "first-peer", ParentMessage, firstPeerLifetime.Token, model: "alternate");
         await feed.WaitAsync(firstPeer, "tool_continuation_grace", ct);
 
         var replayWake = clock.CaptureCallback(TimeSpan.FromMilliseconds(500).Ticks);
@@ -404,10 +407,11 @@ public sealed partial class LocalLifecycleGroupTests
         replayWake();
 
         clock.AdvanceTo(750);
-        var secondPeer = await QueueContinuation(router, "second-peer", ParentMessage, ct);
-        await feed.WaitAsync(secondPeer, "tool_continuation_grace", ct);
+        var secondPeer = await QueueContinuation(router, "second-peer", ParentMessage, ct, model: "alternate");
+        await feed.WaitAsync(secondPeer, "lifecycle_group_reserved", ct);
         await firstPeerLifetime.CancelAsync();
         await Assert.ThrowsAsync<RouterRequestException>(() => firstPeer.CompletionTask.WaitAsync(ct));
+        await feed.WaitAsync(secondPeer, "tool_continuation_grace", ct);
         Assert.Equal(1, Volatile.Read(ref rolls));
 
         for (int tick = 2; tick < 5; tick++)
@@ -444,29 +448,31 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
         var nextAnswer = backend.Plan(OrdinaryFinish);
         int rolls = 0;
-        await using var router = StartContinuationRouter(clock, backend, grace: interval,
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, grace: interval,
             roll: () => Interlocked.Increment(ref rolls) == 1 ? 0.799 : 0.7);
         var feed = new ContinuationFeed(router);
         var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var first = await QueueContinuation(router, "peer", ParentMessage, ct);
-        var second = await QueueContinuation(router, "peer", ParentMessage, ct);
-        var third = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var first = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
+        var second = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
+        var third = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(first, "tool_continuation_grace", ct);
 
         Assert.True(clock.HasTimerAt(TimeSpan.FromMilliseconds(interval).Ticks));
         clock.AdvanceTo(interval * 4);
         await ConfigReloadWireTests.WaitUntilAsync(() => clock.HasTimerAt(TimeSpan.FromMilliseconds(interval * 5).Ticks), ct);
-        Assert.Equal(1, Volatile.Read(ref rolls));
+        await ConfigReloadWireTests.WaitUntilAsync(() => Volatile.Read(ref rolls) == 1, ct);
 
         clock.AdvanceTo(interval * 5);
         await ConfigReloadWireTests.WaitUntilAsync(() => clock.HasTimerAt(TimeSpan.FromMilliseconds(interval * 6).Ticks), ct);
-        Assert.Equal(2, Volatile.Read(ref rolls));
+        await ConfigReloadWireTests.WaitUntilAsync(() => Volatile.Read(ref rolls) == 2, ct);
         Assert.False(nextAnswer.Entered.Task.IsCompleted);
 
         var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
@@ -486,36 +492,41 @@ public sealed partial class LocalLifecycleGroupTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var parentAnswer = backend.Plan(BufferedToolFinish);
         var nextAnswer = backend.Plan(OrdinaryFinish);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
         int rolls = 0;
-        await using var router = StartContinuationRouter(clock, backend,
+        var interval = 500 + wait / 5;
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, grace: interval,
             roll: () => Interlocked.Increment(ref rolls) < 5 ? 0 : 0.47);
         var feed = new ContinuationFeed(router);
         var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
-        clock.AdvanceTo(wait);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(peer, "tool_continuation_grace", ct);
 
         for (int tick = 1; tick < 5; tick++)
         {
-            clock.AdvanceTo(wait + tick * 500);
-            await ConfigReloadWireTests.WaitUntilAsync(() => clock.HasTimerAt(TimeSpan.FromMilliseconds(wait + (tick + 1) * 500).Ticks), ct);
+            clock.AdvanceTo(tick * interval);
+            await ConfigReloadWireTests.WaitUntilAsync(() => clock.HasTimerAt(TimeSpan.FromMilliseconds((tick + 1) * interval).Ticks), ct);
         }
         if (raisePriority) router.SetThreadPriority("peer", ThreadPriority.High());
-        clock.AdvanceTo(wait + 2_500);
+        clock.AdvanceTo(5 * interval);
         if (keep)
-            await ConfigReloadWireTests.WaitUntilAsync(() => clock.HasTimerAt(TimeSpan.FromMilliseconds(wait + 3_000).Ticks), ct);
+            await ConfigReloadWireTests.WaitUntilAsync(() => clock.HasTimerAt(TimeSpan.FromMilliseconds(6 * interval).Ticks), ct);
         else
-            await nextAnswer.Entered.Task.WaitAsync(ct);
+            await peerAnswer.Entered.Task.WaitAsync(ct);
         Assert.Equal(5, Volatile.Read(ref rolls));
         var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
-        await nextAnswer.Entered.Task.WaitAsync(ct);
+        var winner = keep ? nextAnswer : peerAnswer;
+        await winner.Entered.Task.WaitAsync(ct);
         Assert.Equal([parent.Id, keep ? child.Id : peer.Id], feed.Selections());
         nextAnswer.Release();
+        peerAnswer.Release();
         await Task.WhenAll(peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
     }
 
@@ -549,7 +560,170 @@ public sealed partial class LocalLifecycleGroupTests
     }
 
     [Fact(Timeout = 20_000)]
-    public async Task ToolContinuationOffersOneLaneAndLetsAConflictingDrainClaimAfterAHandoff()
+    public async Task ToolContinuationSwapDrainsBothChainsAndExcludesNewWorkFromAFinishedThread()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(2, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
+        var firstTool = backend.Plan(BufferedToolFinish);
+        var secondTool = backend.Plan(BufferedToolFinish);
+        var firstFinal = backend.Plan(OrdinaryFinish);
+        var secondFollowUp = backend.Plan(BufferedToolFinish);
+        var secondFinal = backend.Plan(OrdinaryFinish);
+        var swapAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
+        var feed = new ContinuationFeed(router);
+
+        var first = await QueueContinuation(router, "first", ParentMessage, ct);
+        await firstTool.Entered.Task.WaitAsync(ct);
+        var second = await QueueContinuation(router, "second", ParentMessage, ct);
+        await secondTool.Entered.Task.WaitAsync(ct);
+        var swap = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
+        await AssertProvisionalResidencyWaitAsync(router, feed, swap, ct, first, second);
+
+        firstTool.Release();
+        secondTool.Release();
+        await Task.WhenAll(first.CompletionTask, second.CompletionTask).WaitAsync(ct);
+        await feed.WaitAsync(swap, "tool_continuation_grace", ct, accepted: "shared");
+        Assert.Same(swap, router.LocalGroup("model")!.ReadDrainInterest().Owner);
+
+        var firstReturn = await QueueContinuation(router, "first", ChildMessages(), ct);
+        await firstFinal.Entered.Task.WaitAsync(ct);
+        firstFinal.Release();
+        await firstReturn.CompletionTask.WaitAsync(ct);
+        var newFirst = await QueueContinuation(router, "first", ParentMessage, ct);
+        await feed.WaitAsync(newFirst, "lifecycle_group_reserved", ct);
+        Assert.Equal([first.Id, second.Id, firstReturn.Id], feed.Selections());
+
+        var secondReturn = await QueueContinuation(router, "second", ChildMessages(), ct);
+        await secondFollowUp.Entered.Task.WaitAsync(ct);
+        secondFollowUp.Release();
+        await secondReturn.CompletionTask.WaitAsync(ct);
+        var final = await QueueContinuation(router, "second", ChildMessages(ChildMessages()), ct);
+        await secondFinal.Entered.Task.WaitAsync(ct);
+        Assert.False(swapAnswer.Entered.Task.IsCompleted);
+        secondFinal.Release();
+        await swapAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([first.Id, second.Id, firstReturn.Id, secondReturn.Id, final.Id, swap.Id], feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
+        swapAnswer.Release();
+        await Task.WhenAll(final.CompletionTask, swap.CompletionTask, newFirst.CompletionTask).WaitAsync(ct);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ToolContinuationSwapCutoffDrainsEarlierQueuedWorkAndClearsOnCancellation(bool cancelSwap) =>
+        AssertSwapCutoffAsync(cancelSwap, protectedIncumbent: false);
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task ResidencyCutoffDrainsEarlierQueuedWorkAndClearsOnCancellation(bool cancelSwap) =>
+        AssertSwapCutoffAsync(cancelSwap, protectedIncumbent: true);
+
+    private static async Task AssertSwapCutoffAsync(bool cancelSwap, bool protectedIncumbent)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        using var swapLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
+        var activeAnswer = backend.Plan(OrdinaryFinish);
+        var earlyAnswer = backend.Plan(OrdinaryFinish);
+        var lateAnswer = backend.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
+        var feed = new ContinuationFeed(router);
+
+        var active = await QueueContinuation(router, protectedIncumbent ? "active" : null, ParentMessage, ct);
+        await activeAnswer.Entered.Task.WaitAsync(ct);
+        var early = await QueueContinuation(router, "early", ParentMessage, ct);
+        var swap = await QueueContinuation(router, "swap", ParentMessage, swapLifetime.Token, model: "alternate");
+        if (protectedIncumbent) await AssertProvisionalResidencyWaitAsync(router, feed, swap, ct, active);
+        else
+        {
+            await feed.WaitAsync(swap, "lifecycle_group_draining", ct, accepted: "shared");
+            Assert.Same(swap, router.LocalGroup("model")!.ReadDrainInterest().Owner);
+        }
+        var late = await QueueContinuation(router, "late", ParentMessage, ct);
+        await feed.WaitAsync(late, "lifecycle_group_reserved", ct);
+
+        if (cancelSwap)
+        {
+            await swapLifetime.CancelAsync();
+            await Assert.ThrowsAsync<RouterRequestException>(() => swap.CompletionTask.WaitAsync(ct));
+        }
+
+        activeAnswer.Release();
+        await earlyAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([active.Id, early.Id], feed.Selections());
+        earlyAnswer.Release();
+        await lateAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(cancelSwap ? [active.Id, early.Id, late.Id] : new[] { active.Id, early.Id, swap.Id, late.Id },
+            feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
+        lateAnswer.Release();
+        await Task.WhenAll(active.CompletionTask, early.CompletionTask, late.CompletionTask).WaitAsync(ct);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task TwoResidencyClaimsKeepOnlyTheOpenThreadsAheadOfTheReplacement()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(2, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
+        const string toolFinish = """{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"content":null}}]}""";
+        Assert.Null(ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(toolFinish), "model"));
+        var firstAnswer = backend.Plan(toolFinish);
+        var secondAnswer = backend.Plan(toolFinish);
+        var firstFinal = backend.Plan(OrdinaryFinish);
+        var secondFinal = backend.Plan(OrdinaryFinish);
+        var replacementAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
+        var feed = new ContinuationFeed(router);
+
+        var first = await QueueContinuation(router, "first", ParentMessage, ct);
+        await firstAnswer.Entered.Task.WaitAsync(ct);
+        var second = await QueueContinuation(router, "second", ParentMessage, ct);
+        await secondAnswer.Entered.Task.WaitAsync(ct);
+        var swap = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
+        await AssertProvisionalResidencyWaitAsync(router, feed, swap, ct, first, second);
+        firstAnswer.Release();
+        secondAnswer.Release();
+        await Task.WhenAll(first.CompletionTask, second.CompletionTask).WaitAsync(ct);
+
+        var firstReturn = await QueueContinuation(router, "first", ParentMessage, ct);
+        await firstFinal.Entered.Task.WaitAsync(ct);
+        firstFinal.Release();
+        await firstReturn.CompletionTask.WaitAsync(ct);
+        Assert.Contains(router.Events.Replay(0), row => row.TicketId == firstReturn.Id &&
+            row.Kind == "residency.release" && row.Reason == "stop");
+
+        var finishedThread = await QueueContinuation(router, "first", ChildMessages(), ct);
+        await feed.WaitAsync(finishedThread, "lifecycle_group_reserved", ct);
+        var newThread = await QueueContinuation(router, "new", ChildMessages(), ct);
+        await feed.WaitAsync(newThread, "lifecycle_group_reserved", ct);
+        var secondReturn = await QueueContinuation(router, "second", ParentMessage, ct);
+        await secondFinal.Entered.Task.WaitAsync(ct);
+        Assert.Equal([first.Id, second.Id, firstReturn.Id, secondReturn.Id], feed.Selections());
+        Assert.Null(router.LocalGroup("model")!.ReadDrainInterest().Owner);
+        secondFinal.Release();
+
+        await replacementAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([first.Id, second.Id, firstReturn.Id, secondReturn.Id, swap.Id], feed.Selections());
+        Assert.Equal(0, clock.GetTimestamp());
+        replacementAnswer.Release();
+        await Task.WhenAll(secondReturn.CompletionTask, swap.CompletionTask, finishedThread.CompletionTask, newThread.CompletionTask)
+            .WaitAsync(ct);
+    }
+
+    [Fact(Timeout = 20_000)]
+    public async Task ToolContinuationLetsOneThreadYieldWhileAnotherFinishesItsToolChain()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
@@ -581,20 +755,30 @@ public sealed partial class LocalLifecycleGroupTests
         var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
         await feed.WaitAsync(child, "lifecycle_group_reserved", ct);
         spareAnswer.Release();
-        await Task.WhenAll(spare.CompletionTask, cold.CompletionTask, child.CompletionTask).WaitAsync(ct);
-        Assert.Equal([parent.Id, spare.Id, other.Id, cold.Id, child.Id], feed.Selections());
+        await spare.CompletionTask.WaitAsync(ct);
+        var spareReturn = await QueueContinuation(router, "spare", ChildMessages(), ct);
+        await Task.WhenAll(spareReturn.CompletionTask, cold.CompletionTask, child.CompletionTask).WaitAsync(ct);
+        Assert.Equal([parent.Id, spare.Id, other.Id, spareReturn.Id, cold.Id, child.Id], feed.Selections());
     }
 
 
     [Fact(Timeout = 20_000)]
-    public async Task ToolContinuationSettingsRevokeAGraceAtLiveReload()
+    public Task ToolContinuationSettingsRevokeAGraceAtLiveReload() =>
+        AssertReloadReleasesPreferenceAsync(useResidency: false);
+
+    [Fact(Timeout = 20_000)]
+    public Task ResidencySettingsReleaseTheOldClaimAtLiveReload() =>
+        AssertReloadReleasesPreferenceAsync(useResidency: true);
+
+    private static async Task AssertReloadReleasesPreferenceAsync(bool useResidency)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
-        var parentAnswer = backend.Plan(BufferedToolFinish);
-        var peerAnswer = backend.Plan(OrdinaryFinish);
+        using var alternate = new ContinuationBackend(1, "alternate");
+        var parentAnswer = backend.Plan(useResidency ? UnmatchedResidencyToolFinish : BufferedToolFinish);
+        var peerAnswer = alternate.Plan(OrdinaryFinish);
         const string settings = """
             auto_switch = true
             default_model = "model"
@@ -616,23 +800,38 @@ public sealed partial class LocalLifecycleGroupTests
             [engine.model.docker]
             image = "fixture"
             router_id = "fixture"
+            [engine.alternate]
+            kind = "openai-compatible"
+            endpoint = "http://127.0.0.1:12751/v1"
+            lifecycle = "docker"
+            lifecycle_owner = "router"
+            lifecycle_group = "shared"
+            response_timeout_ms = 0
+            [engine.alternate.catalog.alternate]
+            [engine.alternate.docker]
+            image = "fixture"
+            router_id = "fixture"
             """;
         var config = RouterConfigLoader.LoadForReload(settings, "fixture.toml");
-        config.Config.HttpHandlerFactory = _ => backend;
+        config.Config.HttpHandlerFactory = definition => definition.Name == "model" ? backend : alternate;
         await using var router = new RouterCore(config.Config, null, null, clock, lifecycleFactory: _ => new Provider(), reload: config);
         router.Start();
         var feed = new ContinuationFeed(router);
         var parent = await QueueContinuation(router, "parent", ParentMessage, ct);
         await parentAnswer.Entered.Task.WaitAsync(ct);
-        var peer = await QueueContinuation(router, "peer", ParentMessage, ct);
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
-        await feed.WaitAsync(peer, "tool_continuation_grace", ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var peer = await QueueContinuation(router, "peer", ParentMessage, ct, model: "alternate");
+        await feed.WaitAsync(peer, useResidency ? "resident_chain_open" : "tool_continuation_grace", ct);
 
         var disable = settings.Replace("grace_ms = 500", "grace_ms = 0", StringComparison.Ordinal);
         var applied = await router.ApplyConfigurationAsync(RouterConfigLoader.LoadForReload(disable, "fixture.toml"), 1, ct);
         Assert.Equal((ConfigReloadStatus.Applied, 2L), applied);
         await peerAnswer.Entered.Task.WaitAsync(ct);
+        if (useResidency)
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == parent.Id &&
+                row.Kind == "residency.release" && row.Reason == "configuration_changed");
         var child = await QueueContinuation(router, "parent", ChildMessages(), ct);
         peerAnswer.Release();
         await Task.WhenAll(peer.CompletionTask, child.CompletionTask).WaitAsync(ct);
@@ -649,9 +848,10 @@ public sealed partial class LocalLifecycleGroupTests
         using var contenderLifetime = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var clock = new ReadinessDeadlineTests.ManualClock();
         using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
         var firstAnswer = backend.Plan(BufferedToolFinish);
         int rolls = 0;
-        await using var router = StartContinuationRouter(clock, backend, roll: () =>
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, roll: () =>
         {
             Interlocked.Increment(ref rolls);
             return 0.8;
@@ -675,9 +875,10 @@ public sealed partial class LocalLifecycleGroupTests
         await secondAnswer.Entered.Task.WaitAsync(ct);
         Assert.Equal(0, Volatile.Read(ref rolls));
         Assert.Equal(0, Interlocked.Read(ref idleTicks));
-        var contender = await QueueContinuation(router, "contender", ParentMessage, contenderLifetime.Token);
         secondAnswer.Release();
         await second.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => router.LocalGroup("model")!.IsIdle, ct);
+        var contender = await QueueContinuation(router, "contender", ParentMessage, contenderLifetime.Token, model: "alternate");
         await feed.WaitAsync(contender, "tool_continuation_grace", ct);
         clock.AdvanceTo(5_200);
         await contenderLifetime.CancelAsync();
@@ -687,14 +888,10 @@ public sealed partial class LocalLifecycleGroupTests
         clock.AdvanceTo(6_000);
         Assert.Equal(0, Volatile.Read(ref rolls));
 
-        var replacement = await QueueContinuation(router, "replacement", ParentMessage, ct);
-        await feed.WaitAsync(replacement, "tool_continuation_grace", ct);
-        clock.AdvanceTo(6_299);
-        Assert.False(replacement.CompletionTask.IsCompleted);
-        clock.AdvanceTo(6_300);
+        var replacement = await QueueContinuation(router, "replacement", ParentMessage, ct, model: "alternate");
         await replacement.CompletionTask.WaitAsync(ct);
         Assert.Equal(1, Volatile.Read(ref rolls));
-        Assert.Equal(TimeSpan.FromMilliseconds(500).Ticks, Interlocked.Read(ref idleTicks));
+        Assert.Equal(TimeSpan.FromMilliseconds(200).Ticks, Interlocked.Read(ref idleTicks));
     }
 
     [Fact]
@@ -919,12 +1116,23 @@ public sealed partial class LocalLifecycleGroupTests
         };
     }
 
+    private static ToolContinuationTranscript.Output? ReadStreamToolProof(string response)
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var observer = new SemanticStreamObserver(clock, "model", 1, observeToolContinuation: true);
+        foreach (var frame in response.Split('\n'))
+            if (frame.StartsWith("data: ", StringComparison.Ordinal))
+                observer.ObserveData(Encoding.UTF8.GetBytes(frame[6..]));
+        observer.End(StreamInputEnd.Eof);
+        return observer.GetToolContinuationOutput();
+    }
+
     private static string ChildMessages(string original = ParentMessage) => original + "," + AssistantMessage + "," + ToolResult;
 
     private static byte[] RequestBytes(string messages, string model = "model") =>
         Encoding.UTF8.GetBytes($$"""{"model":"{{model}}","messages":[{{messages}}]}""");
 
-    private static ValueTask<RouterTicket> QueueContinuation(RouterCore router, string thread, string messages, CancellationToken ct,
+    private static ValueTask<RouterTicket> QueueContinuation(RouterCore router, string? thread, string messages, CancellationToken ct,
         bool stream = false, string model = "model") =>
         router.EnqueueHttpAsync(thread, new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Stream = stream, Options = new() }, ct);
 

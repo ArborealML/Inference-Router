@@ -1,12 +1,22 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.272)
+Status: draft, continuously revised (v0.12.282)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.282 — let resident work proceed when a measured switch winner is held by residency (§5.5).
+- v0.12.281 — protect tool returns from a same-model peer engine and use verified buffered tool finishes for declared Pi runs (§5.5).
+- v0.12.280 — let eligible resident returns pass a queued wider-profile replacement during residency grace (§5.5).
+- v0.12.279 — rank local replacements before granting a drain and keep bounded residency for open ordinary chat threads (§5.5).
+- v0.12.278 — exclude local model swaps from the overdue fairness override (§5.5).
+- v0.12.277 — use verified Pi run identity for drain continuations and expose safe cutoff diagnostics (§5.5).
+- v0.12.276 — preserve a verified Pi handoff on a successful streamed tool finish (§5.5).
+- v0.12.275 — keep a verified Pi run’s tool continuation eligible after transcript projection (§5.5).
+- v0.12.274 — drain resident tool chains and requests admitted before a queued model swap (§5.5).
+- v0.12.273 — start tool continuation grace at handoff and apply it only to another thread’s model swap (§§5.5, 7).
 - v0.12.272 — apply an explicit ordinary Pi context increase at the next fresh tool continuation for the active model (§§13.2, 14).
 - v0.12.271 — show configured model placements and serving profiles on the ordinary terminal monitor (§§11, 14).
 - v0.12.270 — add optional measured local group scheduling and shadow estimates (§§5.5, 7, 10, 14).
@@ -2560,6 +2570,46 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   reassignment retires the intent. An accepted execution keeps its physical lease until cleanup.
   The existing dispatch revision, arm and recheck protocol parks after a round finds no progress.
   Arrivals, queue expiry or cancellation, readiness and releases wake the next round.
+- **Residency across ordinary local chat turns.** AIR records a provisional claim for each
+  stateful ordinary chat thread using a router-owned Docker group's resident. A claim follows
+  the group's lease with either the built-in or a caller-supplied scheduler, including groups
+  admitted through legacy Docker configuration. The claim binds to the engine instance and
+  resident generation. A verified Pi run or a current tool offer uses the continuation rules
+  below where those rules apply. Claims for different threads can coexist.
+
+  This behavior applies where ordinary admission reserves the shared local lifecycle group.
+  Enrolled hosts reserve their resident through the host admission manager (§7). The router
+  rejects combining injected exact admission with local lifecycle groups. Delegated selectors
+  and external routes cannot join these groups.
+
+  A recognized `tool_calls` or `length` finish can retain the claim for
+  `tool_continuation_grace_ms` from successful settlement. Zero disables retention between turns.
+  A final answer, refusal, failure, cancellation or unknown finish releases the claim. A verified
+  open finish identifies a return on the same live thread even when its transcript is projected
+  or exceeds the inspection limit. When a live claim lacks a verified finish, AIR can use bounded
+  evidence from the incoming transcript tail. A later transcript cannot protect the time after
+  an unknown finish and before the next request arrives.
+
+  The scheduler ranks a replacement before granting its drain. It rechecks the selected route and
+  incumbent under the admission lock for both a drain grant and a direct reservation. A relaunch
+  for a wider profile also displaces the resident. The first otherwise eligible replacement that
+  waits for an open claim starts one contested grace window. The same bound governs all claims on
+  that resident while the replacement waits. Later arrivals and returning turns do not extend it.
+  Resident work queued before the replacement and eligible returns from earlier open threads
+  can proceed during that window, including returns queued behind a same-model profile replacement.
+  An earlier request keeps its scheduling precedence through any other eligible route that competes
+  for the same resource. Both built-in and custom schedulers can consider the next request in the
+  model queue when a residency hold blocks a replacement. The sole claimant can request its own
+  replacement. Normal scheduling resumes at expiry while admitted requests retain their physical leases through
+  cleanup. A separate timer wakes scheduling at the next claim deadline. When a
+  dispatch check finds that both the idle and contested deadlines have expired, the
+  release event reports `contested_window`. If a deadline expires after the round's
+  check, the grant records the expired claim's cause before selecting the replacement.
+
+  An earlier ticket's ending can release its physical lease independently of any newer claim.
+  Resident replacement, restart and configuration publication invalidate stale claims.
+  `residency.claim` and `residency.release` events record claim changes and their causes.
+  `resident_chain_open` in request wait advice reports a replacement held at the grant boundary.
 - **Ordinary local tool continuations.** The built-in scheduler can hold one free slot on a
   router-owned local Docker resident after a named ordinary chat completes with one choice and an
   unambiguous `tool_calls` finish. A continuation must use the same router thread instance and extend the
@@ -2572,6 +2622,8 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   reasoning from that assistant message. Changes to the input transcript, unsupported forms and
   overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
   requests, and external or separately commissioned routes cannot create or claim an opportunity.
+  This override excludes routes that would replace the resident engine or model on a local resource group.
+  The same request can still receive ordinary fairness on an eligible resident route.
 
   Ordinary buffered responses and default SSE qualify from successful upstream terminal settlement
   followed by physical cleanup. When the configured HTTP SSE delivery path confirms the writer's
@@ -2584,24 +2636,32 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   The resident engine, capability and configuration must still match. The take consumes the
   opportunity once, including if the selected request later cancels. An eligible matching return can
   take the opportunity immediately. Equally ranked matching children retain their queue order at exact
-  take. An accepted drain or an overdue eligible contender takes precedence. Other requests can use
-  spare slots and independent routes.
+  take. An overdue eligible contender for the same resident model or a committed switch takes
+  precedence. A local route that replaces the resident model uses ordinary swap ordering and
+  tool-delay rolls. Its elapsed wait contributes to roll weights without ending a tool hold. A queued local
+  model swap keeps its original ticket and enqueue sequence. While it owns drain intent, the
+  resident model admits earlier eligible work and verified tool continuations whose chain began
+  before that sequence. Every such thread can hold its own opportunity. A final response,
+  cancellation or yield closes that opportunity. Later work on the same thread uses its own
+  enqueue sequence. Requests can still use eligible routes outside the draining group.
+  The swap commits only after eligible pre-cutoff work, tool holds and physical leases drain.
 
-  A client can bind the preference to an ordinary Pi run (§6). The verified return must use the same
-  run and pass the existing transcript check. When that run ends, AIR revokes its offer within the
-  admission gate and wakes waiting work. The queued peer fence still applies. If the parent is still
-  running or releasing physical resources, it follows the usual ticket and lease lifecycle without
-  opening a new offer. Requests that omit the run header use the named thread's existing behavior.
+  A client can bind the preference to an ordinary Pi run (§6). Once AIR observes a qualifying tool
+  finish, the same verified run identifies its next request even if Pi projects the transcript or
+  tool results. A successful buffered or streamed response with one verified tool finish can
+  qualify when the bounded transcript fingerprint is unavailable. Untagged requests require the
+  full transcript proof. A health refresh of the same
+  verified native launch keeps the offer valid. When the run ends, AIR revokes its offer within the
+  admission gate and wakes waiting work. The queued peer fence still applies. A blocked post-cutoff
+  request on the resident model may report a bounded `QueueDispatch.ToolContinuation` reason.
+  This field describes the admission check and carries no run capability or inference contents.
 
-  One opportunity per physical resource group starts at physical release. AIR waits one interval
-  of contention before drawing to keep the lane, with 500 ms as the default interval. Contention
-  requires other eligible work that can dispatch or register a drain and needs the reserved lane.
-  Pause the clock when no work contends and resume it when contention returns. Wakes and changes in
-  which requests contend preserve the clock. A late wake makes one decision using current contenders
-  and starts the next interval from that decision. When an independent exact-admission reader holds
-  its gate, AIR retries the demand check without consuming a draw or treating contention as absent.
-  A matching return can finish its admission check before a due draw, while the clock continues to
-  account for peers waiting until it takes the lane.
+  Each tool opportunity starts at physical release. The first draw can occur
+  one interval after successful tool handoff, with 500 ms as the default interval. A draw requires
+  eligible work from another thread that would replace the resident engine or model. A contender arriving
+  after the interval can trigger one draw immediately. A late wake makes one decision and starts
+  the next interval from that decision. A matching return can finish admission before a due draw.
+  A same-model profile change on the resident engine follows ordinary drain rules.
 
   The first draw keeps the lane with probability 80%. Each of the next four draws advances one quarter
   of the way from 80% to the offer's share of the combined weight of the offer and the strongest current
@@ -2613,8 +2673,8 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   owns a conflicting drain when it completes that admission step. Successful long-running parents
   qualify by the same rules.
 
-  Once the opportunity defers a dispatch or drain or grants its preferred take, the group uses
-  ordinary admission for the contenders queued through the end of the opportunity. A still-queued
+  A verified return can open a new opportunity if it ends in another tool call. An offer that
+  defers work and ends without a verified return gives the existing contenders ordinary admission. A still-queued
   contender retains its place through queue reorders, temporary incapacity and resident changes.
   Queue advice may report `tool_continuation_grace`. The
   `Arboreal.InferenceRouter.ToolContinuations` meter aggregates claims, expiries, fairness yields,
@@ -2754,7 +2814,9 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   An estimate can order eligible queued work. The queue, thread, priority, configuration and
   physical resource checks remain authoritative at exact take. Protected peers and overdue
   work retain precedence. Before deferring a competitor, AIR checks that the selected
-  batch still has an eligible route at the same priority. A batch carries only still-eligible
+  batch still has an eligible route at the same priority. A cold route held by residency
+  can still reach the exact check that starts contested grace. It cannot defer an eligible peer
+  while the residency hold applies. A batch carries only still-eligible
   requests from the selected cohort. It can yield when eligibility changes or an already-accepted drain owns capacity.
   AIR starts switches only for current eligible queued demand and completes existing work
   before a switch.
@@ -4693,8 +4755,8 @@ leaves the upstream idle limit disabled. Changes to the root byte count or a ret
 engine's idle timeout require restart. A newly added eligible external engine may declare
 its own idle limit.
 An ordinary router-owned local Docker engine accepts `tool_continuation_grace_ms` and
-`tool_continuation_service_budget_ms` in TOML and JSON. Grace is the interval of contended
-time between draws and defaults to 500 ms. Grace is nonnegative and zero restores ordinary
+`tool_continuation_service_budget_ms` in TOML and JSON. Grace defaults to 500 ms. It sets the interval from tool handoff to the first possible draw
+and between later draws. Grace is nonnegative and zero restores ordinary
 ordering. The legacy positive service-budget field remains accepted for configuration compatibility.
 Changes to either field are live and a publication revokes active opportunities.
 

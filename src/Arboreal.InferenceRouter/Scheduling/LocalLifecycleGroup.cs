@@ -14,17 +14,30 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
     private readonly Dictionary<string, EngineRuntime> _engines = new(StringComparer.Ordinal);
     private readonly HashSet<Lease> _uses = [];
     private QueuedRequest? _draining;
+    private string? _drainingModel;
     private QueuedRequest? _waiting;
     private Task<EngineRuntime.ObservedSwitchResult>? _switch;
     private (string Engine, string Model)? _resident;
     private bool _concurrencyDraining;
     private long _revision;
+    private long _residentEpoch;
     internal string Name => name;
     internal long Revision => Volatile.Read(ref _revision);
+
+    internal ((string Engine, string Model)? Resident, long Epoch) ReadResidency()
+    {
+        lock (_gate) return (_resident, _residentEpoch);
+    }
 
     internal (RouterTicket? Owner, long Revision) ReadDrainInterest()
     {
         lock (_gate) return (_draining?.Ticket, _revision);
+    }
+
+    internal ((string Engine, string Model)? Resident, QueuedRequest? Swap) ReadModelDrain()
+    {
+        lock (_gate)
+            return (_resident, _resident is { } resident && _drainingModel != resident.Model ? _draining : null);
     }
 
     internal bool IsIdle
@@ -82,22 +95,25 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
         lock (_gate)
         {
             _resident = (engine.Name, model);
+            _residentEpoch++;
             Interlocked.Increment(ref _revision);
         }
     }
 
     internal enum Availability { Warm, Cold, Draining, Owned, Switching }
 
-    internal Availability Probe(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string? model = null)
+    internal Availability Probe(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string? model = null,
+                                bool drainMember = false)
     {
-        lock (_gate) return ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel);
+        lock (_gate) return ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel, drainMember);
     }
 
-    private Availability ProbeUnderGate(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string model)
+    private Availability ProbeUnderGate(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired, string model,
+                                        bool drainMember = false)
     {
         if (_switch is { IsCompleted: false }) return Availability.Switching;
         if (_concurrencyDraining || (_waiting is not null && !ReferenceEquals(_waiting, request)) ||
-            (_draining is not null && !ReferenceEquals(_draining, request))) return Availability.Owned;
+            (_draining is not null && !ReferenceEquals(_draining, request) && !drainMember)) return Availability.Owned;
 
         // The measured window and lanes, rather than an inferred tier label, establish resident fit.
         var cold = switchRequired || _resident is not { } resident || resident.Engine != engine.Name ||
@@ -106,19 +122,22 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
                 ? !engine.MatchesNamedResident(model, profile, engine.Capability)
                 : !engine.Capability.Serving.Matches(model, profile)));
         if (!cold) return Availability.Warm;
+        if (drainMember && _draining is not null) return Availability.Owned;
         return _uses.Count == 0 ? Availability.Cold : Availability.Draining;
     }
 
     // Drain ownership is an exact queued intent and is established only after ready routes were tried.
     internal bool TryStartDrain(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired,
-                                long expectedRevision, string? model = null)
+                                long expectedRevision, string? model = null, bool allowIdle = false)
     {
         lock (_gate)
         {
-            if (_revision != expectedRevision || ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel) != Availability.Draining)
-                return false;
+            if (_revision != expectedRevision) return false;
+            var available = ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel);
+            if (available != Availability.Draining && !(allowIdle && available == Availability.Cold)) return false;
             _draining = request;
-            _drainTiming = StartTiming(request, engine, model ?? request.Ticket.DispatchModel, profile);
+            _drainingModel = model ?? request.Ticket.DispatchModel;
+            _drainTiming = StartTiming(request, engine, _drainingModel, profile);
             _drainTiming?.StartDrain();
             Interlocked.Increment(ref _revision);
             return true;
@@ -132,6 +151,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
         {
             if (!ReferenceEquals(_draining?.Ticket, ticket)) return;
             _draining = null;
+            _drainingModel = null;
             retired = _drainTiming;
             _drainTiming = null;
             Interlocked.Increment(ref _revision);
@@ -141,12 +161,12 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
     }
 
     internal Lease? TryReserve(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired,
-                                OwnerSwitchBudget budget, long expectedRevision, string? model = null)
+                                OwnerSwitchBudget budget, long expectedRevision, string? model = null, bool drainMember = false)
     {
         lock (_gate)
         {
             if (_revision != expectedRevision) return null;
-            var available = ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel);
+            var available = ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel, drainMember);
             if (available is not (Availability.Warm or Availability.Cold)) return null;
             var cold = available == Availability.Cold;
             var lease = new Lease(this, request, engine, profile, cold, budget);
@@ -156,6 +176,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
                 lease.Timing = _drainTiming;
                 _drainTiming = null;
                 _draining = null;
+                _drainingModel = null;
             }
             if (cold)
             {
@@ -299,6 +320,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
             lock (_gate)
             {
                 _resident = succeeded ? (owner.Engine.Name, owner.Request.Ticket.DispatchModel) : null;
+                _residentEpoch++;
                 _waiting = null;
                 _switch = null;
                 Interlocked.Increment(ref _revision);

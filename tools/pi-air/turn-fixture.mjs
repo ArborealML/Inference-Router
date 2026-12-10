@@ -137,8 +137,11 @@ async function runRegistryCall(args, ctx) {
 }
 
 export default function(pi) {
-    // The fixture replaces the initial system message during preparation.
+    let cloneContext = false;
+    pi.registerCommand("fixture-clone-context", {handler: () => { cloneContext = true; }});
+    // Run after AIR's preparation hook so the clone shares no message objects.
     pi.on("context_with_system", ({messages}) => {
+        if (cloneContext) return {messages: structuredClone(messages)};
         if (messages[0]?.role === "system")
             return {messages: [{...messages[0]}, ...messages.slice(1)]};
     });

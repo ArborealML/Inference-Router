@@ -24,6 +24,11 @@ public sealed record SemanticStreamObservation
     public long? CompletionTokens { get; init; }
     public SemanticStreamOutcome Outcome { get; init; }
     public SemanticStreamEndReason EndReason { get; init; }
+    /// <summary>The upstream choice finish reason, merged over the valid choices of the response: "stop",
+    /// "tool_calls", "length" or "content_filter", or null when none was recognized. An open ending (a tool
+    /// call or a length cut) outranks a closed one. Only the choice field counts, never the stream
+    /// terminator, and it says whether the thread still owes a turn.</summary>
+    public string? FinishReason { get; init; }
 
     internal static SemanticStreamObservation Unknown { get; } = new();
     internal static SemanticStreamObservation Failed { get; } = new()
@@ -70,6 +75,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
     private readonly long _started = startedTimestamp ?? clock.GetTimestamp();
     private readonly ExactLengthEvidence? _exact = requireExactLength ? new() : null;
     private TimeSpan? _firstRawByte;
+    private string? _finishReason;
     private TimeSpan? _firstSemanticOutput;
     private readonly UsefulWorkObservation? _useful = observeUsefulWork ? new() : null;
     private string? _model;
@@ -155,6 +161,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             _sawError |= chunk.Error;
             _invalidPayload |= chunk.InvalidPayload;
             if (chunk.Error || chunk.InvalidPayload) return false;
+            if (!chunk.UnverifiedChoice) _finishReason = MergeFinishReason(_finishReason, chunk.FinishReason);
             if (_useful is { FirstPrefillAt: null, FirstSemanticAt: null } prefill && chunk.PromptProgress)
                 prefill.FirstPrefillAt = clock.GetTimestamp();
             if (chunk.SemanticOutput && (_firstSemanticOutput is null || _exact is not null))
@@ -183,10 +190,15 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
     }
 
     // The upstream producer calls this after the final framed read.
-    internal ToolContinuationTranscript.Output? GetToolContinuationOutput() =>
+    private bool CompletedSingleChoice =>
         _end == StreamInputEnd.Eof && !_sawError && !_invalidPayload && !_invalidModel && !_unverifiedChoice &&
         _identity is not (StreamModelIdentity.Mismatch or StreamModelIdentity.Conflicting) &&
-        _seenChoices == 1 && _finishedChoices == 1 ? _toolContinuation?.Finish() : null;
+        _seenChoices == 1 && _finishedChoices == 1;
+
+    internal ToolContinuationTranscript.Output? GetToolContinuationOutput() =>
+        CompletedSingleChoice ? _toolContinuation?.Finish() : null;
+
+    internal bool ReportedToolFinish => CompletedSingleChoice && _toolContinuation?.ReportedToolFinish == true;
 
     internal ExactLengthStreamEvidence GetExactLengthEvidence()
     {
@@ -215,6 +227,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
                 CompletionTokens = _usage == StreamUsageAvailability.Available ? _completionTokens : null,
                 Outcome = outcome,
                 EndReason = reason,
+                FinishReason = _finishReason,
             };
         }
     }
@@ -373,6 +386,88 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         chunk.InvalidPayload |= reader.TokenType != JsonTokenType.EndObject || reader.Read();
     }
 
+    // Merge one choice finish reason into the answer for the whole response. An open ending (a tool call
+    // or a length cut) outranks a closed one, and an unrecognized value changes nothing.
+    private static string? MergeFinishReason(string? current, string? next) => next switch
+    {
+        "tool_calls" => next,
+        "length" when current is not "tool_calls" => next,
+        "stop" when current is null or "content_filter" => next,
+        _ => current ?? next,
+    };
+
+    private static string? ReadFinishReason(Utf8JsonReader reader) => reader.TokenType != JsonTokenType.String ? null :
+        reader.ValueTextEquals("tool_calls"u8) ? "tool_calls" :
+        reader.ValueTextEquals("length"u8) ? "length" :
+        reader.ValueTextEquals("stop"u8) ? "stop" :
+        reader.ValueTextEquals("content_filter"u8) ? "content_filter" : null;
+
+    private const int MaxBufferedScanBytes = 1 << 20;
+
+    /// <summary>The choice finish reason of a buffered completion body, merged the same way as a stream, or
+    /// null when the body carries none the router recognizes or cannot be read. Only a choice with a numeric
+    /// index counts, and an unreadable body reports nothing rather than a guess.</summary>
+    internal static string? BufferedFinishReason(ReadOnlyMemory<byte> body)
+    {
+        if (body.Length is 0 or > MaxBufferedScanBytes) return null;
+        string? finish = null;
+        ulong seen = 0;
+        var sawChoices = false;
+        try
+        {
+            var reader = new Utf8JsonReader(body.Span, new JsonReaderOptions { MaxDepth = 64 });
+            if (!reader.Read() || reader.TokenType != JsonTokenType.StartObject) return null;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                bool choices = reader.ValueTextEquals("choices"u8);
+                if (!reader.Read()) return null;
+                if (!choices)
+                {
+                    reader.Skip();
+                    continue;
+                }
+
+                if (sawChoices || reader.TokenType != JsonTokenType.StartArray) return null;
+                sawChoices = true;
+                while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
+                {
+                    if (reader.TokenType != JsonTokenType.StartObject) return null;
+                    int index = -1;
+                    bool sawIndex = false;
+                    bool sawFinish = false;
+                    string? reason = null;
+                    while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+                    {
+                        if (reader.ValueTextEquals("index"u8))
+                        {
+                            if (sawIndex || !reader.Read() || reader.TokenType != JsonTokenType.Number ||
+                                !reader.TryGetInt32(out index)) return null;
+                            sawIndex = true;
+                        }
+                        else if (reader.ValueTextEquals("finish_reason"u8))
+                        {
+                            if (sawFinish || !reader.Read()) return null;
+                            sawFinish = true;
+                            reason = ReadFinishReason(reader);
+                        }
+                        else reader.Read();
+                        reader.Skip();
+                    }
+
+                    if (reader.TokenType != JsonTokenType.EndObject) return null;
+                    if (index is < 0 or >= MaxChoices) continue;
+                    var bit = 1UL << index;
+                    if ((seen & bit) != 0) return null;
+                    seen |= bit;
+                    finish = MergeFinishReason(finish, reason);
+                }
+                if (reader.TokenType != JsonTokenType.EndArray) return null;
+            }
+            return reader.TokenType == JsonTokenType.EndObject && !reader.Read() ? finish : null;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException) { return null; }
+    }
+
     private void ReadChoices(ref Utf8JsonReader reader, ref Chunk chunk)
     {
         while (reader.Read() && reader.TokenType != JsonTokenType.EndArray)
@@ -395,6 +490,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         var sawFinish = false;
         var finished = false;
         var length = false;
+        string? finishReason = null;
         Span<ulong> toolProperties = _toolContinuation is null ? [] : stackalloc ulong[ToolContinuationStream.MaxProperties];
         int toolPropertyCount = 0;
         while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
@@ -412,6 +508,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
             {
                 reader.Read();
                 _toolContinuation?.ObserveFinish(ref reader, sawFinish);
+                finishReason = sawFinish ? null : ReadFinishReason(reader);
                 finished = !sawFinish && IsNonemptyString(reader);
                 length = finished && reader.ValueTextEquals("length"u8);
                 sawFinish = true;
@@ -450,6 +547,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         var bit = 1UL << index;
         chunk.UnverifiedChoice |= (chunk.SeenChoices & bit) != 0;
         chunk.SeenChoices |= bit;
+        chunk.FinishReason = MergeFinishReason(chunk.FinishReason, finishReason);
         if (finished) chunk.FinishedChoices |= bit;
         if (length) chunk.LengthFinishedChoices |= bit;
     }
@@ -650,6 +748,7 @@ internal sealed class SemanticStreamObserver(TimeProvider clock, string expected
         internal ulong SeenChoices;
         internal ulong FinishedChoices;
         internal ulong LengthFinishedChoices;
+        internal string? FinishReason;
         internal string? Model;
         internal bool InvalidModel;
         internal StreamUsageAvailability Usage;

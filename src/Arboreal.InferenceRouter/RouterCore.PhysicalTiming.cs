@@ -115,7 +115,7 @@ public sealed partial class RouterCore
             child.ToolContinuationInput = ToolContinuationTranscript.Continuation(child.Request.Body);
             child.ToolContinuationParsed = true;
         }
-        if (child.ToolContinuationInput != parent.Evidence) return false;
+        if (!ToolContinuationTranscript.Matches(child.ToolContinuationInput, parent.Evidence, parent.Run is not null)) return false;
 
         samples.Remove(child.Thread);
         var arrived = child.EnqueuedAtTimestamp;

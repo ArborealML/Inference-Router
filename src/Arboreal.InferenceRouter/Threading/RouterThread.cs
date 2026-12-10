@@ -177,6 +177,7 @@ public sealed class RouterTicket
 
     private volatile TicketState _state;
     public string? Engine { get; internal set; }
+    internal bool HasResidencyClaim { get; set; }
     internal bool SelectedCommercial { get; set; }
     public string? Error { get; internal set; }
     public string? ErrorCode { get; internal set; }

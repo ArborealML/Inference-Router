@@ -435,6 +435,20 @@ class ToolRunTest(unittest.TestCase):
             self.assertEqual((thread, capability, "user_cancelled"), router.ended_runs.get(timeout=3))
             self.assertEqual([], router.snapshot())
 
+    def test_cloned_tool_history_keeps_the_established_run(self):
+        for clone_from_start in (False, True):
+            with self.subTest(clone_from_start=clone_from_start), FakeRouter(tool_runs=True).running() as router, pi_session(router) as pi:
+                if clone_from_start:
+                    pi.prompt("/fixture-clone-context")
+                pi.hold("interrupt Hy4")
+                thread, capability = router.opened_runs.get(timeout=3)
+                pi.prompt("/fixture-clone-context")
+                pi.prompt("/fixture-release")
+                self.assertFalse(pi.settled()["aborted"])
+                self.assertEqual((thread, capability, "settled"), router.ended_runs.get(timeout=3))
+                self.assertGreaterEqual(len(router.snapshot()), 2)
+                self.assertTrue(all(post["tool_run"] == capability for post in router.snapshot()))
+
     def test_dequeued_same_model_user_message_retires_the_previous_tool_run(self):
         with FakeRouter(tool_runs=True).running() as router, pi_session(router) as pi:
             pi.hold("interrupt Hy4")

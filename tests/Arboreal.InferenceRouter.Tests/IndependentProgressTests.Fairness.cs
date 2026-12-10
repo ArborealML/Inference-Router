@@ -142,20 +142,22 @@ public sealed partial class IndependentProgressTests
         }
     }
 
-    [Theory(Timeout = 20_000)]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task FairnessGivesAColdOverdueTicketTheDrainBeforeYoungerResidentWork(bool crossesAtDrain)
+    [Fact(Timeout = 20_000)]
+    public async Task FairnessDoesNotGiveAnOverdueModelSwapPrecedenceOverResidentWork()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         var entered = NewBarrier();
+        var warmEntered = NewBarrier();
         using var local = new FakeEngineHandler { LoadedModels = ["resident"], HoldCompletions = true, TotalSlots = 2,
-            AfterHeldCompletionEnteredForTests = () => entered.TrySetResult() };
+            AfterHeldCompletionEnteredForTests = () =>
+            {
+                if (!entered.TrySetResult()) warmEntered.TrySetResult();
+            } };
         using var remote = new FakeEngineHandler { LoadedModels = ["other"] };
         var provider = new LocalProvider(onLaunch: target => local.LoadedModels = [target.Model]);
-        await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["other"], crossesAtDrain ? 1 : 2, clock);
+        await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["other"], 2, clock);
         await ProbeAllAsync(router, ct);
         var active = await router.EnqueueAsync("active", Request("resident", "held"), ct);
         Assert.True(router.TryDispatchOnce());
@@ -167,30 +169,39 @@ public sealed partial class IndependentProgressTests
         {
             var low = router.RegisterThread("cold", ThreadPriority.Background());
             var high = router.RegisterThread("warm", ThreadPriority.Interactive());
-            var oldest = await router.EnqueueAsync(low.ThreadId, Request("cold", "overdue"), ct);
-            clock.AdvanceTo(119_999);
             var warm = await router.EnqueueAsync(high.ThreadId, Request("resident", "younger"), ct);
+            var oldest = await router.EnqueueAsync(low.ThreadId, Request("cold", "overdue"), ct);
+            clock.AdvanceTo(150_000);
             var independent = await router.EnqueueAsync("other", Request("other", "independent"), ct);
-            if (crossesAtDrain)
-            {
-                var competing = await router.EnqueueAsync(high.ThreadId, Request("cold", "younger drain"), ct);
-                router.BeforeFairnessCommitForTests = ticket =>
-                {
-                    if (ticket == competing) clock.AdvanceTo(120_000, fireTimers: false);
-                };
-            }
-            else clock.AdvanceTo(120_000);
 
+            // Age gives the swap no precedence. The provisional claim blocks the drain, and
+            // the resident request queued before the swap keeps its lane.
             Assert.True(router.TryDispatchRound());
-            Assert.Same(oldest, group.ReadDrainInterest().Owner);
-            Assert.Equal(TicketState.Queued, warm.State);
+            Assert.NotEqual(TicketState.Queued, warm.State);
+            Assert.Equal(TicketState.Queued, oldest.State);
+            Assert.Null(group.ReadDrainInterest().Owner);
+
+            // The first round can observe the cold wait before the warm request acquires
+            // its physical HTTP use. Refresh the evidence once both resident forwards are held.
+            await warmEntered.Task.WaitAsync(ct);
             await independent.CompletionTask.WaitAsync(ct);
+            Assert.Equal(2, router.Engines["local"].InferenceUses);
+            Assert.False(router.TryDispatchRound());
+            var waiting = Assert.IsType<TicketSnapshot>(router.TryGetTicket(oldest.Id));
+            Assert.Equal("resident_chain_open", waiting.QueueWaitReason);
+            var advice = Assert.IsType<QueueDispatchObservation>(waiting.QueueDispatch);
+            Assert.Null(advice.AcceptedDrainScope);
+            var heldEvents = router.Events.Replay(0);
+            Assert.Contains(heldEvents, row => row.TicketId == oldest.Id && row.Kind == "request.waiting" &&
+                row.QueueDispatch?.ObservationId == advice.ObservationId);
+            Assert.DoesNotContain(heldEvents, row => row.TicketId == oldest.Id &&
+                (row.Kind == "request.selected" || row.QueueDispatch?.AcceptedDrainScope is not null));
+            Assert.Null(group.ReadDrainInterest().Owner);
             Assert.Equal(startupLaunches, provider.Launches);
 
             local.ReleaseGate();
-            await active.CompletionTask.WaitAsync(ct);
-            var localEngine = router.Engines["local"];
-            while (localEngine.Inflight != 0 || !group.IsIdle)
+            await Task.WhenAll(active.CompletionTask, warm.CompletionTask).WaitAsync(ct);
+            while (router.Engines["local"].Inflight != 0 || !group.IsIdle)
             {
                 ct.ThrowIfCancellationRequested();
                 await Task.Yield();
@@ -198,6 +209,8 @@ public sealed partial class IndependentProgressTests
             Assert.True(router.TryDispatchOnce());
             await oldest.CompletionTask.WaitAsync(ct);
             Assert.Equal(startupLaunches + 1, provider.Launches);
+            Assert.Equal([active.Id, warm.Id, oldest.Id], router.Events.Replay(0)
+                .Where(row => row.Engine == "local" && row.Kind == "request.selected").Select(row => row.TicketId!));
         }
         finally
         {

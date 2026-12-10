@@ -263,7 +263,7 @@ public sealed partial class RouterCore
                     ct, lifetime, cost: cost).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
                 if (error is null && observer.SawDone && !observer.SawError) ticket.PrivateAttempt?.ObserveTerminal();
-                if (error is null) StageToolContinuation(candidate, observer.GetToolContinuationOutput());
+                if (error is null) StageToolContinuation(candidate, observer.GetToolContinuationOutput(), observer.ReportedToolFinish);
                 gate?.Pass(); // Clean empty EOF settles the first-byte phase before output drain.
                 if (error is not null)
                     Fail(ticket, "engine_error", error);

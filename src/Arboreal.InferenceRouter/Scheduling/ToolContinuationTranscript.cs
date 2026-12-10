@@ -18,9 +18,12 @@ internal static class ToolContinuationTranscript
     private static readonly JsonReaderOptions s_readerOptions = new() { MaxDepth = 32 };
     private readonly record struct MessageSlice(int Start, int End);
 
-    internal readonly record struct Output(string Assistant, string Ids);
+    internal readonly record struct Output(string Assistant, string Ids, string Calls);
     internal readonly record struct Call(string Id, string Name, string Arguments);
     internal readonly record struct Candidate(string Prefix, Output Output);
+
+    internal static bool Matches(Candidate? input, Candidate expected, bool samePiRun) =>
+        input is { } child && (child == expected || samePiRun && child.Output.Calls == expected.Output.Calls);
 
     internal static string? ParentPrefix(ReadOnlyMemory<byte> body)
     {
@@ -63,6 +66,49 @@ internal static class ToolContinuationTranscript
         }
         catch (Exception error) when (InvalidJson(error)) { return null; }
     }
+
+    internal static bool HasToolTail(ReadOnlyMemory<byte> body)
+    {
+        if (body.Length is 0 or > MaxBodyBytes) return false;
+        try
+        {
+            Span<MessageSlice> tail = stackalloc MessageSlice[1];
+            if (!ReadMessages(body.Span, tail, out _, out _)) return false;
+            var reader = new Utf8JsonReader(body.Span[tail[0].Start..tail[0].End], s_readerOptions);
+            reader.Read();
+            bool tool = false, assistant = false, call = false, result = false;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                if (reader.ValueTextEquals("role"u8))
+                {
+                    reader.Read();
+                    tool = IsText(ref reader, "tool"u8);
+                    assistant = IsText(ref reader, "assistant"u8);
+                }
+                else if (reader.ValueTextEquals("tool_call_id"u8))
+                {
+                    reader.Read();
+                    result = reader.TokenType == JsonTokenType.String && !reader.ValueSpan.IsEmpty;
+                }
+                else if (reader.ValueTextEquals("tool_calls"u8))
+                {
+                    reader.Read();
+                    if (reader.TokenType == JsonTokenType.StartArray)
+                    {
+                        var first = reader;
+                        call = first.Read() && first.TokenType == JsonTokenType.StartObject;
+                    }
+                }
+                else reader.Read();
+                reader.Skip();
+            }
+            return tool && result || assistant && call;
+        }
+        catch (Exception error) when (InvalidJson(error)) { return false; }
+    }
+
+    private static bool IsText(ref Utf8JsonReader reader, ReadOnlySpan<byte> text) =>
+        reader.TokenType == JsonTokenType.String && reader.ValueTextEquals(text);
 
     // Retain the offsets of just the tail. Large context bodies and tool results are scanned in place.
     // Both parent and child hash the same complete message slice, including inter-message framing.
@@ -136,8 +182,11 @@ internal static class ToolContinuationTranscript
         return tool;
     }
 
-    internal static Output? Buffered(ReadOnlyMemory<byte> body, string expectedModel)
+    internal static Output? Buffered(ReadOnlyMemory<byte> body, string expectedModel) => Buffered(body, expectedModel, out _);
+
+    internal static Output? Buffered(ReadOnlyMemory<byte> body, string expectedModel, out bool reportedToolFinish)
     {
+        reportedToolFinish = false;
         if (body.Length > MaxBodyBytes) return null;
         try
         {
@@ -148,10 +197,14 @@ internal static class ToolContinuationTranscript
                 !root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array ||
                 choices.GetArrayLength() != 1) return null;
             var choice = choices[0];
-            return UniqueObject(choice) && choice.TryGetProperty("index", out var index) &&
-                index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out int number) && number == 0 &&
-                choice.TryGetProperty("finish_reason", out var finish) && IsText(finish, "tool_calls"u8) &&
-                choice.TryGetProperty("message", out var message) ? ReadAssistant(message) : null;
+            if (!UniqueObject(choice) || !choice.TryGetProperty("index", out var index) ||
+                index.ValueKind != JsonValueKind.Number || !index.TryGetInt32(out int number) || number != 0 ||
+                !choice.TryGetProperty("finish_reason", out var finish) || !IsText(finish, "tool_calls"u8) ||
+                !choice.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) return null;
+
+            // A verified run needs the explicit finish even when the bounded transcript proof fails.
+            reportedToolFinish = true;
+            return ReadAssistant(message);
         }
         catch (Exception error) when (InvalidJson(error)) { return null; }
     }
@@ -165,6 +218,7 @@ internal static class ToolContinuationTranscript
         using var writer = new Utf8JsonWriter(buffer);
         writer.WriteStartArray();
         writer.WriteStringValue(content);
+        int callOffset = checked((int)writer.BytesCommitted + writer.BytesPending);
         for (int index = 0; index < calls.Length; index++)
         {
             var (id, name, arguments) = calls[index];
@@ -187,7 +241,9 @@ internal static class ToolContinuationTranscript
         }
         writer.WriteEndArray();
         writer.Flush();
-        return IdsFingerprint(ids) is { } idHash ? new Output(Hash(buffer.WrittenSpan), idHash) : null;
+        return IdsFingerprint(ids) is { } idHash
+            ? new Output(Hash(buffer.WrittenSpan), idHash, Hash(buffer.WrittenSpan[callOffset..]))
+            : null;
     }
 
     internal static bool IsText(JsonElement value, ReadOnlySpan<byte> text) => value.ValueKind == JsonValueKind.String &&

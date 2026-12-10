@@ -13,6 +13,8 @@ public sealed record QueueDispatchObservation
     public string? Scope { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? AcceptedDrainScope { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ToolContinuation { get; init; }
     public required IReadOnlyList<DispatchAlternative> Alternatives { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool AlternativesTruncated { get; init; }
@@ -153,6 +155,13 @@ public sealed partial class RouterCore
                 _predecessor = earlier with { Next = _predecessor };
         }
 
+        internal void ReplaceBlocker(EngineRuntimeInfo info, Blocker blocker)
+        {
+            var engine = WireText.Ident(info.Name);
+            if (_alternatives is { } alternatives && alternatives.FindIndex(row => row.Engine == engine) is >= 0 and var index)
+                alternatives[index] = new(engine, "blocked", blocker.Reason, ReportScope(blocker.Scope));
+        }
+
         private bool ContainsPredecessor(PrioritizedRequest priority)
         {
             for (var entry = _predecessor; entry is not null; entry = entry.Next)
@@ -207,6 +216,7 @@ public sealed partial class RouterCore
             Reason = blocker.Reason,
             Scope = ReportScope(blocker.Scope),
             AcceptedDrainScope = ReportScope(drain?.Name),
+            ToolContinuation = blocker.ToolContinuation,
             Alternatives = _alternatives?.AsReadOnly() ?? (IReadOnlyList<DispatchAlternative>)[],
             AlternativesTruncated = _truncated,
         };
@@ -303,7 +313,7 @@ public sealed partial class RouterCore
     {
         if (!UsesExactAdmission(engine) && engine.DirectChat is null)
             return LocalGroup(engine.Name) is not null || IsToolContinuationRoute(engine)
-                ? new(Volatile.Read(ref _toolContinuationRevision), 0, 0, 0)
+                ? new(Volatile.Read(ref _toolContinuationRevision), Volatile.Read(ref _residencyRevision), 0, 0)
                 : default;
         using var digest = new DispatchDigest();
         if (UsesExactAdmission(engine)) _admission!.AppendDispatchEvidence(digest, engine.Name, request.Ticket);
@@ -371,7 +381,7 @@ public sealed partial class RouterCore
             var previous = ticket.DispatchWait?.Report;
             var report = evaluation.ToReport(_nextDispatchObservation + 1, blocker, drain);
             var unchanged = previous is not null && previous.Reason == report.Reason && previous.Scope == report.Scope &&
-                previous.AcceptedDrainScope == report.AcceptedDrainScope &&
+                previous.AcceptedDrainScope == report.AcceptedDrainScope && previous.ToolContinuation == report.ToolContinuation &&
                 previous.AlternativesTruncated == report.AlternativesTruncated &&
                 previous.Alternatives.SequenceEqual(report.Alternatives);
             advice = new(unchanged ? previous! : report, queue, request, generation, evidence);

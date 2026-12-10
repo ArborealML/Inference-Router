@@ -16,6 +16,8 @@ internal sealed class ToolContinuationStream
     private bool _finished;
     private bool _invalid;
 
+    internal bool ReportedToolFinish { get; private set; }
+
     internal void Invalidate() => _invalid = true;
 
     internal void ObserveProperty(Utf8JsonReader reader, Span<ulong> properties, ref int count)
@@ -60,7 +62,9 @@ internal sealed class ToolContinuationStream
     {
         if (duplicate) Invalidate();
         if (reader.TokenType == JsonTokenType.Null) return;
-        if (reader.TokenType != JsonTokenType.String || !reader.ValueTextEquals("tool_calls"u8)) Invalidate();
+        var toolFinish = reader.TokenType == JsonTokenType.String && reader.ValueTextEquals("tool_calls"u8);
+        if (!toolFinish) Invalidate();
+        ReportedToolFinish = !_finished && !duplicate && toolFinish;
         _finished = true;
     }
 

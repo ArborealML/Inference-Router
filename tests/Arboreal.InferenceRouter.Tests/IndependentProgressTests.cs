@@ -242,7 +242,8 @@ public sealed partial class IndependentProgressTests
         await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["cold", "other"], 2, clock);
         router.SuppressQueueHooksForTests = true;
         await ProbeAllAsync(router, ct);
-        var incumbent = await router.EnqueueAsync("incumbent", Request("resident", "held local"), ct);
+        var incumbent = await router.EnqueueHttpAsync(null, Request("resident", "held local"), ct);
+        Assert.True(incumbent.IsStateless);
         Assert.True(router.TryDispatchOnce());
         try
         {
@@ -315,6 +316,63 @@ public sealed partial class IndependentProgressTests
         }
         finally { local.ReleaseGate(); }
         await incumbent.CompletionTask.WaitAsync(ct);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DrainCannotBeGrantedWhileTheIncumbentHasAProvisionalClaim(bool widerProfile)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = bound.Token;
+        var entered = NewBarrier();
+        using var local = new FakeEngineHandler { LoadedModels = ["resident"], NCtx = 1024, HoldCompletions = true, TotalSlots = 2,
+            AfterHeldCompletionEnteredForTests = () => entered.TrySetResult() };
+        using var remote = new FakeEngineHandler { LoadedModels = ["other"] };
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var provider = new LocalProvider(onLaunch: target =>
+        {
+            local.LoadedModels = [target.Model];
+            local.NCtx = target.Profile?.MaxContext ?? 1024;
+        });
+        IReadOnlyList<ServingProfile>? profiles = widerProfile ?
+            [new() { Name = "small", MaxContext = 1024, MaxSlots = 2 }, new() { Name = "wide", MaxContext = 4096, MaxSlots = 2 }] : null;
+        await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["other"], 2, clock, profiles);
+        await ProbeAllAsync(router, ct);
+        var group = Assert.IsType<LocalLifecycleGroup>(router.LocalGroup("local"));
+        var incumbent = await router.EnqueueAsync("incumbent", Request("resident", "held local"), ct);
+        Assert.True(router.TryDispatchOnce());
+        RouterTicket replacement;
+        int launchesBefore;
+        try
+        {
+            await entered.Task.WaitAsync(ct);
+            launchesBefore = provider.Launches;
+            var request = widerProfile ? Request("resident", "wider profile", 2048) : Request("cold", "replacement");
+            replacement = await router.EnqueueAsync("switch", request, ct);
+            var before = group.ReadDrainInterest();
+            Assert.Null(before.Owner);
+            Assert.False(router.TryDispatchRound());
+            Assert.Equal(before, group.ReadDrainInterest());
+            var advice = Assert.IsType<QueueDispatchObservation>(router.TryGetTicket(replacement.Id)?.QueueDispatch);
+            Assert.Equal("resident_chain_open", advice.Reason);
+            Assert.Null(advice.AcceptedDrainScope);
+            Assert.Contains(router.Events.Replay(0), row => row.Kind == "residency.claim" && row.TicketId == incumbent.Id);
+            Assert.Equal(TicketState.Executing, incumbent.State);
+            Assert.Equal(launchesBefore, provider.Launches);
+        }
+        finally { local.ReleaseGate(); }
+
+        await incumbent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle && router.Engines["local"].Inflight == 0, ct);
+        Assert.Contains(router.Events.Replay(0), row => row.Kind == "residency.release" && row.TicketId == incumbent.Id);
+        Assert.True(router.TryDispatchOnce());
+        await replacement.CompletionTask.WaitAsync(ct);
+        Assert.Equal("local", replacement.Engine);
+        Assert.Equal(launchesBefore + 1, provider.Launches);
+        if (widerProfile) Assert.Equal(4096, router.Engines["local"].ActiveContextWindow);
+        Assert.Equal([incumbent.Id, replacement.Id], router.Events.Replay(0)
+            .Where(static row => row.Kind == "request.selected").Select(static row => row.TicketId!).ToArray());
     }
 
     [Fact]
@@ -524,7 +582,9 @@ public sealed partial class IndependentProgressTests
         await using var router = new RouterCore(config, scheduler: null, events: null, TimeProvider.System,
             lifecycleFactory: _ => provider);
         await ProbeAllAsync(router, ct);
-        var holder = await router.EnqueueAsync("same-thread", Request("shared", "holds the 1024 window"), ct);
+        var heldRequest = Request("shared", "holds the 1024 window");
+        var holder = fullThread ? await router.EnqueueAsync("same-thread", heldRequest, ct) :
+            await router.EnqueueHttpAsync(null, heldRequest, ct);
         Assert.True(router.TryDispatchOnce());
         RouterTicket original;
         try
@@ -953,14 +1013,15 @@ public sealed partial class IndependentProgressTests
     }
 
     private static RouterCore MakeRouter(FakeEngineHandler first, FakeEngineHandler second, LocalProvider? provider,
-                                         string[] firstCatalog, string[] secondCatalog, int maxSlots, TimeProvider? clock = null)
+                                         string[] firstCatalog, string[] secondCatalog, int maxSlots, TimeProvider? clock = null,
+                                         IReadOnlyList<ServingProfile>? localProfiles = null)
     {
         var config = new RouterConfig
         {
             AutoSwitch = provider is not null,
             Engines = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal)
             {
-                ["local"] = Definition("local", firstCatalog, provider is not null),
+                ["local"] = Definition("local", firstCatalog, provider is not null, localProfiles),
                 ["remote"] = Definition("remote", secondCatalog, managed: false),
             },
             Scheduler = new SchedulerConfig { MaxInflightPerEngine = maxSlots, PrefillCostAlpha = 1 },
