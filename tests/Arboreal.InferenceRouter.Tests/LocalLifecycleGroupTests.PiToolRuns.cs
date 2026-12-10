@@ -175,10 +175,10 @@ public sealed partial class LocalLifecycleGroupTests
         var replacement = await QueueContinuation(router, "replacement", ParentMessage, ct, model: "alternate");
         if (qualifies)
         {
-            var wait = feed.WaitAsync(replacement, "tool_continuation_grace", ct);
+            var wait = feed.WaitAsync(replacement, "tool_continuation_grace", ct, accepted: "shared");
             Assert.Same(wait, await Task.WhenAny(wait, replacementAnswer.Entered.Task).WaitAsync(ct));
             await wait;
-            Assert.Null(group.ReadDrainInterest().Owner);
+            Assert.Same(replacement, group.ReadDrainInterest().Owner);
         }
         else await replacementAnswer.Entered.Task.WaitAsync(ct);
 
