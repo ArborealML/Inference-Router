@@ -1996,9 +1996,9 @@ public sealed partial class RouterCore : IInferenceRouter
                         drain.Resident is { } held && held == (engine.Name, model)
                         ? DescribeToolDrainRejection(candidate, engine, model, target.SwitchRequired)
                         : null;
-                    // A same-model profile drain has no model-swap marker. The reserved
-                    // head must still let its accepted owner reach the take in this queue.
-                    var skipCustomHead = _scheduler is not PrefixAwareScheduler && !target.SwitchRequired &&
+                    // A same-model profile drain has no model-swap marker. Any peer
+                    // blocked by the accepted drain must let its owner reach the take.
+                    var skipCustomHead = _scheduler is not PrefixAwareScheduler &&
                         drain.Resident == (engine.Name, model) && ReadResidencyContestReplacement(group) is { } contestedOwner &&
                         contestedOwner.Model == candidate.Ticket.Model && ReferenceEquals(group.ReadDrainInterest().Owner, contestedOwner);
                     return new(profile, group, new("lifecycle_group_reserved", group.Name, cause, skipCustomHead));

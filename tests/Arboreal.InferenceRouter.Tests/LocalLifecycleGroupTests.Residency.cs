@@ -121,7 +121,16 @@ public sealed partial class LocalLifecycleGroupTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     [InlineData(true, true)]
-    public async Task SameModelColdHandoffPassesAHigherPriorityPeerExcludedByTheCutoff(bool customScheduler, bool activeUse)
+    public Task SameModelColdHandoffPassesAHigherPriorityPeerExcludedByTheCutoff(bool customScheduler, bool activeUse) =>
+        AssertSameModelColdHandoffAsync(customScheduler, activeUse, lateColdPeer: false);
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SameModelColdHandoffKeepsTheAcceptedOwnerAheadOfALaterColdPeer(bool customScheduler) =>
+        AssertSameModelColdHandoffAsync(customScheduler, activeUse: true, lateColdPeer: true);
+
+    private static async Task AssertSameModelColdHandoffAsync(bool customScheduler, bool activeUse, bool lateColdPeer)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
         var ct = timeout.Token;
@@ -188,10 +197,14 @@ public sealed partial class LocalLifecycleGroupTests
         Assert.True(router.TryDispatchOnce());
         await returnAnswer.Entered.Task.WaitAsync(ct);
         selected.Add(child.Id);
-        var fresh = await Enqueue("fresh", 1024, ThreadPriority.Interactive());
-        Assert.False(router.TryDispatchRound());
-        Assert.Contains(router.Events.Replay(0), row => row.TicketId == fresh.Id &&
-            row.QueueDispatch is { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" });
+        RouterTicket? warmPeer = null;
+        if (!lateColdPeer)
+        {
+            warmPeer = await Enqueue("fresh", 1024, ThreadPriority.Interactive());
+            Assert.False(router.TryDispatchRound());
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == warmPeer.Id &&
+                row.QueueDispatch is { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" });
+        }
         Assert.Equal(selected.ToArray(), feed.Selections());
         Assert.Null(group.ReadDrainInterest().Owner);
 
@@ -200,6 +213,7 @@ public sealed partial class LocalLifecycleGroupTests
         await WaitForUsesAsync(activeUse ? 1 : 0);
         Assert.Contains(router.Events.Replay(0), row => row.TicketId == child.Id &&
             row.Kind == "residency.release" && row.Reason == "stop");
+        RouterTicket? coldPeer = null;
         if (peerAnswer is not null)
         {
             Assert.False(router.TryDispatchRound());
@@ -207,11 +221,22 @@ public sealed partial class LocalLifecycleGroupTests
             Assert.Contains(router.Events.Replay(0), row => row.TicketId == cold.Id &&
                 row.QueueDispatch?.AcceptedDrainScope == "shared");
             Assert.False(coldAnswer.Entered.Task.IsCompleted);
+            if (lateColdPeer)
+            {
+                coldPeer = await Enqueue("fresh", 2048, ThreadPriority.Interactive());
+                Assert.False(router.TryDispatchRound());
+                Assert.Contains(router.Events.Replay(0), row => row.TicketId == coldPeer.Id &&
+                    row.QueueDispatch is { Reason: "lifecycle_group_reserved", AcceptedDrainScope: null });
+                Assert.Same(cold, group.ReadDrainInterest().Owner);
+                Assert.Equal(selected.ToArray(), feed.Selections());
+                Assert.False(coldAnswer.Entered.Task.IsCompleted);
+            }
             peerAnswer.Release();
             await peer!.CompletionTask.WaitAsync(ct);
             await WaitForUsesAsync(0);
         }
 
+        var fresh = Assert.IsType<RouterTicket>(coldPeer ?? warmPeer);
         Assert.True(router.TryDispatchRound(), $"Cold wait: {router.TryGetTicket(cold.Id)?.QueueWaitReason}; " +
             $"fresh wait: {router.TryGetTicket(fresh.Id)?.QueueWaitReason}");
         await coldAnswer.Entered.Task.WaitAsync(ct);

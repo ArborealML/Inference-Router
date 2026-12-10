@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.284)
+Status: draft, continuously revised (v0.12.285)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.285 — let a custom scheduler reach the accepted same-model drain owner past a queued cold peer (§5.5).
 - v0.12.284 — let a custom scheduler finish a contested same-model profile handoff (§5.5).
 - v0.12.283 — keep the waiting replacement's resident cutoff through final claim release (§5.5).
 - v0.12.282 — let resident work proceed when a measured switch winner is held by residency (§5.5).
@@ -2605,7 +2606,8 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   An earlier request keeps its scheduling precedence through any other eligible route that competes
   for the same resource. Both built-in and custom schedulers can consider the next request in the
   model queue when a residency hold blocks a replacement. A resident peer excluded by the cutoff
-  or the waiting replacement's accepted drain cannot prevent that replacement from taking its turn.
+  cannot prevent the replacement from taking its turn. After a same-model replacement accepts a
+  drain, a warm or cold peer blocked by that drain cannot prevent its owner from taking its turn.
   The sole claimant can request its own
   replacement. Normal scheduling resumes at expiry while admitted requests retain their physical leases through
   cleanup. A separate timer wakes scheduling at the next claim deadline. When a
