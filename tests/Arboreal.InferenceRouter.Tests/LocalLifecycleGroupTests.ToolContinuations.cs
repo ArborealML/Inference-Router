@@ -722,6 +722,128 @@ public sealed partial class LocalLifecycleGroupTests
             .WaitAsync(ct);
     }
 
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ResidencyCutoffSurvivesFinalReleaseAfterTheColdVeto(bool releaseInsideRound)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(2, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
+        var firstAnswer = backend.Plan(UnmatchedResidencyToolFinish);
+        var secondAnswer = backend.Plan(UnmatchedResidencyToolFinish);
+        var firstFinal = backend.Plan(OrdinaryFinish);
+        var secondFinal = backend.Plan(OrdinaryFinish);
+        var finishedAnswer = backend.Plan(OrdinaryFinish);
+        var freshAnswer = backend.Plan(OrdinaryFinish);
+        var swapAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate, start: false);
+        foreach (var engine in router.Engines.Values)
+            Assert.True(await engine.ProbeHealthOnceAsync(ct));
+        var group = router.LocalGroup("model")!;
+        var feed = new ContinuationFeed(router);
+
+        var first = await QueueContinuation(router, "first", ParentMessage, ct);
+        Assert.True(router.TryDispatchOnce());
+        await firstAnswer.Entered.Task.WaitAsync(ct);
+        var second = await QueueContinuation(router, "second", ParentMessage, ct);
+        Assert.True(router.TryDispatchOnce());
+        await secondAnswer.Entered.Task.WaitAsync(ct);
+        var swap = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
+        Assert.False(router.TryDispatchRound());
+        await AssertProvisionalResidencyWaitAsync(router, feed, swap, ct, first, second);
+
+        firstAnswer.Release();
+        secondAnswer.Release();
+        await Task.WhenAll(first.CompletionTask, second.CompletionTask).WaitAsync(ct);
+        await WaitForPhysicalIdleAsync();
+        var firstReturn = await QueueContinuation(router, "first", ParentMessage, ct);
+        Assert.True(router.TryDispatchOnce());
+        await firstFinal.Entered.Task.WaitAsync(ct);
+        firstFinal.Release();
+        await firstReturn.CompletionTask.WaitAsync(ct);
+        await WaitForPhysicalIdleAsync();
+
+        var finishedThread = await QueueContinuation(router, "first", ChildMessages(), ct);
+        var freshThread = await QueueContinuation(router, "fresh", ChildMessages(), ct);
+        Assert.False(router.TryDispatchRound());
+        foreach (var peer in new[] { finishedThread, freshThread })
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == peer.Id &&
+                row.QueueDispatch is { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" });
+
+        var secondReturn = await QueueContinuation(router, "second", ParentMessage, ct);
+        Assert.True(router.TryDispatchOnce());
+        await secondFinal.Entered.Task.WaitAsync(ct);
+        string[] beforeCold = [first.Id, second.Id, firstReturn.Id, secondReturn.Id];
+        Assert.Equal(beforeCold, feed.Selections());
+        Assert.Null(group.ReadDrainInterest().Owner);
+
+        if (releaseInsideRound)
+        {
+            // The shallower cold queue is visited before the two post-cutoff peers. Pause
+            // outside the router gate after its exact drain check and before scanning either peer.
+            var vetoed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var grantReached = 0;
+            router.BeforeLocalDrainGrantForTests = ticket =>
+            {
+                if (ReferenceEquals(ticket, swap)) Interlocked.Increment(ref grantReached);
+            };
+            router.BeforeDispatchWaitPublicationForTests = ticket =>
+            {
+                if (!ReferenceEquals(ticket, swap)) return;
+                vetoed.TrySetResult();
+                resume.Task.WaitAsync(ct).GetAwaiter().GetResult();
+            };
+            var round = Task.Run(router.TryDispatchRound, ct);
+            try
+            {
+                Assert.Same(vetoed.Task, await Task.WhenAny(vetoed.Task, round).WaitAsync(ct));
+                Assert.Equal(1, Volatile.Read(ref grantReached));
+                Assert.Equal(TicketState.Executing, secondReturn.State);
+                Assert.Null(group.ReadDrainInterest().Owner);
+                await ReleaseFinalClaimAsync();
+            }
+            finally
+            {
+                router.BeforeDispatchWaitPublicationForTests = null;
+                router.BeforeLocalDrainGrantForTests = null;
+                resume.TrySetResult();
+            }
+            _ = await round.WaitAsync(ct);
+            Assert.Equal(beforeCold, feed.Selections());
+            Assert.Null(group.ReadDrainInterest().Owner);
+            Assert.False(finishedAnswer.Entered.Task.IsCompleted);
+            Assert.False(freshAnswer.Entered.Task.IsCompleted);
+        }
+        else await ReleaseFinalClaimAsync();
+
+        Assert.True(router.TryDispatchOnce());
+        await swapAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(beforeCold.Append(swap.Id).ToArray(), feed.Selections());
+        Assert.False(finishedAnswer.Entered.Task.IsCompleted);
+        Assert.False(freshAnswer.Entered.Task.IsCompleted);
+        Assert.Equal(0L, clock.GetTimestamp());
+        swapAnswer.Release();
+        await swap.CompletionTask.WaitAsync(ct);
+
+        Task WaitForPhysicalIdleAsync() => ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle &&
+            router.Engines.Values.All(engine => engine.Inflight == 0 && engine.InferenceUses == 0), ct);
+
+        async Task ReleaseFinalClaimAsync()
+        {
+            secondFinal.Release();
+            await secondReturn.CompletionTask.WaitAsync(ct);
+            await WaitForPhysicalIdleAsync();
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == secondReturn.Id &&
+                row.Kind == "residency.release" && row.Reason == "stop");
+            Assert.Equal(TicketState.Queued, swap.State);
+            Assert.Null(group.ReadDrainInterest().Owner);
+        }
+    }
+
     [Fact(Timeout = 20_000)]
     public async Task ToolContinuationLetsOneThreadYieldWhileAnotherFinishesItsToolChain()
     {
@@ -1137,7 +1259,8 @@ public sealed partial class LocalLifecycleGroupTests
         router.EnqueueHttpAsync(thread, new InferenceRequest { Model = model, Body = RequestBytes(messages, model), Stream = stream, Options = new() }, ct);
 
     private static RouterCore StartContinuationRouter(ReadinessDeadlineTests.ManualClock clock, ContinuationBackend backend, int grace = 500,
-        ContinuationBackend? alternate = null, ContinuationBackend? independent = null, int bufferLimit = 0, Func<double>? roll = null)
+        ContinuationBackend? alternate = null, ContinuationBackend? independent = null, int bufferLimit = 0, Func<double>? roll = null,
+        bool start = true)
     {
         var definitions = new Dictionary<string, EngineDefinition>(StringComparer.Ordinal);
         var handlers = new Dictionary<string, ContinuationBackend>(StringComparer.Ordinal);
@@ -1155,7 +1278,7 @@ public sealed partial class LocalLifecycleGroupTests
         {
             ToolRollForTests = roll ?? (static () => 0.8),
         };
-        router.Start();
+        if (start) router.Start();
         return router;
 
         void Add(string model, ContinuationBackend handler, string group)
