@@ -182,8 +182,7 @@ public sealed partial class RouterCore
 
     private bool RejectResidencyReplacement(LocalLifecycleGroup group, QueuedRequest candidate, long now)
     {
-        if (_residency.GetValueOrDefault(group) is not { } domain ||
-            !ReferenceEquals(domain.Generation, CurrentGeneration) || domain.Window == TimeSpan.Zero) return false;
+        if (ReadReplacementResidency(group) is not { } domain) return false;
 
         var holds = false;
         var expired = false;
@@ -198,9 +197,7 @@ public sealed partial class RouterCore
                 expired = true;
                 continue;
             }
-            if (ReferenceEquals(thread, candidate.Thread) || claim.Origin >= candidate.EnqueuedSeq ||
-                HasBoundResidencyRun(thread, claim.Engine, now) || ReadToolOffer(claim.Engine, thread) is not null) continue;
-            holds = true;
+            if (ProtectsAgainstReplacement(thread, claim, candidate, now)) holds = true;
         }
         if (holds && domain.Contest is null)
         {
@@ -212,6 +209,27 @@ public sealed partial class RouterCore
         if (expired) SignalResidencyChanged(now);
         return holds;
     }
+
+    // Predecessor checks observe the hold per route without starting a contest or releasing claims.
+    private bool IsResidencyReplacementBlocked(RouteProbe probe, QueuedRequest candidate)
+    {
+        if (!probe.Replacement || probe.Group is not { } group || ReadReplacementResidency(group) is not { } domain)
+            return false;
+
+        var now = _clock.GetTimestamp();
+        foreach (var (thread, claim) in domain.Claims)
+            if (MatchesResidency(group, domain, claim) && IsResidencyOpen(claim, domain, now) &&
+                ProtectsAgainstReplacement(thread, claim, candidate, now)) return true;
+        return false;
+    }
+
+    private ResidencyDomain? ReadReplacementResidency(LocalLifecycleGroup group) =>
+        _residency.GetValueOrDefault(group) is { } domain &&
+        ReferenceEquals(domain.Generation, CurrentGeneration) && domain.Window != TimeSpan.Zero ? domain : null;
+
+    private bool ProtectsAgainstReplacement(RouterThread thread, ResidencyClaim claim, QueuedRequest candidate, long now) =>
+        !ReferenceEquals(thread, candidate.Thread) && claim.Origin < candidate.EnqueuedSeq &&
+        !HasBoundResidencyRun(thread, claim.Engine, now) && ReadToolOffer(claim.Engine, thread) is null;
 
     private bool CanUseContestedResident(LocalLifecycleGroup group, QueuedRequest request, EngineRuntime engine, string model)
     {

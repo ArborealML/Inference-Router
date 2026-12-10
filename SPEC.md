@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.279)
+Status: draft, continuously revised (v0.12.280)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.280 — let eligible resident returns pass a queued wider-profile replacement during residency grace (§5.5).
 - v0.12.279 — rank local replacements before granting a drain and keep bounded residency for open ordinary chat threads (§5.5).
 - v0.12.278 — exclude local model swaps from the overdue fairness override (§5.5).
 - v0.12.277 — use verified Pi run identity for drain continuations and expose safe cutoff diagnostics (§5.5).
@@ -2593,8 +2594,11 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   waits for an open claim starts one contested grace window. The same bound governs all claims on
   that resident while the replacement waits. Later arrivals and returning turns do not extend it.
   Resident work queued before the replacement and eligible returns from earlier open threads
-  can proceed during that window. The sole claimant can request its own replacement. Normal
-  scheduling resumes at expiry while admitted requests retain their physical leases through
+  can proceed during that window, including returns queued behind a same-model profile replacement.
+  An earlier request keeps its scheduling precedence through any other eligible route that competes
+  for the same resource. Both built-in and custom schedulers can consider the next request in the
+  model queue when a residency hold blocks a replacement. The sole claimant can request its own
+  replacement. Normal scheduling resumes at expiry while admitted requests retain their physical leases through
   cleanup. A separate timer wakes scheduling at the next claim deadline. When a
   dispatch check finds that both the idle and contested deadlines have expired, the
   release event reports `contested_window`. If a deadline expires after the round's

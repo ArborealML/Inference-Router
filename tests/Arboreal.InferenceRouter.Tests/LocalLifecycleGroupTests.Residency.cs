@@ -1,9 +1,120 @@
+using System.Collections.Concurrent;
+
 namespace Arboreal.InferenceRouter.Tests;
 
 public sealed partial class LocalLifecycleGroupTests
 {
     private const string UnmatchedResidencyToolFinish =
         """{"choices":[{"index":0,"finish_reason":"tool_calls","message":{"content":null}}]}""";
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SameModelReturnPassesAProtectedProfileReplacement(bool customScheduler, bool activeUse)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(2, "model") { NCtx = 1024 };
+        var parentAnswer = backend.Plan(UnmatchedResidencyToolFinish);
+        var peerAnswer = activeUse ? backend.Plan(OrdinaryFinish) : null;
+        var returnAnswer = backend.Plan(OrdinaryFinish);
+        var replacementAnswer = backend.Plan(OrdinaryFinish);
+        var launches = new ConcurrentQueue<string>();
+        var provider = new Provider { OnLaunch = target =>
+        {
+            var profile = target.Profile!;
+            launches.Enqueue(profile.Name);
+            backend.NCtx = profile.MaxContext;
+            backend.TotalSlots = profile.MaxSlots;
+        } };
+        var engine = new EngineDefinition
+        {
+            Name = "model", Endpoint = new Uri("http://localhost:12750/v1"),
+            Lifecycle = EngineLifecycleKind.Docker, LifecycleOwner = EngineLifecycleOwner.Router, LifecycleGroup = "shared",
+            Docker = new DockerLifecycleConfig { Image = "fixture", RouterId = "fixture" },
+            Health = new HealthProbeDefinition { Path = "/props", IntervalMs = 10_000 },
+            Catalog = new Dictionary<string, EngineModelDefinition>
+            {
+                ["model"] = new() { Name = "model", Profile = "small", ServingProfiles =
+                    [new() { Name = "small", MaxContext = 1024, MaxSlots = 2 },
+                     new() { Name = "wide", MaxContext = 2048, MaxSlots = 2 }] },
+            },
+            ResponseTimeoutMs = 0, ToolContinuationGraceMs = 500,
+        };
+        await using var router = new RouterCore(new RouterConfig
+        {
+            AutoSwitch = true, Engines = new Dictionary<string, EngineDefinition> { ["model"] = engine },
+            Scheduler = new() { MaxInflightPerEngine = 2 }, HttpHandlerFactory = _ => backend,
+        }, customScheduler ? new DelegatingResidencyScheduler() : null, null, clock, lifecycleFactory: _ => provider);
+        router.Start();
+        var feed = new ContinuationFeed(router);
+        var group = router.LocalGroup("model")!;
+
+        var parent = await Enqueue("parent", 1024);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle && router.Engines["model"].Inflight == 0, ct);
+        Assert.Equal("small", router.Engines["model"].ActiveProfile);
+        var selected = new List<string> { parent.Id };
+        RouterTicket? peer = null;
+        if (peerAnswer is not null)
+        {
+            peer = await Enqueue(null, 1024);
+            await peerAnswer.Entered.Task.WaitAsync(ct);
+            selected.Add(peer.Id);
+        }
+
+        var grantProbed = 0;
+        router.BeforeLocalDrainGrantForTests = _ => Interlocked.Increment(ref grantProbed);
+        var replacement = await Enqueue("wide", 2048);
+        await feed.WaitAsync(replacement, "resident_chain_open", ct);
+        Assert.Equal(activeUse, Volatile.Read(ref grantProbed) != 0);
+        Assert.Null(group.ReadDrainInterest().Owner);
+        Assert.Equal("small", Assert.Single(launches));
+
+        var child = await Enqueue("parent", 1024);
+        await returnAnswer.Entered.Task.WaitAsync(ct);
+        selected.Add(child.Id);
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        Assert.Equal(0L, clock.GetTimestamp());
+        Assert.Null(group.ReadDrainInterest().Owner);
+        Assert.Equal(TicketState.Queued, replacement.State);
+        Assert.DoesNotContain(router.Events.Replay(0), row => row.TicketId == replacement.Id &&
+            row.QueueDispatch?.AcceptedDrainScope is not null);
+
+        returnAnswer.Release();
+        await child.CompletionTask.WaitAsync(ct);
+        if (peerAnswer is not null)
+        {
+            await feed.WaitAsync(replacement, "lifecycle_group_draining", ct, accepted: "shared");
+            Assert.Same(replacement, group.ReadDrainInterest().Owner);
+            Assert.False(replacementAnswer.Entered.Task.IsCompleted);
+            peerAnswer.Release();
+            await peer!.CompletionTask.WaitAsync(ct);
+        }
+        await replacementAnswer.Entered.Task.WaitAsync(ct);
+        selected.Add(replacement.Id);
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        Assert.Equal(["small", "wide"], launches.ToArray());
+        Assert.Equal(0L, clock.GetTimestamp());
+        replacementAnswer.Release();
+        await replacement.CompletionTask.WaitAsync(ct);
+
+        ValueTask<RouterTicket> Enqueue(string? thread, long context) => router.EnqueueHttpAsync(thread,
+            new InferenceRequest { Model = "model", Body = RequestBytes(ParentMessage), Options = new() { RequiredContext = context } }, ct);
+    }
+
+    private sealed class DelegatingResidencyScheduler : IRequestScheduler
+    {
+        private readonly PrefixAwareScheduler _policy = new();
+
+        public SchedulerDecision SelectNext(QueuedRequest request, SchedulerView view, RouterConfig config) =>
+            _policy.SelectNext(request, view, config);
+    }
 
     [Theory(Timeout = 20_000)]
     [InlineData(false, false)]

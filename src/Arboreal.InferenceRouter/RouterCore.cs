@@ -1010,9 +1010,10 @@ public sealed partial class RouterCore : IInferenceRouter
         else if (!routeChanged && through == index &&
             (newlyPreparing is null || !PublishPreparingWait(round[index].Queue, request, generation, newlyPreparing)))
             PublishDispatchWait(round[index].Queue, request, advisoryBlocker ?? DescribeUnavailable(infos, request), evaluation, generation);
-        // A request excluded by the resident cutoff cannot head-of-line block a continuation
-        // in this queue, even when a caller supplies the scheduler.
-        if (!routeChanged && advisoryBlocker is { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" })
+        // A replacement held at the grant boundary or a peer excluded by the cutoff
+        // must leave the rest of the queue visible to a custom scheduler.
+        if (!routeChanged && (advisoryBlocker ?? blocker) is { Reason: "resident_chain_open" } or
+            { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" })
             return null;
         return routeChanged ? DispatchResult.StateChanged : DispatchResult.Parked;
     }
@@ -1449,8 +1450,9 @@ public sealed partial class RouterCore : IInferenceRouter
             if (PrefixAwareScheduler.DescribeTarget(earlier, fit, generation.Settings) is not { } target) continue;
             if (!UsesExactAdmission(engine))
             {
-                if ((!target.SwitchRequired || HasLifecycleRoute(engine, model)) &&
-                    ProbeRoute(earlier, engine, target, observation, generation, model).Blocker is null) return true;
+                if (target.SwitchRequired && !HasLifecycleRoute(engine, model)) continue;
+                var probe = ProbeRoute(earlier, engine, target, observation, generation, model);
+                if (probe.Blocker is null && !IsResidencyReplacementBlocked(probe, earlier)) return true;
                 continue;
             }
             if (ExactRouteCanCompete(earlier, engine, target, observation, model)) return true;
@@ -1491,6 +1493,7 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !(includeDrain && probe.Drain)) continue;
+            if (IsResidencyReplacementBlocked(probe, earlier)) continue;
             if (preferredTurn is { } offer && !IsFairnessOverdue(earlier, engine, model))
             {
                 var matching = MatchesToolOffer(offer, earlier, engine, model, target.SwitchRequired);
