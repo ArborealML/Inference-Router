@@ -415,7 +415,31 @@ class SessionSensitivityTest(unittest.TestCase):
                         self.assertEqual(int(guarded), len(router.private_preflights))
 
     def test_ordinary_sensitive_chat_and_compaction_negotiate_trusted_route(self):
-        with tempfile.TemporaryDirectory(prefix="air-sensitive-routing-") as scratch, FakeRouter(numeric=True).running() as router:
+        ordinary_catalog = "/admin/catalog"
+        private_catalog = "/admin/catalog/private"
+        initial_marker = "initial-ordinary.fixture"
+        private_marker = "private-catalog.fixture"
+        restored_marker = "restored-ordinary.fixture"
+        markers = {ordinary_catalog: initial_marker, private_catalog: private_marker}
+        all_markers = {initial_marker, private_marker, restored_marker}
+        gates = {path: threading.Event() for path in markers}
+        gates[ordinary_catalog].set()
+
+        class CatalogPublicationHandler(RouterHandler):
+            def write_response(self, status, mime, body, ticket=None, headers=None):
+                if status == 200 and self.path in markers:
+                    marker = markers[self.path]
+                    if not gates[self.path].wait(10):
+                        self.send_error(504)
+                        return
+                    snapshot = json.loads(body)
+                    models = snapshot["Engines"][0]["Models"]
+                    models.append({**models[0], "Id": marker})
+                    body = json.dumps(snapshot).encode()
+                super().write_response(status, mime, body, ticket=ticket, headers=headers)
+
+        with tempfile.TemporaryDirectory(prefix="air-sensitive-routing-") as scratch, \
+                FakeRouter(numeric=True, handler=CatalogPublicationHandler).running() as router:
             directory = Path(scratch)
             entry = directory / "air.mjs"
             entry.write_bytes(extension_source())
@@ -430,18 +454,33 @@ class SessionSensitivityTest(unittest.TestCase):
             router.private_catalog = True
             private_path = "/v1/chat/completions/private"
 
-            def wait_for_catalog(pi, read):
-                self.assertTrue(read.wait(5))
+            def available_air_models(pi):
+                return {model["id"] for model in pi.send("get_available_models")["models"] if model["provider"] == "air"}
+
+            def wait_for_catalog(pi, marker):
                 deadline = time.monotonic() + 5
-                while MODELS[0] not in {model["id"] for model in pi.send("get_available_models")["models"]}:
-                    self.assertLess(time.monotonic(), deadline, "Pi did not publish the refreshed catalog")
+                while marker not in (available := available_air_models(pi)):
+                    self.assertLess(time.monotonic(), deadline, f"Pi did not publish catalog marker {marker}")
                     time.sleep(0.01)
+                self.assertIn(MODELS[0], available)
+                self.assertEqual({marker}, all_markers & available)
+
+            def release_catalog_transition(pi, path, read):
+                try:
+                    self.assertTrue(read.wait(5), f"Pi did not request {path}")
+                    # The new response is still held. Pi clears the old picker but retains its selected model.
+                    self.assertEqual(set(), available_air_models(pi))
+                    self.assertEqual(MODELS[0], pi.send("get_state")["model"]["id"])
+                finally:
+                    gates[path].set()
+                wait_for_catalog(pi, markers[path])
 
             with pi_process(directory, env, [entry], directory / "session.jsonl") as pi:
+                wait_for_catalog(pi, initial_marker)
                 pi.prompt("ordinary seed")
                 pi.settled()
                 pi.prompt("/sensitive on")
-                wait_for_catalog(pi, router.private_catalog_read)
+                release_catalog_transition(pi, private_catalog, router.private_catalog_read)
                 pi.prompt("unsupported listener")
                 pi.settled()
                 self.assertEqual([(private_path, None)] * 2, router.private_preflights)
@@ -459,9 +498,11 @@ class SessionSensitivityTest(unittest.TestCase):
                 checks = [(private_path, None)] * (len(posts) + 1)
                 self.assertEqual(checks, router.private_preflights)
 
+                gates[ordinary_catalog].clear()
+                markers[ordinary_catalog] = restored_marker
                 router.ordinary_catalog_read.clear()
                 pi.prompt("/sensitivity off")
-                wait_for_catalog(pi, router.ordinary_catalog_read)
+                release_catalog_transition(pi, ordinary_catalog, router.ordinary_catalog_read)
                 pi.prompt("ordinary after off")
                 pi.settled()
                 self.assertEqual("/v1/chat/completions", router.snapshot()[-1]["path"])
