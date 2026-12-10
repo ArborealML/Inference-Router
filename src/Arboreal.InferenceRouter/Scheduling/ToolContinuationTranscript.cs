@@ -182,8 +182,11 @@ internal static class ToolContinuationTranscript
         return tool;
     }
 
-    internal static Output? Buffered(ReadOnlyMemory<byte> body, string expectedModel)
+    internal static Output? Buffered(ReadOnlyMemory<byte> body, string expectedModel) => Buffered(body, expectedModel, out _);
+
+    internal static Output? Buffered(ReadOnlyMemory<byte> body, string expectedModel, out bool reportedToolFinish)
     {
+        reportedToolFinish = false;
         if (body.Length > MaxBodyBytes) return null;
         try
         {
@@ -194,10 +197,14 @@ internal static class ToolContinuationTranscript
                 !root.TryGetProperty("choices", out var choices) || choices.ValueKind != JsonValueKind.Array ||
                 choices.GetArrayLength() != 1) return null;
             var choice = choices[0];
-            return UniqueObject(choice) && choice.TryGetProperty("index", out var index) &&
-                index.ValueKind == JsonValueKind.Number && index.TryGetInt32(out int number) && number == 0 &&
-                choice.TryGetProperty("finish_reason", out var finish) && IsText(finish, "tool_calls"u8) &&
-                choice.TryGetProperty("message", out var message) ? ReadAssistant(message) : null;
+            if (!UniqueObject(choice) || !choice.TryGetProperty("index", out var index) ||
+                index.ValueKind != JsonValueKind.Number || !index.TryGetInt32(out int number) || number != 0 ||
+                !choice.TryGetProperty("finish_reason", out var finish) || !IsText(finish, "tool_calls"u8) ||
+                !choice.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.Object) return null;
+
+            // A verified run needs the explicit finish even when the bounded transcript proof fails.
+            reportedToolFinish = true;
+            return ReadAssistant(message);
         }
         catch (Exception error) when (InvalidJson(error)) { return null; }
     }

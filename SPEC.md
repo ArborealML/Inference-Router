@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.280)
+Status: draft, continuously revised (v0.12.281)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.281 — protect tool returns from a same-model peer engine and use verified buffered tool finishes for declared Pi runs (§5.5).
 - v0.12.280 — let eligible resident returns pass a queued wider-profile replacement during residency grace (§5.5).
 - v0.12.279 — rank local replacements before granting a drain and keep bounded residency for open ordinary chat threads (§5.5).
 - v0.12.278 — exclude local model swaps from the overdue fairness override (§5.5).
@@ -2620,7 +2621,7 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   reasoning from that assistant message. Changes to the input transcript, unsupported forms and
   overlapping turns receive ordinary admission. Legacy text completions, stateless and protected
   requests, and external or separately commissioned routes cannot create or claim an opportunity.
-  This override excludes routes that would replace the resident model on a local resource group.
+  This override excludes routes that would replace the resident engine or model on a local resource group.
   The same request can still receive ordinary fairness on an eligible resident route.
 
   Ordinary buffered responses and default SSE qualify from successful upstream terminal settlement
@@ -2646,7 +2647,9 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
 
   A client can bind the preference to an ordinary Pi run (§6). Once AIR observes a qualifying tool
   finish, the same verified run identifies its next request even if Pi projects the transcript or
-  tool results. Untagged requests require the full transcript proof. A health refresh of the same
+  tool results. A successful buffered or streamed response with one verified tool finish can
+  qualify when the bounded transcript fingerprint is unavailable. Untagged requests require the
+  full transcript proof. A health refresh of the same
   verified native launch keeps the offer valid. When the run ends, AIR revokes its offer within the
   admission gate and wakes waiting work. The queued peer fence still applies. A blocked post-cutoff
   request on the resident model may report a bounded `QueueDispatch.ToolContinuation` reason.
@@ -2654,10 +2657,10 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
 
   Each tool opportunity starts at physical release. The first draw can occur
   one interval after successful tool handoff, with 500 ms as the default interval. A draw requires
-  eligible work from another thread that would replace the resident model. A contender arriving
+  eligible work from another thread that would replace the resident engine or model. A contender arriving
   after the interval can trigger one draw immediately. A late wake makes one decision and starts
   the next interval from that decision. A matching return can finish admission before a due draw.
-  Same-model profile changes follow ordinary drain rules.
+  A same-model profile change on the resident engine follows ordinary drain rules.
 
   The first draw keeps the lane with probability 80%. Each of the next four draws advances one quarter
   of the way from 80% to the offer's share of the combined weight of the offer and the strongest current

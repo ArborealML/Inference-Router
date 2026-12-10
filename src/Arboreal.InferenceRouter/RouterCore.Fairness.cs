@@ -177,7 +177,7 @@ public sealed partial class RouterCore
                 target.SwitchRequired && !HasLifecycleRoute(engine, model)) continue;
             var probe = ProbeRoute(earlier, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !probe.Drain) continue;
-            if (IsResidencyReplacementBlocked(probe, earlier)) continue;
+            if (IsResidencyReplacementBlocked(probe, earlier) || IsToolReplacementHeld(probe, earlier, engine, model)) continue;
 
             if (admission is not null && (exactRoute ? admission.IsOtherDomain(earlier.Ticket, engine.Name) :
                 admission.HasOutstanding(earlier.Ticket))) continue;

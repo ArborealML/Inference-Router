@@ -8,6 +8,203 @@ namespace Arboreal.InferenceRouter.Tests;
 public sealed partial class LocalLifecycleGroupTests
 {
     [Theory(Timeout = 20_000)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task PiToolRunDistinguishesASameModelPeerFromAResidentProfileChange(bool usePeer, bool overdue)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var primary = new ContinuationBackend(1, "model");
+        using var secondary = new ContinuationBackend(1, "model");
+        var parentAnswer = primary.Plan(BufferedToolFinish);
+        var returnAnswer = usePeer ? primary.Plan(OrdinaryFinish) : null;
+        var replacementAnswer = (usePeer ? secondary : primary).Plan(OrdinaryFinish);
+        var config = RouterConfigLoader.Load("""
+            auto_switch = true
+            default_model = "model"
+            [scheduler]
+            fairness_wait_ms = 100
+            [engine.primary]
+            kind = "openai-compatible"
+            endpoint = "http://127.0.0.1:12750/v1"
+            lifecycle = "docker"
+            lifecycle_owner = "router"
+            lifecycle_group = "shared"
+            response_timeout_ms = 0
+            tool_continuation_grace_ms = 500
+            [engine.primary.health_probe]
+            path = "/props"
+            interval_ms = 10000
+            [engine.primary.catalog.model]
+            aliases = ["shared-model"]
+            default_profile = "primary-small"
+            serving = [{ name = "primary-small", max_context = 4096, max_slots = 1 },
+                       { name = "primary-wide", max_context = 8192, max_slots = 1 }]
+            [engine.primary.docker]
+            image = "fixture-primary"
+            router_id = "fixture"
+            [engine.secondary]
+            kind = "openai-compatible"
+            endpoint = "http://127.0.0.1:12751/v1"
+            lifecycle = "docker"
+            lifecycle_owner = "router"
+            lifecycle_group = "shared"
+            response_timeout_ms = 0
+            [engine.secondary.health_probe]
+            path = "/props"
+            interval_ms = 10000
+            [engine.secondary.catalog.model]
+            aliases = ["shared-model"]
+            default_profile = "secondary-small"
+            serving = [{ name = "secondary-small", max_context = 4096, max_slots = 1 }]
+            [engine.secondary.docker]
+            image = "fixture-secondary"
+            router_id = "fixture"
+            """, "fixture.toml");
+        var launches = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        var rolled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rolls = 0;
+        config.HttpHandlerFactory = definition => definition.Name == "primary" ? primary : secondary;
+        await using var router = new RouterCore(config, null, null, clock, lifecycleFactory: definition => new Provider
+        {
+            OnLaunch = target =>
+            {
+                var backend = definition.Name == "primary" ? primary : secondary;
+                backend.NCtx = target.Profile!.MaxContext;
+                launches.Enqueue(target.Profile.Name);
+            },
+        })
+        {
+            ToolRollForTests = () =>
+            {
+                Interlocked.Increment(ref rolls);
+                rolled.TrySetResult();
+                return 0;
+            },
+        };
+        router.Start();
+        var feed = new ContinuationFeed(router);
+        var group = router.LocalGroup("primary")!;
+        Assert.Same(group, router.LocalGroup("secondary"));
+        var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        var parent = await Enqueue("parent", "primary-small", run);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle && !router.Engines["primary"].HasNamedUse, ct);
+        Assert.Equal("model", parent.Model);
+        Assert.Equal("primary-small", Assert.Single(launches));
+        Assert.DoesNotContain(router.Events.Replay(0), row => row.TicketId == parent.Id && row.Kind == "residency.claim");
+
+        var replacement = await Enqueue("replacement", usePeer ? "secondary-small" : "primary-wide");
+        Assert.Equal(parent.Model, replacement.Model);
+        if (returnAnswer is not null)
+        {
+            var wait = feed.WaitAsync(replacement, "tool_continuation_grace", ct);
+            Assert.Same(wait, await Task.WhenAny(wait, replacementAnswer.Entered.Task).WaitAsync(ct));
+            await wait;
+            if (overdue)
+            {
+                clock.AdvanceTo(500);
+                await rolled.Task.WaitAsync(ct);
+            }
+            Assert.Null(group.ReadDrainInterest().Owner);
+            Assert.Equal("primary-small", Assert.Single(launches));
+            var child = await Enqueue("parent", "primary-small", run);
+            await returnAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal([parent.Id, child.Id], feed.Selections());
+            Assert.False(replacementAnswer.Entered.Task.IsCompleted);
+            returnAnswer.Release();
+            await child.CompletionTask.WaitAsync(ct);
+            await replacementAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal([parent.Id, child.Id, replacement.Id], feed.Selections());
+            Assert.Equal("secondary", replacement.Engine);
+        }
+        else
+        {
+            await replacementAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal([parent.Id, replacement.Id], feed.Selections());
+            Assert.Equal("primary", replacement.Engine);
+        }
+        Assert.Equal(["primary-small", usePeer ? "secondary-small" : "primary-wide"], launches.ToArray());
+        Assert.Equal(TimeSpan.FromMilliseconds(overdue ? 500 : 0).Ticks, clock.GetTimestamp());
+        Assert.Equal(overdue ? 1 : 0, Volatile.Read(ref rolls));
+        replacementAnswer.Release();
+        await replacement.CompletionTask.WaitAsync(ct);
+
+        ValueTask<RouterTicket> Enqueue(string thread, string profile, Guid? capability = null) => router.EnqueueHttpAsync(thread,
+            new InferenceRequest { Model = "shared-model", Body = RequestBytes(ParentMessage, "shared-model"),
+                Options = new() { Profile = profile } }, ct, capability);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData("tool_calls", true)]
+    [InlineData("stop", false)]
+    [InlineData("multiple", false)]
+    public async Task PiToolRunKeepsABufferedFinishAboveTheTextFingerprintLimit(string finish, bool qualifies)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
+        var large = BufferedToolFinish.Replace("\"content\":null", $"\"content\":\"{new string('x', 65 * 1024)}\"", StringComparison.Ordinal);
+        var response = finish switch
+        {
+            "stop" => large.Replace("\"finish_reason\":\"tool_calls\"", "\"finish_reason\":\"stop\"", StringComparison.Ordinal),
+            "multiple" => large[..^2] + """,{"index":1,"finish_reason":"stop","message":{"role":"assistant","content":"other"}}]}""",
+            _ => large,
+        };
+        Assert.Null(ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(response), "model"));
+        var parentAnswer = backend.Plan(response);
+        var returnAnswer = backend.Plan(OrdinaryFinish);
+        var replacementAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
+        var feed = new ContinuationFeed(router);
+        var group = router.LocalGroup("model")!;
+        var run = Assert.IsType<Guid>(router.OpenPiToolRun("parent"));
+        var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle, ct);
+        Assert.DoesNotContain(router.Events.Replay(0), row => row.TicketId == parent.Id && row.Kind == "residency.claim");
+
+        var replacement = await QueueContinuation(router, "replacement", ParentMessage, ct, model: "alternate");
+        if (qualifies)
+        {
+            var wait = feed.WaitAsync(replacement, "tool_continuation_grace", ct);
+            Assert.Same(wait, await Task.WhenAny(wait, replacementAnswer.Entered.Task).WaitAsync(ct));
+            await wait;
+            Assert.Null(group.ReadDrainInterest().Owner);
+        }
+        else await replacementAnswer.Entered.Task.WaitAsync(ct);
+
+        var child = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct);
+        if (qualifies)
+        {
+            await returnAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal([parent.Id, child.Id], feed.Selections());
+            Assert.False(replacementAnswer.Entered.Task.IsCompleted);
+            returnAnswer.Release();
+            await replacementAnswer.Entered.Task.WaitAsync(ct);
+            replacementAnswer.Release();
+        }
+        else
+        {
+            Assert.Equal([parent.Id, replacement.Id], feed.Selections());
+            replacementAnswer.Release();
+            await returnAnswer.Entered.Task.WaitAsync(ct);
+            returnAnswer.Release();
+        }
+        await Task.WhenAll(replacement.CompletionTask, child.CompletionTask).WaitAsync(ct);
+        Assert.Equal(qualifies ? [parent.Id, child.Id, replacement.Id] : new[] { parent.Id, replacement.Id, child.Id }, feed.Selections());
+        Assert.Equal(0L, clock.GetTimestamp());
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData(0, "UserCancelled")]
     [InlineData(1, "Superseded")]
     [InlineData(2, "UserCancelled")]

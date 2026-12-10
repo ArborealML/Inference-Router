@@ -2758,7 +2758,10 @@ public sealed partial class RouterCore : IInferenceRouter
             ticket.PrivateAttempt?.ObserveTerminal();
             gate?.Pass();      // owed bytes delivered: the ceiling is spent before any terminal work
             if (!ct.IsCancellationRequested && candidate.ToolContinuationAttempt?.Resident is not null)
-                StageToolContinuation(candidate, ToolContinuationTranscript.Buffered(bytes, upstreamModel));
+            {
+                var proof = ToolContinuationTranscript.Buffered(bytes, upstreamModel, out var reportedToolFinish);
+                StageToolContinuation(candidate, proof, reportedToolFinish);
+            }
             Complete(ticket, bytes, continuationParent: candidate);
         }
     }

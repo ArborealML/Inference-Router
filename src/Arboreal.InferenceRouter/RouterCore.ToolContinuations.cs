@@ -414,8 +414,19 @@ public sealed partial class RouterCore
     }
 
     private static bool ConflictsWithToolOffer(ToolContinuationOffer offer, QueuedRequest candidate,
-        string model, bool changesResidency) =>
-        changesResidency && offer.Model != model && !ReferenceEquals(offer.Thread, candidate.Thread);
+        EngineRuntime engine, string model) =>
+        (!ReferenceEquals(offer.Engine, engine) || offer.Model != model) && !ReferenceEquals(offer.Thread, candidate.Thread);
+
+    private bool IsToolReplacementHeld(RouteProbe probe, QueuedRequest candidate, EngineRuntime engine, string model)
+    {
+        if (!probe.Replacement || _toolContinuationDomains?.GetValueOrDefault(ToolContinuationDomainFor(engine)) is not { } domain)
+            return false;
+
+        var now = _clock.GetTimestamp();
+        foreach (var offer in domain.Offers.Values)
+            if (ConflictsWithToolOffer(offer, candidate, engine, model) && IsCurrentToolOffer(offer, now)) return true;
+        return false;
+    }
 
     private enum ToolDemand { None, Contender, MatchingReturn }
 
@@ -437,7 +448,7 @@ public sealed partial class RouterCore
             var probe = ProbeRoute(request, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !probe.Drain) continue;
             if (MatchesToolOffer(offer, request, engine, model, target.SwitchRequired)) return ToolDemand.MatchingReturn;
-            if (ConflictsWithToolOffer(offer, request, model, target.SwitchRequired || probe.Drain))
+            if ((target.SwitchRequired || probe.Drain) && ConflictsWithToolOffer(offer, request, engine, model))
                 demand = ToolDemand.Contender;
         }
         return demand;
@@ -565,7 +576,7 @@ public sealed partial class RouterCore
             comparisons?.Orders.Remove(group);
     }
 
-    // Only dispatch or a drain that would displace the resident model can be held.
+    // A tool offer can hold a route that would displace the resident engine or model.
     private RouteProbe ApplyToolContinuation(QueuedRequest candidate, EngineRuntime engine, string model, bool switchRequired,
         ConfigurationGeneration generation, RouteProbe baseline,
         out ToolContinuationOffer? preferred, out ToolContinuationOffer? superseded)
@@ -600,7 +611,7 @@ public sealed partial class RouterCore
         }
         foreach (var offer in domain.Offers.Values)
         {
-            if (!CheckToolOffer(offer, domain, now) || !ConflictsWithToolOffer(offer, candidate, model, true)) continue;
+            if (!CheckToolOffer(offer, domain, now) || !ConflictsWithToolOffer(offer, candidate, engine, model)) continue;
             RecordToolDeferral(offer);
             return new(baseline.Profile, baseline.Group, new("tool_continuation_grace", offer.Engine.Name));
         }
