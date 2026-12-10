@@ -149,8 +149,12 @@ public sealed partial class IndependentProgressTests
         var ct = timeout.Token;
         var clock = new ReadinessDeadlineTests.ManualClock();
         var entered = NewBarrier();
+        var warmEntered = NewBarrier();
         using var local = new FakeEngineHandler { LoadedModels = ["resident"], HoldCompletions = true, TotalSlots = 2,
-            AfterHeldCompletionEnteredForTests = () => entered.TrySetResult() };
+            AfterHeldCompletionEnteredForTests = () =>
+            {
+                if (!entered.TrySetResult()) warmEntered.TrySetResult();
+            } };
         using var remote = new FakeEngineHandler { LoadedModels = ["other"] };
         var provider = new LocalProvider(onLaunch: target => local.LoadedModels = [target.Model]);
         await using var router = MakeRouter(local, remote, provider, ["resident", "cold"], ["other"], 2, clock);
@@ -175,11 +179,24 @@ public sealed partial class IndependentProgressTests
             Assert.True(router.TryDispatchRound());
             Assert.NotEqual(TicketState.Queued, warm.State);
             Assert.Equal(TicketState.Queued, oldest.State);
+            Assert.Null(group.ReadDrainInterest().Owner);
+
+            // The first round can observe the cold wait before the warm request acquires
+            // its physical HTTP use. Refresh the evidence once both resident forwards are held.
+            await warmEntered.Task.WaitAsync(ct);
+            await independent.CompletionTask.WaitAsync(ct);
+            Assert.Equal(2, router.Engines["local"].InferenceUses);
+            Assert.False(router.TryDispatchRound());
             var waiting = Assert.IsType<TicketSnapshot>(router.TryGetTicket(oldest.Id));
             Assert.Equal("resident_chain_open", waiting.QueueWaitReason);
-            Assert.Null(waiting.QueueDispatch?.AcceptedDrainScope);
+            var advice = Assert.IsType<QueueDispatchObservation>(waiting.QueueDispatch);
+            Assert.Null(advice.AcceptedDrainScope);
+            var heldEvents = router.Events.Replay(0);
+            Assert.Contains(heldEvents, row => row.TicketId == oldest.Id && row.Kind == "request.waiting" &&
+                row.QueueDispatch?.ObservationId == advice.ObservationId);
+            Assert.DoesNotContain(heldEvents, row => row.TicketId == oldest.Id &&
+                (row.Kind == "request.selected" || row.QueueDispatch?.AcceptedDrainScope is not null));
             Assert.Null(group.ReadDrainInterest().Owner);
-            await independent.CompletionTask.WaitAsync(ct);
             Assert.Equal(startupLaunches, provider.Launches);
 
             local.ReleaseGate();
@@ -192,6 +209,8 @@ public sealed partial class IndependentProgressTests
             Assert.True(router.TryDispatchOnce());
             await oldest.CompletionTask.WaitAsync(ct);
             Assert.Equal(startupLaunches + 1, provider.Launches);
+            Assert.Equal([active.Id, warm.Id, oldest.Id], router.Events.Replay(0)
+                .Where(row => row.Engine == "local" && row.Kind == "request.selected").Select(row => row.TicketId!));
         }
         finally
         {
