@@ -67,6 +67,10 @@ async function runChild(ctx, mode) {
             await session.prompt("inherited child");
             if (session.messages.at(-1)?.stopReason !== "stop")
                 throw new Error("Inherited child did not complete");
+        } else if (mode === "restart") {
+            await session.prompt("child during restart");
+            if (session.messages.at(-1)?.stopReason !== "stop")
+                throw new Error("Child did not complete after AIR resumed");
         } else {
             let loopOptions;
             if (capped) {
@@ -190,6 +194,20 @@ export default function(pi) {
     pi.registerTool(hold.tool);
     pi.registerCommand("fixture-release", {handler: () => hold.release()});
     pi.registerCommand("fixture-reload", {handler: async (_, context) => context.reload()});
+    if (process.env.PI_AIR_FIXTURE_RESTART_CLOCK === "1") {
+        const now = performance.now.bind(performance);
+        let advance = 0;
+        Object.defineProperty(performance, "now", {configurable: true, value: () => now() + advance});
+        pi.registerCommand("fixture-advance-clock", {handler: milliseconds => { advance += Number(milliseconds); }});
+        const timeout = AbortSignal.timeout.bind(AbortSignal);
+        let restartTimer;
+        AbortSignal.timeout = milliseconds => {
+            if (milliseconds !== 300_000) return timeout(milliseconds);
+            restartTimer = new AbortController();
+            return restartTimer.signal;
+        };
+        pi.registerCommand("fixture-fire-restart-deadline", {handler: () => restartTimer.abort()});
+    }
     pi.registerCommand("fixture-record-legacy-context", {handler: (profile, ctx) =>
         pi.appendEntry("air-context", {model: ctx.model.id, profile})});
     pi.registerCommand("fixture-record-stale-window", {handler: (_, ctx) => {

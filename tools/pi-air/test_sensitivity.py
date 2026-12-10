@@ -196,6 +196,8 @@ class StatusHandler(BaseHTTPRequestHandler):
             server.chats.append((proof == "Bearer " + INFER, group, self.headers.get("X-Inference-Thread"), body))
             if group != GROUP or proof != "Bearer " + INFER:
                 return reply(403, {})
+            if server.cost_scenario == "drain-lookalike":
+                return reply(503, {"error": {"code": "service_draining", "message": "AIR is draining"}})
             if server.cost_scenario in {"lost-headers", "abort-before-headers"}:
                 server.chat_dispatch.set()
                 if server.cost_scenario == "abort-before-headers":
@@ -351,6 +353,29 @@ def sensitivity_footer(pi):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_protected_drain_lookalike_has_no_loopback_retry_permission(self):
+        with tempfile.TemporaryDirectory() as scratch, ScopedStatus(Path(scratch)).running() as scoped, FakeRouter().running() as router:
+            directory = Path(scratch)
+            bindings, saved = directory / "bindings.json", directory / "session.jsonl"
+            protected_write(bindings, '{"version":1,"bindings":[]}')
+            protected_write(directory / "read", PROOF)
+            protected_write(directory / "infer", INFER)
+            with pi_session(router, session=saved, extra_env={"PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}) as pi:
+                pi.prompt("seed the local session")
+                pi.settled()
+                session = pi.send("get_state")["sessionId"]
+                protected_write(bindings, json.dumps({"version": 1, "bindings": [{"sessionId": session,
+                    "sessionFile": str(saved), "group": GROUP, "origin": f"https://127.0.0.1:{scoped.server_port}",
+                    "readProofFile": str(directory / "read"), "inferenceProofFile": str(directory / "infer"),
+                    "caFile": str(scoped.certificate)}]}))
+                pi.prompt("/fixture-reload")
+                scoped.cost_scenario = "drain-lookalike"
+                pi.prompt("a protected response that looks like a local drain")
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()))
+                self.assertEqual(1, len(scoped.chats))
+                self.assertFalse(any("Waiting for AIR restart" in (e.get("statusText") or "") for e in pi.seen))
+
     def test_binding_change_during_tool_run_registration_blocks_both_ordinary_routes(self):
         for guarded in (False, True):
             with self.subTest(guarded=guarded), tempfile.TemporaryDirectory(prefix="air-run-binding-") as scratch:

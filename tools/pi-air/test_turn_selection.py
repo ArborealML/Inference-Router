@@ -48,8 +48,9 @@ def context_records(session):
 
 
 class FakeRouter(ThreadingHTTPServer):
-    def __init__(self, retry_summaries=False, numeric=False, parallel_tiers=False, tool_runs=False):
-        super().__init__(("127.0.0.1", 0), RouterHandler)
+    def __init__(self, retry_summaries=False, numeric=False, parallel_tiers=False, tool_runs=False, *, port=0, handler=None):
+        super().__init__(("127.0.0.1", port), handler or RouterHandler)
+        self.instance = "fixture"
         self.posts = []
         self.lock = threading.Lock()
         self.stop_feed = threading.Event()
@@ -158,7 +159,7 @@ class RouterHandler(BaseHTTPRequestHandler):
             if self.server.tool_runs:
                 headers["X-Air-Tool-Run-Protocol"] = "tool-run-v1"
             self.write_response(200, "application/json", json.dumps({
-                "Instance": "fixture", "Generation": 1, "DefaultModel": MODELS[0],
+                "Instance": self.server.instance, "Generation": 1, "DefaultModel": MODELS[0],
                 "Engines": self.server.engines_override if self.server.engines_override is not None else [
                     {"Name": "maya", "Models": models},
                     {"Name": "hyper_classic", "Models": [
@@ -217,6 +218,8 @@ class RouterHandler(BaseHTTPRequestHandler):
                 self.path == "/v1/chat/completions/private" and self.server.private_protocol == "private-only-v1"):
             self.send_error(404)
             return
+        if self.reply_to_inference(last_user, count):
+            return
         if (last_user in {"start Hy4", CAP_PROMPT, EFFORT_TOOLS} and count == 2) or (summary and self.server.retry_summaries and count == 1):
             self.write_response(503, "application/json", b'{"error":{"message":"fixture overloaded"}}')
             return
@@ -245,6 +248,9 @@ class RouterHandler(BaseHTTPRequestHandler):
         tickets = {"held speed": "speed-ticket", "inherited child": "inherited-ticket", "direct registry call": "registry-ticket"}
         self.write_response(200, "text/event-stream", b"data: " + chunk + b"\n\ndata: [DONE]\n\n",
                             ticket={**tickets, "cancel status": "cancel-test", "fail status": "fail-test"}.get(last_user))
+
+    def reply_to_inference(self, _prompt, _count):
+        return False
 
     def do_DELETE(self):
         if self.path != "/v1/air/tool-run" or not self.server.tool_runs:
@@ -345,13 +351,14 @@ class Pi:
 
 
 @contextmanager
-def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10, extra_env=None):
+def pi_session(router, compaction=None, numeric_preview=False, session=None, capabilities=None, retry_delay_ms=10,
+               extra_env=None, *, retry_enabled=True, entry=None):
     with tempfile.TemporaryDirectory() as directory:
         (Path(directory) / "settings.json").write_text(json.dumps({
-            "retry": {"enabled": True, "maxRetries": 1, "baseDelayMs": retry_delay_ms, "provider": {"maxRetries": 0}},
+            "retry": {"enabled": retry_enabled, "maxRetries": 1, "baseDelayMs": retry_delay_ms, "provider": {"maxRetries": 0}},
             "compaction": compaction or {"enabled": False},
         }))
-        entry = os.environ.get("AIR_PI_TEST_ENTRY", str(ROOT / "index.mjs"))
+        entry = str(entry) if entry is not None else os.environ.get("AIR_PI_TEST_ENTRY", str(ROOT / "index.mjs"))
         env = {**os.environ, "PI_CODING_AGENT_DIR": directory, "PI_OFFLINE": "1",
                "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1",
                "PI_AIR_FIXTURE_EXTENSION": entry}

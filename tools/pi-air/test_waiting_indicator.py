@@ -26,8 +26,12 @@ class WaitingIndicatorTest(unittest.TestCase):
     def test_streaming_usage_updates_decode_before_final_event(self):
         self.exercise(403, engine="hyper_classic")
 
-    def exercise(self, failure_status, engine="maya"):
+    def test_restart_wait_composer_and_interactive_reload_guard(self):
+        self.exercise(403, restart=True)
+
+    def exercise(self, failure_status, engine="maya", restart=False):
         release = threading.Event()
+        restart_completed = threading.Event()
         generating = threading.Event()
         late = threading.Event()
         finish = threading.Event()
@@ -79,6 +83,13 @@ class WaitingIndicatorTest(unittest.TestCase):
             def do_POST(self):
                 payloads.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
                 self.server.thread_id = self.headers["X-Inference-Thread"]
+                if restart and not restart_completed.is_set():
+                    self.send_response(503)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Retry-After", "1")
+                    self.end_headers()
+                    self.wfile.write(b'{"error":{"code":"service_draining"}}')
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("X-Inference-Ticket", "test-ticket")
@@ -140,7 +151,13 @@ class WaitingIndicatorTest(unittest.TestCase):
             try:
                 with subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=tmp) as pi:
                     try:
-                        expect(b"Waiting")
+                        if restart:
+                            expect(b"Waiting for AIR restart")
+                            os.write(master, b"/reload\r")
+                            expect(b"Wait for the current response to finish before reloading.")
+                            restart_completed.set()
+                        else:
+                            expect(b"Waiting")
                         if failure_status == 503:
                             expect(b"status unavailable (last known Queued)", forbidden=b"Working")
                             recovered = expect(b"fixture-reobserved", forbidden=b"Working")
@@ -176,6 +193,9 @@ class WaitingIndicatorTest(unittest.TestCase):
                         rates = expect(b"decode 22.5 tok/s")
                         self.assertIn(b"prefill 314.3", rates)
                         self.assertNotIn(b"test-ticket", rates)
+                        if restart:
+                            self.assertGreaterEqual(len(payloads), 2)
+                            self.assertTrue(all(body == payloads[0] for body in payloads))
                     finally:
                         generating.set()
                         finish.set()

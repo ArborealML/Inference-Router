@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.282)
+Status: draft, continuously revised (v0.12.283)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.283 — let Pi wait through a local AIR restart and resubmit the captured request after a verified refusal before admission (§§11, 13.2, 14).
 - v0.12.282 — let resident work proceed when a measured switch winner is held by residency (§5.5).
 - v0.12.281 — protect tool returns from a same-model peer engine and use verified buffered tool finishes for declared Pi runs (§5.5).
 - v0.12.280 — let eligible resident returns pass a queued wider-profile replacement during residency grace (§5.5).
@@ -6010,6 +6011,8 @@ completion endpoints and explicit switch submission return HTTP 503 with `Retry-
 the usual lowercase error envelope with code `service_draining`. Configuration reload, target
 reset and concurrency edits cannot publish during the drain. Event subscriptions remain usable
 during the drain and close when the committed router stops.
+Pi can use the loopback inference refusal to wait for recovery and resubmit its captured
+request (§13.2).
 
 At handoff AIR validates the startup configuration file and reads the same working directory,
 listener and environment from the unchanged systemd unit on restart. A disconnect or invalid
@@ -6825,6 +6828,29 @@ unverified external analysis), and (13.3) what AIR must expose to make it work.
 
 ### 13.2 Design (research-pass disposition)
 
+Pi displays **Waiting for AIR restart** after a loopback inference POST returns HTTP 503
+with a complete JSON `error.code` of `service_draining`. Pi examines at most 4 KiB of
+the refusal body and checks for ticket, admission and stream evidence before allowing a new send.
+Only ordinary chat and trusted-only loopback chat use this path. Protected HTTPS chat does not
+expose the writer's authenticated refusal marker to Pi and uses its own supervisor.
+
+The first verified refusal starts one five-minute monotonic deadline. Pi spaces attempts
+one to four seconds apart. It uses read-only catalog requests during listener downtime and fetches
+status when the catalog needs observed context evidence. A catalog response confirms reachability.
+Admission can reopen on the same invocation after a cancelled restart. Each further attempt
+requires another verified refusal and uses the original deadline.
+
+Before another POST, Pi checks the current route for the captured model, context and wire
+capabilities. It also checks the original session, sensitivity and, for trusted-only chat, the
+private route capability. Pi keeps the serialized body, thread and routing controls. If the
+server invocation changes, a supported listener issues a new tool-run capability for the same
+Pi run. Pi can continue without that optional capability if the new listener cannot issue it.
+Abort, `/air-cancel`, a session change or deadline expiry ends the wait before the next send.
+The deadline applies through dispatch preparation. An accepted stream uses its normal lifetime.
+The restart wait gives no replay permission after a generic refusal, an accepted ticket, a
+started stream or an ambiguous send. Pi's optional agent retry setting remains separate from
+the restart wait. The AIR launcher disables agent retries.
+
 Pi records cost from the completed ticket returned by its own inference
 response. It matches ticket, Pi session thread, canonical model and selected
 route before updating the assistant message's numeric usage cost. Every
@@ -7404,6 +7430,10 @@ actual provider's admission contract.
 - **Background service restart** (`ServiceRestartTests`): exercise a busy drain with queued
   work and streaming responses, a competing restart, cancellation, invalid configuration and
   ready replacement readback over the owner-local control socket.
+- **Pi restart wait** (`tools/pi-air/test_service_restart.py`): exercise drain, listener loss,
+  replacement and same-invocation recovery with disposable Pi. Match exact request bytes,
+  require fresh route and sensitivity evidence, and count POSTs at cancellation, expiry and
+  ambiguous responses. Check activation after reinstall and reload and in a child session.
 - **Configuration reload** (`ConfigReloadWireTests`, `ConfigReloadRaceTests`): authenticated
   file apply, generation readback and rejection, exact stream bytes and a held native switch,
   queue and shutdown ordering, idle external retirement, detached response disposal, and

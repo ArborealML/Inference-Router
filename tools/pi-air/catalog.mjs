@@ -83,7 +83,7 @@ export function parseCatalog(snapshot, capabilities = new Map()) {
             optional: common("optionalParameters", optionalWireParameters),
         };
     }
-    return {models, defaultId: snapshot.DefaultModel};
+    return {models, defaultId: snapshot.DefaultModel, instance: snapshot.Instance};
 }
 
 function addPlacement(models, id, engine, row) {

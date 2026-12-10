@@ -1,5 +1,5 @@
 import { estimateTokens, getPackageDir, SettingsManager, shouldCompact } from "@earendil-works/pi-coding-agent";
-import { clampThinkingLevel, collapseSystemMessages } from "@earendil-works/pi-ai";
+import { clampThinkingLevel, collapseSystemMessages, isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { createAssistantMessageEventStream, openAICompletionsApi } from "@earendil-works/pi-ai/compat";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 
 import { configuredContextWindows, contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, openAIWireBody, parseCatalog, parseWireCapabilities, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
 import { attachSessionSensitivity, sensitivityRefreshEvent } from "./sensitivity.mjs";
+import { readServiceDrain, startRestartWait } from "./restart.mjs";
 
 class PermanentTicketError extends Error {}
 
@@ -271,6 +272,7 @@ export default async function air(pi) {
     let pendingContextIncrease, toolResultSinceRequest = false;
     let privateCatalog = false;
     let scopedDiscovery = false, catalogRead = 0, catalogFeed, loadingCatalog;
+    let routeRead = 0, publishedRouteRead = 0;
     let engines = [];
     let numericAvailable = false, toolRunAvailable = false, toolRun;
     let choices = new Map();
@@ -290,15 +292,16 @@ export default async function air(pi) {
     const matchesRequest = (req, id) => req && (req.ticket === id || req.clientId === id);
     function updateTicketUI() {
         const current = currentRequests().at(-1);
+        const restartWaiting = current?.restartWaiting && !current.signal.aborted;
         const waiting = current?.queued === true && !current.signal.aborted;
         const phase = runningTools.size ? "Executing Tool" : current === speedRequest && current &&
             !current.signal.aborted && !waiting && !["Completed", "Cancelled", "Failed"].includes(current.lastState)
             ? current.phase : undefined;
-        const status = phase && !current?.switchLabel ? snapshotText(null, {State: phase, Model: current?.model}) :
+        const status = restartWaiting ? "Waiting for AIR restart" : phase && !current?.switchLabel ? snapshotText(null, {State: phase, Model: current?.model}) :
             current?.observationWarning ?? current?.text;
         const rates = speedRequest && `prefill ${speedRequest.prefill ?? "—"} · decode ${speedRequest.decode ?? "—"} tok/s`;
         ctx?.ui.setStatus("air-ticket", [rates, status].filter(Boolean).join(" · ") || undefined);
-        const label = waiting ? "Waiting" : current?.switchLabel ?? phase;
+        const label = restartWaiting ? "Waiting for AIR restart" : waiting ? "Waiting" : current?.switchLabel ?? phase;
         if (label !== workingLabel) {
             ctx?.ui.setWorkingMessage(label);
             workingLabel = label;
@@ -332,11 +335,50 @@ export default async function air(pi) {
         if (!run || run.ended) return run?.ending;
         run.ended = true;
         run.signal.removeEventListener("abort", run.abort);
-        run.ending = run.opening?.then(async capability => {
+        run.ending = run.registration?.opening?.then(async capability => {
             if (capability && !await toolRunControl("DELETE", run.thread, capability, reason))
                 await toolRunControl("DELETE", run.thread, capability, reason);
         });
         return run.ending;
+    }
+
+    async function readRestartRoute(privateOnly, restart, model, required) {
+        const observed = ++routeRead;
+        const result = await read(privateOnly ? "catalog/private" : "catalog");
+        if (!result) return;
+        const {snapshot, headers} = result;
+        const next = parseCatalog(snapshot, wireCapabilities);
+        if (typeof next.instance !== "string" || !next.instance)
+            throw new Error("The AIR catalog lacks a serving instance.");
+        const row = next.models.get(model);
+        if (!row) throw new Error("AIR cannot serve the captured model. Check /model.");
+        if (!hasFittingWindow(row, [], required)) {
+            const status = await read("status");
+            if (!status) return;
+            if (!hasFittingWindow(row, status.snapshot.Engines, required))
+                throw new Error("AIR cannot serve the captured context. Check /context.");
+        }
+        return {row, instance: next.instance, observed, numeric: headers.get(numericCapability) === numericProtocol,
+            toolRuns: headers.get(toolRunProtocol) === toolRunVersion};
+
+        async function read(path) {
+            const signal = boundedSignal(restart.signal);
+            let response, body;
+            try {
+                response = await admin(path, {signal, cache: "no-store"});
+                if (response.ok) body = await response.text();
+            } catch {
+                restart.check();
+                return;
+            }
+            restart.check();
+            if (!response.ok) {
+                void response.body?.cancel().catch(() => {});
+                if (response.status >= 500) return;
+                throw new Error("AIR could not verify the captured request's catalog.");
+            }
+            return {snapshot: JSON.parse(body), headers: response.headers};
+        }
     }
 
     function captureToolRun(thread, signal) {
@@ -408,6 +450,7 @@ export default async function air(pi) {
     async function refresh(signal) {
         const owner = branch;
         const read = ++catalogRead;
+        const observed = ++routeRead;
         const current = () => owner === branch && read === catalogRead && !signal?.aborted;
         const options = {signal: boundedSignal(signal)};
         let privateOnly = false;
@@ -457,6 +500,7 @@ export default async function air(pi) {
             privateCatalog = privateOnly;
             numericAvailable = supportsNumeric;
             catalog = next;
+            publishedRouteRead = observed;
             if (result.status !== 304) etag = result.headers.get("etag");
             engines = live;
             if (changed) await publish();
@@ -744,6 +788,7 @@ export default async function air(pi) {
         let costTicket;
         let costInvocation;
         let protectedTicket = false;
+        let postUnresolved = false, possiblyAdmitted = false, restartStarted = false;
         let scopedCost;
         const original = adapter.streamSimple(wireModel, requestTranscript, {
             ...options, ...(historyRequest && {reasoning: historyRequest.level}),
@@ -851,22 +896,49 @@ export default async function air(pi) {
                 init.signal?.throwIfAborted();
                 if (JSON.stringify(wire) !== JSON.stringify(catalog.models.get(requestModel.id)?.wire))
                     throw new Error("AIR model routing capabilities changed. Retry with the current model.");
-                const {response, receipt} = await sendScoped(input, {...init, headers, redirect: "error"}, underlying, () => {
-                    if (historyRequest) throw new Error("AIR session routing changed before dispatch. Retry the request.");
-                    protectedTicket = true;
-                }, run && {
-                    prepare: async signal => {
-                        signal.throwIfAborted();
-                        if (run.ended) throw new Error("The Pi run ended before AIR inference.");
-                        run.opening ??= toolRunControl("POST", run.thread);
-                        const capability = await run.opening;
-                        signal.throwIfAborted();
-                        if (run.ended || run.branch !== branch) throw new Error("The Pi run ended before AIR inference.");
-                        if (capability) headers.set(toolRunHeader, capability);
-                    },
-                    invalidate: () => { run.bindingChanged = true; },
-                });
+                const body = init.body;
+                let restart;
+                let result = await submit();
+                try {
+                    let backoff = 1000;
+                    while (result.local && (result.local.privateOnly || !options.fetch) && typeof body === "string") {
+                        const refusal = await readServiceDrain(result.response, restart?.signal ?? result.local.signal);
+                        if (refusal === "incomplete") {
+                            void result.response.body?.cancel().catch(() => {});
+                            throw new Error("AIR did not return a complete refusal. Check the request status before submitting again.");
+                        }
+                        if (refusal !== "drain") break;
+                        restart ??= startRestartWait(result.local.signal);
+                        restartStarted = true;
+                        void result.response.body.cancel().catch(() => {});
+                        setRestartWaiting(true);
+                        let route;
+                        do {
+                            await restart.prepare(() => delay(backoff, undefined, {signal: restart.signal}));
+                            backoff = Math.min(4000, backoff * 2);
+                            route = await readRestartRoute(result.local.privateOnly, restart, requestModel.id,
+                                Math.max(minimum ?? 0, floor ?? 0, estimatedInput + reserve + (warnModel ? contextWarningTokens : 0)));
+                        } while (!route);
+                        if (JSON.stringify(wire) !== JSON.stringify(route.row.wire))
+                            throw new Error("AIR model routing capabilities changed. Submit a fresh prompt.");
+                        if (contextMode === "floor" && !route.numeric)
+                            throw new Error("This AIR ingress cannot carry the captured context floor.");
+                        result = await submit(route);
+                    }
+                } catch (error) {
+                    restart?.check();
+                    if (!postUnresolved && error instanceof TypeError)
+                        throw new Error("AIR could not verify the captured request's route after the restart refusal.");
+                    throw error;
+                } finally {
+                    if (restart) setRestartWaiting(false);
+                }
+                const {response, receipt} = result;
                 const ticket = response.headers.get("X-Inference-Ticket");
+                possiblyAdmitted = response.ok || response.status === 502 || response.headers.has("X-Inference-Ticket") ||
+                    response.headers.has("X-Air-Accepted-Ticket") || response.headers.has(costProtocol) ||
+                    response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream");
+                if ((response.ok || ticket) && run?.registration) run.registration.admitted = true;
                 scopedCost = receipt;
                 protectedTicket ||= headers.has(policyGroupHeader) || response.headers.has(policyGroupHeader) ||
                     response.headers.has("X-Air-Accepted-Ticket");
@@ -881,11 +953,73 @@ export default async function air(pi) {
                     void watchTicket(req);
                 }
                 return response;
+
+                async function submit(route) {
+                    const attemptHeaders = new Headers(headers);
+                    const result = await sendScoped(input, {...init, body, headers: attemptHeaders, redirect: "error"}, underlying, () => {
+                        if (historyRequest) throw new Error("AIR session routing changed before dispatch. Submit a fresh prompt.");
+                        protectedTicket = true;
+                        postUnresolved = true;
+                    }, {
+                        restart,
+                        prepare: (run || restart) && (async signal => {
+                            checkDispatch();
+                            if (!run) return;
+                            const opening = prepareRun(route);
+                            const capability = restart ? await restart.prepare(() => opening) : await opening;
+                            signal.throwIfAborted();
+                            if (capability) attemptHeaders.set(toolRunHeader, capability);
+                        }),
+                        invalidate: () => { if (run) run.bindingChanged = true; },
+                        beforePost() {
+                            checkDispatch();
+                            postUnresolved = true;
+                        },
+                    });
+                    postUnresolved = false;
+                    return result;
+                }
+
+                function prepareRun(route) {
+                    const observed = route ?? {instance: catalog.instance, observed: publishedRouteRead, toolRuns: toolRunAvailable};
+                    const existing = run.registration;
+                    if (existing && existing.observed > observed.observed) return existing.opening;
+                    if (existing && existing.instance === observed.instance &&
+                        Boolean(existing.opening) === observed.toolRuns &&
+                        (!route || existing.admitted || performance.now() - existing.opened < 30_000)) {
+                        existing.observed = observed.observed;
+                        return existing.opening;
+                    }
+                    run.registration = {instance: observed.instance, observed: observed.observed, opened: performance.now(),
+                        opening: observed.toolRuns ? toolRunControl("POST", run.thread) : undefined};
+                    return run.registration.opening;
+                }
+
+                function checkDispatch() {
+                    restart?.check();
+                    if (requestBranch && requestBranch !== branch)
+                        throw new Error("AIR session branch changed before dispatch.");
+                    if (run && (run.ended || run.branch !== branch)) throw new Error("The Pi run ended before AIR inference.");
+                }
+
+                function setRestartWaiting(waiting) {
+                    if (!req) return;
+                    req.restartWaiting = waiting;
+                    req.text = snapshotText(null, {State: waiting ? "Waiting for AIR restart" : "submitting", Model: req.model});
+                    if (req.branch === branch) updateTicketUI();
+                }
             }
         });
         const attributed = createAssistantMessageEventStream();
         void (async () => {
             for await (const event of original) {
+                // Pi can apply its own error-text retry policy above the adapter.
+                if (event.type === "error" && isRetryableAssistantError(event.error)) {
+                    if (possiblyAdmitted || postUnresolved || protectedTicket)
+                        event.error.errorMessage = "AIR may have accepted this request. Check its status before submitting again.";
+                    else if (restartStarted)
+                        event.error.errorMessage = "AIR rejected the request after the restart wait. Check the route before submitting again.";
+                }
                 if (event.type === "done" && historyRequest) {
                     event.message.providerThinkingLevel = historyRequest.level;
                     if (pendingEffort === historyRequest) pendingEffort = undefined;
