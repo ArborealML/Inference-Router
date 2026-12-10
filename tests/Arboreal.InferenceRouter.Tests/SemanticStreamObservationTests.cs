@@ -198,4 +198,47 @@ public class SemanticStreamObservationTests
         Assert.Same(frozen, ticket.StreamObservation);
         Assert.Equal(TicketState.Cancelled, ticket.State);
     }
+
+    [Fact]
+    public void FinishReason_ReportsAnOpenEndingFromAStreamAndFromABufferedBody()
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var observation = new SemanticStreamObserver(clock, "engine-model", expectedChoices: 2);
+        var blocks = new SseBlockBuffer(observer: observation);
+        using var relayed = new MemoryStream();
+
+        Send("""data: {"choices":[{"index":0,"finish_reason":"stop"}]}""" + "\n\n");
+        Send("""data: {"choices":[{"index":1,"finish_reason":"tool_calls"}]}""" + "\n\n");
+        // An open ending (a tool call or a length cut) outranks a closed one, and the stream terminator
+        // is not a choice finish reason, so it reports nothing on its own.
+        Assert.Equal("tool_calls", observation.Snapshot().FinishReason);
+        Send(Done);
+        Assert.Equal("tool_calls", observation.Snapshot().FinishReason);
+
+        Assert.Equal("tool_calls", SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"finish_reason":"tool_calls"}],"model":"engine-model"}""")));
+        Assert.Equal("stop", SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"message":{"content":"done"},"finish_reason":"stop"}]}""")));
+        Assert.Equal("length", SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"finish_reason":"stop"},{"index":1,"finish_reason":"length"}]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"finish_reason":"stop"}]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[{"index":0,"finish_reason":"scrambled"}]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(
+            Encoding.UTF8.GetBytes("""{"choices":[]}""")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(Encoding.UTF8.GetBytes("not json")));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(default));
+
+        void Send(string wire)
+        {
+            var bytes = Encoding.UTF8.GetBytes(wire);
+            for (var i = 0; i < bytes.Length; i++)
+            {
+                var (complete, overLimit) = blocks.Append(bytes.AsSpan(i, 1));
+                Assert.False(overLimit);
+                relayed.Write(complete.Span);
+            }
+        }
+    }
 }
