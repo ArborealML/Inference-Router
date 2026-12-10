@@ -35,8 +35,8 @@ AIR_CONFIG=/path/to/router.toml python3 /path/to/launcher.py
 The launcher uses the configured AIR listener and keeps its existing discovery
 path when AIR is unconfigured. To upgrade an embedded installation, rerun the
 installer. In each open interactive Pi session, run `/reload` when the session is idle.
-During a response, tool run or compaction, Pi asks you to wait. Enter `/reload` again
-when the work finishes. A new Pi process loads the installed entry at startup.
+During a response, tool run, restart wait or compaction, Pi refuses `/reload` and lets the work continue.
+Enter `/reload` again when the work finishes. A new Pi process loads the installed entry at startup.
 
 ## Model and request controls
 

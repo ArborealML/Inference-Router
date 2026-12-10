@@ -1,6 +1,7 @@
 """Run the installed Pi against disposable listeners that refuse admission during restart."""
 from contextlib import ExitStack
 import hashlib
+from itertools import product
 from pathlib import Path
 from queue import Empty, Queue
 import socket
@@ -24,7 +25,10 @@ class RestartHandler(RouterHandler):
             self.server.catalog_checks.put(self.path)
             if not self.server.release_catalog.wait(8):
                 return
-        super().do_GET()
+        try:
+            super().do_GET()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # Pi can abort a held catalog read.
 
     def reply_to_inference(self, prompt, count):
         try:
@@ -76,7 +80,20 @@ def is_assistant_end(event):
     return event["type"] == "message_end" and event["message"]["role"] == "assistant"
 
 
+def waiting_request_id(pi):
+    start = len(pi.seen)
+    pi.prompt("/air-status")
+    notification = next(event["message"] for event in pi.seen[start:]
+                        if event.get("message", "").startswith("request-"))
+    if "Waiting for AIR restart" not in notification:
+        raise AssertionError(notification)
+    return notification.split()[0]
+
+
 class ServiceRestartTest(unittest.TestCase):
+    def assert_no_agent_retry(self, pi):
+        self.assertFalse(any(e["type"] == "auto_retry_start" for e in pi.seen))
+
     def test_repeated_drain_then_real_listener_loss_and_new_run(self):
         for enabled in (False, True):
             with self.subTest(pi_retry=enabled), ExitStack() as old, ExitStack() as sessions:
@@ -86,8 +103,7 @@ class ServiceRestartTest(unittest.TestCase):
                 pi.prompt("/priority high")
                 pi.prompt("interrupt Hy4")
                 waiting(pi)
-                pi.prompt("/air-status")
-                client = pi.wait(lambda e: e.get("message", "").startswith("request-"))["message"].split()[0]
+                client = waiting_request_id(pi)
                 pi.prompt("/context 128k")
                 pi.prompt("/priority low")
                 self.assertEqual(1, original.replied.get(timeout=4))
@@ -100,8 +116,7 @@ class ServiceRestartTest(unittest.TestCase):
                     socket.create_connection(("127.0.0.1", port), timeout=1).close()
                 # The next scheduled catalog read must run while the port is closed.
                 threading.Event().wait(2.2)
-                pi.prompt("/air-status")
-                pi.wait(lambda e: e.get("message", "").startswith(client + " ·"))
+                self.assertEqual(client, waiting_request_id(pi))
                 successor = sessions.enter_context(restart_router(port=port, instance="successor").running())
                 pi.wait(lambda e: e.get("message") == "Tool held")
                 new_thread, current = successor.opened_runs.get(timeout=2)
@@ -118,7 +133,7 @@ class ServiceRestartTest(unittest.TestCase):
                 pi.settled()
                 self.assertEqual((thread, current, "settled"), successor.ended_runs.get(timeout=2))
                 self.assertEqual([current, current], [post["tool_run"] for post in successor.snapshot()])
-                self.assertFalse(any(e["type"] == "auto_retry_start" for e in pi.seen))
+                self.assert_no_agent_retry(pi)
                 statuses = [e.get("statusText") or "" for e in pi.seen if e.get("statusKey") == "air-ticket"]
                 self.assertNotIn("Waiting for AIR restart", statuses[-1])
 
@@ -161,8 +176,9 @@ class ServiceRestartTest(unittest.TestCase):
             self.assertEqual(2, len(router.snapshot()))
 
     def test_cancel_original_call_while_catalog_get_is_pending(self):
-        for command in ("abort", "air-cancel"):
-            with self.subTest(cancel=command), restart_router(rejection()).running() as router, pi_session(router) as pi:
+        for command, enabled in product(("abort", "air-cancel"), (False, True)):
+            with self.subTest(cancel=command, pi_retry=enabled), restart_router(rejection()).running() as router, \
+                    pi_session(router, retry_enabled=enabled) as pi:
                 router.release_catalog.clear()
                 pi.prompt("cancel restart wait")
                 waiting(pi)
@@ -172,9 +188,7 @@ class ServiceRestartTest(unittest.TestCase):
                     if command == "abort":
                         pi.send("abort")
                     else:
-                        pi.prompt("/air-status")
-                        identity = pi.wait(lambda e: e.get("message", "").startswith("request-"))["message"].split()[0]
-                        pi.prompt("/air-cancel " + identity)
+                        pi.prompt("/air-cancel " + waiting_request_id(pi))
                     ended = next((e["message"] for e in pi.seen[start:] if is_assistant_end(e)), None) or assistant_end(pi)
                     self.assertEqual("aborted", ended["stopReason"])
                     if not any(e["type"] == "agent_settled" for e in pi.seen[start:]):
@@ -182,35 +196,62 @@ class ServiceRestartTest(unittest.TestCase):
                 finally:
                     router.release_catalog.set()
                 self.assertEqual(1, len(router.snapshot()))
+                self.assert_no_agent_retry(pi)
+
+    def test_deadline_cancels_pending_catalog_read(self):
+        for enabled in (False, True):
+            with self.subTest(pi_retry=enabled), restart_router(rejection()).running() as router, \
+                    pi_session(router, extra_env=CLOCK, retry_enabled=enabled) as pi:
+                router.release_catalog.clear()
+                pi.prompt("deadline during restart catalog read")
+                waiting(pi)
+                router.catalog_checks.get(timeout=4)
+                start = len(pi.seen)
+                try:
+                    pi.prompt("/fixture-fire-restart-deadline")
+                    ended = next((e["message"] for e in pi.seen[start:] if is_assistant_end(e)), None) or assistant_end(pi)
+                    self.assertIn("five minutes", ended["errorMessage"])
+                    if not any(e["type"] == "agent_settled" for e in pi.seen[start:]):
+                        pi.settled()
+                finally:
+                    router.release_catalog.set()
+                self.assertEqual(1, len(router.snapshot()))
+                self.assert_no_agent_retry(pi)
 
     def test_repeated_refusal_keeps_original_deadline(self):
-        with restart_router(rejection(), rejection()).running() as router, pi_session(router, extra_env=CLOCK) as pi:
-            pi.prompt("repeat until the original clock expires")
-            waiting(pi)
-            pi.prompt("/fixture-advance-clock 295000")
-            self.assertEqual(1, router.replied.get(timeout=4))
-            self.assertEqual(2, router.replied.get(timeout=4))
-            pi.prompt("/fixture-advance-clock 6000")
-            self.assertIn("five minutes", assistant_end(pi)["errorMessage"])
-            pi.settled()
-            self.assertEqual(2, len(router.snapshot()))
+        for enabled in (False, True):
+            with self.subTest(pi_retry=enabled), restart_router(rejection(), rejection()).running() as router, \
+                    pi_session(router, extra_env=CLOCK, retry_enabled=enabled) as pi:
+                pi.prompt("repeat until the original clock expires")
+                waiting(pi)
+                pi.prompt("/fixture-advance-clock 295000")
+                self.assertEqual(1, router.replied.get(timeout=4))
+                self.assertEqual(2, router.replied.get(timeout=4))
+                pi.prompt("/fixture-advance-clock 6000")
+                self.assertIn("five minutes", assistant_end(pi)["errorMessage"])
+                pi.settled()
+                self.assertEqual(2, len(router.snapshot()))
+                self.assert_no_agent_retry(pi)
 
     def test_deadline_wins_after_new_tool_run_registration(self):
-        with restart_router(rejection()).running() as router, pi_session(router, extra_env=CLOCK) as pi:
-            pi.prompt("clock expires at dispatch")
-            waiting(pi)
-            router.opened_runs.get(timeout=2)
-            router.instance = "successor"
-            router.release_run_open.clear()
-            try:
-                thread, capability = router.opened_runs.get(timeout=4)
-                pi.prompt("/fixture-advance-clock 301000")
-            finally:
-                router.release_run_open.set()
-            self.assertIn("five minutes", assistant_end(pi)["errorMessage"])
-            pi.settled()
-            self.assertEqual((thread, capability, "settled"), router.ended_runs.get(timeout=2))
-            self.assertEqual(1, len(router.snapshot()))
+        for enabled in (False, True):
+            with self.subTest(pi_retry=enabled), restart_router(rejection()).running() as router, \
+                    pi_session(router, extra_env=CLOCK, retry_enabled=enabled) as pi:
+                pi.prompt("clock expires at dispatch")
+                waiting(pi)
+                router.opened_runs.get(timeout=2)
+                router.instance = "successor"
+                router.release_run_open.clear()
+                try:
+                    thread, capability = router.opened_runs.get(timeout=4)
+                    pi.prompt("/fixture-advance-clock 301000")
+                finally:
+                    router.release_run_open.set()
+                self.assertIn("five minutes", assistant_end(pi)["errorMessage"])
+                pi.settled()
+                self.assertEqual((thread, capability, "settled"), router.ended_runs.get(timeout=2))
+                self.assertEqual(1, len(router.snapshot()))
+                self.assert_no_agent_retry(pi)
 
     def test_sensitive_local_route_is_reproved_and_never_downgrades(self):
         for change in (None, "protocol", "sensitivity", "model"):
@@ -254,18 +295,33 @@ class ServiceRestartTest(unittest.TestCase):
                                           status=200, mime="text/event-stream"),),
             "no-headers": ("lost",),
             "ambiguous-after-drain": (rejection(), "lost"),
+            "truncated-after-drain": (rejection(), "truncated"),
             "generic-after-drain": (rejection(), rejection(b'{"error":{"message":"busy"}}')),
         }
         for mode, replies in cases.items():
-            # Pi's separate opt-in agent retry policy still handles ordinary provider errors.
-            retry = mode in {"partial-stream", "ticket", "accepted", "no-headers", "truncated", "unknown",
-                             "ambiguous-after-drain", "generic-after-drain"}
-            with self.subTest(mode=mode), restart_router(*replies, tools=False).running() as router, \
-                    pi_session(router, retry_enabled=retry) as pi:
-                pi.prompt("no restart retry " + mode)
-                self.assertIn(assistant_end(pi)["stopReason"], {"error", "stop"})
+            # Generic errors outside the restart wait remain eligible for Pi's own configured retry.
+            guarded = mode in {"partial-stream", "ticket", "accepted", "no-headers", "truncated", "unknown",
+                               "ambiguous-after-drain", "truncated-after-drain", "generic-after-drain", "redirect"}
+            for enabled in (False, True) if guarded else (False,):
+                with self.subTest(mode=mode, pi_retry=enabled), restart_router(*replies, tools=False).running() as router, \
+                        pi_session(router, retry_enabled=enabled) as pi:
+                    pi.prompt("no restart retry " + mode)
+                    self.assertIn(assistant_end(pi)["stopReason"], {"error", "stop"})
+                    pi.settled()
+                    self.assertEqual(len(replies), len(router.snapshot()))
+                    self.assert_no_agent_retry(pi)
+
+    def test_pi_preserves_deliberate_agent_retry_outside_restart_wait(self):
+        for enabled in (False, True):
+            with self.subTest(pi_retry=enabled), restart_router(rejection(b'{"error":{"message":"fixture overloaded"}}')).running() as router, \
+                    pi_session(router, retry_enabled=enabled) as pi:
+                pi.prompt("generic provider error outside restart")
                 pi.settled()
-                self.assertEqual(len(replies), len(router.snapshot()))
+                replies = [e["message"]["stopReason"] for e in pi.seen if is_assistant_end(e)]
+                self.assertEqual(["error", "stop"] if enabled else ["error"], replies)
+                self.assertEqual(2 if enabled else 1, len(router.snapshot()))
+                self.assertEqual(int(enabled), sum(e["type"] == "auto_retry_start" for e in pi.seen))
+                self.assertFalse(any("Waiting for AIR restart" in (e.get("statusText") or "") for e in pi.seen))
 
     def test_installed_entry_takes_effect_on_reload_and_child_load(self):
         with tempfile.TemporaryDirectory() as tmp:

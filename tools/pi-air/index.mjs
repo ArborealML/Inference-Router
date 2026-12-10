@@ -36,6 +36,7 @@ const commercialAttempt = /^[0-9a-f]{32}$/;
 const costInvocationId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const priorityValues = ["normal", "high", "low"];
 const priorityType = "air-priority";
+const restartWaitingLabel = "Waiting for AIR restart";
 const ticketStates = new Set(["Queued", "WaitingForModel", "Executing", "Completed", "Cancelled", "Failed"]);
 const clean = value => String(value ?? "").replace(/[\x00-\x1f\x7f-\x9f]/g, " ").slice(0, 450);
 
@@ -297,11 +298,11 @@ export default async function air(pi) {
         const phase = runningTools.size ? "Executing Tool" : current === speedRequest && current &&
             !current.signal.aborted && !waiting && !["Completed", "Cancelled", "Failed"].includes(current.lastState)
             ? current.phase : undefined;
-        const status = restartWaiting ? "Waiting for AIR restart" : phase && !current?.switchLabel ? snapshotText(null, {State: phase, Model: current?.model}) :
+        const status = restartWaiting ? restartWaitingLabel : phase && !current?.switchLabel ? snapshotText(null, {State: phase, Model: current?.model}) :
             current?.observationWarning ?? current?.text;
         const rates = speedRequest && `prefill ${speedRequest.prefill ?? "—"} · decode ${speedRequest.decode ?? "—"} tok/s`;
         ctx?.ui.setStatus("air-ticket", [rates, status].filter(Boolean).join(" · ") || undefined);
-        const label = restartWaiting ? "Waiting for AIR restart" : waiting ? "Waiting" : current?.switchLabel ?? phase;
+        const label = restartWaiting ? restartWaitingLabel : waiting ? "Waiting" : current?.switchLabel ?? phase;
         if (label !== workingLabel) {
             ctx?.ui.setWorkingMessage(label);
             workingLabel = label;
@@ -901,6 +902,7 @@ export default async function air(pi) {
                 let result = await submit();
                 try {
                     let backoff = 1000;
+                    // Protected responses and custom transports cannot attest to a local refusal.
                     while (result.local && (result.local.privateOnly || !options.fetch) && typeof body === "string") {
                         const refusal = await readServiceDrain(result.response, restart?.signal ?? result.local.signal);
                         if (refusal === "incomplete") {
@@ -1005,7 +1007,6 @@ export default async function air(pi) {
                 function setRestartWaiting(waiting) {
                     if (!req) return;
                     req.restartWaiting = waiting;
-                    req.text = snapshotText(null, {State: waiting ? "Waiting for AIR restart" : "submitting", Model: req.model});
                     if (req.branch === branch) updateTicketUI();
                 }
             }
@@ -1412,7 +1413,10 @@ export default async function air(pi) {
             const key = args.trim();
             const req = key ? [...requests, latest].find(r => matchesRequest(r, key)) : requests.at(-1) ?? latest;
             if (!req) return notify("No matching AIR request on this branch.");
-            if (!req.ticket) return notify(requestKey(req) + " · " + req.text);
+            if (!req.ticket) {
+                const status = req.restartWaiting && !req.signal.aborted ? restartWaitingLabel : req.text;
+                return notify(requestKey(req) + " · " + status);
+            }
             try {
                 await inspect(req, req.branch.signal);
                 if (req.branch === branch) notify(req.ticket + " · " + req.text);

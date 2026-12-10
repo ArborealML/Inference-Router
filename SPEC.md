@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.283)
+Status: draft, continuously revised (v0.12.284)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.284 — clear the Pi restart label on cancellation and exercise the replay boundary with Pi agent retries enabled and disabled (§§13.2, 14).
 - v0.12.283 — let Pi wait through a local AIR restart and resubmit the captured request after a verified refusal before admission (§§11, 13.2, 14).
 - v0.12.282 — let resident work proceed when a measured switch winner is held by residency (§5.5).
 - v0.12.281 — protect tool returns from a same-model peer engine and use verified buffered tool finishes for declared Pi runs (§5.5).
@@ -6845,7 +6846,8 @@ capabilities. It also checks the original session, sensitivity and, for trusted-
 private route capability. Pi keeps the serialized body, thread and routing controls. If the
 server invocation changes, a supported listener issues a new tool-run capability for the same
 Pi run. Pi can continue without that optional capability if the new listener cannot issue it.
-Abort, `/air-cancel`, a session change or deadline expiry ends the wait before the next send.
+Abort, `/air-cancel`, a session change or deadline expiry ends the wait before the next send
+and clears the restart indication. These exits cannot trigger a Pi agent retry of the captured request.
 The deadline applies through dispatch preparation. An accepted stream uses its normal lifetime.
 The restart wait gives no replay permission after a generic refusal, an accepted ticket, a
 started stream or an ambiguous send. Pi's optional agent retry setting remains separate from
@@ -7433,7 +7435,8 @@ actual provider's admission contract.
 - **Pi restart wait** (`tools/pi-air/test_service_restart.py`): exercise drain, listener loss,
   replacement and same-invocation recovery with disposable Pi. Match exact request bytes,
   require fresh route and sensitivity evidence, and count POSTs at cancellation, expiry and
-  ambiguous responses. Check activation after reinstall and reload and in a child session.
+  ambiguous responses with Pi agent retries enabled and disabled. Check ordinary agent retry
+  separately. Check activation after reinstall and reload and in a child session.
 - **Configuration reload** (`ConfigReloadWireTests`, `ConfigReloadRaceTests`): authenticated
   file apply, generation readback and rejection, exact stream bytes and a held native switch,
   queue and shutdown ordering, idle external retirement, detached response disposal, and
