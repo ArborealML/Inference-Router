@@ -73,6 +73,7 @@ class FakeRouter(ThreadingHTTPServer):
         self.catalog_status = 200
         self.status_engines = []
         self.private_catalog = False
+        self.ordinary_catalog_read = threading.Event()
         self.private_catalog_read = threading.Event()
         self.private_protocol = None
         self.private_preflights = []
@@ -136,6 +137,8 @@ class RouterHandler(BaseHTTPRequestHandler):
         if self.path in {"/admin/catalog", "/admin/catalog/private"}:
             if self.path.endswith("/private"):
                 self.server.private_catalog_read.set()
+            else:
+                self.server.ordinary_catalog_read.set()
             if self.server.catalog_status != 200:
                 self.write_response(self.server.catalog_status, "application/json", b"")
                 return

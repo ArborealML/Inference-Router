@@ -429,10 +429,19 @@ class SessionSensitivityTest(unittest.TestCase):
                    "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1", "AIR_API_KEY": "fixture"}
             router.private_catalog = True
             private_path = "/v1/chat/completions/private"
+
+            def wait_for_catalog(pi, read):
+                self.assertTrue(read.wait(5))
+                deadline = time.monotonic() + 5
+                while MODELS[0] not in {model["id"] for model in pi.send("get_available_models")["models"]}:
+                    self.assertLess(time.monotonic(), deadline, "Pi did not publish the refreshed catalog")
+                    time.sleep(0.01)
+
             with pi_process(directory, env, [entry], directory / "session.jsonl") as pi:
                 pi.prompt("ordinary seed")
                 pi.settled()
                 pi.prompt("/sensitive on")
+                wait_for_catalog(pi, router.private_catalog_read)
                 pi.prompt("unsupported listener")
                 pi.settled()
                 self.assertEqual([(private_path, None)] * 2, router.private_preflights)
@@ -450,7 +459,9 @@ class SessionSensitivityTest(unittest.TestCase):
                 checks = [(private_path, None)] * (len(posts) + 1)
                 self.assertEqual(checks, router.private_preflights)
 
+                router.ordinary_catalog_read.clear()
                 pi.prompt("/sensitivity off")
+                wait_for_catalog(pi, router.ordinary_catalog_read)
                 pi.prompt("ordinary after off")
                 pi.settled()
                 self.assertEqual("/v1/chat/completions", router.snapshot()[-1]["path"])

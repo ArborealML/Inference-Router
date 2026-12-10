@@ -124,6 +124,7 @@ class PromptBudgetTest(unittest.TestCase):
             entry.write_text(old_entry.replace("const headers = new Headers(init.headers);",
                                                'const headers = new Headers(init.headers); headers.set("X-Fixture-Old-Entry", "yes");'))
             helper.write_text((source / helper.name).read_text().replace("requestFits", "previousFits"))
+            (installation / "restart.mjs").write_bytes((source / "restart.mjs").read_bytes())
             launcher = directory / "launcher.py"
             launcher.write_text("from pi_air_launcher import router_provider\n")
             reload_command = directory / "reload.mjs"

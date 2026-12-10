@@ -142,9 +142,12 @@ class WaitingIndicatorTest(unittest.TestCase):
                         self.assertNotIn(forbidden, screen, "composer changed before AIR confirmed dispatch")
                 return next(row for row in reversed(screen.split(b"\x1b[2K")) if matches(row))
 
-            env = {**os.environ, "PI_CODING_AGENT_DIR": tmp, "PI_OFFLINE": "1",
-                   "PI_AIR_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1", "TERM": "xterm-256color"}
-            env.pop("TMUX", None)
+            wire = Path(tmp) / "wire-capabilities.json"
+            dialect = "llama" if engine == "maya" else "hyper"
+            wire.write_text(json.dumps({"engines": {engine: {"dialect": dialect}}}))
+            env = {"PATH": os.environ["PATH"], "PI_CODING_AGENT_DIR": tmp, "PI_OFFLINE": "1",
+                   "PI_AIR_BASE_URL": f"http://127.0.0.1:{server.server_port}/v1",
+                   "PI_AIR_WIRE_CAPABILITIES_FILE": str(wire), "TERM": "xterm-256color"}
             entry = Path(__file__).resolve().with_name("index.mjs")
             args = ["pi", "--no-extensions", "-e", str(entry), "--no-tools", "--no-session",
                     "--no-mcp", "--no-skills", "--no-context-files", "--provider", "air", "--model", model["Id"], "Say hello"]
