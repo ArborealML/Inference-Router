@@ -580,7 +580,8 @@ public sealed partial class RouterCore : IInferenceRouter
     {
         internal string Model => Decision.ConcreteModel ?? Request.Ticket.Model;
     }
-    private readonly record struct Blocker(string Reason, string? Scope = null, string? ToolContinuation = null);
+    private readonly record struct Blocker(string Reason, string? Scope = null, string? ToolContinuation = null,
+                                           bool SkipCustomQueueHead = false);
     private readonly record struct RouteProbe(ServingProfile? Profile, LocalLifecycleGroup? Group, Blocker? Blocker,
                                               bool Drain = false, bool StartModelDrain = false, bool DrainMember = false,
                                               bool Replacement = false, bool IdleDrain = false);
@@ -1013,7 +1014,7 @@ public sealed partial class RouterCore : IInferenceRouter
         // A replacement held at the grant boundary or a peer excluded by the cutoff
         // must leave the rest of the queue visible to a custom scheduler.
         if (!routeChanged && (advisoryBlocker ?? blocker) is { Reason: "resident_chain_open" } or
-            { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" })
+            { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" } or { SkipCustomQueueHead: true })
             return null;
         return routeChanged ? DispatchResult.StateChanged : DispatchResult.Parked;
     }
@@ -1237,14 +1238,30 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 if (selection.GroupOrder?.DefersPredecessor(candidate, earlier) == true) return false;
                 var competes = _scheduler is not PrefixAwareScheduler
-                    ? IsPendingAndThreadAdmissible(earlier) && (earlier.AutomaticFit is null ||
-                        ReadAutomaticFit(earlier, engine, engine.Capability, generation) is not null) &&
-                        (selection.Decision.SwitchRequired || selectedGroup is null || !selectedGroup.IsResident(engine.Name, model) ||
-                         CanUseContestedResident(selectedGroup, earlier, engine, model))
+                    ? CustomPredecessorCompetes(earlier)
                     : claim is null ? CanCompeteFor(earlier, candidate, engine, model, generation, ref predecessorRoutes, preferredTurn: preferredTurn)
                     : ExactPredecessorCompetes(earlier, candidate, engine, generation);
                 if (competes) predecessor = earlier;
                 return competes;
+            }
+            bool CustomPredecessorCompetes(QueuedRequest earlier)
+            {
+                if (!IsPendingAndThreadAdmissible(earlier) || earlier.AutomaticFit is not null &&
+                    ReadAutomaticFit(earlier, engine, engine.Capability, generation) is null) return false;
+                if (selectedGroup is null) return true;
+                var acceptedReplacement = selection.Decision.SwitchRequired &&
+                    ReferenceEquals(ReadAcceptedResidencyReplacement(selectedGroup), candidate.Ticket);
+                if (!acceptedReplacement)
+                {
+                    if (!selectedGroup.IsResident(engine.Name, model)) return true;
+                    if (!selection.Decision.SwitchRequired) return CanUseContestedResident(selectedGroup, earlier, engine, model);
+                    if (!ReferenceEquals(ReadResidencyContestReplacement(selectedGroup), candidate.Ticket) ||
+                        CanUseContestedResident(selectedGroup, earlier, engine, model)) return true;
+                }
+
+                // An eligible placement outside this cutoff or drain can still
+                // retain the predecessor's turn when it needs the same resource.
+                return CanCompeteFor(earlier, candidate, engine, model, generation, ref predecessorRoutes, includeDrain: true);
             }
             AdmissionTake RefusedByPredecessor()
             {
@@ -1984,7 +2001,12 @@ public sealed partial class RouterCore : IInferenceRouter
                         drain.Resident is { } held && held == (engine.Name, model)
                         ? DescribeToolDrainRejection(candidate, engine, model, target.SwitchRequired)
                         : null;
-                    return new(profile, group, new("lifecycle_group_reserved", group.Name, cause));
+                    // The drain reserves the whole group. A blocked peer must leave its
+                    // owner visible to the custom scan of this queue.
+                    var skipCustomHead = _scheduler is not PrefixAwareScheduler &&
+                        ReadAcceptedResidencyReplacement(group) is { } acceptedOwner &&
+                        !ReferenceEquals(acceptedOwner, candidate.Ticket) && _queues.Comparer.Equals(acceptedOwner.Model, candidate.Ticket.Model);
+                    return new(profile, group, new("lifecycle_group_reserved", group.Name, cause, skipCustomHead));
                 case LocalLifecycleGroup.Availability.Switching:
                     return new(profile, group, new("lifecycle_group_switching", group.Name));
             }

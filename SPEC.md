@@ -1,15 +1,19 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.285)
+Status: draft, continuously revised (v0.12.289)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
-- v0.12.285 — preserve Pi's restart deadline diagnostic through the provider adapter and treat an incomplete refusal as an ambiguous send (§13.2).
-- v0.12.284 — clear the Pi restart label on cancellation and exercise the replay boundary with Pi agent retries enabled and disabled (§§13.2, 14).
-- v0.12.283 — let Pi wait through a local AIR restart and resubmit the captured request after a verified refusal before admission (§§11, 13.2, 14).
+- v0.12.289 — preserve Pi's restart deadline diagnostic through the provider adapter and treat an incomplete refusal as an ambiguous send (§13.2).
+- v0.12.288 — clear the Pi restart label on cancellation and exercise the replay boundary with Pi agent retries enabled and disabled (§§13.2, 14).
+- v0.12.287 — let Pi wait through a local AIR restart and resubmit the captured request after a verified refusal before admission (§§11, 13.2, 14).
+- v0.12.286 — keep a contested drain owner reachable across the local group's engine placements (§5.5).
+- v0.12.285 — let a custom scheduler reach the accepted same-model drain owner past a queued cold peer (§5.5).
+- v0.12.284 — let a custom scheduler finish a contested same-model profile handoff (§5.5).
+- v0.12.283 — keep the waiting replacement's resident cutoff through final claim release (§5.5).
 - v0.12.282 — let resident work proceed when a measured switch winner is held by residency (§5.5).
 - v0.12.281 — protect tool returns from a same-model peer engine and use verified buffered tool finishes for declared Pi runs (§5.5).
 - v0.12.280 — let eligible resident returns pass a queued wider-profile replacement during residency grace (§5.5).
@@ -2600,9 +2604,17 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   that resident while the replacement waits. Later arrivals and returning turns do not extend it.
   Resident work queued before the replacement and eligible returns from earlier open threads
   can proceed during that window, including returns queued behind a same-model profile replacement.
+  Release of the last claim lets the replacement seek its exact grant. Its cutoff still applies
+  to later resident work until the replacement is selected, leaves the queue, or the original
+  window expires. An eligible alternate route remains available.
   An earlier request keeps its scheduling precedence through any other eligible route that competes
   for the same resource. Both built-in and custom schedulers can consider the next request in the
-  model queue when a residency hold blocks a replacement. The sole claimant can request its own
+  model queue when a residency hold blocks a replacement. A resident peer excluded by the cutoff
+  cannot prevent the replacement from taking its turn. Once the contested replacement owns the
+  group drain, a peer blocked by that drain on any member engine cannot hide the owner from the
+  same queue's scan. The owner's exact take still checks for earlier work with an eligible route
+  to a competing resource.
+  The sole claimant can request its own
   replacement. Normal scheduling resumes at expiry while admitted requests retain their physical leases through
   cleanup. A separate timer wakes scheduling at the next claim deadline. When a
   dispatch check finds that both the idle and contested deadlines have expired, the
