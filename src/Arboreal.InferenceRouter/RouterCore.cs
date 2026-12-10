@@ -1248,14 +1248,19 @@ public sealed partial class RouterCore : IInferenceRouter
             {
                 if (!IsPendingAndThreadAdmissible(earlier) || earlier.AutomaticFit is not null &&
                     ReadAutomaticFit(earlier, engine, engine.Capability, generation) is null) return false;
-                if (selectedGroup is null || !selectedGroup.IsResident(engine.Name, model)) return true;
-                if (!selection.Decision.SwitchRequired) return CanUseContestedResident(selectedGroup, earlier, engine, model);
-                if (!ReferenceEquals(ReadResidencyContestReplacement(selectedGroup), candidate.Ticket)) return true;
-                if (CanUseContestedResident(selectedGroup, earlier, engine, model) &&
-                    !ReferenceEquals(selectedGroup.ReadDrainInterest().Owner, candidate.Ticket)) return true;
+                if (selectedGroup is null) return true;
+                var acceptedReplacement = selection.Decision.SwitchRequired &&
+                    ReferenceEquals(ReadAcceptedResidencyReplacement(selectedGroup), candidate.Ticket);
+                if (!acceptedReplacement)
+                {
+                    if (!selectedGroup.IsResident(engine.Name, model)) return true;
+                    if (!selection.Decision.SwitchRequired) return CanUseContestedResident(selectedGroup, earlier, engine, model);
+                    if (!ReferenceEquals(ReadResidencyContestReplacement(selectedGroup), candidate.Ticket) ||
+                        CanUseContestedResident(selectedGroup, earlier, engine, model)) return true;
+                }
 
-                // The earlier resident route is behind this cutoff or drain. Another
-                // eligible competing placement can still retain the predecessor's turn.
+                // An eligible placement outside this cutoff or drain can still
+                // retain the predecessor's turn when it needs the same resource.
                 return CanCompeteFor(earlier, candidate, engine, model, generation, ref predecessorRoutes, includeDrain: true);
             }
             AdmissionTake RefusedByPredecessor()
@@ -1996,11 +2001,11 @@ public sealed partial class RouterCore : IInferenceRouter
                         drain.Resident is { } held && held == (engine.Name, model)
                         ? DescribeToolDrainRejection(candidate, engine, model, target.SwitchRequired)
                         : null;
-                    // A same-model profile drain has no model-swap marker. Any peer
-                    // blocked by the accepted drain must let its owner reach the take.
+                    // The drain reserves the whole group. A blocked peer must leave its
+                    // owner visible to the custom scan of this queue.
                     var skipCustomHead = _scheduler is not PrefixAwareScheduler &&
-                        drain.Resident == (engine.Name, model) && ReadResidencyContestReplacement(group) is { } contestedOwner &&
-                        contestedOwner.Model == candidate.Ticket.Model && ReferenceEquals(group.ReadDrainInterest().Owner, contestedOwner);
+                        ReadAcceptedResidencyReplacement(group) is { } acceptedOwner &&
+                        !ReferenceEquals(acceptedOwner, candidate.Ticket) && _queues.Comparer.Equals(acceptedOwner.Model, candidate.Ticket.Model);
                     return new(profile, group, new("lifecycle_group_reserved", group.Name, cause, skipCustomHead));
                 case LocalLifecycleGroup.Availability.Switching:
                     return new(profile, group, new("lifecycle_group_switching", group.Name));

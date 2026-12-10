@@ -234,6 +234,10 @@ public sealed partial class RouterCore
     private RouterTicket? ReadResidencyContestReplacement(LocalLifecycleGroup group) =>
         ReadReplacementResidency(group)?.Contest?.Replacement.Ticket;
 
+    private RouterTicket? ReadAcceptedResidencyReplacement(LocalLifecycleGroup group) =>
+        ReadResidencyContestReplacement(group) is { } replacement &&
+        ReferenceEquals(group.ReadDrainInterest().Owner, replacement) ? replacement : null;
+
     private bool CanUseContestedResident(LocalLifecycleGroup group, QueuedRequest request, EngineRuntime engine, string model)
     {
         if (_residency.GetValueOrDefault(group) is not { Contest: { } contest } domain ||
