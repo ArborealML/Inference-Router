@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 
 import { configuredContextWindows, contextFits, contextWindows, hasFittingWindow, observedWindow, outputBudget, openAIWireBody, parseCatalog, parseWireCapabilities, parseContextTokens, piModel, requestFits, tier } from "./catalog.mjs";
 import { attachSessionSensitivity, sensitivityRefreshEvent } from "./sensitivity.mjs";
-import { readServiceDrain, startRestartWait } from "./restart.mjs";
+import { readServiceDrain, RestartDeadlineError, startRestartWait } from "./restart.mjs";
 
 class PermanentTicketError extends Error {}
 
@@ -790,6 +790,7 @@ export default async function air(pi) {
         let costInvocation;
         let protectedTicket = false;
         let postUnresolved = false, possiblyAdmitted = false, restartStarted = false;
+        let restartDeadlineError;
         let scopedCost;
         const original = adapter.streamSimple(wireModel, requestTranscript, {
             ...options, ...(historyRequest && {reasoning: historyRequest.level}),
@@ -906,6 +907,7 @@ export default async function air(pi) {
                     while (result.local && (result.local.privateOnly || !options.fetch) && typeof body === "string") {
                         const refusal = await readServiceDrain(result.response, restart?.signal ?? result.local.signal);
                         if (refusal === "incomplete") {
+                            postUnresolved = true;
                             void result.response.body?.cancel().catch(() => {});
                             throw new Error("AIR did not return a complete refusal. Check the request status before submitting again.");
                         }
@@ -928,8 +930,13 @@ export default async function air(pi) {
                         result = await submit(route);
                     }
                 } catch (error) {
-                    restart?.check();
-                    if (!postUnresolved && error instanceof TypeError)
+                    if (postUnresolved) throw error;
+                    try { restart?.check(); }
+                    catch (ended) {
+                        if (ended instanceof RestartDeadlineError) restartDeadlineError = ended;
+                        throw ended;
+                    }
+                    if (error instanceof TypeError)
                         throw new Error("AIR could not verify the captured request's route after the restart refusal.");
                     throw error;
                 } finally {
@@ -1015,11 +1022,16 @@ export default async function air(pi) {
         void (async () => {
             for await (const event of original) {
                 // Pi can apply its own error-text retry policy above the adapter.
-                if (event.type === "error" && isRetryableAssistantError(event.error)) {
-                    if (possiblyAdmitted || postUnresolved || protectedTicket)
-                        event.error.errorMessage = "AIR may have accepted this request. Check its status before submitting again.";
-                    else if (restartStarted)
-                        event.error.errorMessage = "AIR rejected the request after the restart wait. Check the route before submitting again.";
+                if (event.type === "error" && event.error.stopReason === "error") {
+                    if (restartDeadlineError) {
+                        // The adapter can wrap fetch exceptions as connection errors.
+                        event.error.errorMessage = restartDeadlineError.message;
+                    } else if (isRetryableAssistantError(event.error)) {
+                        if (possiblyAdmitted || postUnresolved || protectedTicket)
+                            event.error.errorMessage = "AIR may have accepted this request. Check its status before submitting again.";
+                        else if (restartStarted)
+                            event.error.errorMessage = "AIR rejected the request after the restart wait. Check the route before submitting again.";
+                    }
                 }
                 if (event.type === "done" && historyRequest) {
                     event.message.providerThinkingLevel = historyRequest.level;

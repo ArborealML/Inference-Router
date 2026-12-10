@@ -1,6 +1,12 @@
 const drainBodyLimit = 4096;
 const restartWaitMs = 5 * 60 * 1000;
 
+export class RestartDeadlineError extends Error {
+    constructor() {
+        super("AIR did not resume admission within five minutes.");
+    }
+}
+
 // Keep the original response available to the adapter unless the whole refusal verifies.
 export async function readServiceDrain(response, signal) {
     if (response.status !== 503 || !response.body || response.headers.has("X-Inference-Ticket") ||
@@ -47,8 +53,7 @@ export function startRestartWait(lifetime) {
     const signal = AbortSignal.any([lifetime, timer]);
     const check = () => {
         lifetime.throwIfAborted();
-        if (timer.aborted || performance.now() >= end)
-            throw new Error("AIR did not resume admission within five minutes.");
+        if (timer.aborted || performance.now() >= end) throw new RestartDeadlineError();
     };
     // Some local preparation (such as binding reads) has no abortable API.
     async function prepare(operation) {

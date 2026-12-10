@@ -9,10 +9,11 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 
 from install import extension_source
-from test_turn_selection import FakeRouter, RouterHandler, ROOT, pi_session
+from test_turn_selection import FakeRouter, MODELS, RouterHandler, ROOT, pi_session
 
 
 DRAIN = b'{"error":{"code":"service_draining","message":"AIR is draining for a restart."}}'
@@ -69,7 +70,11 @@ def rejection(body=DRAIN, status=503, mime="application/json", **headers):
 
 
 def waiting(pi):
-    return pi.wait(lambda e: e.get("statusKey") == "air-ticket" and "Waiting for AIR restart" in (e.get("statusText") or ""))
+    event = pi.wait(lambda e: is_assistant_end(e) or
+                    e.get("statusKey") == "air-ticket" and "Waiting for AIR restart" in (e.get("statusText") or ""))
+    if is_assistant_end(event):
+        raise AssertionError(f"Pi ended before reporting the restart wait: {event['message'].get('errorMessage')}")
+    return event
 
 
 def assistant_end(pi):
@@ -80,11 +85,14 @@ def is_assistant_end(event):
     return event["type"] == "message_end" and event["message"]["role"] == "assistant"
 
 
+def notification_starts_with(event, prefix):
+    return event.get("method") == "notify" and isinstance(event.get("message"), str) and event["message"].startswith(prefix)
+
+
 def waiting_request_id(pi):
     start = len(pi.seen)
     pi.prompt("/air-status")
-    notification = next(event["message"] for event in pi.seen[start:]
-                        if event.get("message", "").startswith("request-"))
+    notification = next(event["message"] for event in pi.seen[start:] if notification_starts_with(event, "request-"))
     if "Waiting for AIR restart" not in notification:
         raise AssertionError(notification)
     return notification.split()[0]
@@ -260,16 +268,23 @@ class ServiceRestartTest(unittest.TestCase):
                 router.private_protocol = "private-only-v1"
                 pi.prompt("/sensitive on")
                 self.assertTrue(router.private_catalog_read.wait(5))
+                deadline = time.monotonic() + 5
+                while MODELS[0] not in {model["id"] for model in pi.send("get_available_models")["models"]}:
+                    self.assertLess(time.monotonic(), deadline, "Pi did not publish the private catalog")
+                    time.sleep(0.01)
                 pi.prompt("private restart wait")
                 waiting(pi)
+                start = len(pi.seen)
                 if change == "protocol":
                     router.private_protocol = None
                 elif change == "sensitivity":
                     pi.prompt("/sensitive off")
                 elif change == "model":
                     router.engines_override = []
-                self.assertEqual("error" if change else "stop", assistant_end(pi)["stopReason"])
-                pi.settled()
+                ended = next((e["message"] for e in pi.seen[start:] if is_assistant_end(e)), None) or assistant_end(pi)
+                self.assertEqual("error" if change else "stop", ended["stopReason"], ended.get("errorMessage"))
+                if not any(e["type"] == "agent_settled" for e in pi.seen[start:]):
+                    pi.settled()
                 self.assertEqual(["/v1/chat/completions/private"] * (1 if change else 2),
                                  [post["path"] for post in router.snapshot()])
                 if not change:
@@ -348,7 +363,7 @@ class ServiceRestartTest(unittest.TestCase):
                 pi.settled()
                 router.replies.put(rejection())
                 pi.prompt("/fixture-child restart")
-                started_child = lambda e: e.get("message", "").startswith("Child thread restart ")
+                started_child = lambda e: notification_starts_with(e, "Child thread restart ")
                 if not any(map(started_child, pi.seen)):
                     pi.wait(started_child)
                 posts = router.snapshot()
