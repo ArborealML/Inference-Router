@@ -231,6 +231,9 @@ public sealed partial class RouterCore
         !ReferenceEquals(thread, candidate.Thread) && claim.Origin < candidate.EnqueuedSeq &&
         !HasBoundResidencyRun(thread, claim.Engine, now) && ReadToolOffer(claim.Engine, thread) is null;
 
+    private RouterTicket? ReadResidencyContestReplacement(LocalLifecycleGroup group) =>
+        ReadReplacementResidency(group)?.Contest?.Replacement.Ticket;
+
     private bool CanUseContestedResident(LocalLifecycleGroup group, QueuedRequest request, EngineRuntime engine, string model)
     {
         if (_residency.GetValueOrDefault(group) is not { Contest: { } contest } domain ||

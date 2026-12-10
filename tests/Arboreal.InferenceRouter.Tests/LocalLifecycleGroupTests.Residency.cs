@@ -118,6 +118,128 @@ public sealed partial class LocalLifecycleGroupTests
 
     [Theory(Timeout = 20_000)]
     [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task SameModelColdHandoffPassesAHigherPriorityPeerExcludedByTheCutoff(bool customScheduler, bool activeUse)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(3, "model") { NCtx = 1024 };
+        var parentAnswer = backend.Plan(UnmatchedResidencyToolFinish);
+        var peerAnswer = activeUse ? backend.Plan(OrdinaryFinish) : null;
+        var returnAnswer = backend.Plan(OrdinaryFinish);
+        var coldAnswer = backend.Plan(OrdinaryFinish);
+        var freshAnswer = backend.Plan(OrdinaryFinish);
+        var launches = new ConcurrentQueue<string>();
+        var provider = new Provider { OnLaunch = target =>
+        {
+            var profile = target.Profile!;
+            launches.Enqueue(profile.Name);
+            backend.NCtx = profile.MaxContext;
+            backend.TotalSlots = profile.MaxSlots;
+        } };
+        var engine = new EngineDefinition
+        {
+            Name = "model", Endpoint = new Uri("http://localhost:12750/v1"),
+            Lifecycle = EngineLifecycleKind.Docker, LifecycleOwner = EngineLifecycleOwner.Router, LifecycleGroup = "shared",
+            Docker = new DockerLifecycleConfig { Image = "fixture", RouterId = "fixture" },
+            Health = new HealthProbeDefinition { Path = "/props", IntervalMs = 10_000 },
+            Catalog = new Dictionary<string, EngineModelDefinition>
+            {
+                ["model"] = new() { Name = "model", Profile = "small", ServingProfiles =
+                    [new() { Name = "small", MaxContext = 1024, MaxSlots = 3 },
+                     new() { Name = "wide", MaxContext = 2048, MaxSlots = 3 }] },
+            },
+            ResponseTimeoutMs = 0, ToolContinuationGraceMs = 500,
+        };
+        await using var router = new RouterCore(new RouterConfig
+        {
+            AutoSwitch = true, Engines = new Dictionary<string, EngineDefinition> { ["model"] = engine },
+            Scheduler = new() { MaxInflightPerEngine = 3 }, HttpHandlerFactory = _ => backend,
+        }, customScheduler ? new DelegatingResidencyScheduler() : null, null, clock, lifecycleFactory: _ => provider);
+        var runtime = router.Engines["model"];
+        Assert.True(await runtime.ProbeHealthOnceAsync(ct));
+        var group = router.LocalGroup("model")!;
+        var feed = new ContinuationFeed(router);
+
+        var parent = await Enqueue("parent", 1024);
+        Assert.True(router.TryDispatchOnce());
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await WaitForUsesAsync(0);
+        var selected = new List<string> { parent.Id };
+        RouterTicket? peer = null;
+        if (peerAnswer is not null)
+        {
+            peer = await Enqueue(null, 1024);
+            Assert.True(router.TryDispatchOnce());
+            await peerAnswer.Entered.Task.WaitAsync(ct);
+            selected.Add(peer.Id);
+        }
+
+        var cold = await Enqueue("wide", 2048);
+        Assert.False(router.TryDispatchRound());
+        await feed.WaitAsync(cold, "resident_chain_open", ct);
+        Assert.Null(group.ReadDrainInterest().Owner);
+        var child = await Enqueue("parent", 1024);
+        Assert.True(router.TryDispatchOnce());
+        await returnAnswer.Entered.Task.WaitAsync(ct);
+        selected.Add(child.Id);
+        var fresh = await Enqueue("fresh", 1024, ThreadPriority.Interactive());
+        Assert.False(router.TryDispatchRound());
+        Assert.Contains(router.Events.Replay(0), row => row.TicketId == fresh.Id &&
+            row.QueueDispatch is { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" });
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        Assert.Null(group.ReadDrainInterest().Owner);
+
+        returnAnswer.Release();
+        await child.CompletionTask.WaitAsync(ct);
+        await WaitForUsesAsync(activeUse ? 1 : 0);
+        Assert.Contains(router.Events.Replay(0), row => row.TicketId == child.Id &&
+            row.Kind == "residency.release" && row.Reason == "stop");
+        if (peerAnswer is not null)
+        {
+            Assert.False(router.TryDispatchRound());
+            Assert.Same(cold, group.ReadDrainInterest().Owner);
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == cold.Id &&
+                row.QueueDispatch?.AcceptedDrainScope == "shared");
+            Assert.False(coldAnswer.Entered.Task.IsCompleted);
+            peerAnswer.Release();
+            await peer!.CompletionTask.WaitAsync(ct);
+            await WaitForUsesAsync(0);
+        }
+
+        Assert.True(router.TryDispatchRound(), $"Cold wait: {router.TryGetTicket(cold.Id)?.QueueWaitReason}; " +
+            $"fresh wait: {router.TryGetTicket(fresh.Id)?.QueueWaitReason}");
+        await coldAnswer.Entered.Task.WaitAsync(ct);
+        selected.Add(cold.Id);
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        Assert.Equal(["small", "wide"], launches.ToArray());
+        Assert.Equal(TicketState.Queued, fresh.State);
+        Assert.Equal(0L, clock.GetTimestamp());
+        coldAnswer.Release();
+        await cold.CompletionTask.WaitAsync(ct);
+        await WaitForUsesAsync(0);
+        Assert.True(router.TryDispatchOnce());
+        await freshAnswer.Entered.Task.WaitAsync(ct);
+        selected.Add(fresh.Id);
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        freshAnswer.Release();
+        await fresh.CompletionTask.WaitAsync(ct);
+
+        Task WaitForUsesAsync(int count) => ConfigReloadWireTests.WaitUntilAsync(() => runtime.Inflight == count &&
+            runtime.InferenceUses == count && (count != 0 || group.IsIdle), ct);
+
+        ValueTask<RouterTicket> Enqueue(string? thread, long context, ThreadPriority? priority = null) => router.EnqueueHttpAsync(thread,
+            new InferenceRequest { Model = "model", Body = RequestBytes(ParentMessage),
+                Options = new() { RequiredContext = context, Priority = priority } }, ct);
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(true, true)]
