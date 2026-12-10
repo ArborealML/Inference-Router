@@ -67,6 +67,49 @@ internal static class ToolContinuationTranscript
         catch (Exception error) when (InvalidJson(error)) { return null; }
     }
 
+    internal static bool HasToolTail(ReadOnlyMemory<byte> body)
+    {
+        if (body.Length is 0 or > MaxBodyBytes) return false;
+        try
+        {
+            Span<MessageSlice> tail = stackalloc MessageSlice[1];
+            if (!ReadMessages(body.Span, tail, out _, out _)) return false;
+            var reader = new Utf8JsonReader(body.Span[tail[0].Start..tail[0].End], s_readerOptions);
+            reader.Read();
+            bool tool = false, assistant = false, call = false, result = false;
+            while (reader.Read() && reader.TokenType == JsonTokenType.PropertyName)
+            {
+                if (reader.ValueTextEquals("role"u8))
+                {
+                    reader.Read();
+                    tool = IsText(ref reader, "tool"u8);
+                    assistant = IsText(ref reader, "assistant"u8);
+                }
+                else if (reader.ValueTextEquals("tool_call_id"u8))
+                {
+                    reader.Read();
+                    result = reader.TokenType == JsonTokenType.String && !reader.ValueSpan.IsEmpty;
+                }
+                else if (reader.ValueTextEquals("tool_calls"u8))
+                {
+                    reader.Read();
+                    if (reader.TokenType == JsonTokenType.StartArray)
+                    {
+                        var first = reader;
+                        call = first.Read() && first.TokenType == JsonTokenType.StartObject;
+                    }
+                }
+                else reader.Read();
+                reader.Skip();
+            }
+            return tool && result || assistant && call;
+        }
+        catch (Exception error) when (InvalidJson(error)) { return false; }
+    }
+
+    private static bool IsText(ref Utf8JsonReader reader, ReadOnlySpan<byte> text) =>
+        reader.TokenType == JsonTokenType.String && reader.ValueTextEquals(text);
+
     // Retain the offsets of just the tail. Large context bodies and tool results are scanned in place.
     // Both parent and child hash the same complete message slice, including inter-message framing.
     private static bool ReadMessages(ReadOnlySpan<byte> body, Span<MessageSlice> tail, out int count, out int first)

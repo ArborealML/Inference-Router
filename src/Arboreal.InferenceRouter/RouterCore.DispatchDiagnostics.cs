@@ -155,6 +155,13 @@ public sealed partial class RouterCore
                 _predecessor = earlier with { Next = _predecessor };
         }
 
+        internal void ReplaceBlocker(EngineRuntimeInfo info, Blocker blocker)
+        {
+            var engine = WireText.Ident(info.Name);
+            if (_alternatives is { } alternatives && alternatives.FindIndex(row => row.Engine == engine) is >= 0 and var index)
+                alternatives[index] = new(engine, "blocked", blocker.Reason, ReportScope(blocker.Scope));
+        }
+
         private bool ContainsPredecessor(PrioritizedRequest priority)
         {
             for (var entry = _predecessor; entry is not null; entry = entry.Next)
@@ -306,7 +313,7 @@ public sealed partial class RouterCore
     {
         if (!UsesExactAdmission(engine) && engine.DirectChat is null)
             return LocalGroup(engine.Name) is not null || IsToolContinuationRoute(engine)
-                ? new(Volatile.Read(ref _toolContinuationRevision), 0, 0, 0)
+                ? new(Volatile.Read(ref _toolContinuationRevision), Volatile.Read(ref _residencyRevision), 0, 0)
                 : default;
         using var digest = new DispatchDigest();
         if (UsesExactAdmission(engine)) _admission!.AppendDispatchEvidence(digest, engine.Name, request.Ticket);

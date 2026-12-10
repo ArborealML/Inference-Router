@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.278)
+Status: draft, continuously revised (v0.12.279)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.279 — rank local replacements before granting a drain and keep bounded residency for open ordinary chat threads (§5.5).
 - v0.12.278 — exclude local model swaps from the overdue fairness override (§5.5).
 - v0.12.277 — use verified Pi run identity for drain continuations and expose safe cutoff diagnostics (§5.5).
 - v0.12.276 — preserve a verified Pi handoff on a successful streamed tool finish (§5.5).
@@ -2566,6 +2567,43 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   reassignment retires the intent. An accepted execution keeps its physical lease until cleanup.
   The existing dispatch revision, arm and recheck protocol parks after a round finds no progress.
   Arrivals, queue expiry or cancellation, readiness and releases wake the next round.
+- **Residency across ordinary local chat turns.** AIR records a provisional claim for each
+  stateful ordinary chat thread using a router-owned Docker group's resident. A claim follows
+  the group's lease with either the built-in or a caller-supplied scheduler, including groups
+  admitted through legacy Docker configuration. The claim binds to the engine instance and
+  resident generation. A verified Pi run or a current tool offer uses the continuation rules
+  below where those rules apply. Claims for different threads can coexist.
+
+  This behavior applies where ordinary admission reserves the shared local lifecycle group.
+  Enrolled hosts reserve their resident through the host admission manager (§7). The router
+  rejects combining injected exact admission with local lifecycle groups. Delegated selectors
+  and external routes cannot join these groups.
+
+  A recognized `tool_calls` or `length` finish can retain the claim for
+  `tool_continuation_grace_ms` from successful settlement. Zero disables retention between turns.
+  A final answer, refusal, failure, cancellation or unknown finish releases the claim. A verified
+  open finish identifies a return on the same live thread even when its transcript is projected
+  or exceeds the inspection limit. When a live claim lacks a verified finish, AIR can use bounded
+  evidence from the incoming transcript tail. A later transcript cannot protect the time after
+  an unknown finish and before the next request arrives.
+
+  The scheduler ranks a replacement before granting its drain. It rechecks the selected route and
+  incumbent under the admission lock for both a drain grant and a direct reservation. A relaunch
+  for a wider profile also displaces the resident. The first otherwise eligible replacement that
+  waits for an open claim starts one contested grace window. The same bound governs all claims on
+  that resident while the replacement waits. Later arrivals and returning turns do not extend it.
+  Resident work queued before the replacement and eligible returns from earlier open threads
+  can proceed during that window. The sole claimant can request its own replacement. Normal
+  scheduling resumes at expiry while admitted requests retain their physical leases through
+  cleanup. A separate timer wakes scheduling at the next claim deadline. When a
+  dispatch check finds that both the idle and contested deadlines have expired, the
+  release event reports `contested_window`. If a deadline expires after the round's
+  check, the grant records the expired claim's cause before selecting the replacement.
+
+  An earlier ticket's ending can release its physical lease independently of any newer claim.
+  Resident replacement, restart and configuration publication invalidate stale claims.
+  `residency.claim` and `residency.release` events record claim changes and their causes.
+  `resident_chain_open` in request wait advice reports a replacement held at the grant boundary.
 - **Ordinary local tool continuations.** The built-in scheduler can hold one free slot on a
   router-owned local Docker resident after a named ordinary chat completes with one choice and an
   unambiguous `tool_calls` finish. A continuation must use the same router thread instance and extend the

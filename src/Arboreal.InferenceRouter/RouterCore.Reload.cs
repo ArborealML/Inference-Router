@@ -264,6 +264,7 @@ public sealed partial class RouterCore
                     if (settings.Scheduler.MeasurementCompatibility is { } compatible)
                         _physicalTiming?.ChangeCompatibility(compatible);
                     Volatile.Write(ref _generation, next);
+                    PruneResidency(next);
                     MaintainToolContinuations(next);
                     published = true;
                 }

@@ -271,7 +271,14 @@ public sealed partial class SwitchCostDispatchTests
     [InlineData("a", false)]
     [InlineData("b", false)]
     [InlineData("b", true)]
-    public async Task GroupSchedulingMixedPriorityKeepsTheEarlierHighRankedWarmOrColdPeer(string firstModel, bool holdResident)
+    public Task GroupSchedulingMixedPriorityKeepsTheEarlierHighRankedWarmOrColdPeer(string firstModel, bool holdResident) =>
+        AssertMixedPriorityOrderAsync(firstModel, holdResident, protectedIncumbent: false);
+
+    [Fact(Timeout = 20_000)]
+    public Task GroupSchedulingMixedPriorityKeepsTheEarlierPeerAfterResidencyRelease() =>
+        AssertMixedPriorityOrderAsync("b", holdResident: true, protectedIncumbent: true);
+
+    private static async Task AssertMixedPriorityOrderAsync(string firstModel, bool holdResident, bool protectedIncumbent)
     {
         using var directory = new GroupHistoryFixture();
         var settings = directory.Seed(GroupSchedulingMode.Measured, s_threeTargetWork, ThirdTargetCosts);
@@ -290,7 +297,7 @@ public sealed partial class SwitchCostDispatchTests
                 SwitchRig.Pause(entered, release.Task);
                 return Reply(GroupReply);
             });
-            busy = await EnqueueGroupAsync(rig, "busy", "a");
+            busy = await EnqueueGroupAsync(rig, protectedIncumbent ? "busy" : null, "a");
             Assert.True(rig.Router.TryDispatchOnce());
             await entered.Task.WaitAsync(ct);
         }
@@ -304,10 +311,17 @@ public sealed partial class SwitchCostDispatchTests
             Assert.DoesNotContain(rig.Router.Events.Replay(0), static row => row.Kind == "scheduler.group_comparison");
             if (busy is not null)
             {
-                Assert.Same(preferred, rig.Router.LocalGroup("fixture")!.ReadDrainInterest().Owner);
+                var group = rig.Router.LocalGroup("fixture")!;
+                if (protectedIncumbent)
+                {
+                    Assert.Equal("resident_chain_open", rig.Router.TryGetTicket(preferred.Id)?.QueueWaitReason);
+                    Assert.Null(group.ReadDrainInterest().Owner);
+                    Assert.Contains(rig.Router.Events.Replay(0), row => row.Kind == "residency.claim" && row.TicketId == busy.Id);
+                }
+                else Assert.Same(preferred, group.ReadDrainInterest().Owner);
                 release.TrySetResult();
                 await busy.CompletionTask.WaitAsync(ct);
-                await ConfigReloadWireTests.WaitUntilAsync(() => rig.Router.LocalGroup("fixture")!.IsIdle, ct);
+                await ConfigReloadWireTests.WaitUntilAsync(() => group.IsIdle, ct);
                 Assert.True(rig.Router.TryDispatchOnce());
             }
             await CompleteGroupAsync(rig, preferred, ct);
@@ -380,10 +394,8 @@ public sealed partial class SwitchCostDispatchTests
         }
     }
 
-    [Theory(Timeout = 20_000)]
-    [InlineData("a", 40, 0.74, 2)]
-    public async Task GroupSchedulingKeepsSameModelAndOverdueAdmissionOnExistingRules(
-        string challenger, int dueAtMs, double draw, int expectedDraws)
+    [Fact(Timeout = 20_000)]
+    public async Task GroupSchedulingAdmitsSameModelPeersWithoutRolling()
     {
         using var directory = new GroupHistoryFixture();
         var settings = directory.Seed(GroupSchedulingMode.Measured, [("a", 40, 30), ("b", 40, 0)],
@@ -392,20 +404,14 @@ public sealed partial class SwitchCostDispatchTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var ct = deadline.Token;
         await WarmGroupAsync(rig, ct);
-        var start = await StartGroupToolAsync(rig, ct);
-        var peer = await EnqueueGroupAsync(rig, "peer", challenger);
-        Assert.False(rig.Router.TryDispatchOnce());
+        await StartGroupToolAsync(rig, ct);
         var draws = 0;
-        rig.Router.ToolRollForTests = () => ++draws == 1 ? 0 : draw;
-        if (dueAtMs == 40)
-        {
-            rig.Clock.Set(start + TimeSpan.FromMilliseconds(20));
-            Assert.False(rig.Router.TryDispatchOnce());
-        }
-        rig.Clock.Set(start + TimeSpan.FromMilliseconds(dueAtMs));
+        rig.Router.ToolRollForTests = () => ++draws;
+        var peer = await EnqueueGroupAsync(rig, "peer", "a");
         Assert.True(rig.Router.TryDispatchOnce());
         await CompleteGroupAsync(rig, peer, ct);
-        Assert.Equal(expectedDraws, draws);
+        Assert.Equal(0, draws);
+        Assert.Equal(["a"], rig.NativeLaunches());
         Assert.DoesNotContain(rig.Router.Events.Replay(0), static row => row.Kind == "scheduler.group_comparison");
     }
 
@@ -455,7 +461,7 @@ public sealed partial class SwitchCostDispatchTests
         await ConfigReloadWireTests.WaitUntilAsync(() => rig.Engine.Inflight == 0, ct);
 
         rig.ReplyWith(() => Reply(GroupReply));
-        var peer = await EnqueueGroupAsync(rig, "contending-peer", "a");
+        var peer = await EnqueueGroupAsync(rig, "contending-peer", "b");
         Assert.False(rig.Router.TryDispatchOnce());
         var rolls = 0;
         rig.Router.ToolRollForTests = () =>
@@ -482,6 +488,7 @@ public sealed partial class SwitchCostDispatchTests
         Assert.True(rig.Router.TryDispatchOnce());
         await peer.CompletionTask.WaitAsync(ct);
         Assert.Equal(1, rolls);
+        Assert.Equal(["a", "b"], rig.NativeLaunches());
     }
 
     private static bool HoldExactGateThroughRouterPriorityChange(SwitchRig rig, TaskCompletionSource entered,
@@ -604,7 +611,7 @@ public sealed partial class SwitchCostDispatchTests
         await ConfigReloadWireTests.WaitUntilAsync(() => group.TryReadIdleResident(out _, out _), ct);
     }
 
-    private static ValueTask<RouterTicket> EnqueueGroupAsync(SwitchRig rig, string thread, string model,
+    private static ValueTask<RouterTicket> EnqueueGroupAsync(SwitchRig rig, string? thread, string model,
         string messages = ToolPrompt, ThreadPriority? priority = null) =>
         rig.Router.EnqueueHttpAsync(thread, new InferenceRequest
         {

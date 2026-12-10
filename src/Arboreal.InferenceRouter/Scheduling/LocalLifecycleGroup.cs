@@ -20,8 +20,14 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
     private (string Engine, string Model)? _resident;
     private bool _concurrencyDraining;
     private long _revision;
+    private long _residentEpoch;
     internal string Name => name;
     internal long Revision => Volatile.Read(ref _revision);
+
+    internal ((string Engine, string Model)? Resident, long Epoch) ReadResidency()
+    {
+        lock (_gate) return (_resident, _residentEpoch);
+    }
 
     internal (RouterTicket? Owner, long Revision) ReadDrainInterest()
     {
@@ -89,6 +95,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
         lock (_gate)
         {
             _resident = (engine.Name, model);
+            _residentEpoch++;
             Interlocked.Increment(ref _revision);
         }
     }
@@ -121,13 +128,13 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
 
     // Drain ownership is an exact queued intent and is established only after ready routes were tried.
     internal bool TryStartDrain(QueuedRequest request, EngineRuntime engine, ServingProfile? profile, bool switchRequired,
-                                long expectedRevision, string? model = null, bool modelSwap = false)
+                                long expectedRevision, string? model = null, bool allowIdle = false)
     {
         lock (_gate)
         {
             if (_revision != expectedRevision) return false;
             var available = ProbeUnderGate(request, engine, profile, switchRequired, model ?? request.Ticket.DispatchModel);
-            if (available != Availability.Draining && !(modelSwap && available == Availability.Cold)) return false;
+            if (available != Availability.Draining && !(allowIdle && available == Availability.Cold)) return false;
             _draining = request;
             _drainingModel = model ?? request.Ticket.DispatchModel;
             _drainTiming = StartTiming(request, engine, _drainingModel, profile);
@@ -313,6 +320,7 @@ internal sealed partial class LocalLifecycleGroup(string name, Action wake, Time
             lock (_gate)
             {
                 _resident = succeeded ? (owner.Engine.Name, owner.Request.Ticket.DispatchModel) : null;
+                _residentEpoch++;
                 _waiting = null;
                 _switch = null;
                 Interlocked.Increment(ref _revision);

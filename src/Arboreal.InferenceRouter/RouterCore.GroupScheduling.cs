@@ -256,9 +256,7 @@ public sealed partial class RouterCore
             IsFairnessOverdue(selection.Request, engine, selection.Model)) return baseline;
         if (proposed.Prefers(item.Route))
         {
-            // An idle comparison can order a take. A retained batch can keep its warm lane.
-            // Drain ownership always follows ordinary admission.
-            if (!baseline.Drain && GroupWinnerCanProgress(proposed, selection.Request, item.Route, engine,
+            if (GroupWinnerCanProgress(proposed, selection.Request, item.Route, engine,
                 engine.ReadDispatchObservation(), completingBatch: proposed.BatchOwner is not null))
                 order = proposed;
             return baseline;

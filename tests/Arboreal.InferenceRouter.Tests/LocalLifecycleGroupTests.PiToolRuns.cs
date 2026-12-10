@@ -122,7 +122,6 @@ public sealed partial class LocalLifecycleGroupTests
     [Theory(Timeout = 20_000)]
     [InlineData("same-run", true)]
     [InlineData("different-run", false)]
-    [InlineData("untagged", false)]
     [InlineData("final", false)]
     public async Task PiToolRunCanDrainAfterAnExplicitStreamFinishWithoutFullEvidence(string mode, bool matches)
     {
@@ -139,11 +138,12 @@ public sealed partial class LocalLifecycleGroupTests
         var childAnswer = backend.Plan(OrdinaryFinish);
         await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
         var feed = new ContinuationFeed(router);
-        var run = mode == "untagged" ? null : router.OpenPiToolRun("parent");
+        var run = router.OpenPiToolRun("parent");
         var parent = await QueuePiToolRun(router, "parent", ParentMessage, run, "model", ct, stream: true);
         await parentAnswer.Entered.Task.WaitAsync(ct);
         var swap = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
         await feed.WaitAsync(swap, "lifecycle_group_draining", ct, accepted: "shared");
+        Assert.DoesNotContain(router.Events.Replay(0), row => row.TicketId == parent.Id && row.Kind == "residency.claim");
         parentAnswer.Release();
         await parent.CompletionTask.WaitAsync(ct);
         if (mode is "same-run" or "different-run") await feed.WaitAsync(swap, "tool_continuation_grace", ct);
@@ -160,6 +160,80 @@ public sealed partial class LocalLifecycleGroupTests
         childAnswer.Release();
         await Task.WhenAll(child.CompletionTask, swap.CompletionTask).WaitAsync(ct);
         Assert.Equal(expected, feed.Selections());
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData("full", true, false)]
+    [InlineData("full", true, true)]
+    [InlineData("full", false, false)]
+    [InlineData("full", false, true)]
+    [InlineData("projected", true, false)]
+    [InlineData("projected", true, true)]
+    [InlineData("projected", false, false)]
+    [InlineData("projected", false, true)]
+    [InlineData("large", true, false)]
+    [InlineData("large", true, true)]
+    [InlineData("large", false, false)]
+    [InlineData("large", false, true)]
+    public async Task UntaggedVerifiedToolFinishKeepsTheResidentUntilTheReturn(string history, bool stream, bool finishFirst)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(1, "model");
+        using var alternate = new ContinuationBackend(1, "alternate");
+        if (history == "large") backend.NCtx = 1_048_576;
+
+        // Only the open finish is usable. Neither format can publish a strict transcript offer.
+        var parentBody = stream
+            ? s_streamedToolFinish.Replace("\"id\":null", "\"id\":\"call_0\"", StringComparison.Ordinal)
+            : """{"model":"model","choices":[{"index":0,"finish_reason":"tool_calls","message":{"role":"assistant","content":null}}]}""";
+        if (finishFirst)
+            parentBody = stream
+                ? parentBody.Replace("""{"index":0,"delta":{},"finish_reason":"tool_calls"}""",
+                    """{"finish_reason":"tool_calls","delta":{},"index":0}""", StringComparison.Ordinal)
+                : parentBody.Replace("\"index\":0,\"finish_reason\":\"tool_calls\"",
+                    "\"finish_reason\":\"tool_calls\",\"index\":0", StringComparison.Ordinal);
+        if (stream) Assert.Null(ReadStreamToolProof(parentBody));
+        else Assert.Null(ToolContinuationTranscript.Buffered(Encoding.UTF8.GetBytes(parentBody), "model"));
+
+        var parentAnswer = backend.Plan(parentBody, stream);
+        var returnAnswer = backend.Plan(OrdinaryFinish);
+        var replacementAnswer = alternate.Plan(OrdinaryFinish);
+        await using var router = StartContinuationRouter(clock, backend, alternate: alternate);
+        var feed = new ContinuationFeed(router);
+
+        var parent = await QueueContinuation(router, "parent", ParentMessage, ct, stream);
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        var replacement = await QueueContinuation(router, "swap", ParentMessage, ct, model: "alternate");
+        await AssertProvisionalResidencyWaitAsync(router, feed, replacement, ct, parent);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        clock.AdvanceTo(181);
+
+        var messages = history switch
+        {
+            "projected" => ParentMessage,
+            "large" => ChildMessages(ParentMessage.Replace("call a tool", new string('x', 1_048_576), StringComparison.Ordinal)),
+            _ => ChildMessages(),
+        };
+        if (history != "full") Assert.False(ToolContinuationTranscript.HasToolTail(RequestBytes(messages)));
+        var child = await QueueContinuation(router, "parent", messages, ct);
+        await returnAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal([parent.Id, child.Id], feed.Selections());
+        Assert.Equal("model", child.Engine);
+        Assert.Equal(TicketState.Queued, replacement.State);
+        Assert.False(replacementAnswer.Entered.Task.IsCompleted);
+        Assert.Null(router.LocalGroup("model")!.ReadDrainInterest().Owner);
+
+        returnAnswer.Release();
+        await replacementAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Contains(router.Events.Replay(0), row => row.TicketId == child.Id &&
+            row.Kind == "residency.release" && row.Reason == "stop");
+        Assert.Equal([parent.Id, child.Id, replacement.Id], feed.Selections());
+        Assert.Equal("alternate", replacement.Engine);
+        replacementAnswer.Release();
+        await Task.WhenAll(child.CompletionTask, replacement.CompletionTask).WaitAsync(ct);
     }
 
     [Theory(Timeout = 20_000)]

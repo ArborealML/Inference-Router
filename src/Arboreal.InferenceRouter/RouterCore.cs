@@ -52,6 +52,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal Action? BeforeCostCommitForTests;
     internal Action<string, EngineRuntime.SwitchOutcome>? AfterModelReadinessForTests;
     internal Action<RouterTicket>? BeforeAdmissionCommitForTests;
+    internal Action<RouterTicket>? BeforeLocalDrainGrantForTests;
     internal Action? AfterPredecessorProbeForTests;
     internal Action<RouterTicket>? BeforeFairnessCommitForTests;
     internal Action<RouterTicket>? BeforeQueueTakeForTests;
@@ -548,7 +549,7 @@ public sealed partial class RouterCore : IInferenceRouter
 
     private readonly record struct SwitchComparison(
         EngineRuntime Engine, EngineRuntime.DispatchObservation Observation, SwitchSampleKey Incumbent,
-        long Timestamp, DateTimeOffset UtcNow, long PendingPriorityRevision);
+        long Timestamp, DateTimeOffset UtcNow, long PendingPriorityRevision, long? GroupRevision);
 
     private SwitchComparison? ReadSwitchComparison(ConfigurationGeneration generation, long pendingPriorityRevision)
     {
@@ -557,26 +558,32 @@ public sealed partial class RouterCore : IInferenceRouter
 
         var engine = generation.Engines.Values.Single();
         lock (_gate)
+        {
             if (HasToolOffer(engine)) return null;
-        var observation = engine.ReadDispatchObservation();
-        if (observation.Inflight != 0 || !observation.HasCapacity ||
-            engine.ReadVerifiedSwitchIncumbent(observation.Capability) is not { } incumbent)
-            return null;
+            var revision = LocalGroup(engine.Name)?.Revision;
+            var observation = engine.ReadDispatchObservation();
+            if (observation.Inflight != 0 || !observation.HasCapacity ||
+                engine.ReadVerifiedSwitchIncumbent(observation.Capability) is not { } incumbent)
+                return null;
 
-        return new SwitchComparison(engine, observation, incumbent, _clock.GetTimestamp(), _clock.GetUtcNow(), pendingPriorityRevision);
+            return new SwitchComparison(engine, observation, incumbent, _clock.GetTimestamp(), _clock.GetUtcNow(),
+                pendingPriorityRevision, revision);
+        }
     }
 
     private enum DispatchAgePass { Any, Overdue, SwapOnly }
 
     private readonly record struct QueueRound(ModelQueue Queue, ModelQueueRound Snapshot);
     private readonly record struct Selection(int QueueIndex, QueuedRequest Request, SchedulerDecision Decision,
-                                             long? PendingPriorityRevision = null, GroupOrder? GroupOrder = null)
+                                             long? PendingPriorityRevision = null, GroupOrder? GroupOrder = null,
+                                             long? RankedGroupRevision = null)
     {
         internal string Model => Decision.ConcreteModel ?? Request.Ticket.Model;
     }
     private readonly record struct Blocker(string Reason, string? Scope = null, string? ToolContinuation = null);
     private readonly record struct RouteProbe(ServingProfile? Profile, LocalLifecycleGroup? Group, Blocker? Blocker,
-                                              bool Drain = false, bool StartModelDrain = false, bool DrainMember = false);
+                                              bool Drain = false, bool StartModelDrain = false, bool DrainMember = false,
+                                              bool Replacement = false, bool IdleDrain = false);
     private readonly record struct PredecessorRoute(EngineRuntime.DispatchObservation Observation,
         LocalLifecycleGroup? Group, long GroupRevision, bool HasNamedUse, int InferenceUses)
     {
@@ -612,6 +619,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 .OrderBy(static entry => entry.Snapshot.Depth)
                 .ThenBy(static entry => entry.Queue.CreationOrdinal)];
             groupComparisons = OpenGroupComparisons(generation);
+            PruneResidency(generation);
             MaintainToolContinuations(generation, round, groupComparisons);
             if (groupComparisons is not null) CaptureQueuedGroupComparisons(generation, round, groupComparisons);
             pendingPriorityRevision = _pendingPriorityRevision;
@@ -737,9 +745,9 @@ public sealed partial class RouterCore : IInferenceRouter
         return DispatchCandidate(round, index, request, generation, comparison, evaluation, ref through, groupComparisons, agePass);
     }
 
-    private DispatchResult DispatchCandidate(QueueRound[] round, int index, QueuedRequest request,
-                                             ConfigurationGeneration generation, SwitchComparison? comparison, DispatchEvaluation evaluation, ref int through,
-                                             GroupComparisonRound? groupComparisons, DispatchAgePass agePass)
+    private DispatchResult? DispatchCandidate(QueueRound[] round, int index, QueuedRequest request,
+                                              ConfigurationGeneration generation, SwitchComparison? comparison, DispatchEvaluation evaluation, ref int through,
+                                              GroupComparisonRound? groupComparisons, DispatchAgePass agePass)
     {
         var infos = BuildEngineInfos(request, generation, comparison, evaluation);
         evaluation.Routes = infos;
@@ -787,7 +795,8 @@ public sealed partial class RouterCore : IInferenceRouter
         PreparationOffer? blockedPreparation = null;
         List<ManagedOffer>? activations = null;
         EngineRuntime? newlyPreparing = null;
-        (Selection Selection, EngineRuntime Engine, RouteProbe Probe)? drain = null;
+        (Selection Selection, EngineRuntime Engine, RouteProbe Probe, EngineRuntime.DispatchObservation Observation,
+            long Revision, bool Compared, EngineRuntimeInfo Info)? drain = null;
         // Forwarding-only catalog entries preserve the existing typed switch refusal when no
         // candidate can serve or activate. They must not displace an actual route awaiting capacity.
         var refuseCold = _admission is not null && _hostManager is null || routes is null || routes.TrueForAll(route => route.Target.SwitchRequired &&
@@ -815,6 +824,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 selection = OrderEligibleSwitches(round, ref through, selection, cost, generation) with
                 {
                     PendingPriorityRevision = cost.PendingPriorityRevision,
+                    RankedGroupRevision = cost.GroupRevision,
                 };
 
             var candidate = selection.Request;
@@ -836,8 +846,10 @@ public sealed partial class RouterCore : IInferenceRouter
             }
             var observed = comparison?.Observation ?? info.DispatchObservation;
             RouteProbe probe;
+            long groupRevision;
             lock (_gate)
             {
+                groupRevision = LocalGroup(engine.Name)?.Revision ?? 0;
                 probe = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
                 if (groupComparisons is { Orders.Count: > 0 } && !compared && ReferenceEquals(generation, CurrentGeneration))
                 {
@@ -855,7 +867,7 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (info.WaitEvidence is not null) advisoryBlocker ??= unavailable;
                 if (IsCommercialSpendRefusal(unavailable.Reason)) spendRefusals++;
                 evaluation.Record(info, "blocked", unavailable);
-                if (probe.Drain) drain ??= (selection, engine, probe);
+                if (probe.Drain) drain ??= (selection, engine, probe, observed, groupRevision, compared, info);
                 continue;
             }
 
@@ -955,13 +967,53 @@ public sealed partial class RouterCore : IInferenceRouter
         var started = preparations?.Exists(StartExact) == true;
         if (!started) started = activations?.Exists(StartActivation) == true;
         if (!started && blockedPreparation is { } blocked) started = StartExact(blocked);
-        if (!started && drain is { } pending &&
-            TryStartLocalDrain(round, index, pending.Selection, pending.Engine, pending.Probe, generation, evaluation) is { } owned)
-            advisoryBlocker = new("lifecycle_group_draining", owned.Name);
+        if (!started && drain is { } pending)
+        {
+            var selection = pending.Selection;
+            if (pending.Compared) BeforeCostCommitForTests?.Invoke();
+            BeforeLocalDrainGrantForTests?.Invoke(selection.Request.Ticket);
+            var grant = TryStartLocalDrain(round, index, selection, pending.Engine, pending.Probe,
+                pending.Observation, pending.Revision, generation, evaluation);
+            if (grant.Blocker is { } held)
+            {
+                advisoryBlocker = held;
+                evaluation.ReplaceBlocker(pending.Info, held);
+            }
+            if (grant.RouteChanged) return DispatchResult.StateChanged;
+            if (grant.Group is { } owned)
+            {
+                advisoryBlocker = new("lifecycle_group_draining", owned.Name);
+                // An idle intent may transition immediately into the same ticket's exact take.
+                // A physical drain, a resident predecessor or a tool hold still parks the intent.
+                if (grant.Idle && !UsesExactAdmission(pending.Engine) &&
+                    OwnedPreparedFor(selection.Request.Ticket, pending.Engine, selection.Model))
+                {
+                    if (selection.GroupOrder is { } grantedOrder)
+                        selection = selection with { GroupOrder = grantedOrder with { GroupRevision = pending.Revision + 1 } };
+                    if (selection.RankedGroupRevision is not null)
+                        selection = selection with { RankedGroupRevision = pending.Revision + 1 };
+                    var take = TryAdmit(round, index, selection, pending.Engine, pending.Observation, requiredWindow: 0,
+                        compared: false, generation, pending.Info.ManagedResident, ref preparations, ref blockedPreparation);
+                    if (take.Result == TakeResult.Taken)
+                    {
+                        if (selection.GroupOrder is not null) groupComparisons!.PlanCommitted = true;
+                        StartSelected(selection.Request, pending.Engine, generation.Settings, selection.Decision.SwitchRequired,
+                            take.Profile, servingProof: null, take.Invocation, routingReason: null);
+                        return DispatchResult.Dispatched;
+                    }
+                    if (take.Result == TakeResult.Terminal)
+                        SettleQueueEnd(selection.Request.Ticket, take.TerminalCode!, selection.Request.QueueTime);
+                }
+            }
+        }
         if (ReadQueueEnd(request) is not null) MaybeFailDeadline(request);
         else if (!routeChanged && through == index &&
             (newlyPreparing is null || !PublishPreparingWait(round[index].Queue, request, generation, newlyPreparing)))
             PublishDispatchWait(round[index].Queue, request, advisoryBlocker ?? DescribeUnavailable(infos, request), evaluation, generation);
+        // A request excluded by the resident cutoff cannot head-of-line block a continuation
+        // in this queue, even when a caller supplies the scheduler.
+        if (!routeChanged && advisoryBlocker is { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" })
+            return null;
         return routeChanged ? DispatchResult.StateChanged : DispatchResult.Parked;
     }
 
@@ -1165,7 +1217,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 FairnessCommit.Admission, now, ref predecessorRoutes, out fairness, claim))
                 return new(TakeResult.Ineligible, FinalBlocker: new("fairness_predecessor", engine.Name));
             var overdue = IsFairnessOverdue(candidate, engine, model);
-            var groupRevision = _localGroups.GetValueOrDefault(engine.Name)?.Revision;
+            var selectedGroup = LocalGroup(engine.Name);
+            var groupRevision = selectedGroup?.Revision;
             var resourceAware = _scheduler is PrefixAwareScheduler && claim is null;
             ToolContinuationOffer? preferredTurn = null;
             ToolContinuationOffer? supersededTurn = null;
@@ -1184,7 +1237,9 @@ public sealed partial class RouterCore : IInferenceRouter
                 if (selection.GroupOrder?.DefersPredecessor(candidate, earlier) == true) return false;
                 var competes = _scheduler is not PrefixAwareScheduler
                     ? IsPendingAndThreadAdmissible(earlier) && (earlier.AutomaticFit is null ||
-                        ReadAutomaticFit(earlier, engine, engine.Capability, generation) is not null)
+                        ReadAutomaticFit(earlier, engine, engine.Capability, generation) is not null) &&
+                        (selection.Decision.SwitchRequired || selectedGroup is null || !selectedGroup.IsResident(engine.Name, model) ||
+                         CanUseContestedResident(selectedGroup, earlier, engine, model))
                     : claim is null ? CanCompeteFor(earlier, candidate, engine, model, generation, ref predecessorRoutes, preferredTurn: preferredTurn)
                     : ExactPredecessorCompetes(earlier, candidate, engine, generation);
                 if (competes) predecessor = earlier;
@@ -1217,13 +1272,13 @@ public sealed partial class RouterCore : IInferenceRouter
                     return new(TakeResult.Ineligible);
                 if (expected is { } original && !engine.IsDispatchObservationCurrent(original))
                     return new(TakeResult.RouteChanged);
-                var probe = ProbeRoute(candidate, engine, selection.Decision, observation, generation);
+                var probe = ProbeRoute(candidate, engine, selection.Decision, observation, generation, selection.GroupOrder);
                 if (probe.Blocker is { } unavailable) return new(TakeResult.Ineligible, FinalBlocker: unavailable);
                 var fitted = candidate.AutomaticFit is null ? null : ReadAutomaticFit(candidate, engine, observation.Capability, generation);
                 if (candidate.AutomaticFit is not null && fitted is null) return new(TakeResult.RouteChanged);
 
                 AfterPredecessorProbeForTests?.Invoke();
-                if (resourceAware && !engine.IsDispatchObservationCurrent(observation) ||
+                if ((resourceAware || probe.Group is not null) && !engine.IsDispatchObservationCurrent(observation) ||
                     !PredecessorRoutesAreCurrent(predecessorRoutes))
                     return new(TakeResult.RouteChanged);
 
@@ -1238,6 +1293,11 @@ public sealed partial class RouterCore : IInferenceRouter
                 var takenAt = _clock.GetTimestamp();
                 if (!FairnessFenceIsCurrent(fairness, takenAt) || !GroupOrderIsCurrent(selection.GroupOrder))
                     return new(TakeResult.RouteChanged);
+                if (probe.Group is { } takingGroup && takingGroup.Revision != groupRevision)
+                    return new(TakeResult.RouteChanged);
+                if (probe.Replacement && probe.Group is { } incumbent &&
+                    RejectResidencyReplacement(incumbent, candidate, takenAt))
+                    return new(TakeResult.Ineligible, FinalBlocker: new("resident_chain_open", incumbent.Name));
                 if (reserveProfile && (expected is not { } current || !engine.TryReserveNamedUse(current)))
                     return new(TakeResult.RouteChanged);
 
@@ -1319,6 +1379,8 @@ public sealed partial class RouterCore : IInferenceRouter
                 }
                 KeepMeasuredBatch(selection.GroupOrder, candidate);
                 TrackToolContinuationDispatch(candidate, engine, generation);
+                if (probe.Group is { } residencyGroup)
+                    NoteResidencyDispatch(candidate, engine, model, generation, residencyGroup, preferredTurn is not null);
                 candidate.Thread.IncrementInflight();
                 engine.BeginRequest(candidate.PromptChars);
                 return new(TakeResult.Taken, invocation, Profile: probe.Profile);
@@ -1352,6 +1414,7 @@ public sealed partial class RouterCore : IInferenceRouter
     // queues, so its captured priority membership needs its own validation.
     private bool IsCurrentPriorityComparison(Selection selection) =>
         (selection.PendingPriorityRevision is not { } revision || revision == _pendingPriorityRevision) &&
+        (selection.RankedGroupRevision is not { } groupRevision || LocalGroup(selection.Decision.Engine!)?.Revision == groupRevision) &&
         GroupOrderIsCurrent(selection.GroupOrder);
 
     private bool HasEarlierQueueCompetitor(QueueRound[] round, int prefix, Predicate<QueuedRequest> competes)
@@ -1473,8 +1536,12 @@ public sealed partial class RouterCore : IInferenceRouter
     private bool HasLifecycleRoute(EngineRuntime engine, string model) =>
         _localGroups.ContainsKey(engine.Name) || CanSwitchEngine(engine, model);
 
-    private LocalLifecycleGroup? TryStartLocalDrain(QueueRound[] round, int prefix, Selection selection, EngineRuntime engine,
-                                                   RouteProbe probe, ConfigurationGeneration generation, DispatchEvaluation evaluation)
+    private readonly record struct DrainGrant(LocalLifecycleGroup? Group = null, Blocker? Blocker = null,
+                                               bool RouteChanged = false, bool Idle = false);
+
+    private DrainGrant TryStartLocalDrain(QueueRound[] round, int prefix, Selection selection, EngineRuntime engine,
+                                         RouteProbe probe, EngineRuntime.DispatchObservation ranked, long rankedRevision,
+                                         ConfigurationGeneration generation, DispatchEvaluation evaluation)
     {
         var candidate = selection.Request;
         var queue = round[selection.QueueIndex].Queue;
@@ -1482,44 +1549,70 @@ public sealed partial class RouterCore : IInferenceRouter
         lock (_gate)
         lock (_commercialCapacity?.Gate ?? _gate)
         {
-            if (probe.Group is not { } group || !IsCurrentQueue(queue, candidate, generation) || !IsCurrentPriorityComparison(selection) ||
-                !IsPendingAndThreadAdmissible(candidate)) return null;
-            if (candidate.Ticket.LocalDrain is { } existing) return existing;
+            if (probe.Group is not { } group || !IsCurrentQueue(queue, candidate, generation) ||
+                !IsPendingAndThreadAdmissible(candidate) || !AllowsOwnedRoute(candidate.Ticket, engine, selection.Model) ||
+                !ReadTuningAdvice(candidate, engine).Allowed) return default;
+            if (ReferenceEquals(candidate.Ticket.LocalDrain, group) &&
+                ReferenceEquals(group.ReadDrainInterest().Owner, candidate.Ticket)) return new(group);
+            if (!IsCurrentPriorityComparison(selection) || group.Revision != rankedRevision ||
+                !engine.IsDispatchObservationCurrent(ranked))
+            {
+                SignalDispatch();
+                return new(RouteChanged: true);
+            }
+            if (candidate.Ticket.LocalDrain is not null) return default;
             var observed = engine.ReadDispatchObservation();
             var baseline = ProbeRoute(candidate, engine, selection.Decision, observed, generation);
             if (!ApplyToolContinuation(candidate, engine, selection.Model, selection.Decision.SwitchRequired,
-                generation, baseline, out _, out var superseded).Drain) return null;
-            var revision = group.Revision;
+                generation, baseline, out _, out var superseded).Drain) return default;
+            if (selection.GroupOrder is { } order && (!order.Cohort.TryGetValue(candidate, out var item) ||
+                !GroupWinnerCanProgress(order, candidate, item.Route, engine, observed, completingBatch: false)))
+                return new(RouteChanged: true);
             Dictionary<EngineRuntime, PredecessorRoute>? predecessorRoutes = null;
-            bool Competes(QueuedRequest earlier) => CanCompeteFor(earlier, candidate, engine, selection.Model, generation,
-                ref predecessorRoutes, includeDrain: true);
+            bool Competes(QueuedRequest earlier) => selection.GroupOrder?.DefersPredecessor(candidate, earlier) != true &&
+                CanCompeteFor(earlier, candidate, engine, selection.Model, generation, ref predecessorRoutes, includeDrain: true);
             var now = _clock.GetTimestamp();
             if (HasFairnessPredecessor(candidate, engine, selection.Model, generation, FairnessCommit.Drain,
-                now, ref predecessorRoutes, out var fairness)) return null;
+                now, ref predecessorRoutes, out var fairness)) return default;
             var overdue = IsFairnessOverdue(candidate, engine, selection.Model);
-            if (!overdue && HasEarlierQueueCompetitor(round, prefix, Competes)) return null;
+            if (!overdue && HasEarlierQueueCompetitor(round, prefix, Competes)) return default;
             lock (queue.Gate)
             {
-                if (queue.FindExactTakeIndexUnderGate(candidate, overdue ? null : Competes) >= 0 &&
-                    ProbeRoute(candidate, engine, selection.Decision, engine.ReadDispatchObservation(), generation).Drain &&
-                    PredecessorRoutesAreCurrent(predecessorRoutes) && FairnessFenceIsCurrent(fairness, candidate.Ticket) &&
-                    group.TryStartDrain(candidate, engine, probe.Profile, selection.Decision.SwitchRequired, revision, selection.Model, baseline.StartModelDrain))
+                if (queue.FindExactTakeIndexUnderGate(candidate, overdue ? null : Competes) < 0 ||
+                    !PredecessorRoutesAreCurrent(predecessorRoutes) || !FairnessFenceIsCurrent(fairness, candidate.Ticket))
+                    return default;
+                var exact = ProbeRoute(candidate, engine, selection.Decision, engine.ReadDispatchObservation(), generation);
+                if (!exact.Drain || group.Revision != rankedRevision || !engine.IsDispatchObservationCurrent(ranked) ||
+                    !IsCurrentPriorityComparison(selection)) return new(RouteChanged: true);
+                if (exact.Replacement && RejectResidencyReplacement(group, candidate, _clock.GetTimestamp()))
+                {
+                    // A verified offer keeps its wait reason and its own roll cadence while
+                    // the independently bounded claim prevents early ownership.
+                    var offered = ApplyToolContinuation(candidate, engine, selection.Model, selection.Decision.SwitchRequired,
+                        generation, exact with { StartModelDrain = false }, out _, out _);
+                    var held = offered.Blocker is { Reason: "tool_continuation_grace" } tool
+                        ? tool with { ToolContinuation = "resident_chain_open" } : new("resident_chain_open", group.Name);
+                    return new(Blocker: held);
+                }
+                if (group.TryStartDrain(candidate, engine, exact.Profile, selection.Decision.SwitchRequired,
+                    rankedRevision, selection.Model, exact.StartModelDrain))
                 {
                     if (superseded is { } offer && _toolContinuationDomains?.GetValueOrDefault(offer.Domain) is { } domain &&
                         ReferenceEquals(domain.Offers.GetValueOrDefault(offer.Thread), offer)) EndToolOffer(domain, offer, _clock.GetTimestamp());
-                    evaluation.AcceptDrain(group, revision + 1, engine.Name);
+                    evaluation.AcceptDrain(group, rankedRevision + 1, engine.Name);
                     candidate.Ticket.LocalDrain = group;
-                    if (baseline.StartModelDrain) SignalDispatch();
-                    return group;
+                    if (exact.StartModelDrain) SignalDispatch();
+                    return new(group, Idle: exact.IdleDrain);
                 }
             }
-            return null;
+            return default;
         }
     }
 
     private void RemoveDispatchCandidate(ModelQueue queue, int index, QueuedRequest request)
     {
         queue.RemoveExactTakeUnderGate(index);
+        RetireResidencyInterest(request);
         ClearQueuedScheduling(request.Ticket);
         RetireQueueIfEmpty(queue);
     }
@@ -1787,9 +1880,10 @@ public sealed partial class RouterCore : IInferenceRouter
     }
 
     private RouteProbe ProbeRoute(QueuedRequest candidate, EngineRuntime engine, SchedulerDecision decision,
-                                  EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation) =>
+                                  EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation,
+                                  GroupOrder? groupOrder = null) =>
         ProbeRoute(candidate, engine, new PrefixAwareScheduler.Target(decision.SwitchRequired, decision.TargetProfile),
-            observation, generation, decision.ConcreteModel ?? candidate.Ticket.Model);
+            observation, generation, decision.ConcreteModel ?? candidate.Ticket.Model, groupOrder);
 
     private string? ReadPreferredProfile(QueuedRequest candidate, EngineRuntime engine, EngineCapability capability, string model)
     {
@@ -1807,7 +1901,8 @@ public sealed partial class RouterCore : IInferenceRouter
 
     // Read only. Each mutation is a separate exact-take or explicit drain-intent commit.
     private RouteProbe ProbeRoute(QueuedRequest candidate, EngineRuntime engine, PrefixAwareScheduler.Target target,
-                                  EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation, string model)
+                                  EngineRuntime.DispatchObservation observation, ConfigurationGeneration generation, string model,
+                                  GroupOrder? groupOrder = null)
     {
         var profile = PreferConcurrencyForColdLaunch(candidate, engine, model, engine.GetProfile(model, target.Profile), target.SwitchRequired);
         var group = LocalGroup(engine.Name);
@@ -1849,6 +1944,7 @@ public sealed partial class RouterCore : IInferenceRouter
             return new(profile, group, new("engine_context_unavailable", engine.Name));
 
         var drainMember = false;
+        var replacement = false;
         if (group is not null)
         {
             var drain = group.ReadModelDrain();
@@ -1856,21 +1952,30 @@ public sealed partial class RouterCore : IInferenceRouter
                 !target.SwitchRequired && resident == (engine.Name, model))
             {
                 drainMember = candidate.EnqueuedSeq < swap.EnqueuedSeq ||
+                    IsResidentContinuation(group, candidate, engine, model, swap.EnqueuedSeq) ||
                     ReadToolOffer(engine, candidate.Thread) is { } offer && offer.ChainOrigin < swap.EnqueuedSeq &&
                     MatchesToolOffer(offer, candidate, engine, model, requiresSwitch: false);
             }
 
             var availability = group.Probe(candidate, engine, profile, target.SwitchRequired, model, drainMember);
+            if (!target.SwitchRequired && availability is LocalLifecycleGroup.Availability.Cold or LocalLifecycleGroup.Availability.Draining)
+                return new(profile, group, new("lifecycle_group_residency_changed", group.Name));
+            replacement = drain.Resident is not null &&
+                availability is LocalLifecycleGroup.Availability.Cold or LocalLifecycleGroup.Availability.Draining;
             var startsSwap = drain.Swap is null && drain.Resident is { } incumbent && incumbent.Model != model &&
-                candidate.Ticket.OwnedPolicy is null && availability is LocalLifecycleGroup.Availability.Cold or LocalLifecycleGroup.Availability.Draining;
+                candidate.Ticket.OwnedPolicy is null && replacement;
             if (startsSwap || ReferenceEquals(drain.Swap, candidate) && availability == LocalLifecycleGroup.Availability.Cold &&
-                drain.Resident is { } outgoing && HasPreSwapResidentWork(candidate, outgoing, generation))
-                return new(profile, group, new("lifecycle_group_draining", group.Name), Drain: true, StartModelDrain: startsSwap);
+                drain.Resident is { } outgoing && HasPreSwapResidentWork(candidate, outgoing, generation, groupOrder))
+                return new(profile, group, new("lifecycle_group_draining", group.Name), Drain: true, StartModelDrain: startsSwap,
+                    Replacement: replacement, IdleDrain: availability == LocalLifecycleGroup.Availability.Cold);
+            if (availability == LocalLifecycleGroup.Availability.Warm &&
+                !CanUseContestedResident(group, candidate, engine, model))
+                return new(profile, group, new("lifecycle_group_reserved", group.Name, "resident_chain_open"));
 
             switch (availability)
             {
                 case LocalLifecycleGroup.Availability.Draining:
-                    return new(profile, group, new("lifecycle_group_draining", group.Name), Drain: true);
+                    return new(profile, group, new("lifecycle_group_draining", group.Name), Drain: true, Replacement: replacement);
                 case LocalLifecycleGroup.Availability.Owned:
                     var cause = drain.Swap is { } owner && candidate.EnqueuedSeq >= owner.EnqueuedSeq &&
                         drain.Resident is { } held && held == (engine.Name, model)
@@ -1879,23 +1984,22 @@ public sealed partial class RouterCore : IInferenceRouter
                     return new(profile, group, new("lifecycle_group_reserved", group.Name, cause));
                 case LocalLifecycleGroup.Availability.Switching:
                     return new(profile, group, new("lifecycle_group_switching", group.Name));
-                case LocalLifecycleGroup.Availability.Cold when !target.SwitchRequired:
-                    return new(profile, group, new("lifecycle_group_residency_changed", group.Name));
             }
         }
         var hasCapacity = observation.HasCapacity || target.SwitchRequired && observation.SlotLimit == 0 &&
             observation.Inflight < engine.OrdinarySlotLimit(observation.Capability);
         return new(profile, group, commissionedSwitch || hasCapacity ? null : new("engine_concurrency_limit", engine.Name),
-            DrainMember: drainMember);
+            DrainMember: drainMember, Replacement: replacement);
     }
 
     private bool HasPreSwapResidentWork(QueuedRequest swap, (string Engine, string Model) resident,
-                                        ConfigurationGeneration generation)
+                                        ConfigurationGeneration generation, GroupOrder? order)
     {
         if (!generation.Engines.TryGetValue(resident.Engine, out var engine)) return false;
         var observed = engine.ReadDispatchObservation();
         foreach (var queue in _queues.Values)
             if (queue.HasCompetitor(request => request.EnqueuedSeq < swap.EnqueuedSeq &&
+                order?.DefersPredecessor(swap, request) != true &&
                 !request.Ticket.PendingEnqueuePublication && !request.Ticket.IsTerminal && ReadQueueEnd(request) is null &&
                 AllowsOwnedRoute(request.Ticket, engine, resident.Model) &&
                 ReadModelRoutes(generation, request).Contains(new ModelRoute(engine, resident.Model)) &&
@@ -2884,6 +2988,9 @@ public sealed partial class RouterCore : IInferenceRouter
         ticket.StoreTerminalState(TicketState.Completed);
         SettlePhysicalUsefulWork(ticket, TicketState.Completed);
         Previews?.UpdateState(ticket);
+        // Settle residency before the terminal event and before the caller is woken, so a reader that wakes
+        // on its own ticket sees the claim already released or renewed.
+        NoteResidencyEnd(ticket, body, failure: null);
         // Count the ticket finished BEFORE waking the caller: a caller that awaits its own ticket and
         // then reads /admin/status must see its own request accounted for, not a stale snapshot.
         var thread = TicketThread(ticket);
@@ -2927,6 +3034,7 @@ public sealed partial class RouterCore : IInferenceRouter
         if (!ticket.TryEnterTerminal()) return;
         var terminal = code == "cancelled" ? TicketState.Cancelled : TicketState.Failed;
         if (!CommitWriterTerminal(ticket, terminal, code)) return;
+        NoteResidencyEnd(ticket, default, code);
         ticket.SuppressTerminalFrame = suppressTerminalFrame;
         ticket.DefaultStreamReadShutdown = defaultStreamReadShutdown;
         // One terminal path, one ceiling. From here the same string is three caller-visible things at once —
@@ -3153,6 +3261,7 @@ public sealed partial class RouterCore : IInferenceRouter
             _shutdownCompletion = completion;
             Volatile.Write(ref _closing, true);
             CloseToolContinuations();
+            CloseResidency();
             CloseToolReturnSamples();
             _fairnessTimer?.Dispose();
             _fairnessTimer = null;

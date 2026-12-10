@@ -199,6 +199,27 @@ public class SemanticStreamObservationTests
         Assert.Equal(TicketState.Cancelled, ticket.State);
     }
 
+    [Theory]
+    [InlineData("{\"index\":0,\"finish_reason\":\"tool_calls\"}")]
+    [InlineData("{\"finish_reason\":\"tool_calls\",\"index\":0}")]
+    public void FinishReasonHonorsEitherFieldOrderAndIgnoresIncompletePayloads(string choice)
+    {
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        var observation = new SemanticStreamObserver(clock, "engine-model", expectedChoices: 1);
+        var payload = "{\"choices\":[" + choice + "]}";
+        observation.ObserveData(Encoding.UTF8.GetBytes(payload));
+        observation.End(StreamInputEnd.Eof);
+        Assert.Equal("tool_calls", observation.Snapshot().FinishReason);
+        Assert.Equal("tool_calls", SemanticStreamObserver.BufferedFinishReason(Encoding.UTF8.GetBytes(payload)));
+        Assert.Null(SemanticStreamObserver.BufferedFinishReason(Encoding.UTF8.GetBytes(payload[..^1])));
+
+        var missing = new SemanticStreamObserver(clock, "engine-model", expectedChoices: 1);
+        missing.ObserveData("""{"choices":[{"index":0,"delta":{"content":"finished"}}]}"""u8);
+        missing.ObserveData("[DONE]"u8);
+        missing.End(StreamInputEnd.Eof);
+        Assert.Null(missing.Snapshot().FinishReason);
+    }
+
     [Fact]
     public void FinishReason_ReportsAnOpenEndingFromAStreamAndFromABufferedBody()
     {

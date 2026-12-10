@@ -170,12 +170,15 @@ public sealed partial class IndependentProgressTests
             clock.AdvanceTo(150_000);
             var independent = await router.EnqueueAsync("other", Request("other", "independent"), ct);
 
-            // Age gives the swap no precedence: it may hold drain intent, and the resident request
-            // queued before it keeps its lane.
+            // Age gives the swap no precedence. The provisional claim blocks the drain, and
+            // the resident request queued before the swap keeps its lane.
             Assert.True(router.TryDispatchRound());
             Assert.NotEqual(TicketState.Queued, warm.State);
             Assert.Equal(TicketState.Queued, oldest.State);
-            Assert.Equal("lifecycle_group_draining", Assert.IsType<TicketSnapshot>(router.TryGetTicket(oldest.Id)).QueueWaitReason);
+            var waiting = Assert.IsType<TicketSnapshot>(router.TryGetTicket(oldest.Id));
+            Assert.Equal("resident_chain_open", waiting.QueueWaitReason);
+            Assert.Null(waiting.QueueDispatch?.AcceptedDrainScope);
+            Assert.Null(group.ReadDrainInterest().Owner);
             await independent.CompletionTask.WaitAsync(ct);
             Assert.Equal(startupLaunches, provider.Launches);
 
