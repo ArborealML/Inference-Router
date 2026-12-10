@@ -5,7 +5,7 @@ status: Waiting
 assignee:
   - '@gpt-6.2-astra'
 created_date: '2026-12-10T11:06:00Z'
-updated_date: '2026-12-10T12:42:00Z'
+updated_date: '2026-12-10T12:59:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -34,5 +34,5 @@ Measure baseline and membership. Review the reservation design, implement and qu
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Baseline and membership failed 14 and 24 of the same 227 cases. D3 passed 213/227 on original assertions after correcting admission advice, with all eleven targeted checks green. Revised fixtures preserve both protected return and unprotected drain behavior. D3 finished the fixed replay in 391 simulated ms with one switch, membership in 351 ms with two; only D3 served the return before cold. Four unknown-finish controls release at settlement. The [first hosted Release run](https://github.com/ArborealML/Inference-Router/actions/runs/48544015516) at 89e3266d failed the fairness wait observation. The corrected fixture at 18c57e29 holds both forwards before checking the wait event, actual ownership and selection order. Review of 98cc2073 found a wider-profile predecessor could stall a protected same-model return. Three of four added checks reproduced the stall. Commit 3d3670dc corrects predecessor eligibility and custom scanning. The [pull request](https://github.com/ArborealML/Inference-Router/pull/225) at 18c57e29 passed 299/299 locally in Debug and Release with zero skips.
+On the same 227 original checks, baseline and membership failed 14 and 24. D3 passed 213/227 after the first correction and recovered all eleven switch-cost checks. Updated fixtures retain protected return and unprotected drain guarantees. Four unknown-finish controls release at settlement. On the same four-request replay, D3 served the return first and finished in 391 simulated ms with one switch; membership finished in 351 ms with two switches and served cold first. Review of 98cc2073 reproduced three stalls behind same-model wider-profile requests. Commit 3d3670dc fixes predecessor arbitration and custom queue scanning. The [first hosted run](https://github.com/ArborealML/Inference-Router/actions/runs/48544015516) failed the fairness wait check; 18c57e29 verified matching advice after both forwards entered. The [replacement run](https://github.com/ArborealML/Inference-Router/actions/runs/48548376265) passed all jobs. Further review found same-alias engine displacement and missing buffered finish evidence on declared runs; 4e4d409c and a0e1b76e retain the existing Pi hold and its drain owner. Two measured cold-first cases reproduced a stalled protected return. Commit e38f8151 corrects deferral and preserves contested expiry. Both final focused configurations passed 308/308 with zero skips. [Pull request](https://github.com/ArborealML/Inference-Router/pull/225).
 <!-- SECTION:NOTES:END -->
