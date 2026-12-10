@@ -32,6 +32,7 @@ class WaitingIndicatorTest(unittest.TestCase):
     def exercise(self, failure_status, engine="maya", restart=False):
         release = threading.Event()
         restart_completed = threading.Event()
+        allow_ticket_snapshot = threading.Event()
         generating = threading.Event()
         late = threading.Event()
         finish = threading.Event()
@@ -59,6 +60,8 @@ class WaitingIndicatorTest(unittest.TestCase):
                     result = {"Engines": []}
                 elif self.path == "/admin/tickets/test-ticket":
                     polls.append(1)
+                    if restart and len(polls) == 1 and not allow_ticket_snapshot.wait(8):
+                        return
                     if len(polls) > 2:
                         polled_again.set()
                     if len(polls) == 2 or (failure_status == 503 and 3 <= len(polls) <= 5):
@@ -142,6 +145,36 @@ class WaitingIndicatorTest(unittest.TestCase):
                         self.assertNotIn(forbidden, screen, "composer changed before AIR confirmed dispatch")
                 return next(row for row in reversed(screen.split(b"\x1b[2K")) if matches(row))
 
+            pending = b""
+            rows = {}
+            frame_end = b"\x1b[?2026l"
+            row_update = re.compile(rb"\x1b\[(\d+);1H\x1b\[2K(.*?)(?=\x1b\[\d+;\d+H|$)", re.S)
+            control = re.compile(rb"\x1b\[[0-9;?]*[a-zA-Z]|\x1b\]8;;\x07")
+            composer = re.compile(r"^── [\u2800-\u28ff] (.+?) ─")
+
+            def expect_composer(label, marker=None, *, until_marker=None):
+                nonlocal pending
+                deadline = time.monotonic() + 30
+                while True:
+                    displayed = next((match[1] for row in rows.values() if (match := composer.match(row))), None)
+                    if marker is None and displayed == label:
+                        return
+                    if marker is not None and any(marker in row for row in rows.values()):
+                        self.assertEqual(label, displayed, f"composer when Pi displayed {marker!r}")
+                        return
+                    if until_marker is not None:
+                        self.assertEqual(until_marker, displayed, f"composer before Pi displayed {marker!r}")
+                    while frame_end not in pending:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                            self.fail(f"Pi did not display composer {label!r} and {marker!r}. Current composer: {displayed!r}")
+                        pending += os.read(master, 32768)
+                    frame, _, pending = pending.partition(frame_end)
+                    if b"\x1b[2J" in frame:
+                        rows.clear()
+                    for row, text in row_update.findall(frame):
+                        rows[int(row)] = control.sub(b"", text).decode(errors="replace")
+
             wire = Path(tmp) / "wire-capabilities.json"
             dialect = "llama" if engine == "maya" else "hyper"
             wire.write_text(json.dumps({"engines": {engine: {"dialect": dialect}}}))
@@ -155,10 +188,16 @@ class WaitingIndicatorTest(unittest.TestCase):
                 with subprocess.Popen(args, stdin=slave, stdout=slave, stderr=slave, env=env, cwd=tmp) as pi:
                     try:
                         if restart:
-                            expect(b"Waiting for AIR restart")
+                            restart_label = "Waiting for AIR restart"
+                            expect_composer(restart_label)
                             os.write(master, b"/reload\r")
-                            expect(b"Wait for the current response to finish before reloading.")
+                            expect_composer(restart_label, "Wait for the current response to finish before reloading.",
+                                            until_marker=restart_label)
+                            self.assertFalse(polls, "Pi polled a ticket during the restart wait")
                             restart_completed.set()
+                            expect_composer("Working", "AIR · admitted", until_marker=restart_label)
+                            allow_ticket_snapshot.set()
+                            expect_composer("Waiting")
                         else:
                             expect(b"Waiting")
                         if failure_status == 503:
@@ -168,7 +207,10 @@ class WaitingIndicatorTest(unittest.TestCase):
                             executing.set()
                             expect(b"Working")
                         else:
-                            expect(b"status unavailable (Ticket HTTP 403)", forbidden=b"Working")
+                            if restart:
+                                expect_composer("Waiting", "status unavailable (Ticket HTTP 403)", until_marker="Waiting")
+                            else:
+                                expect(b"status unavailable (Ticket HTTP 403)", forbidden=b"Working")
                             self.assertFalse(polled_again.wait(1.7), "access refusal restarted ticket polling")
                         release.set()
                         if engine == "maya":
@@ -200,6 +242,7 @@ class WaitingIndicatorTest(unittest.TestCase):
                             self.assertGreaterEqual(len(payloads), 2)
                             self.assertTrue(all(body == payloads[0] for body in payloads))
                     finally:
+                        allow_ticket_snapshot.set()
                         generating.set()
                         finish.set()
                         late.set()
