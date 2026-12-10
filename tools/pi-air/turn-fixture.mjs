@@ -194,19 +194,36 @@ export default function(pi) {
     pi.registerTool(hold.tool);
     pi.registerCommand("fixture-release", {handler: () => hold.release()});
     pi.registerCommand("fixture-reload", {handler: async (_, context) => context.reload()});
-    if (process.env.PI_AIR_FIXTURE_RESTART_CLOCK === "1") {
+    const controlledClock = process.env.PI_AIR_FIXTURE_RESTART_CLOCK === "1";
+    if (controlledClock) {
         const now = performance.now.bind(performance);
         let advance = 0;
         Object.defineProperty(performance, "now", {configurable: true, value: () => now() + advance});
         pi.registerCommand("fixture-advance-clock", {handler: milliseconds => { advance += Number(milliseconds); }});
+    }
+    const refusalInspection = process.env.PI_AIR_FIXTURE_REFUSAL_INSPECTION;
+    if (refusalInspection) {
+        const clone = Response.prototype.clone;
+        Response.prototype.clone = function () {
+            const result = clone.call(this);
+            if (this.headers.has("x-fixture-held-refusal")) holdContext.ui.notify("Inspecting held refusal");
+            return result;
+        };
+    }
+    if (controlledClock || refusalInspection === "hold") {
         const timeout = AbortSignal.timeout.bind(AbortSignal);
         let restartTimer;
         AbortSignal.timeout = milliseconds => {
-            if (milliseconds !== 300_000) return timeout(milliseconds);
-            restartTimer = new AbortController();
-            return restartTimer.signal;
+            // Held-refusal tests disable tool runs, the other user of this short timeout.
+            if (milliseconds === 1500 && refusalInspection === "hold") return new AbortController().signal;
+            if (milliseconds === 300_000 && controlledClock) {
+                restartTimer = new AbortController();
+                return restartTimer.signal;
+            }
+            return timeout(milliseconds);
         };
-        pi.registerCommand("fixture-fire-restart-deadline", {handler: () => restartTimer.abort()});
+        if (controlledClock)
+            pi.registerCommand("fixture-fire-restart-deadline", {handler: () => restartTimer.abort()});
     }
     pi.registerCommand("fixture-record-legacy-context", {handler: (profile, ctx) =>
         pi.appendEntry("air-context", {model: ctx.model.id, profile})});

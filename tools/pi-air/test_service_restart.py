@@ -18,6 +18,7 @@ from test_turn_selection import FakeRouter, MODELS, RouterHandler, ROOT, pi_sess
 
 DRAIN = b'{"error":{"code":"service_draining","message":"AIR is draining for a restart."}}'
 CLOCK = {"PI_AIR_FIXTURE_RESTART_CLOCK": "1"}
+INCOMPLETE_REFUSAL = "AIR returned an incomplete refusal. Check whether AIR accepted the request before submitting again."
 
 
 class RestartHandler(RouterHandler):
@@ -39,12 +40,17 @@ class RestartHandler(RouterHandler):
         if reply == "lost":
             self.connection.shutdown(socket.SHUT_RDWR)
             self.close_connection = True
-        elif reply == "truncated":
+        elif reply in ("truncated", "held"):
             self.send_response(503)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(DRAIN) + 1))
+            if reply == "held":
+                self.send_header("X-Fixture-Held-Refusal", "1")
             self.end_headers()
-            self.wfile.write(DRAIN)
+            self.wfile.write(DRAIN[:-1] if reply == "held" else DRAIN)
+            if reply == "held":
+                self.wfile.flush()
+                self.server.release_refusal.wait(10)
         else:
             status, mime, body, headers = reply
             self.write_response(status, mime, body, headers=headers)
@@ -60,6 +66,7 @@ def restart_router(*replies, port=0, instance="original", tools=True):
     router.catalog_checks = Queue()
     router.release_catalog = threading.Event()
     router.release_catalog.set()
+    router.release_refusal = threading.Event()
     for reply in replies:
         router.replies.put(reply)
     return router
@@ -79,6 +86,13 @@ def waiting(pi):
 
 def assistant_end(pi):
     return pi.wait(is_assistant_end)["message"]
+
+
+def settled_assistant_since(pi, start):
+    ended = next((event["message"] for event in pi.seen[start:] if is_assistant_end(event)), None) or assistant_end(pi)
+    if not any(event["type"] == "agent_settled" for event in pi.seen[start:]):
+        pi.settled()
+    return ended
 
 
 def is_assistant_end(event):
@@ -226,6 +240,48 @@ class ServiceRestartTest(unittest.TestCase):
                 self.assertEqual(1, len(router.snapshot()))
                 self.assert_no_agent_retry(pi)
 
+    def test_held_refusal_reports_uncertain_admission(self):
+        for trigger, enabled in product(("inspection timeout", "restart deadline"), (False, True)):
+            expire_restart = trigger == "restart deadline"
+            replies = (rejection(), "held") if expire_restart else ("held",)
+            env = {**CLOCK, "PI_AIR_FIXTURE_REFUSAL_INSPECTION": "hold" if expire_restart else "observe"}
+            with self.subTest(trigger=trigger, pi_retry=enabled), restart_router(*replies, tools=False).running() as router, \
+                    pi_session(router, extra_env=env, retry_enabled=enabled) as pi:
+                pi.prompt("AIR sends a partial refusal and leaves the connection open")
+                try:
+                    pi.wait(lambda e: notification_starts_with(e, "Inspecting held refusal"))
+                    start = len(pi.seen)
+                    if expire_restart:
+                        pi.prompt("/fixture-fire-restart-deadline")
+                    ended = settled_assistant_since(pi, start)
+                    self.assertEqual("error", ended["stopReason"])
+                    self.assertEqual(INCOMPLETE_REFUSAL, ended.get("errorMessage"))
+                    self.assertEqual(len(replies), len(router.snapshot()))
+                    self.assert_no_agent_retry(pi)
+                finally:
+                    router.release_refusal.set()
+
+    def test_cancel_during_refusal_inspection_does_not_replay(self):
+        env = {"PI_AIR_FIXTURE_REFUSAL_INSPECTION": "hold"}
+        for command, enabled in product(("abort", "air-cancel"), (False, True)):
+            replies = ("held",) if command == "abort" else (rejection(), "held")
+            with self.subTest(cancel=command, pi_retry=enabled), restart_router(*replies, tools=False).running() as router, \
+                    pi_session(router, extra_env=env, retry_enabled=enabled) as pi:
+                pi.prompt("cancel while Pi inspects a partial refusal")
+                try:
+                    pi.wait(lambda e: notification_starts_with(e, "Inspecting held refusal"))
+                    start = len(pi.seen)
+                    if command == "abort":
+                        pi.send("abort")
+                    else:
+                        pi.prompt("/air-cancel " + waiting_request_id(pi))
+                    ended = settled_assistant_since(pi, start)
+                    self.assertEqual("aborted", ended["stopReason"])
+                    self.assertEqual(len(replies), len(router.snapshot()))
+                    self.assert_no_agent_retry(pi)
+                finally:
+                    router.release_refusal.set()
+
     def test_repeated_refusal_keeps_original_deadline(self):
         for enabled in (False, True):
             with self.subTest(pi_retry=enabled), restart_router(rejection(), rejection()).running() as router, \
@@ -321,7 +377,12 @@ class ServiceRestartTest(unittest.TestCase):
                 with self.subTest(mode=mode, pi_retry=enabled), restart_router(*replies, tools=False).running() as router, \
                         pi_session(router, retry_enabled=enabled) as pi:
                     pi.prompt("no restart retry " + mode)
-                    self.assertIn(assistant_end(pi)["stopReason"], {"error", "stop"})
+                    ended = assistant_end(pi)
+                    if mode in {"truncated", "truncated-after-drain"}:
+                        self.assertEqual("error", ended["stopReason"])
+                        self.assertEqual(INCOMPLETE_REFUSAL, ended.get("errorMessage"))
+                    else:
+                        self.assertIn(ended["stopReason"], {"error", "stop"})
                     pi.settled()
                     self.assertEqual(len(replies), len(router.snapshot()))
                     self.assert_no_agent_retry(pi)

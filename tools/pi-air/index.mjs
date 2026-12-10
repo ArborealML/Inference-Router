@@ -790,7 +790,7 @@ export default async function air(pi) {
         let costInvocation;
         let protectedTicket = false;
         let postUnresolved = false, possiblyAdmitted = false, restartStarted = false;
-        let restartDeadlineError;
+        let restartTerminalError;
         let scopedCost;
         const original = adapter.streamSimple(wireModel, requestTranscript, {
             ...options, ...(historyRequest && {reasoning: historyRequest.level}),
@@ -909,7 +909,8 @@ export default async function air(pi) {
                         if (refusal === "incomplete") {
                             postUnresolved = true;
                             void result.response.body?.cancel().catch(() => {});
-                            throw new Error("AIR did not return a complete refusal. Check the request status before submitting again.");
+                            restartTerminalError = new Error("AIR returned an incomplete refusal. Check whether AIR accepted the request before submitting again.");
+                            throw restartTerminalError;
                         }
                         if (refusal !== "drain") break;
                         restart ??= startRestartWait(result.local.signal);
@@ -933,7 +934,7 @@ export default async function air(pi) {
                     if (postUnresolved) throw error;
                     try { restart?.check(); }
                     catch (ended) {
-                        if (ended instanceof RestartDeadlineError) restartDeadlineError = ended;
+                        if (ended instanceof RestartDeadlineError) restartTerminalError = ended;
                         throw ended;
                     }
                     if (error instanceof TypeError)
@@ -1023,9 +1024,9 @@ export default async function air(pi) {
             for await (const event of original) {
                 // Pi can apply its own error-text retry policy above the adapter.
                 if (event.type === "error" && event.error.stopReason === "error") {
-                    if (restartDeadlineError) {
+                    if (restartTerminalError) {
                         // The adapter can wrap fetch exceptions as connection errors.
-                        event.error.errorMessage = restartDeadlineError.message;
+                        event.error.errorMessage = restartTerminalError.message;
                     } else if (isRetryableAssistantError(event.error)) {
                         if (possiblyAdmitted || postUnresolved || protectedTicket)
                             event.error.errorMessage = "AIR may have accepted this request. Check its status before submitting again.";
