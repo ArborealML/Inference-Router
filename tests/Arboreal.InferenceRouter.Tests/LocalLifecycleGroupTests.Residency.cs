@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Collections.Frozen;
 
 namespace Arboreal.InferenceRouter.Tests;
 
@@ -108,12 +109,278 @@ public sealed partial class LocalLifecycleGroupTests
             new InferenceRequest { Model = "model", Body = RequestBytes(ParentMessage), Options = new() { RequiredContext = context } }, ct);
     }
 
-    private sealed class DelegatingResidencyScheduler : IRequestScheduler
+    private sealed class DelegatingResidencyScheduler(string? coldPeerEngine = null, string? coldOwnerEngine = null) : IRequestScheduler
     {
         private readonly PrefixAwareScheduler _policy = new();
 
-        public SchedulerDecision SelectNext(QueuedRequest request, SchedulerView view, RouterConfig config) =>
-            _policy.SelectNext(request, view, config);
+        public SchedulerDecision SelectNext(QueuedRequest request, SchedulerView view, RouterConfig config)
+        {
+            if (coldPeerEngine is not null)
+            {
+                var engine = request.Ticket.ThreadId switch
+                {
+                    "wide" when request.Request.Options?.Priority is not null => coldPeerEngine,
+                    "fresh" => coldPeerEngine,
+                    "wide" when coldOwnerEngine is not null => coldOwnerEngine,
+                    _ => "model",
+                };
+                view = view with { Engines = [Assert.Single(view.Engines, route => route.Name == engine)] };
+            }
+            return _policy.SelectNext(request, view, config);
+        }
+    }
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public Task SameModelColdHandoffPassesAHigherPriorityPeerExcludedByTheCutoff(bool customScheduler, bool activeUse) =>
+        AssertSameModelColdHandoffAsync(customScheduler, activeUse, lateColdPeer: false);
+
+    [Theory(Timeout = 20_000)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task SameModelColdHandoffKeepsTheAcceptedOwnerAheadOfALaterColdPeer(bool customScheduler) =>
+        AssertSameModelColdHandoffAsync(customScheduler, activeUse: true, lateColdPeer: true);
+
+    [Theory(Timeout = 20_000)]
+    [InlineData("model", false)]
+    [InlineData("alias", false)]
+    [InlineData("alias", true)]
+    public Task SameModelColdHandoffRespectsTheAcceptedGroupAndAnIndependentRoute(string peerModel, bool independent) =>
+        AssertSameModelColdHandoffAsync(customScheduler: true, activeUse: true, lateColdPeer: true,
+            alternatePeerModel: peerModel, independentPeer: independent);
+
+    [Fact(Timeout = 20_000)]
+    public Task SameModelColdHandoffTakesTheAcceptedOwnerTargetingASibling() =>
+        AssertSameModelColdHandoffAsync(customScheduler: true, activeUse: true, lateColdPeer: true,
+            alternatePeerModel: "alias", ownerOnAlternate: true);
+
+    [Fact(Timeout = 20_000)]
+    public Task SameModelColdHandoffUsesTheQueueKeyAcrossLogicalPlacements() =>
+        AssertSameModelColdHandoffAsync(customScheduler: true, activeUse: true, lateColdPeer: true,
+            alternatePeerModel: "selector", ownerOnAlternate: true);
+
+    [Fact(Timeout = 20_000)]
+    public Task SameModelColdHandoffKeepsAReadyPredecessorOnTheLastThreadSlot() =>
+        AssertSameModelColdHandoffAsync(customScheduler: true, activeUse: true, lateColdPeer: true,
+            alternatePeerModel: "alias", independentPeer: true, exactPredecessor: true);
+
+    private static async Task AssertSameModelColdHandoffAsync(bool customScheduler, bool activeUse, bool lateColdPeer,
+        string? alternatePeerModel = null, bool independentPeer = false, bool ownerOnAlternate = false, bool exactPredecessor = false)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        var ct = timeout.Token;
+        var clock = new ReadinessDeadlineTests.ManualClock();
+        using var backend = new ContinuationBackend(3, "model") { NCtx = 1024 };
+        var logicalQueue = alternatePeerModel == "selector";
+        var alternateModel = logicalQueue ? "sibling-model" : "model";
+        using var alternate = alternatePeerModel is null ? null : new ContinuationBackend(3, alternateModel) { NCtx = 2048 };
+        const string alternateName = "alternate";
+        var parentAnswer = backend.Plan(UnmatchedResidencyToolFinish);
+        var peerAnswer = activeUse ? backend.Plan(OrdinaryFinish) : null;
+        var returnAnswer = backend.Plan(OrdinaryFinish);
+        var coldAnswer = (ownerOnAlternate ? alternate! : backend).Plan(OrdinaryFinish);
+        var freshAnswer = (ownerOnAlternate ? backend : alternate ?? backend).Plan(OrdinaryFinish);
+        var launches = new ConcurrentQueue<string>();
+        var provider = new Provider { OnLaunch = target =>
+        {
+            var profile = target.Profile!;
+            launches.Enqueue(profile.Name);
+            var handler = target.EngineName == alternateName ? alternate! : backend;
+            handler.NCtx = profile.MaxContext;
+            handler.TotalSlots = profile.MaxSlots;
+        } };
+        EngineDefinition MakeEngine(string name, Uri endpoint, string model, bool external = false) => new()
+        {
+            Name = name, Endpoint = endpoint,
+            Lifecycle = external ? EngineLifecycleKind.Delegated : EngineLifecycleKind.Docker,
+            LifecycleOwner = external ? EngineLifecycleOwner.External : EngineLifecycleOwner.Router,
+            LifecycleGroup = external ? null : "shared",
+            Docker = external ? null : new DockerLifecycleConfig { Image = "fixture", RouterId = "fixture" },
+            Health = new HealthProbeDefinition { Path = "/props", IntervalMs = 10_000 },
+            Catalog = new Dictionary<string, EngineModelDefinition>
+            {
+                [model] = new() { Name = model, Aliases = ["alias"], Profile = "small", ServingProfiles =
+                    [new() { Name = "small", MaxContext = 1024, MaxSlots = 3 },
+                     new() { Name = "wide", MaxContext = 2048, MaxSlots = 3 }] },
+            },
+            ResponseTimeoutMs = 0, ToolContinuationGraceMs = 500,
+        };
+        var engines = new Dictionary<string, EngineDefinition>
+        {
+            ["model"] = MakeEngine("model", new Uri("http://localhost:12750/v1"), "model"),
+        };
+        if (alternate is not null)
+            engines.Add(alternateName, MakeEngine(alternateName, new Uri("http://localhost:12751/v1"), alternateModel, external: independentPeer));
+        var config = new RouterConfig
+        {
+            AutoSwitch = true, Engines = engines,
+            Scheduler = new() { MaxInflightPerEngine = 3 },
+            HttpHandlerFactory = definition => definition.Name == alternateName ? alternate! : backend,
+        };
+        if (logicalQueue)
+            config.LogicalModels = new Dictionary<string, LogicalModel>
+            {
+                ["selector"] = new("selector", [new("model", "model"), new(alternateName, alternateModel)]),
+            }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+        await using var router = new RouterCore(config, customScheduler ? new DelegatingResidencyScheduler(
+            alternate is null ? null : ownerOnAlternate ? "model" : alternateName, ownerOnAlternate ? alternateName : null) : null,
+            null, clock, lifecycleFactory: _ => provider);
+        var runtime = router.Engines["model"];
+        Assert.True(await runtime.ProbeHealthOnceAsync(ct));
+        var group = router.LocalGroup("model")!;
+        if (alternate is not null)
+        {
+            Assert.True(await router.Engines[alternateName].ProbeHealthOnceAsync(ct));
+            Assert.Same(independentPeer ? null : group, router.LocalGroup(alternateName));
+        }
+        var feed = new ContinuationFeed(router);
+        var sharedThread = exactPredecessor ? router.RegisterThread("wide", ThreadPriority.Normal()) : null;
+
+        var parent = await Enqueue("parent", 1024);
+        Assert.True(router.TryDispatchOnce());
+        await parentAnswer.Entered.Task.WaitAsync(ct);
+        parentAnswer.Release();
+        await parent.CompletionTask.WaitAsync(ct);
+        await WaitForUsesAsync(0);
+        var selected = new List<string> { parent.Id };
+        RouterTicket? peer = null;
+        if (peerAnswer is not null)
+        {
+            peer = await Enqueue(null, 1024);
+            Assert.True(router.TryDispatchOnce());
+            await peerAnswer.Entered.Task.WaitAsync(ct);
+            selected.Add(peer.Id);
+        }
+
+        var cold = await Enqueue("wide", 2048, model: logicalQueue ? "selector" : "model");
+        Assert.False(router.TryDispatchRound());
+        await feed.WaitAsync(cold, "resident_chain_open", ct);
+        Assert.Null(group.ReadDrainInterest().Owner);
+        var child = await Enqueue("parent", 1024);
+        Assert.True(router.TryDispatchOnce());
+        await returnAnswer.Entered.Task.WaitAsync(ct);
+        selected.Add(child.Id);
+        RouterTicket? warmPeer = null;
+        if (!lateColdPeer)
+        {
+            warmPeer = await Enqueue("fresh", 1024, ThreadPriority.Interactive());
+            Assert.False(router.TryDispatchRound());
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == warmPeer.Id &&
+                row.QueueDispatch is { Reason: "lifecycle_group_reserved", ToolContinuation: "resident_chain_open" });
+        }
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        Assert.Null(group.ReadDrainInterest().Owner);
+
+        returnAnswer.Release();
+        await child.CompletionTask.WaitAsync(ct);
+        await WaitForUsesAsync(activeUse ? 1 : 0);
+        Assert.Contains(router.Events.Replay(0), row => row.TicketId == child.Id &&
+            row.Kind == "residency.release" && row.Reason == "stop");
+        RouterTicket? coldPeer = null;
+        if (peerAnswer is not null)
+        {
+            Assert.False(router.TryDispatchRound());
+            Assert.Same(cold, group.ReadDrainInterest().Owner);
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == cold.Id &&
+                row.QueueDispatch?.AcceptedDrainScope == "shared");
+            Assert.False(coldAnswer.Entered.Task.IsCompleted);
+            if (lateColdPeer && !exactPredecessor)
+            {
+                coldPeer = await Enqueue("fresh", 2048, ThreadPriority.Interactive(), alternatePeerModel ?? "model");
+                Assert.Equal(cold.Model, coldPeer.Model);
+                if (independentPeer)
+                {
+                    await AssertIndependentPeerRunsAsync(coldPeer);
+                }
+                else
+                {
+                    Assert.False(router.TryDispatchRound());
+                    Assert.Contains(router.Events.Replay(0), row => row.TicketId == coldPeer.Id &&
+                        row.QueueDispatch is { Reason: "lifecycle_group_reserved", AcceptedDrainScope: null });
+                    Assert.False(freshAnswer.Entered.Task.IsCompleted);
+                }
+                Assert.Same(cold, group.ReadDrainInterest().Owner);
+                Assert.Equal(selected.ToArray(), feed.Selections());
+                Assert.False(coldAnswer.Entered.Task.IsCompleted);
+            }
+            peerAnswer.Release();
+            await peer!.CompletionTask.WaitAsync(ct);
+            await WaitForUsesAsync(0);
+        }
+
+        if (exactPredecessor)
+        {
+            using var cut = new ConfigReloadRaceTests.Cut();
+            router.BeforeAdmissionCommitForTests = ticket =>
+            {
+                if (ReferenceEquals(ticket, cold)) cut.Hold();
+            };
+            var round = Task.Run(router.TryDispatchRound, ct);
+            try
+            {
+                await cut.Entered.Task.WaitAsync(ct);
+                coldPeer = await Enqueue("wide", 2048, ThreadPriority.Interactive(), alternatePeerModel!);
+                Assert.Equal(cold.Model, coldPeer.Model);
+            }
+            finally
+            {
+                cut.Release();
+                router.BeforeAdmissionCommitForTests = null;
+            }
+            Assert.False(await round.WaitAsync(ct));
+            Assert.Contains(router.Events.Replay(0), row => row.TicketId == cold.Id &&
+                row.QueueDispatch is { Reason: "route_admission_wait", AcceptedDrainScope: "shared" });
+            Assert.Equal(selected.ToArray(), feed.Selections());
+            Assert.Same(cold, group.ReadDrainInterest().Owner);
+            Assert.False(coldAnswer.Entered.Task.IsCompleted);
+            await AssertIndependentPeerRunsAsync(coldPeer);
+            await ConfigReloadWireTests.WaitUntilAsync(() => sharedThread!.Inflight == 0, ct);
+        }
+
+        var fresh = Assert.IsType<RouterTicket>(coldPeer ?? warmPeer);
+        Assert.True(router.TryDispatchRound(), $"Cold wait: {router.TryGetTicket(cold.Id)?.QueueWaitReason}; " +
+            $"fresh wait: {router.TryGetTicket(fresh.Id)?.QueueWaitReason}");
+        await coldAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(ownerOnAlternate ? alternateName : "model", cold.Engine);
+        Assert.Equal(ownerOnAlternate ? alternateModel : "model", cold.DispatchModel);
+        selected.Add(cold.Id);
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        Assert.Equal(["small", "wide"], launches.ToArray());
+        Assert.Equal(independentPeer ? TicketState.Completed : TicketState.Queued, fresh.State);
+        Assert.Equal(0L, clock.GetTimestamp());
+        coldAnswer.Release();
+        await cold.CompletionTask.WaitAsync(ct);
+        await WaitForUsesAsync(0);
+        if (independentPeer) return;
+        Assert.True(router.TryDispatchOnce());
+        await freshAnswer.Entered.Task.WaitAsync(ct);
+        Assert.Equal(alternate is null || ownerOnAlternate ? "model" : alternateName, fresh.Engine);
+        Assert.Equal(alternate is null || ownerOnAlternate ? "model" : alternateModel, fresh.DispatchModel);
+        Assert.Equal(0L, clock.GetTimestamp());
+        selected.Add(fresh.Id);
+        Assert.Equal(selected.ToArray(), feed.Selections());
+        freshAnswer.Release();
+        await fresh.CompletionTask.WaitAsync(ct);
+
+        async Task AssertIndependentPeerRunsAsync(RouterTicket ticket)
+        {
+            Assert.True(router.TryDispatchOnce());
+            await freshAnswer.Entered.Task.WaitAsync(ct);
+            Assert.Equal(alternateName, ticket.Engine);
+            selected.Add(ticket.Id);
+            freshAnswer.Release();
+            await ticket.CompletionTask.WaitAsync(ct);
+        }
+
+        Task WaitForUsesAsync(int count) => ConfigReloadWireTests.WaitUntilAsync(() => runtime.Inflight == count &&
+            runtime.InferenceUses == count && (count != 0 || group.IsIdle), ct);
+
+        ValueTask<RouterTicket> Enqueue(string? thread, long context, ThreadPriority? priority = null, string model = "model") =>
+            router.EnqueueHttpAsync(thread, new InferenceRequest { Model = model, Body = RequestBytes(ParentMessage),
+                Options = new() { RequiredContext = context, Priority = priority } }, ct);
     }
 
     [Theory(Timeout = 20_000)]

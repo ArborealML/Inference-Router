@@ -1,11 +1,11 @@
 ---
 id: TASK-280
 title: Keep open tool-call threads on their resident model across requests
-status: Waiting
+status: In Progress
 assignee:
-  - '@gpt-6.2-astra'
+  - '@gpt-6.2-sol-scheduling'
 created_date: '2026-12-10T11:06:00Z'
-updated_date: '2026-12-10T12:59:00Z'
+updated_date: '2026-12-10T22:43:00Z'
 labels: []
 dependencies: []
 priority: high
@@ -15,7 +15,7 @@ ordinal: 279000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Wake: hosted CI completes on PR 225 or the independent reviewer returns findings on the model-change corrections.
+Correct the final-release race on the deployed residency scheduler. If the last resident return ends after the exact cold veto, both later fresh tickets can be selected before the waiting replacement. Preserve the original cutoff through handoff and qualify the correction using both controlled release timings.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

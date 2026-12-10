@@ -231,22 +231,31 @@ public sealed partial class RouterCore
         !ReferenceEquals(thread, candidate.Thread) && claim.Origin < candidate.EnqueuedSeq &&
         !HasBoundResidencyRun(thread, claim.Engine, now) && ReadToolOffer(claim.Engine, thread) is null;
 
+    private RouterTicket? ReadResidencyContestReplacement(LocalLifecycleGroup group) =>
+        ReadReplacementResidency(group)?.Contest?.Replacement.Ticket;
+
+    private RouterTicket? ReadAcceptedResidencyReplacement(LocalLifecycleGroup group) =>
+        ReadResidencyContestReplacement(group) is { } replacement &&
+        ReferenceEquals(group.ReadDrainInterest().Owner, replacement) ? replacement : null;
+
     private bool CanUseContestedResident(LocalLifecycleGroup group, QueuedRequest request, EngineRuntime engine, string model)
     {
         if (_residency.GetValueOrDefault(group) is not { Contest: { } contest } domain ||
             request.EnqueuedSeq < contest.Replacement.EnqueuedSeq ||
             !ReferenceEquals(domain.Generation, CurrentGeneration) || group.ReadResidency().Epoch != domain.Epoch ||
-            contest.Replacement.Ticket.State != TicketState.Queued ||
+            contest.Replacement.Ticket.State != TicketState.Queued || ReadQueueEnd(contest.Replacement) is not null ||
             _clock.GetElapsedTime(contest.StartedAt) >= domain.Window) return true;
 
         var cutoff = contest.Replacement.EnqueuedSeq;
         if (IsResidentContinuation(group, request, engine, model, cutoff) ||
             ReadToolOffer(engine, request.Thread) is { } offer && offer.ChainOrigin < cutoff &&
             MatchesToolOffer(offer, request, engine, model, requiresSwitch: false)) return true;
-        if (domain.Claims.Count != 0) return false;
+        // The cold ticket may already have been vetoed in this dispatch round. Keep its
+        // cutoff through final release while it waits for the next exact grant attempt.
+        if (!ReferenceEquals(request, contest.Replacement) || domain.Claims.Count != 0) return false;
 
-        // The existing offer can take over at physical cleanup before the replacement's
-        // drain is accepted. Keep the cutoff through that handoff while an old chain is open.
+        // The same ticket can still use a fitting resident route after its blockers clear.
+        // An older strict offer can take over during physical cleanup.
         if (_toolContinuationDomains?.GetValueOrDefault(group) is not { } tools) return true;
         var now = _clock.GetTimestamp();
         foreach (var current in tools.Offers.Values)
