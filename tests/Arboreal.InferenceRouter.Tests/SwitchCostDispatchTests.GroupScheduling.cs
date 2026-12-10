@@ -268,6 +268,100 @@ public sealed partial class SwitchCostDispatchTests
     }
 
     [Theory(Timeout = 20_000)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task GroupSchedulingLetsAProtectedReturnPassItsPredictedColdWinner(bool protectedReturn, bool contestedExpiry)
+    {
+        using var directory = new GroupHistoryFixture();
+        // With only two targets, taking the resident first saves a switch in every plan.
+        // The third target makes B -> A -> C cheaper than the other complete cohort orders.
+        var settings = directory.Seed(GroupSchedulingMode.Measured, s_threeTargetWork, static (source, target) =>
+            (source, target) switch { ("a", "b") or ("b", "a") => 10, ("a", "c") => 100, _ => 200 });
+        await using var rig = new SwitchRig(3, 3, groupScheduler: settings, cLoadMs: 3);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = deadline.Token;
+        var group = rig.Router.LocalGroup("fixture")!;
+        var openFinish = GroupReply.Replace("\"stop\"", "\"length\"", StringComparison.Ordinal);
+        rig.ReplyWith(() => Reply(protectedReturn ? openFinish : GroupReply));
+        var parent = await EnqueueGroupAsync(rig, "returning", "a");
+        Assert.True(rig.Router.TryDispatchOnce());
+        await CompleteGroupAsync(rig, parent, ct);
+        Assert.Equal("a", Assert.IsType<SwitchServingProof>(rig.Engine.Capability.SwitchProof).Target.CanonicalModel);
+        rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+        var contestAt = rig.Clock.GetTimestamp();
+        var b = await EnqueueGroupAsync(rig, "first-cold", "b");
+        var c = await EnqueueGroupAsync(rig, "second-cold", "c");
+        var child = await EnqueueGroupAsync(rig, "returning", "a");
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        rig.ReplyWith(() =>
+        {
+            if (protectedReturn && rig.Engine.Capability.ModelRoster.Contains("a"))
+            {
+                SwitchRig.Pause(entered, release.Task);
+                return Reply(contestedExpiry ? openFinish : GroupReply);
+            }
+            return Reply(GroupReply);
+        });
+
+        try
+        {
+            var progressed = rig.Router.TryDispatchRound();
+            var events = rig.Router.Events.Replay(0);
+            var comparison = Assert.Single(events, row => row.Kind == "scheduler.group_comparison");
+            Assert.Equal("challenger_first", comparison.Reason);
+            var prediction = Assert.IsType<GroupSchedulingObservation>(comparison.GroupScheduling);
+            Assert.Equal(3, prediction.CohortSize);
+            Assert.Equal("b", prediction.Estimates[MeasuredGroupScheduling.BestIndex(prediction)].Model);
+            if (!protectedReturn)
+            {
+                Assert.True(progressed);
+                await CompleteGroupAsync(rig, b, ct);
+                Assert.Equal(TicketState.Queued, child.State);
+                Assert.Equal(["a", "b"], rig.NativeLaunches());
+                return;
+            }
+
+            Assert.Contains(events, row => row.TicketId == parent.Id && row.Kind == "residency.claim");
+            var held = Assert.Single(events, row => row.TicketId == b.Id && row.Kind == "request.waiting" &&
+                row.QueueDispatch?.Reason == "resident_chain_open");
+            Assert.Null(group.ReadDrainInterest().Owner);
+            Assert.DoesNotContain(events, row => (row.TicketId == b.Id || row.TicketId == c.Id) &&
+                (row.Kind == "request.selected" || row.QueueDispatch?.AcceptedDrainScope is not null));
+            Assert.True(progressed, $"Return wait: {rig.Router.TryGetTicket(child.Id)?.QueueWaitReason}");
+            var selected = Assert.Single(events, row => row.TicketId == child.Id && row.Kind == "request.selected");
+            Assert.True(held.Seq < selected.Seq);
+            await entered.Task.WaitAsync(ct);
+            Assert.Equal(contestAt, rig.Clock.GetTimestamp());
+            Assert.Equal(["a"], rig.NativeLaunches());
+            Assert.Null(group.ReadDrainInterest().Owner);
+
+            if (contestedExpiry) rig.Clock.Advance(TimeSpan.FromMilliseconds(100));
+            release.TrySetResult();
+            await CompleteGroupAsync(rig, child, ct);
+            if (contestedExpiry)
+            {
+                // The returning turn's idle deadline is contestAt + 600. The first exact
+                // rejection fixes the contested deadline at contestAt + 500 instead.
+                rig.Clock.Advance(TimeSpan.FromMilliseconds(399));
+                Assert.False(rig.Router.TryDispatchRound());
+                Assert.Equal(TicketState.Queued, b.State);
+                Assert.Null(group.ReadDrainInterest().Owner);
+                rig.Clock.Advance(TimeSpan.FromMilliseconds(1));
+            }
+            Assert.True(rig.Router.TryDispatchOnce());
+            await CompleteGroupAsync(rig, b, ct);
+            var finishedEvents = rig.Router.Events.Replay(0);
+            var retired = Assert.Single(finishedEvents, row => row.TicketId == child.Id && row.Kind == "residency.release");
+            Assert.Equal(contestedExpiry ? "contested_window" : "stop", retired.Reason);
+            Assert.True(retired.Seq < Assert.Single(finishedEvents, row => row.TicketId == b.Id && row.Kind == "request.selected").Seq);
+            Assert.Equal(["a", "b"], rig.NativeLaunches());
+        }
+        finally { release.TrySetResult(); }
+    }
+
+    [Theory(Timeout = 20_000)]
     [InlineData("a", false)]
     [InlineData("b", false)]
     [InlineData("b", true)]

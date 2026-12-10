@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.281)
+Status: draft, continuously revised (v0.12.282)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.282 — let resident work proceed when a measured switch winner is held by residency (§5.5).
 - v0.12.281 — protect tool returns from a same-model peer engine and use verified buffered tool finishes for declared Pi runs (§5.5).
 - v0.12.280 — let eligible resident returns pass a queued wider-profile replacement during residency grace (§5.5).
 - v0.12.279 — rank local replacements before granting a drain and keep bounded residency for open ordinary chat threads (§5.5).
@@ -2813,7 +2814,9 @@ Temporary capacity loss parks the ticket. A definitive refusal settles once with
   An estimate can order eligible queued work. The queue, thread, priority, configuration and
   physical resource checks remain authoritative at exact take. Protected peers and overdue
   work retain precedence. Before deferring a competitor, AIR checks that the selected
-  batch still has an eligible route at the same priority. A batch carries only still-eligible
+  batch still has an eligible route at the same priority. A cold route held by residency
+  can still reach the exact check that starts contested grace. It cannot defer an eligible peer
+  while the residency hold applies. A batch carries only still-eligible
   requests from the selected cohort. It can yield when eligibility changes or an already-accepted drain owns capacity.
   AIR starts switches only for current eligible queued demand and completes existing work
   before a switch.

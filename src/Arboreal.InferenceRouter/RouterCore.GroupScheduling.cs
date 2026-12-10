@@ -215,6 +215,8 @@ public sealed partial class RouterCore
                 target.SwitchRequired && !HasLifecycleRoute(engine, model)) continue;
             var probe = ProbeRoute(request, engine, target, observed, generation, model);
             if (probe.Blocker is not null && !probe.Drain) continue;
+            // A ranked challenger must reach the exact residency check to start the contest.
+            // Peer deferral checks the current hold separately.
             relevant = true;
             if (placement is not null || !IsToolContinuationRoute(engine) ||
                 request.Ticket.OwnedPolicy is not null || request.Request.Tuning is not null ||
@@ -265,7 +267,7 @@ public sealed partial class RouterCore
         var observed = winner.ReadDispatchObservation();
         foreach (var (candidate, pending) in proposed.Cohort)
             if (proposed.Prefers(pending.Route) && GroupWinnerCanProgress(proposed, candidate, pending.Route, winner, observed,
-                completingBatch: proposed.BatchOwner is not null))
+                completingBatch: proposed.BatchOwner is not null, deferringPeer: true))
                 return new(baseline.Profile, group, new("group_scheduling_batch", group.Name));
         return baseline;
     }
@@ -281,7 +283,7 @@ public sealed partial class RouterCore
     }
 
     private bool GroupWinnerCanProgress(GroupOrder order, QueuedRequest request, PhysicalTimingRoute route,
-        EngineRuntime engine, EngineRuntime.DispatchObservation observed, bool completingBatch)
+        EngineRuntime engine, EngineRuntime.DispatchObservation observed, bool completingBatch, bool deferringPeer = false)
     {
         if (request.PriorityNode.Priority != order.Priority || !IsPendingAndThreadAdmissible(request) || IsFairnessOverdue(request, engine, route.Model) ||
             !_queues.TryGetValue(request.Ticket.Model, out var queue) || !queue.Contains(request) ||
@@ -295,7 +297,8 @@ public sealed partial class RouterCore
         if (!target.SwitchRequired)
             return order.Group.IsResident(route.Engine, route.Model) &&
                 (probe.Blocker is null || completingBatch && probe.Blocker is { Reason: "engine_concurrency_limit" });
-        if (completingBatch || !HasLifecycleRoute(engine, route.Model)) return false;
+        if (completingBatch || !HasLifecycleRoute(engine, route.Model) ||
+            deferringPeer && IsResidencyReplacementBlocked(probe, request)) return false;
         var profile = probe.Profile ?? engine.GetProfile(route.Model, engine.DefaultServingTier(route.Model));
         return profile?.Name == route.Profile && (probe.Blocker is null || probe.Drain);
     }
