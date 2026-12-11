@@ -1,12 +1,13 @@
 # Arboreal Inference Router — Specification
 
-Status: draft, continuously revised (v0.12.290)
+Status: draft, continuously revised (v0.12.292)
 Target: .NET 11 with Native AOT. Build with the SDK pinned in [global.json](global.json).
 Repository: `ArborealML/Inference-Router` on GitHub. Paths in this specification are
 relative to the checkout unless the example specifies an absolute path.
 
 ## 0. Revision log
 
+- v0.12.292 — refresh queue wait advice when an upstream forward starts (§10).
 - v0.12.290 — report an incomplete Pi refusal explicitly, including when the restart deadline ends inspection of a later response (§§13.2, 14).
 - v0.12.289 — preserve Pi's restart deadline diagnostic through the provider adapter and treat an incomplete refusal as an ambiguous send (§13.2).
 - v0.12.288 — clear the Pi restart label on cancellation and exercise the replay boundary with Pi agent retries enabled and disabled (§§13.2, 14).
@@ -5700,6 +5701,8 @@ streaming ticket cancelled before the upstream end is known reports `unknown` fo
   becomes visible once the router observes it. The plugin's own wait remains its last
   recorded decision while the witnessed inputs are current. When the witness is stale,
   ticket status omits `QueueDispatch`, `QueueWaitReason`, and `QueueWaitScope` together.
+  After the engine records a forward use, it wakes dispatch so the router can refresh
+  affected advice while the request is still in flight.
   Equivalent later passes refresh the witness and reuse the observation ID. Events retain
   their historical payloads. The `engine` event filter matches the event's top-level
   `Engine` field. Use the ticket, thread or unfiltered feed to see wait alternatives.
