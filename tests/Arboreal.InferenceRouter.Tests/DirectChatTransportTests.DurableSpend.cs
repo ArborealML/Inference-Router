@@ -3,6 +3,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -448,7 +449,18 @@ public sealed partial class DirectChatTransportTests
     [InlineData("model", "commit_unproved", "header")]
     [InlineData("model", "confirmed", "buffered")]
     [InlineData("key", "confirmed", "stream")]
-    public async Task LongRetryAfterSurvivesReopenBeyondTheRateWindow(string scope, string publication, string responseMode)
+    public Task LongRetryAfterSurvivesReopenBeyondTheRateWindow(string scope, string publication, string responseMode) =>
+        VerifyLongRetryAfterReopenAsync(scope, publication, responseMode);
+
+    [Theory(Timeout = 25_000)]
+    [InlineData(1_000)]
+    [InlineData(60_000)]
+    [InlineData(120_000)]
+    public Task ReopenedRateDeadlineSurvivesTimerRegistrationSkew(int registrationAt) =>
+        VerifyLongRetryAfterReopenAsync("model", "commit_unproved", "header", registrationAt);
+
+    private static async Task VerifyLongRetryAfterReopenAsync(string scope, string publication, string responseMode,
+        int? registrationAt = null)
     {
         if (!OperatingSystem.IsLinux()) return;
         using var time = new CancellationTokenSource(TimeSpan.FromSeconds(16));
@@ -515,6 +527,9 @@ public sealed partial class DirectChatTransportTests
         await using var reopened = await fixture.OpenAsync(initialize: false, ct);
         await using var afterRestart = await RouterAsync(config, SpendPermit(reopened, clock), ct);
         var restoredRouter = afterRestart.Services.GetRequiredService<RouterCore>();
+        var parks = Channel.CreateUnbounded<(long Timestamp, Task Wake)>();
+        if (registrationAt is not null)
+            restoredRouter.AfterDispatchParkForTests = wake => parks.Writer.TryWrite((clock.GetTimestamp(), wake));
         using var restoredHandler = DirectHandler();
         using var restoredClient = ClientAt(afterRestart, restoredHandler);
         var unresolved = publication == "commit_unproved";
@@ -541,17 +556,88 @@ public sealed partial class DirectChatTransportTests
             Assert.Equal(0, restoredRouter.GetStats().CommercialCapacity?.UncertainRateScopes);
             await WaitForCommercialBlockAsync(restoredRouter, "copy", "commercial_rate_backoff", ct);
         }
-        clock.AdvanceTo(1000);
-        clock.AdvanceTo(119999);
-        Assert.False(next.IsCompleted);
-        Assert.Single(provider.Requests);
-        Assert.Empty(alias.Requests);
-        clock.AdvanceTo(120000);
+        if (registrationAt is { } at)
+            await AdvanceAcrossRegistrationAsync(at);
+        else
+        {
+            clock.AdvanceTo(1000);
+            clock.AdvanceTo(119999);
+            Assert.False(next.IsCompleted);
+            Assert.Single(provider.Requests);
+            Assert.Empty(alias.Requests);
+            clock.AdvanceTo(120000);
+        }
         using var eligible = await next.WaitAsync(ct);
         Assert.Equal(HttpStatusCode.OK, eligible.StatusCode);
         Assert.Single(provider.Requests);
         Assert.Single(alias.Requests);
         Assert.Single(independent.Requests);
+        if (registrationAt is not null)
+        {
+            Assert.Single(restoredRouter.Events.Replay(0), row => row is { Kind: "request.selected", Model: "copy" });
+            Assert.Equal(0, clock.ActiveTimers);
+        }
+
+        async Task AdvanceAcrossRegistrationAsync(int at)
+        {
+            const int expiresAt = 120_000;
+            var due = TimeSpan.FromMilliseconds(expiresAt).Ticks;
+            await WaitForDispatchParkAsync(0);
+            Assert.Equal(TimeSpan.FromSeconds(1).Ticks, clock.NextDue);
+            using var registration = new ConfigReloadRaceTests.Cut();
+            clock.BeforeTimerRegistration = delay =>
+            {
+                if (delay == TimeSpan.FromSeconds(119)) registration.Hold();
+            };
+            try
+            {
+                clock.AdvanceTo(1_000);
+                await registration.Entered.Task.WaitAsync(ct);
+                if (at == expiresAt)
+                {
+                    // The dispatcher is still inside the commercial gate. Check the observed
+                    // request state without calling into admission or firing any callbacks.
+                    clock.AdvanceTo(expiresAt - 1, fireTimers: false);
+                    AssertStillQueued();
+                }
+                clock.AdvanceTo(at, fireTimers: false);
+            }
+            finally
+            {
+                clock.BeforeTimerRegistration = null;
+                registration.Release();
+            }
+            await WaitForDispatchParkAsync(at);
+            if (at == expiresAt)
+                Assert.Null(clock.NextDue);
+            else
+            {
+                Assert.Equal(due, clock.NextDue);
+                clock.AdvanceTo(expiresAt - 1);
+                restoredRouter.CommercialAuthorityChanged();
+                await WaitForDispatchParkAsync(expiresAt - 1);
+                AssertStillQueued();
+                Assert.Equal(due, clock.NextDue);
+                clock.AdvanceTo(expiresAt);
+            }
+        }
+
+        async Task WaitForDispatchParkAsync(int milliseconds)
+        {
+            var expected = TimeSpan.FromMilliseconds(milliseconds).Ticks;
+            while (true)
+            {
+                var park = await parks.Reader.ReadAsync(ct);
+                if (park.Timestamp == expected && !park.Wake.IsCompleted) return;
+            }
+        }
+
+        void AssertStillQueued()
+        {
+            Assert.False(next.IsCompleted);
+            Assert.Empty(alias.Requests);
+            Assert.DoesNotContain(restoredRouter.Events.Replay(0), row => row is { Kind: "request.selected", Model: "copy" });
+        }
     }
 
     [Fact(Timeout = 25_000)]

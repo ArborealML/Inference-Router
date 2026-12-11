@@ -434,6 +434,7 @@ public sealed partial class ReadinessDeadlineTests
         private readonly object _gate = new();
         private readonly List<ScheduledTimer> _timers = [];
         private long _timestamp;
+        internal Action<TimeSpan>? BeforeTimerRegistration;
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() => Interlocked.Read(ref _timestamp);
 
@@ -495,6 +496,7 @@ public sealed partial class ReadinessDeadlineTests
             public bool Change(TimeSpan dueTime, TimeSpan period)
             {
                 Assert.Equal(Timeout.InfiniteTimeSpan, period);
+                owner.BeforeTimerRegistration?.Invoke(dueTime);
                 lock (owner._gate)
                 {
                     if (_disposed != 0) return false;
