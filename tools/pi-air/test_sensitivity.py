@@ -196,6 +196,8 @@ class StatusHandler(BaseHTTPRequestHandler):
             server.chats.append((proof == "Bearer " + INFER, group, self.headers.get("X-Inference-Thread"), body))
             if group != GROUP or proof != "Bearer " + INFER:
                 return reply(403, {})
+            if server.cost_scenario == "drain-lookalike":
+                return reply(503, {"error": {"code": "service_draining", "message": "AIR is draining"}})
             if server.cost_scenario in {"lost-headers", "abort-before-headers"}:
                 server.chat_dispatch.set()
                 if server.cost_scenario == "abort-before-headers":
@@ -351,6 +353,29 @@ def sensitivity_footer(pi):
 
 
 class SessionSensitivityTest(unittest.TestCase):
+    def test_protected_drain_lookalike_has_no_loopback_retry_permission(self):
+        with tempfile.TemporaryDirectory() as scratch, ScopedStatus(Path(scratch)).running() as scoped, FakeRouter().running() as router:
+            directory = Path(scratch)
+            bindings, saved = directory / "bindings.json", directory / "session.jsonl"
+            protected_write(bindings, '{"version":1,"bindings":[]}')
+            protected_write(directory / "read", PROOF)
+            protected_write(directory / "infer", INFER)
+            with pi_session(router, session=saved, extra_env={"PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}) as pi:
+                pi.prompt("seed the local session")
+                pi.settled()
+                session = pi.send("get_state")["sessionId"]
+                protected_write(bindings, json.dumps({"version": 1, "bindings": [{"sessionId": session,
+                    "sessionFile": str(saved), "group": GROUP, "origin": f"https://127.0.0.1:{scoped.server_port}",
+                    "readProofFile": str(directory / "read"), "inferenceProofFile": str(directory / "infer"),
+                    "caFile": str(scoped.certificate)}]}))
+                pi.prompt("/fixture-reload")
+                scoped.cost_scenario = "drain-lookalike"
+                pi.prompt("a protected response that looks like a local drain")
+                pi.settled()
+                self.assertEqual(1, len(router.snapshot()))
+                self.assertEqual(1, len(scoped.chats))
+                self.assertFalse(any("Waiting for AIR restart" in (e.get("statusText") or "") for e in pi.seen))
+
     def test_binding_change_during_tool_run_registration_blocks_both_ordinary_routes(self):
         for guarded in (False, True):
             with self.subTest(guarded=guarded), tempfile.TemporaryDirectory(prefix="air-run-binding-") as scratch:
@@ -390,7 +415,31 @@ class SessionSensitivityTest(unittest.TestCase):
                         self.assertEqual(int(guarded), len(router.private_preflights))
 
     def test_ordinary_sensitive_chat_and_compaction_negotiate_trusted_route(self):
-        with tempfile.TemporaryDirectory(prefix="air-sensitive-routing-") as scratch, FakeRouter(numeric=True).running() as router:
+        ordinary_catalog = "/admin/catalog"
+        private_catalog = "/admin/catalog/private"
+        initial_marker = "initial-ordinary.fixture"
+        private_marker = "private-catalog.fixture"
+        restored_marker = "restored-ordinary.fixture"
+        markers = {ordinary_catalog: initial_marker, private_catalog: private_marker}
+        all_markers = {initial_marker, private_marker, restored_marker}
+        gates = {path: threading.Event() for path in markers}
+        gates[ordinary_catalog].set()
+
+        class CatalogPublicationHandler(RouterHandler):
+            def write_response(self, status, mime, body, ticket=None, headers=None):
+                if status == 200 and self.path in markers:
+                    marker = markers[self.path]
+                    if not gates[self.path].wait(10):
+                        self.send_error(504)
+                        return
+                    snapshot = json.loads(body)
+                    models = snapshot["Engines"][0]["Models"]
+                    models.append({**models[0], "Id": marker})
+                    body = json.dumps(snapshot).encode()
+                super().write_response(status, mime, body, ticket=ticket, headers=headers)
+
+        with tempfile.TemporaryDirectory(prefix="air-sensitive-routing-") as scratch, \
+                FakeRouter(numeric=True, handler=CatalogPublicationHandler).running() as router:
             directory = Path(scratch)
             entry = directory / "air.mjs"
             entry.write_bytes(extension_source())
@@ -404,10 +453,34 @@ class SessionSensitivityTest(unittest.TestCase):
                    "PI_AIR_BASE_URL": f"http://127.0.0.1:{router.server_port}/v1", "AIR_API_KEY": "fixture"}
             router.private_catalog = True
             private_path = "/v1/chat/completions/private"
+
+            def available_air_models(pi):
+                return {model["id"] for model in pi.send("get_available_models")["models"] if model["provider"] == "air"}
+
+            def wait_for_catalog(pi, marker):
+                deadline = time.monotonic() + 5
+                while marker not in (available := available_air_models(pi)):
+                    self.assertLess(time.monotonic(), deadline, f"Pi did not publish catalog marker {marker}")
+                    time.sleep(0.01)
+                self.assertIn(MODELS[0], available)
+                self.assertEqual({marker}, all_markers & available)
+
+            def release_catalog_transition(pi, path, read):
+                try:
+                    self.assertTrue(read.wait(5), f"Pi did not request {path}")
+                    # The new response is still held. Pi clears the old picker but retains its selected model.
+                    self.assertEqual(set(), available_air_models(pi))
+                    self.assertEqual(MODELS[0], pi.send("get_state")["model"]["id"])
+                finally:
+                    gates[path].set()
+                wait_for_catalog(pi, markers[path])
+
             with pi_process(directory, env, [entry], directory / "session.jsonl") as pi:
+                wait_for_catalog(pi, initial_marker)
                 pi.prompt("ordinary seed")
                 pi.settled()
                 pi.prompt("/sensitive on")
+                release_catalog_transition(pi, private_catalog, router.private_catalog_read)
                 pi.prompt("unsupported listener")
                 pi.settled()
                 self.assertEqual([(private_path, None)] * 2, router.private_preflights)
@@ -425,7 +498,11 @@ class SessionSensitivityTest(unittest.TestCase):
                 checks = [(private_path, None)] * (len(posts) + 1)
                 self.assertEqual(checks, router.private_preflights)
 
+                gates[ordinary_catalog].clear()
+                markers[ordinary_catalog] = restored_marker
+                router.ordinary_catalog_read.clear()
                 pi.prompt("/sensitivity off")
+                release_catalog_transition(pi, ordinary_catalog, router.ordinary_catalog_read)
                 pi.prompt("ordinary after off")
                 pi.settled()
                 self.assertEqual("/v1/chat/completions", router.snapshot()[-1]["path"])
@@ -653,8 +730,11 @@ class SessionSensitivityTest(unittest.TestCase):
                         super().do_GET()
 
                 ordinary.RequestHandlerClass = CatalogTrace
+                wire = directory / "wire-capabilities.json"
+                wire.write_text('{"engines":{}}')
                 env = {"PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
                        "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_WIRE_CAPABILITIES_FILE": str(wire),
                        "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
                 with pi_process(directory, env, [entry], saved) as pi:
                     pi.prompt("/context 32k")

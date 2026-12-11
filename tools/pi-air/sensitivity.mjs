@@ -954,12 +954,13 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
         signal.throwIfAborted();
         return reply;
     }
-    // Capture the originating lifetime before the adapter yields. Recheck it at the only POST boundary.
+    // Capture the originating lifetime before the adapter yields. Recheck it at dispatch.
     function captureInference(authorizedInvocation) {
         const session = active;
         const ordinary = session?.ordinary;
         const privateOnly = session?.guarded;
         return async (input, init, ordinaryFetch, markProtectedDispatch, ordinaryDispatch) => {
+            const restart = ordinaryDispatch?.restart;
             const current = () => {
                 if (!session || session !== active || session.lifetime.signal.aborted)
                     throw new SensitivityDiagnostic("The Pi session changed before AIR inference.");
@@ -967,8 +968,9 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             current();
             let binding;
             try {
-                binding = await resolveBinding(session);
+                binding = await readBinding();
             } catch {
+                restart?.check();
                 throw new SensitivityDiagnostic("Could not verify the Pi session binding. AIR inference was blocked.");
             }
             current();
@@ -977,39 +979,51 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
                     throw new SensitivityDiagnostic(blockedInference);
                 const signal = AbortSignal.any([session.lifetime.signal, ordinary.signal, ...(init.signal ? [init.signal] : [])]);
                 signal.throwIfAborted();
+                const prepareSignal = restart?.signal ?? signal;
+                const local = {privateOnly, signal};
                 if (privateOnly) {
                     const privateUrl = String(input) + "/private";
                     const headers = new Headers();
                     const auth = init.headers.get("authorization");
                     if (auth) headers.set("authorization", auth);
                     const preflight = await fetch(privateUrl, {method: "OPTIONS", headers, redirect: "error", cache: "no-store",
-                        signal: AbortSignal.any([signal, AbortSignal.timeout(sensitivityTimeout)])});
+                        signal: AbortSignal.any([prepareSignal, AbortSignal.timeout(sensitivityTimeout)])});
                     const supported = preflight.status === 204 && preflight.headers.get(privateRouteHeader) === privateRouteVersion;
                     await preflight.body?.cancel();
                     if (!supported) throw new SensitivityDiagnostic("This AIR listener does not confirm trusted-only routing.");
                     signal.throwIfAborted();
-                    if (ordinaryDispatch) await prepareLocalDispatch();
-                    return {response: await fetch(privateUrl, {...init, signal, redirect: "error"})};
+                    if (ordinaryDispatch?.prepare) await prepareLocalDispatch();
+                    beforePost();
+                    return {local, response: await fetch(privateUrl, {...init, signal, redirect: "error"})};
                 }
-                if (ordinaryDispatch) await prepareLocalDispatch();
-                return {response: await ordinaryFetch(input, {...init, signal})};
+                if (ordinaryDispatch?.prepare) await prepareLocalDispatch();
+                beforePost();
+                return {local, response: await ordinaryFetch(input, {...init, signal})};
+
+                function beforePost() {
+                    signal.throwIfAborted();
+                    restart?.check();
+                    ordinaryDispatch?.beforePost();
+                }
 
                 async function prepareLocalDispatch() {
-                    await ordinaryDispatch.prepare(signal);
+                    await ordinaryDispatch.prepare(prepareSignal);
                     let currentBinding;
-                    try { currentBinding = await resolveBinding(session); }
+                    try { currentBinding = await readBinding(); }
                     catch {
-                        ordinaryDispatch.invalidate();
+                        restart?.check();
+                        ordinaryDispatch.invalidate?.();
                         throw new SensitivityDiagnostic("Could not verify the Pi session binding. AIR inference was blocked.");
                     }
                     current();
                     if (!isOrdinary(session, currentBinding) || session.confirmation?.sensitive || session.guarded !== privateOnly) {
-                        ordinaryDispatch.invalidate();
+                        ordinaryDispatch.invalidate?.();
                         throw new SensitivityDiagnostic(blockedInference);
                     }
                     signal.throwIfAborted();
                 }
             }
+            if (restart) throw new SensitivityDiagnostic("The Pi session binding changed while AIR was restarting.");
             if (!authorizedInvocation)
                 throw new SensitivityDiagnostic("This auxiliary Pi session needs its own protected AIR binding.");
             const scope = policyScope(binding);
@@ -1074,6 +1088,10 @@ export function attachSessionSensitivity(pi, bindingsPath = process.env.PI_AIR_S
             } catch (error) {
                 if (signal.aborted || error instanceof SensitivityDiagnostic) throw error;
                 throw new SensitivityDiagnostic("The verified AIR inference origin is unavailable.");
+            }
+
+            function readBinding() {
+                return restart ? restart.prepare(() => resolveBinding(session)) : resolveBinding(session);
             }
         };
     }
