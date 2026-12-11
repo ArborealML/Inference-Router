@@ -116,6 +116,11 @@ class ServiceRestartTest(unittest.TestCase):
     def assert_no_agent_retry(self, pi):
         self.assertFalse(any(e["type"] == "auto_retry_start" for e in pi.seen))
 
+    def assert_restart_status_cleared(self, pi, start):
+        updates = [e.get("statusText") or "" for e in pi.seen[start:] if e.get("statusKey") == "air-ticket"]
+        self.assertTrue(updates, "Pi did not update the AIR status after the restart wait ended")
+        self.assertNotIn("Waiting for AIR restart", updates[-1])
+
     def test_repeated_drain_then_real_listener_loss_and_new_run(self):
         for enabled in (False, True):
             with self.subTest(pi_retry=enabled), ExitStack() as old, ExitStack() as sessions:
@@ -219,6 +224,7 @@ class ServiceRestartTest(unittest.TestCase):
                     router.release_catalog.set()
                 self.assertEqual(1, len(router.snapshot()))
                 self.assert_no_agent_retry(pi)
+                self.assert_restart_status_cleared(pi, start)
 
     def test_deadline_cancels_pending_catalog_read(self):
         for enabled in (False, True):
@@ -239,6 +245,7 @@ class ServiceRestartTest(unittest.TestCase):
                     router.release_catalog.set()
                 self.assertEqual(1, len(router.snapshot()))
                 self.assert_no_agent_retry(pi)
+                self.assert_restart_status_cleared(pi, start)
 
     def test_held_refusal_reports_uncertain_admission(self):
         for trigger, enabled in product(("inspection timeout", "restart deadline"), (False, True)):

@@ -730,8 +730,11 @@ class SessionSensitivityTest(unittest.TestCase):
                         super().do_GET()
 
                 ordinary.RequestHandlerClass = CatalogTrace
+                wire = directory / "wire-capabilities.json"
+                wire.write_text('{"engines":{}}')
                 env = {"PATH": os.environ["PATH"], "PI_OFFLINE": "1", "PI_CODING_AGENT_DIR": str(agent),
                        "PI_AIR_BASE_URL": f"http://127.0.0.1:{ordinary.server_port}/v1",
+                       "PI_AIR_WIRE_CAPABILITIES_FILE": str(wire),
                        "PI_AIR_SENSITIVITY_BINDINGS_FILE": str(bindings)}
                 with pi_process(directory, env, [entry], saved) as pi:
                     pi.prompt("/context 32k")
