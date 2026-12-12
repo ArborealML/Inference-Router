@@ -58,6 +58,7 @@ public sealed partial class RouterCore : IInferenceRouter
     internal Action<RouterTicket>? BeforeQueueTakeForTests;
     internal Action<RouterTicket>? BeforeAutomaticFitSendForTests;
     internal Action<RouterTicket>? BeforeSelectedExecutionForTests;
+    internal Func<RouterTicket, CancellationToken, Task>? BeforeForwardAdmissionForTests;
     internal Action<RouterTicket>? BeforeAdmissionPreparationForTests;
     internal Action<bool>? BeforeDispatchParkForTests;
     internal Action<Task>? AfterDispatchParkForTests;
@@ -2320,6 +2321,8 @@ public sealed partial class RouterCore : IInferenceRouter
                     return;
                 }
 
+                if (BeforeForwardAdmissionForTests is { } beforeForward)
+                    await beforeForward(ticket, cts.Token).ConfigureAwait(false);
                 if (!engine.TryBeginForward(cts.Token, candidate.HasProfileSelection))
                 {
                     Fail(ticket, "cancelled", "cancelled");

@@ -2483,6 +2483,8 @@ public sealed partial class EngineRuntime : IAsyncDisposable, ICapabilitySource
     {
         if (_hostEnrollment?.Manager is not null || !TryBeginHttpUse(ct, inference: true)) return false;
         if (named) RetainNamedUse();
+        // The new forward use can invalidate queue advice while the request is still in flight.
+        NudgeDispatch();
         return true;
     }
 
