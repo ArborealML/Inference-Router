@@ -62,6 +62,7 @@ internal sealed class CommercialCapacity : IDisposable
     private static readonly CommercialScopeKind[] s_kinds =
         [CommercialScopeKind.Provider, CommercialScopeKind.Account, CommercialScopeKind.Model, CommercialScopeKind.Key];
     private static readonly TimeSpan s_maxTimerStep = TimeSpan.FromDays(1);
+    private static readonly TimeSpan s_timerResolution = TimeSpan.FromMilliseconds(1);
     private readonly TimeProvider _clock;
     private readonly Action _wake;
     private readonly Dictionary<CommercialScope, ScopeState> _scopes;
@@ -70,6 +71,7 @@ internal sealed class CommercialCapacity : IDisposable
     private readonly Guid _writer;
     private Deadline? _nextWake;
     private ITimer? _timer;
+    private WakeRegistration? _wakeRegistration;
     private bool _closed;
 
     // The router and queue gates can enclose this small in-memory gate. No call made under
@@ -279,34 +281,77 @@ internal sealed class CommercialCapacity : IDisposable
     {
         var delay = candidate.Remaining(_clock, now);
         if (delay <= TimeSpan.Zero) return false;
-        if (_nextWake is { } previous && previous.Remaining(_clock, now) is var oldDelay &&
-            oldDelay > TimeSpan.Zero && oldDelay <= delay) return true;
+        if (_nextWake is { } previous && previous.Remaining(_clock, now) is var oldDelay && oldDelay <= delay)
+        {
+            if (oldDelay <= TimeSpan.Zero && _timer is not null) QueueOverdueWake();
+            return true;
+        }
         _nextWake = candidate;
-        SetTimer(delay);
+        RegisterWake(candidate);
         return true;
+    }
+
+    private void RegisterWake(Deadline deadline)
+    {
+        var remaining = deadline.Remaining(_clock, _clock.GetTimestamp());
+        for (var attempt = 0; attempt < 3 && remaining > TimeSpan.Zero; attempt++)
+        {
+            // Retry one late registration against the same deadline. If registration stalls
+            // again, a short checkpoint bounds the delay without retrying under the gate.
+            var limit = attempt == 2 ? s_timerResolution : s_maxTimerStep;
+            var delay = remaining > limit ? limit : remaining;
+            SetTimer(delay);
+            remaining = deadline.Remaining(_clock, _clock.GetTimestamp());
+            if (remaining > TimeSpan.Zero && delay - remaining < s_timerResolution) return;
+        }
+        QueueOverdueWake();
     }
 
     private void SetTimer(TimeSpan delay)
     {
         _timer?.Dispose();
-        _timer = _clock.CreateTimer(static state => ((CommercialCapacity)state!).OnTimer(), this,
-            delay > s_maxTimerStep ? s_maxTimerStep : delay, System.Threading.Timeout.InfiniteTimeSpan);
+        var registration = new WakeRegistration(this);
+        _wakeRegistration = registration;
+        _timer = _clock.CreateTimer(static state => ((WakeRegistration)state!).Fire(), registration,
+            delay, Timeout.InfiniteTimeSpan);
     }
 
-    private void OnTimer()
+    private void QueueOverdueWake()
+    {
+        StopTimer();
+        var registration = new WakeRegistration(this);
+        _wakeRegistration = registration;
+        // This path can run inside the router's admission locks. Let the callback
+        // claim the wake under Gate and signal the dispatcher after leaving it.
+        ThreadPool.UnsafeQueueUserWorkItem(static wake => wake.Fire(), registration, preferLocal: false);
+    }
+
+    private void StopTimer()
+    {
+        _wakeRegistration = null;
+        _timer?.Dispose();
+        _timer = null;
+    }
+
+    private void OnTimer(WakeRegistration registration)
     {
         lock (Gate)
         {
-            if (_closed || _nextWake is not { } next) return;
-            var delay = next.Remaining(_clock, _clock.GetTimestamp());
-            if (delay > TimeSpan.Zero)
+            if (_closed || !ReferenceEquals(_wakeRegistration, registration) || _nextWake is not { } next) return;
+            if (next.Remaining(_clock, _clock.GetTimestamp()) > TimeSpan.Zero)
             {
-                SetTimer(delay);
+                RegisterWake(next);
                 return;
             }
+            StopTimer();
             _nextWake = null;
         }
         _wake();
+    }
+
+    private sealed class WakeRegistration(CommercialCapacity owner)
+    {
+        internal void Fire() => owner.OnTimer(this);
     }
 
     internal CommercialCapacityStatus Status()
@@ -413,8 +458,8 @@ internal sealed class CommercialCapacity : IDisposable
         lock (Gate)
         {
             _closed = true;
-            _timer?.Dispose();
-            _timer = null;
+            _nextWake = null;
+            StopTimer();
         }
     }
 

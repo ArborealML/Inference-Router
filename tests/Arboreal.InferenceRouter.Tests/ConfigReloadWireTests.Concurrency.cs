@@ -192,6 +192,173 @@ public sealed partial class ConfigReloadWireTests
         }, ct);
     }
 
+    [Theory(Timeout = 30_000)]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ManualConcurrencyRefreshesQueueAdviceOnForwardStart(bool startBeforePublication)
+    {
+        using var bound = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var ct = bound.Token;
+        var path = Path.Combine(_dir.FullName, "router.toml");
+        await File.WriteAllTextAsync(path, Initial + ConcurrencyEngine("a", "east", 9001) + """
+            [engine.a.health_probe]
+            interval_ms = 3600000
+            """, ct);
+        var firstStarted = Gate();
+        var secondStarted = Gate();
+        var finishFirst = Gate();
+        var finishSecond = Gate();
+        using var engine = new FakeEngineHandler { LoadedModels = ["a"], NCtx = 1024, TotalSlots = 4 };
+        engine.BeforeCompletionForTests = (tag, token) =>
+        {
+            Assert.True(tag is "reserved" or "next", $"Unexpected backend request: {tag}");
+            var (started, finish) = tag == "reserved" ? (firstStarted, finishFirst) : (secondStarted, finishSecond);
+            started.TrySetResult();
+            return finish.Task.WaitAsync(token);
+        };
+        await using var app = await StartAsync(path, _ => engine, ct, _ => new HeldNativeProvider(engine));
+        using var http = Client(app);
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token);
+        var router = app.Services.GetRequiredService<RouterCore>();
+        await ProbeAllAsync(router, ct);
+        var runtime = router.Engines["a"];
+        var initialClaims = runtime.AdmissionClaims;
+        var reserved = Gate();
+        var releaseDispatcher = Gate();
+        var allowForward = Gate();
+        var captured = Gate();
+        var allowPublication = Gate();
+        var beforeStart = new TaskCompletionSource<(Task Wake, TicketSnapshot? Snapshot)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var afterStart = new TaskCompletionSource<(TicketSnapshot? Snapshot, int PublicationAttempts)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Only the dispatcher touches these two variables.
+        RouterTicket? observed = null;
+        var publicationAttempts = 0;
+        router.BeforeSelectedExecutionForTests = ticket =>
+        {
+            if (ticket.ThreadId != "reserved") return;
+            reserved.TrySetResult();
+            releaseDispatcher.Task.WaitAsync(ct).GetAwaiter().GetResult();
+        };
+        router.BeforeForwardAdmissionForTests = (ticket, token) =>
+            ticket.ThreadId == "reserved" ? allowForward.Task.WaitAsync(token) : Task.CompletedTask;
+        router.BeforeDispatchWaitPublicationForTests = ticket =>
+        {
+            if (ticket.ThreadId != "next") return;
+            publicationAttempts++;
+            if (observed is not null) return;
+            observed = ticket;
+            captured.TrySetResult();
+            // The worker can acquire its forward use while this captured witness is held here.
+            if (startBeforePublication) allowPublication.Task.WaitAsync(ct).GetAwaiter().GetResult();
+        };
+        router.AfterDispatchParkForTests = wake =>
+        {
+            if (observed is null) return;
+            var snapshot = router.TryGetTicket(observed.Id);
+            if (runtime.InferenceUses == 0)
+                beforeStart.TrySetResult((wake, snapshot));
+            else
+                afterStart.TrySetResult((snapshot, publicationAttempts));
+        };
+
+        const string selector = ConcurrencyPath + "?host=east&engine=a";
+        try
+        {
+            var first = await RequestAsync("reserved");
+            await reserved.Task.WaitAsync(ct);
+            Assert.Equal(initialClaims + 1, runtime.AdmissionClaims);
+            Assert.Equal(1, runtime.Inflight);
+            Assert.Equal(0, runtime.InferenceUses);
+            Assert.Equal(0, engine.CompletionCalls);
+            var initial = await ReadConcurrencyAsync(http, selector, ct);
+            Assert.Equal(4, initial.Effective);
+            using var lower = await WriteConcurrencyAsync(http, selector, initial.Tag, "1", ct);
+            lower.EnsureSuccessStatusCode();
+            var lowered = await ReadConcurrencyAsync(http, selector, ct);
+            Assert.Equal(1, lowered.Effective);
+            var second = await RequestAsync("next");
+            releaseDispatcher.TrySetResult();
+            await captured.Task.WaitAsync(ct);
+
+            Task? parkedWake = null;
+            long? originalObservationId = null;
+            if (!startBeforePublication)
+            {
+                var parked = await beforeStart.Task.WaitAsync(ct);
+                Assert.False(parked.Wake.IsCompleted);
+                var original = RequireConcurrencyWait(parked.Snapshot);
+                Assert.Equal(original.ObservationId, ReadWaitingEvent(second).ObservationId);
+                parkedWake = parked.Wake;
+                originalObservationId = original.ObservationId;
+            }
+
+            Assert.Equal(0, runtime.InferenceUses);
+            allowForward.TrySetResult();
+            await firstStarted.Task.WaitAsync(ct);
+            Assert.Equal(1, runtime.InferenceUses);
+            Assert.Equal(1, runtime.Inflight);
+            Assert.Equal(1, engine.CompletionCalls);
+            if (parkedWake is not null)
+                Assert.True(parkedWake.IsCompleted, "Starting the forward left the dispatcher parked on the old witness.");
+            allowPublication.TrySetResult();
+
+            var refreshed = await afterStart.Task.WaitAsync(ct);
+            var current = RequireConcurrencyWait(refreshed.Snapshot);
+            Assert.True(refreshed.PublicationAttempts >= 2);
+            Assert.Equal(current.ObservationId, ReadWaitingEvent(second).ObservationId);
+            if (originalObservationId is { } id) Assert.Equal(id, current.ObservationId);
+            Assert.Equal(initialClaims + 1, runtime.AdmissionClaims);
+            Assert.Equal(1, runtime.Inflight);
+            Assert.False(first.CompletionTask.IsCompleted);
+            Assert.False(second.CompletionTask.IsCompleted);
+            Assert.False(secondStarted.Task.IsCompleted);
+
+            using var increase = await WriteConcurrencyAsync(http, selector, lowered.Tag, "2", ct);
+            increase.EnsureSuccessStatusCode();
+            Assert.Equal(2, (await ReadConcurrencyAsync(http, selector, ct)).Effective);
+            await secondStarted.Task.WaitAsync(ct);
+            Assert.Equal(2, engine.CompletionCalls);
+            Assert.Equal(2, runtime.InferenceUses);
+            Assert.Equal(2, runtime.Inflight);
+            Assert.Equal(initialClaims + 2, runtime.AdmissionClaims);
+            Assert.False(first.CompletionTask.IsCompleted);
+            Assert.False(second.CompletionTask.IsCompleted);
+            finishFirst.TrySetResult();
+            await first.CompletionTask.WaitAsync(ct);
+            finishSecond.TrySetResult();
+            await second.CompletionTask.WaitAsync(ct);
+        }
+        finally
+        {
+            releaseDispatcher.TrySetResult();
+            allowForward.TrySetResult();
+            allowPublication.TrySetResult();
+            finishFirst.TrySetResult();
+            finishSecond.TrySetResult();
+        }
+
+        ValueTask<RouterTicket> RequestAsync(string thread) => router.EnqueueAsync(thread, new InferenceRequest
+        {
+            Model = "a", Options = new(),
+            Body = Encoding.UTF8.GetBytes($$"""{"messages":[{"role":"user","content":"{{thread}}"}]}"""),
+        }, ct);
+
+        static QueueDispatchObservation RequireConcurrencyWait(TicketSnapshot? snapshot)
+        {
+            var waiting = Assert.IsType<TicketSnapshot>(snapshot);
+            Assert.Equal(nameof(TicketState.Queued), waiting.State);
+            Assert.Equal("engine_concurrency_limit", waiting.QueueWaitReason);
+            Assert.Equal("a", waiting.QueueWaitScope);
+            return Assert.IsType<QueueDispatchObservation>(waiting.QueueDispatch);
+        }
+
+        QueueDispatchObservation ReadWaitingEvent(RouterTicket ticket)
+        {
+            var waiting = Assert.Single(router.Events.Replay(0), row => row.TicketId == ticket.Id && row.Kind == "request.waiting");
+            return Assert.IsType<QueueDispatchObservation>(waiting.QueueDispatch);
+        }
+    }
+
     private static string ConcurrencyEngine(string name, string host, int port, bool grouped = false) => FormattableString.Invariant($$"""
 
         [engine.{{name}}]
