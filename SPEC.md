@@ -8,6 +8,7 @@ relative to the checkout unless the example specifies an absolute path.
 ## 0. Revision log
 
 - v0.12.292 — refresh queue wait advice when an upstream forward starts (§10).
+- v0.12.291 — keep the original monotonic commercial rate deadline when timer registration is delayed (§7).
 - v0.12.290 — report an incomplete Pi refusal explicitly, including when the restart deadline ends inspection of a later response (§§13.2, 14).
 - v0.12.289 — preserve Pi's restart deadline diagnostic through the provider adapter and treat an incomplete refusal as an ambiguous send (§13.2).
 - v0.12.288 — clear the Pi restart label on cancellation and exercise the replay boundary with Pi agent retries enabled and disabled (§§13.2, 14).
@@ -4625,7 +4626,10 @@ header delay and the existing cooldown. For a missing or malformed delay it uses
 and elapsed dates permit immediate reevaluation while preserving any longer existing
 cooldown. The same parser accepts current and legacy HTTP-date formats. Qualified
 in-band JSON and SSE rate errors apply the greatest valid delay from the standard
-header and configured header or body observations. One monotonic due timer wakes the existing dispatcher for reevaluation.
+header and configured header or body observations. One timer wakes the dispatcher for the
+earliest pending monotonic deadline. Registration and intermediate timer steps keep that
+deadline. If registration crosses it, the router retires the timer and wakes the dispatcher
+after releasing the capacity lock. Replaced callbacks cannot change the current timer.
 
 File declarations describe tariff inputs and scope identities. Protected serve checks
 the exact declarations against external writer, policy and billing enrollment before
